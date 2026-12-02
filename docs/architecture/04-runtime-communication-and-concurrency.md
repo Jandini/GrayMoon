@@ -1065,6 +1065,7 @@ Worker rules:
 - No dedicated Worker lane for worktree create/remove: they share the main pool with hook notify jobs, which are taken after them. `GetHeadCommits` concurrency is the constant 8, independent of `MaxParallelOperations`.
 - Only `SyncRepositoryCommand` uses the LibGit2Sharp snapshot; hook syncs, commit counts, branch refresh and Git Changes status use the CLI. Linked-worktree config reads always go native.
 - `FetchAsync` is always `fetch origin --prune --tags`; there is no narrower fetch policy for Sync.
+- A fetch (`FetchAsync` and `FetchMinimalAsync`) that fails with "cannot lock ref" / "unable to update local ref" runs once more (`GitService.RunFetchRetryingRefLockRaceAsync`). Another git process, typically a `git pull` outside GrayMoon whose checkout fired the hook, updated the same ref at the same time; the second run finds the ref up to date. A second failure is reported.
 - The watcher does not filter ignored build output; it drops only `.git` and nested repositories.
 - The App has no single-flight for Worker install / `SelfUpdate`; the `Global\GrayMoonWorkerInstall` mutex in the install script is the guard.
 - Update and Push does not re-check default-branch state per level (see `02-system-architecture.md` section 17); a connector token that goes bad between runs is only noticed when a call fails (plan: `docs/todo/ideas/connector-token-failure-handling.md`).

@@ -292,7 +292,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
         var args = GetHooksConfigPrefix(skipHooks) + (includeTags ? "fetch origin --prune --tags" : "fetch origin --prune");
         var sw = Stopwatch.StartNew();
-        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(GitRemoteOperation.Fetch, args, repoPath, bearerToken, ct);
+        var (exitCode, stdout, stderr) = await RunFetchRetryingRefLockRaceAsync(
+            async () => await runner.RunRemoteAsync(GitRemoteOperation.Fetch, args, repoPath, bearerToken, ct), repoPath);
         sw.Stop();
         if (exitCode != 0)
         {
@@ -392,8 +393,40 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         logger.LogDebug("Git minimal fetch invoking git for {RepoPath}. Args={Args}, Refs={Refs}",
             repoPath, args, string.Join(", ", refsToFetch));
 
-        return await runner.RunRemoteAsync(GitRemoteOperation.MinimalFetch, args, repoPath, bearerToken, ct);
+        return await RunFetchRetryingRefLockRaceAsync(
+            async () => await runner.RunRemoteAsync(GitRemoteOperation.MinimalFetch, args, repoPath, bearerToken, ct), repoPath);
     }
+
+    /// <summary>
+    /// Runs a fetch and runs it once more when it failed only because another git process updated the same ref at the
+    /// same time (issue 572). A hook sync starts its fetch as soon as a checkout hook arrives, which is when a "git pull"
+    /// outside GrayMoon starts its own; the one that loses the ref lock exits 1 although the ref already holds the
+    /// fetched commit. The second run finds the ref up to date. A second failure is reported like any other.
+    /// </summary>
+    private Task<(int ExitCode, string? Stdout, string? Stderr)> RunFetchRetryingRefLockRaceAsync(
+        Func<Task<(int ExitCode, string? Stdout, string? Stderr)>> runFetch, string repoPath) =>
+        RunFetchRetryingRefLockRaceAsync(runFetch, () =>
+            logger.LogInformation("Git fetch for {RepoPath}: another git process updated a ref at the same time, fetching again", repoPath));
+
+    internal static async Task<(int ExitCode, string? Stdout, string? Stderr)> RunFetchRetryingRefLockRaceAsync(
+        Func<Task<(int ExitCode, string? Stdout, string? Stderr)>> runFetch, Action? onRetry = null)
+    {
+        var result = await runFetch();
+        if (result.ExitCode == 0 || !IsConcurrentRefUpdate(CombineOutput(result.Stdout, result.Stderr)))
+            return result;
+
+        onRetry?.Invoke();
+        return await runFetch();
+    }
+
+    /// <summary>
+    /// True when git could not update a ref because it changed or was locked while the fetch ran
+    /// ("cannot lock ref '...': is at X but expected Y", "unable to update local ref").
+    /// </summary>
+    internal static bool IsConcurrentRefUpdate(string? output) =>
+        !string.IsNullOrWhiteSpace(output)
+        && (output.Contains("cannot lock ref", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("unable to update local ref", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Ref names git reported as absent on the remote, from "couldn't find remote ref &lt;name&gt;" lines.</summary>
     internal static List<string> ParseMissingRemoteRefs(string? output)
