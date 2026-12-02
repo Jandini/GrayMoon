@@ -1427,6 +1427,11 @@ table.resizable-columns th:hover .resize-handle::after {
     background-color: #495057;
     color: #fff !important;
 }
+/* An open pull request left on the default branch (a standing or reverse pull request): gray like "none", not a mergeability color. */
+.repositories-table td.col-pr .pr-badge-open-default-branch {
+    background-color: var(--badge-neutral-bg);
+    color: #fff !important;
+}
 .repositories-table td.col-pr .pr-badge-open-mergeable {
     background-color: #238636;
     color: #fff !important;

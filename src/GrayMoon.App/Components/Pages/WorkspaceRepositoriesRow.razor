@@ -212,6 +212,7 @@
                 <span class="metrics-block metrics-pr text-nowrap">
                     <PRBadge PullRequest="@PrInfo"
                             ParentRepositoryName="@(repo.IsFork ? ForkBadge.DescribeParent(repo.ParentCloneUrl) : null)"
+                            IsOnDefaultBranch="@(!string.IsNullOrEmpty(defaultBranch) && string.Equals(Link.BranchName, defaultBranch, StringComparison.Ordinal))"
                             UncommittedChangedFileCount="@Link.UncommittedChangedFileCount"
                             ChangesUrl="@ContextNavigation.AppendContextQuery($"/workspaces/{WorkspaceId}/changes?q={Uri.EscapeDataString($"repo:{repo.RepositoryName}")}", SelectedContextId, IsSpecialWorkspace)"
                             DefaultBranchAheadCommits="@Link.DefaultBranchAheadCommits"

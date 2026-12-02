@@ -40,8 +40,9 @@ else if (Pr.IsClosed)
 }
 else
 {
-    var openClass = GetOpenPrMergeabilityClass(Pr);
-    var openTitle = GetOpenPrMergeabilityTitle(Pr);
+    var onDefaultBranch = IsDefaultBranchPullRequest(Pr, IsOnDefaultBranch);
+    var openClass = GetOpenPrClass(Pr, IsOnDefaultBranch);
+    var openTitle = GetOpenPrTitle(Pr, IsOnDefaultBranch);
     <span class="pr-merge-chip">
         @if (Pr.IsInParentRepository)
         {
@@ -57,7 +58,7 @@ else
         {
             <button type="button"
                     class="badge pr-merge-chip__merge @openClass"
-                    title="@(Pr.Mergeable == true ? $"Merge pull request #{Pr.Number}" : openTitle)"
+                    title="@(Pr.Mergeable == true && !onDefaultBranch ? $"Merge pull request #{Pr.Number}" : openTitle)"
                     @onclick="HandleMergeClick"
                     @onclick:preventDefault
                     @onclick:stopPropagation>
@@ -70,7 +71,7 @@ else
                target="_blank"
                rel="noopener noreferrer"
                class="badge pr-merge-chip__files @openClass"
-               title="@($"PR #{Pr.Number} - {Pr.ChangedFiles} file{(Pr.ChangedFiles == 1 ? "" : "s")} changed{Suffix}")">
+               title="@($"PR #{Pr.Number} - {Pr.ChangedFiles} file{(Pr.ChangedFiles == 1 ? "" : "s")} changed{Suffix}{(onDefaultBranch ? " - on the default branch" : "")}")">
                 @Pr.ChangedFiles
             </a>
         }
@@ -86,6 +87,12 @@ else
     /// <summary>Raised with the PR number when the user clicks the merge segment of an open PR in the cloned repository.</summary>
     [Parameter] public EventCallback<int> OnMergeClick { get; set; }
 
+    /// <summary>
+    /// True when the repository is checked out on its default branch, so the pull request found for that branch is one
+    /// left open on the default branch (for example a reverse pull request used to resolve conflicts). An open one is gray.
+    /// </summary>
+    [Parameter] public bool IsOnDefaultBranch { get; set; }
+
     private string Suffix => Pr.IsInParentRepository
         ? (string.IsNullOrWhiteSpace(ParentRepositoryName) ? " (upstream)" : $" (upstream: {ParentRepositoryName})")
         : string.Empty;
@@ -97,6 +104,23 @@ else
         if (!Pr.IsInParentRepository && OnMergeClick.HasDelegate)
             await OnMergeClick.InvokeAsync(Pr.Number);
     }
+
+    /// <summary>
+    /// True for an open pull request of the cloned repository whose branch is the default branch. A pull request that
+    /// lives in the upstream repository is left out: a fork's default branch into upstream is an ordinary contribution.
+    /// </summary>
+    internal static bool IsDefaultBranchPullRequest(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        isOnDefaultBranch
+        && !pr.IsInParentRepository
+        && !pr.IsMerged
+        && !pr.IsClosed;
+
+    /// <summary>Gray for a pull request on the default branch (issue 562), otherwise the mergeability color.</summary>
+    internal static string GetOpenPrClass(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        IsDefaultBranchPullRequest(pr, isOnDefaultBranch) ? "pr-badge-open-default-branch" : GetOpenPrMergeabilityClass(pr);
+
+    internal static string GetOpenPrTitle(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        IsDefaultBranchPullRequest(pr, isOnDefaultBranch) ? "PR #" + pr.Number + " - on the default branch" : GetOpenPrMergeabilityTitle(pr);
 
     internal static string GetOpenPrMergeabilityClass(PullRequestInfo pr)
     {
