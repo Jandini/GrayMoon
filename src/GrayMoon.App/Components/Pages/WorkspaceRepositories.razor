@@ -255,6 +255,7 @@
                                                                            ShowPushUpdated="@ShowsLevelPushUpdated(slot.LevelKey)"
                                                                            PushUpdatedDisabled="@LevelPushUpdatedDisabled"
                                                                            OnPushUpdated="OnLevelOnlyUpdateAndPushClickAsync"
+                                                                           ShowMerge="@ShowsLevelMerge(slot.LevelKey)"
                                                                            OnReturnToDefault="async () => await ReturnToDefaultForLevelAsync(slot.LevelKey)"
                                                                            OnSyncCommits="async () => await SyncCommitsForLevelAsync(slot.LevelKey)"
                                                                            OnOpenPr="async () => await OpenPullRequestDialogForLevelAsync(slot.LevelKey)"

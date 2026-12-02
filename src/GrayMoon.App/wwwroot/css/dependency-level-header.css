@@ -242,14 +242,22 @@
     padding-left: 0.5rem;
 }
 
-/* Small "Push Updated" on the level the header's "Push Updated > Level N Only" names: the header's yellow button,
-   scaled down so the row keeps its height (line box of the 0.875rem title). */
-:root .table .dependency-level-header .dependency-level-push-updated {
+/* Small yellow badges of a level header ("push updated" on the level the header's "Push Updated > Level N Only" names,
+   "merge" on the lowest level with an open pull request): the header's yellow button, scaled down. A fixed height
+   below the row's line box (0.875rem title x 1.5) keeps the row height without a negative margin, so the flex row
+   centers the badge exactly; the badge is a flex box itself so its label is centered in it. */
+:root .table .dependency-level-header .dependency-level-action-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    box-sizing: border-box;
+    height: 1.15rem;
     font-size: 0.7rem;
     font-weight: 400;
-    line-height: 1.2;
-    padding: 0.05rem 0.45rem;
-    margin-block: -0.15rem;
+    line-height: 1;
+    padding: 0 0.45rem;
+    margin: 0;
     border-radius: 0.2rem;
     flex-shrink: 0;
 }

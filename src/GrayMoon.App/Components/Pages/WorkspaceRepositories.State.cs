@@ -133,6 +133,13 @@ public sealed partial class WorkspaceRepositories
             lowestLevelNeedingWork,
             WorkspaceRepositoriesHeader.DetermineUpdateControl(_presentation.ShowDependencyUpdateActions, hasUnmatchedDependencies, hasIncomingCommits));
 
+    /// <summary>
+    /// The level header's "merge" badge shows on the lowest level that still has an open pull request, on the Workspace only.
+    /// The level comes from the header state (all repositories), not from the rows virtual scrolling has loaded.
+    /// </summary>
+    private bool ShowsLevelMerge(int? levelKey) =>
+        WorkspaceRepositoriesLevelHeader.DetermineShowsMerge(levelKey, _headerState?.LowestLevelWithOpenPr, _isFeatureContext);
+
     /// <summary>Disabled exactly when the header's Push Updated is.</summary>
     private bool LevelPushUpdatedDisabled =>
         WorkspaceRepositoriesHeader.DetermineUpdateDisabled(_isReadOnlyContext, workspace != null, _headerState?.TotalCount ?? 0, IsJobRunning, WorkerTasksPendingCount);

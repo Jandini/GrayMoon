@@ -438,6 +438,55 @@ public class WorkspaceRepositoryLinkListQueryServiceTests
         }
     }
 
+    // Issue 570: the level header's "merge" badge sits on the lowest level that still has an open pull request.
+    [Fact]
+    public async Task LowestLevelWithOpenPr_is_the_lowest_level_of_a_source_repository_with_an_open_pull_request()
+    {
+        var (ctx, workspaceId) = await ListQueryTestContext.CreateWithWorkspaceLinksAsync(5);
+        await using (ctx)
+        {
+            var links = await ctx.DbContext.WorkspaceRepositories
+                .Where(wr => wr.WorkspaceId == workspaceId)
+                .OrderBy(wr => wr.WorkspaceRepositoryId)
+                .ToListAsync();
+            for (var i = 0; i < links.Count; i++)
+            {
+                links[i].DependencyLevel = i + 1;
+            }
+            // The Workspace repository has no level header, so its open pull request never places the badge.
+            links[0].Role = WorkspaceRepositoryRole.Workspace;
+            await ctx.DbContext.SaveChangesAsync();
+
+            Assert.Null((await ctx.WorkspaceRepoLinkQuery.GetHeaderStateAsync(workspaceId)).LowestLevelWithOpenPr);
+
+            void AddPr(int index, int number, string state, DateTime? mergedAt = null) =>
+                ctx.DbContext.WorkspaceRepositoryPullRequests.Add(new WorkspaceRepositoryPullRequest
+                {
+                    WorkspaceRepositoryId = links[index].WorkspaceRepositoryId,
+                    PullRequestNumber = number,
+                    State = state,
+                    MergedAt = mergedAt,
+                });
+            AddPr(0, 1, "open");
+            AddPr(1, 2, "closed", DateTime.UtcNow);
+            AddPr(2, 3, "open");
+            AddPr(3, 4, "open");
+            await ctx.DbContext.SaveChangesAsync();
+
+            var header = await ctx.WorkspaceRepoLinkQuery.GetHeaderStateAsync(workspaceId);
+            Assert.True(header.HasOpenPr);
+            Assert.Equal(3, header.LowestLevelWithOpenPr);
+
+            // Merged: the badge moves up to the next level that still has an open pull request.
+            var merged = await ctx.DbContext.WorkspaceRepositoryPullRequests.SingleAsync(pr => pr.PullRequestNumber == 3);
+            merged.State = "closed";
+            merged.MergedAt = DateTime.UtcNow;
+            await ctx.DbContext.SaveChangesAsync();
+
+            Assert.Equal(4, (await ctx.WorkspaceRepoLinkQuery.GetHeaderStateAsync(workspaceId)).LowestLevelWithOpenPr);
+        }
+    }
+
     // E2: AllFeaturePrsCompleted drives the header's "Remove" primary action and must only be true once
     // every repository's pull request is merged or closed and no repository has commits outside a PR.
 

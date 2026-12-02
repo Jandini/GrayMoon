@@ -767,7 +767,9 @@ choose commit-message behavior
 optionally continue to push
 ```
 
-While dependencies are unmatched and nothing is incoming, the header shows a yellow **Push Updated** split button instead of Update and Push (`DetermineUpdateControl`; menu: Level N Only, Update Only, Update Files, Push Only, and Undo Push Commits when a push is recommended). The header of that level N in the grid also shows a small yellow **Push Updated** button in front of its repository count (`WorkspaceRepositoriesLevelHeader.DetermineShowsPushUpdated`); it runs Level N Only and is disabled by the same rule as the header button (`DetermineUpdateDisabled`). No other level shows it, and it is absent while the header shows Update.
+While dependencies are unmatched and nothing is incoming, the header shows a yellow **Push Updated** split button instead of Update and Push (`DetermineUpdateControl`; menu: Level N Only, Update Only, Update Files, Push Only, and Undo Push Commits when a push is recommended). The header of that level N in the grid also shows a small yellow **push updated** badge in front of its repository count (`WorkspaceRepositoriesLevelHeader.DetermineShowsPushUpdated`); it runs Level N Only and is disabled by the same rule as the header button (`DetermineUpdateDisabled`). No other level shows it, and it is absent while the header shows Update.
+
+On the Workspace (never in a Feature), the lowest level where a Source repository still has an open pull request shows a **merge** badge of the same style (`DetermineShowsMerge`, from `WorkspaceRepositoryHeaderStateDto.LowestLevelWithOpenPr`, which counts every repository and not only the rows virtual scrolling has loaded). It opens Merge PRs... for that level, the same as the level menu item, and is disabled when the level menu's actions are. Push updated usually sits one level above it. Both badges are centered in the level header (`.dependency-level-action-badge` in `wwwroot/css/dependency-level-header.css`).
 
 ### Internal plan
 

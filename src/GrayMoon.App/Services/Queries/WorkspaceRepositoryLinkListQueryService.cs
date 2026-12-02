@@ -142,6 +142,12 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
                     OpenPr = g.Count(wr => wr.PullRequest != null
                         && wr.PullRequest.PullRequestNumber != null
                         && wr.PullRequest.State == "open"),
+                    LowestOpenPr = g.Min(wr => wr.Role == WorkspaceRepositoryRole.Source
+                        && wr.PullRequest != null
+                        && wr.PullRequest.PullRequestNumber != null
+                        && wr.PullRequest.State == "open"
+                        ? wr.DependencyLevel
+                        : null),
                 })
                 .ExpandRepositoryPolicy()
                 .SingleOrDefaultAsync(cancellationToken);
@@ -155,7 +161,8 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
                 (legacy?.OutOfSync ?? 0) > 0,
                 legacy?.Lowest,
                 (legacy?.CreatablePr ?? 0) > 0,
-                (legacy?.OpenPr ?? 0) > 0);
+                (legacy?.OpenPr ?? 0) > 0,
+                LowestLevelWithOpenPr: legacy?.LowestOpenPr);
         }
 
         var cid = contextId.Value.Value;
