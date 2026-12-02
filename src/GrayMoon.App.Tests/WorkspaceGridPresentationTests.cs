@@ -226,6 +226,19 @@ public sealed class WorkspaceGridPresentationTests
     }
 
     [Theory]
+    [InlineData(2, 2, false, true)]
+    [InlineData(3, 2, false, false)]
+    [InlineData(null, 2, false, false)]
+    [InlineData(2, null, false, false)]
+    [InlineData(null, null, false, false)]
+    [InlineData(2, 2, true, false)]
+    public void Level_header_merge_badge_shows_only_on_the_lowest_level_with_an_open_pull_request_and_never_in_a_feature(
+        int? levelKey, int? lowestLevelWithOpenPr, bool isFeatureContext, bool expected)
+    {
+        Assert.Equal(expected, WorkspaceRepositoriesLevelHeader.DetermineShowsMerge(levelKey, lowestLevelWithOpenPr, isFeatureContext));
+    }
+
+    [Theory]
     [InlineData(false, true, 5, false, 0, false)]
     [InlineData(true, true, 5, false, 0, true)]
     [InlineData(false, false, 5, false, 0, true)]

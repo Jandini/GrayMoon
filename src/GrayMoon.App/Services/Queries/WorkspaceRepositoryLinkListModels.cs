@@ -125,7 +125,13 @@ public sealed record WorkspaceRepositoryHeaderStateDto(
     /// workspace without the dependency graph, which offers file-version updating as its own action; a
     /// dependency workspace folds out-of-date files into <see cref="HasUnmatchedDependencies"/> instead.
     /// </summary>
-    bool HasOutOfDateFiles = false);
+    bool HasOutOfDateFiles = false,
+    /// <summary>
+    /// The lowest dependency level where a Source repository still has an open pull request GrayMoon can merge; null when
+    /// there is none. Only computed for the special Workspace with the dependency graph: it places the level header's
+    /// "merge" badge, which a Feature never shows. The Workspace repository is left out, since it has no level header.
+    /// </summary>
+    int? LowestLevelWithOpenPr = null);
 
 /// <summary>Lightweight row for virtual-scroll index (no PR/join payload).</summary>
 public sealed record WorkspaceRepositoryLinkIndexEntry(

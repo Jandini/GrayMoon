@@ -19,12 +19,23 @@
             @if (ShowPushUpdated)
             {
                 <button type="button"
-                        class="btn btn-warning dependency-level-push-updated text-nowrap"
+                        class="btn btn-warning dependency-level-action-badge text-nowrap"
                         title="Update and push @Title only (the same as Push Updated > @Title Only)"
                         disabled="@PushUpdatedDisabled"
                         @onclick="HandlePushUpdated"
                         @onclick:stopPropagation>
-                    Push Updated
+                    push updated
+                </button>
+            }
+            @if (ShowMerge)
+            {
+                <button type="button"
+                        class="btn btn-warning dependency-level-action-badge text-nowrap"
+                        title="Merge the open pull requests of @Title (the same as Merge PRs... in the level menu)"
+                        disabled="@ActionsDisabled"
+                        @onclick="HandleOpenMergePrs"
+                        @onclick:stopPropagation>
+                    merge
                 </button>
             }
             <span class="dependency-level-count gm-menu-trigger"
@@ -142,6 +153,18 @@
         levelKey.HasValue
         && levelKey == lowestLevelNeedingWork
         && headerControl == GrayMoon.App.Components.Shared.WorkspaceRepositoriesHeader.HeaderUpdateControl.PushUpdated;
+
+    /// <summary>
+    /// True on the lowest level that still has an open pull request, on the Workspace only. The badge runs
+    /// "Merge PRs..." for this level and is disabled when the level menu's actions are.
+    /// </summary>
+    [Parameter] public bool ShowMerge { get; set; }
+
+    /// <summary>Pure rule for <see cref="ShowMerge"/>: the lowest level with an open pull request, never in a Feature (worktree).</summary>
+    internal static bool DetermineShowsMerge(int? levelKey, int? lowestLevelWithOpenPr, bool isFeatureContext) =>
+        !isFeatureContext
+        && levelKey.HasValue
+        && levelKey == lowestLevelWithOpenPr;
 
     private async Task HandlePushUpdated()
     {
