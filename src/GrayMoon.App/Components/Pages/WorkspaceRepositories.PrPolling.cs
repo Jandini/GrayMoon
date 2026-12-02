@@ -3,9 +3,11 @@ using GrayMoon.App.Services;
 namespace GrayMoon.App.Components.Pages;
 
 /// <summary>
-/// Keeps PR badges fresh automatically instead of relying on hover. Every tick refreshes only the
-/// currently visible (virtualized) rows via WorkspacePullRequestService, which now calls GitHub through
-/// GetETaggedAsync - most polls come back as a free 304 rather than costing primary rate-limit quota.
+/// Keeps PR badges fresh automatically instead of relying on hover. Every tick looks at only the
+/// currently visible (virtualized) rows via WorkspacePullRequestService, and asks GitHub only for the rows
+/// whose PullRequestPollSchedule interval has passed (every tick while GitHub works out an open pull
+/// request's mergeability, every 15 s for an open one, every 60 s otherwise). Most answers are a 304, free
+/// against the hourly quota but not against GitHub's secondary limit (issue 567).
 /// The interval scales with AppActivityStateService (Active/Idle/Hidden) so an actively-watched grid polls
 /// fast while a backgrounded or unattended tab backs off - and a poll fires immediately the moment the
 /// user becomes active again, rather than waiting out whatever slower delay was in flight.
@@ -80,7 +82,7 @@ public sealed partial class WorkspaceRepositories
                     continue;
                 }
 
-                await RefreshPullRequestsForContextAsync(repositoryIds, force: false, cancellationToken);
+                await RefreshPullRequestsForContextAsync(repositoryIds, force: false, cancellationToken, backgroundPoll: true);
                 if (_disposed || cancellationToken.IsCancellationRequested)
                 {
                     return;

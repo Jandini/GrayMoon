@@ -123,14 +123,14 @@ public sealed partial class WorkspaceRepositories
     /// context's own checked-out branch (from <see cref="IWorkspaceRepositoryLinkListQueryService"/>), instead of
     /// unconditionally calling the legacy special-Workspace overload that reads the shared link's branch.
     /// </summary>
-    private async Task RefreshPullRequestsForContextAsync(IReadOnlyList<int> repositoryIds, bool force, CancellationToken cancellationToken)
+    private async Task RefreshPullRequestsForContextAsync(IReadOnlyList<int> repositoryIds, bool force, CancellationToken cancellationToken, bool backgroundPoll = false)
     {
         if (repositoryIds.Count == 0) return;
 
         if (!_isFeatureContext || _selectedContextId is not { } contextId)
         {
             await WorkspacePageService.WorkspacePullRequestService.RefreshPullRequestsAsync(
-                WorkspaceId, repositoryIds, force: force, cancellationToken: cancellationToken);
+                WorkspaceId, repositoryIds, force: force, cancellationToken: cancellationToken, backgroundPoll: backgroundPoll);
             return;
         }
 
@@ -140,7 +140,7 @@ public sealed partial class WorkspaceRepositories
             .ToDictionary(dto => dto.RepositoryId, dto => dto.BranchName);
 
         await WorkspacePageService.WorkspacePullRequestService.RefreshContextPullRequestsAsync(
-            WorkspaceId, contextId.Value, branchByRepositoryId, force: force, cancellationToken: cancellationToken);
+            WorkspaceId, contextId.Value, branchByRepositoryId, force: force, cancellationToken: cancellationToken, backgroundPoll: backgroundPoll);
     }
 
     private async Task HandleNewPrOpenInGitHubAsync(IReadOnlyDictionary<int, string> baseByRepositoryId)

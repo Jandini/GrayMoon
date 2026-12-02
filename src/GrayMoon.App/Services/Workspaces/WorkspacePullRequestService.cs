@@ -54,14 +54,20 @@ public sealed class WorkspacePullRequestService(
     IGitHubRateLimitTracker rateLimitTracker,
     ILogger<WorkspacePullRequestService> logger)
 {
-    // Kept just under the 5s background poll interval (WorkspaceRepositories.PrPolling.cs) so every poll tick
-    // reaches the ETag-backed GitHub call (usually a free 304) instead of being served entirely from this
-    // app-level cache. The cache still absorbs near-simultaneous duplicate calls (multiple tabs, poll racing a
-    // forced action) within that short window.
+    // Absorbs near-simultaneous duplicate calls (a sync racing a forced action) within a short window. The
+    // background poll of the Repositories page does not use this window: it asks GitHub again only when the
+    // row's PullRequestPollSchedule interval has passed (IsFresh).
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(3);
     private readonly ConcurrentDictionary<(int RepoId, string Branch), (BranchPullRequests Result, DateTime FetchedAt)> _cache = new();
 
     private int MaxConcurrency => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
+
+    /// <summary>True when the last answer for a branch is still used instead of asking GitHub again.</summary>
+    private static bool IsFresh((BranchPullRequests Result, DateTime FetchedAt) cached, bool backgroundPoll)
+    {
+        var age = DateTime.UtcNow - cached.FetchedAt;
+        return backgroundPoll ? !PullRequestPollSchedule.IsDue(cached.Result, age) : age < CacheTtl;
+    }
 
     /// <summary>Returns persisted PR state for the workspace keyed by RepositoryId. Used when building grid from cache.</summary>
     public async Task<IReadOnlyDictionary<int, PullRequestInfo?>> GetPersistedPullRequestsForWorkspaceAsync(int workspaceId, CancellationToken cancellationToken = default)
@@ -82,12 +88,15 @@ public sealed class WorkspacePullRequestService(
     /// <summary>
     /// Fetches PR state from the API for the given repos and persists it. Call after sync, refresh, push, or hooks.
     /// Returns the outcome per repository so callers can tell "there is no PR" apart from "we could not find out".
+    /// With <paramref name="backgroundPoll"/> (the Repositories page timer) a repository is asked only when its
+    /// <see cref="PullRequestPollSchedule"/> interval has passed since the last answer.
     /// </summary>
     public async Task<IReadOnlyDictionary<int, PullRequestRefreshOutcome>> RefreshPullRequestsAsync(
         int workspaceId,
         IReadOnlyList<int> repositoryIds,
         bool force = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool backgroundPoll = false)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (repositoryIds.Count == 0) return outcomes;
@@ -123,7 +132,7 @@ public sealed class WorkspacePullRequestService(
             {
                 var branch = wr.BranchName!;
                 var cacheKey = (wr.RepositoryId, branch);
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.FetchedAt < CacheTtl)
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
                 {
                     logger.LogTrace("PR cache hit for repo {RepositoryId}, branch {Branch}", wr.RepositoryId, branch);
                     return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.CacheHit);
@@ -212,7 +221,8 @@ public sealed class WorkspacePullRequestService(
         IReadOnlyDictionary<int, string?> branchByRepositoryId,
         bool force = false,
         CancellationToken cancellationToken = default,
-        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null)
+        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null,
+        bool backgroundPoll = false)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (branchByRepositoryId.Count == 0) return outcomes;
@@ -246,7 +256,7 @@ public sealed class WorkspacePullRequestService(
             {
                 var branch = branchByRepositoryId[wr.RepositoryId]!;
                 var cacheKey = (wr.RepositoryId, branch);
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.FetchedAt < CacheTtl)
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
                     return (Wr: wr, Prs: cached.Result, Outcome: PullRequestRefreshOutcome.CacheHit);
 
                 var connectorName = wr.Repository!.Connector?.ConnectorName;

@@ -8,13 +8,11 @@ public sealed partial class WorkspaceActions
     /// instead of leaving a running-workflow row stuck showing stale status for up to 30s.</summary>
     private void OnActivityBecameActive() => _autoPollWakeCts?.Cancel();
 
-    private static int CurrentAutoPollDelayMs(AppActivityState state) => state switch
-    {
-        AppActivityState.Active => AutoPollIntervalActiveMs,
-        AppActivityState.Idle => AutoPollIntervalIdleMs,
-        AppActivityState.Hidden => AutoPollIntervalHiddenMs,
-        _ => AutoPollIntervalIdleMs,
-    };
+    private List<WorkspaceActionRow> GetRunningRows() => rows
+        .Where(r =>
+            !string.IsNullOrWhiteSpace(r.CiBranchName) &&
+            r.WorkflowLines.Any(line => IsLineRunningForBranch(r, line)))
+        .ToList();
 
     /// <summary>GitHub may lag listing a new run after a push; retry until any workflow line is running with a run id.</summary>
     private async Task<bool> TryRefreshUntilAnyWorkflowRunningAsync(
@@ -225,7 +223,8 @@ public sealed partial class WorkspaceActions
     }
 
     /// <summary>
-    /// Keeps polling every <see cref="AutoPollIntervalMs"/> while any row shows "running", so a GHA row's badge
+    /// Keeps polling (delay from <see cref="WorkspaceActionsPollSchedule"/>: by activity, longer the more rows
+    /// are running, and woken at once when the user becomes active) while any row shows "running", so a GHA row's badge
     /// (and its embedded live terminal) reflect GitHub's actual run status until it settles. Each iteration's
     /// work is isolated in its own try/catch: a single unexpected failure (e.g. a transient network blip
     /// surfacing as a stream/TLS error that <see cref="RefreshRowAsync"/> doesn't fully absorb, or a disposed
@@ -240,7 +239,7 @@ public sealed partial class WorkspaceActions
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var delayMs = CurrentAutoPollDelayMs(ActivityStateService.State);
+                var delayMs = WorkspaceActionsPollSchedule.DelayMs(ActivityStateService.State, GetRunningRows().Count);
                 _autoPollWakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 try
                 {
@@ -259,11 +258,7 @@ public sealed partial class WorkspaceActions
 
                 if (cancellationToken.IsCancellationRequested) break;
 
-                var runningRows = rows
-                    .Where(r =>
-                        !string.IsNullOrWhiteSpace(r.CiBranchName) &&
-                        r.WorkflowLines.Any(line => IsLineRunningForBranch(r, line)))
-                    .ToList();
+                var runningRows = GetRunningRows();
 
                 if (runningRows.Count == 0) break;
 
