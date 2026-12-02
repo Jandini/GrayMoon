@@ -848,6 +848,16 @@ Some pages adapt polling to browser activity.
 
 Actions, for example, uses faster polling when actively viewed and slower polling when idle/hidden.
 
+### GitHub polling and the call rate
+
+Two page timers call GitHub: the pull request poll of the Repositories page and the running-rows poll of the Actions page. Both tick by activity (2 s Active, 5 s Idle, 30 s Hidden, and at once when the user becomes active). Nearly every answer is a 304 (`GetETaggedAsync`), which is free against the hourly quota, so `X-RateLimit-Remaining` does not show the volume, but each call still counts toward GitHub's secondary limit (about 900 requests a minute). A tick therefore does not ask GitHub about every row:
+
+- **Pull requests** (`PullRequestPollSchedule`, applied by `WorkspacePullRequestService` when the caller passes `backgroundPoll: true`): a visible row is asked again only when its interval since the last answer has passed. An open pull request whose mergeability GitHub is still working out: every tick. Any other open pull request: 15 s. No pull request, or a merged or closed one: 60 s. A row seen for the first time is asked at once. So a pull request opened, merged or closed on GitHub itself shows after up to 60 s or 15 s.
+- **A refresh that is not a poll always asks GitHub**: after a sync or hook (`WorkspaceRepositoryStateWriter`, only a 3 s duplicate window) and after a user action (`force: true`: push, create, merge, close, Return to Default). What GrayMoon itself changes shows at once.
+- **Actions** (`WorkspaceActionsPollSchedule`): only rows with a running workflow are polled, two run lists per row. The delay is the activity one for up to 4 rows and grows with the number of running rows so the poll makes at most 4 calls a second (10 rows: 5 s, 60 rows: 30 s).
+
+A new page timer that calls GitHub follows the same rule: its rate depends on what can change soon and is bounded for a large Workspace, never rows times ticks. The App logs the real numbers every 30 minutes ("GitHub API usage (last 30 min)", `GitHubApiUsageLoggerBackgroundService`).
+
 Git Changes watcher lifetime is a separate concept from browser active/idle/hidden state.
 
 Do not conflate:
@@ -870,7 +880,7 @@ The Actions page:
 ```text
 loads persisted state
 starts background refresh
-polls at activity-dependent cadence
+polls the running rows at an activity-dependent cadence, slower the more rows are running (section 14)
 reacts to Workspace/Repository sync broadcasts
 refreshes targeted repositories
 ```

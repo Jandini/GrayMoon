@@ -80,13 +80,6 @@ public sealed partial class WorkspaceActions
     private volatile bool _disposed;
     private const int SyncDebounceMs = 500;
 
-    /// <summary>Poll cadence scales with AppActivityStateService: fast while the user is actively looking at
-    /// the page, back to today's rate while idle, way down while the tab is backgrounded - and resuming
-    /// activity always wakes the loop immediately (see OnActivityBecameActive) rather than waiting out
-    /// whatever slower delay was in flight.</summary>
-    private const int AutoPollIntervalActiveMs = 2000;
-    private const int AutoPollIntervalIdleMs = 5000;
-    private const int AutoPollIntervalHiddenMs = 30000;
 
     /// <summary>After dispatch/rerun, GitHub may not list the new run immediately; refresh until we see running or exhaust attempts.</summary>
     private const int RunWorkflowVisibilityMaxAttempts = 10;
