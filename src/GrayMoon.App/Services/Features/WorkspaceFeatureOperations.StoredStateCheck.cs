@@ -38,10 +38,7 @@ public sealed partial class WorkspaceFeatureOperations
         logger.LogInformation(
             "Feature Create: the stored Workspace state differs from the checkout; synchronizing first. WorkspaceId={WorkspaceId} Repositories={Repositories}",
             workspaceId, names);
-        progress?.Report(new OperationProgress(
-            stale.Count == 1
-                ? $"Synchronizing {stale[0].Repository!.RepositoryName}, which changed outside GrayMoon..."
-                : $"Synchronizing {stale.Count} repositories that changed outside GrayMoon..."));
+        progress?.Report(new OperationProgress(StaleStoredStateMessage(stale.Count)));
 
         IReadOnlyDictionary<int, RepoGitVersionInfo> results;
         try
@@ -53,6 +50,8 @@ public sealed partial class WorkspaceFeatureOperations
             results = await git.SyncAsync(
                 workspaceId,
                 specialContextId,
+                onProgress: (completed, total, _, _) =>
+                    progress?.Report(new OperationProgress(StaleStoredStateProgress(completed, total))),
                 repositoryIds: stale.Select(l => l.RepositoryId).ToList(),
                 skipDependencyLevelPersistence: true,
                 cancellationToken: cancellationToken);
@@ -86,6 +85,14 @@ public sealed partial class WorkspaceFeatureOperations
 
         return (stale.Count, null);
     }
+
+    /// <summary>Overlay text while Create Feature synchronizes checkouts that moved outside GrayMoon. A count, never a name.</summary>
+    internal static string StaleStoredStateMessage(int count) =>
+        $"Synchronizing {count} {(count == 1 ? "repository" : "repositories")} that changed outside GrayMoon...";
+
+    /// <summary>Overlay text as each of those repositories finishes synchronizing.</summary>
+    internal static string StaleStoredStateProgress(int completed, int total) =>
+        $"Synchronized {completed} of {total} repositories";
 
     /// <summary>
     /// The links whose stored special-Workspace state does not describe the checkout the HEAD snapshot saw: no stored

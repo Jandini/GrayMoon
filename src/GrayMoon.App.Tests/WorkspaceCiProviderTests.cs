@@ -230,6 +230,8 @@ public sealed class WorkspaceCiProviderTests
 
             if (uri.EndsWith("/actions/workflows", StringComparison.Ordinal))
                 return Json("""{"workflows":[{"id":1,"name":"build","path":".github/workflows/build.yml","html_url":"","state":"active"}]}""");
+            if (uri.EndsWith("/actions/runs?per_page=100", StringComparison.Ordinal))
+                return Json("""{"total_count":0,"workflow_runs":[]}""");
             if (uri.Contains("/actions/runs?branch=", StringComparison.Ordinal))
                 return Json($$"""{"workflow_runs":[{"id":{{RunningRunId}},"workflow_id":1,"name":"build","event":"push","head_branch":"main","status":"in_progress","conclusion":null,"updated_at":"2026-10-06T00:00:00Z","html_url":""}]}""");
             if (uri.Contains($"/actions/runs/{RunningRunId}/jobs", StringComparison.Ordinal))

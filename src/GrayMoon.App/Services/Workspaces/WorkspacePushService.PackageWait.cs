@@ -344,8 +344,7 @@ public sealed partial class WorkspacePushService
                     producer.Owner!,
                     producer.RepositoryName!,
                     producer.ProducerBranch,
-                    perPage: 20,
-                    cancellationToken: token);
+                    token);
                 return runs;
             },
             producer.HeadCommit,

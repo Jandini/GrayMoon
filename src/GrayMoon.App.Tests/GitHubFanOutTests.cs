@@ -509,6 +509,10 @@ public sealed partial class GitHubFanOutTests
             if (path.EndsWith("/actions/workflows", StringComparison.Ordinal))
                 return Json("""{"workflows":[{"id":1,"name":"build","path":".github/workflows/build.yml","html_url":"","state":"active"}]}""");
 
+            // The repository's latest runs of every branch (read with the branch-filtered list); none here.
+            if (pathAndQuery.EndsWith("/actions/runs?per_page=100", StringComparison.Ordinal))
+                return Json("""{"total_count":0,"workflow_runs":[]}""");
+
             if (pathAndQuery.Contains("/actions/runs?branch=", StringComparison.Ordinal))
             {
                 var index = ItemIndex(uri);

@@ -197,8 +197,9 @@
 
         await SetPendingAsync(null);
         // The default for new repositories is not touched here; it has its own switch below.
+        var count = _state?.Repositories.Count(repository => repository.IsReference != reference) ?? 0;
         await RunAsync(
-            reference ? "Locking repositories..." : "Unlocking repositories...",
+            WorkspaceReferenceOperations.MakingMessage(count, reference),
             () => ReferenceOperations.SetAllAsync(WorkspaceId, reference, alsoSetDefault: false, OverlayProgress()),
             reference ? "Repositories are locked as read only." : "Repositories are writable.");
     }
@@ -206,7 +207,7 @@
     /// <summary>The suggestion for an archived repository. The same check runs as for any other repository.</summary>
     private Task MakeReferenceAsync(WorkspaceReferenceRepositoryState repository) =>
         RunAsync(
-            $"Making {repository.RepositoryName} read only...",
+            WorkspaceReferenceOperations.MakingMessage(1, true),
             () => ReferenceOperations.SetRepositoryAsync(WorkspaceId, repository.RepositoryId, true, OverlayProgress()),
             $"{repository.RepositoryName} is read only.");
 

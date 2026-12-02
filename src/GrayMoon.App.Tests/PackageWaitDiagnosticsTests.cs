@@ -62,6 +62,43 @@ public sealed class PackageWaitDiagnosticsTests
         Assert.Equal(PackageVersionLookupKind.UnexpectedResponse, unexpected.Kind);
     }
 
+    /// <summary>Issue 560: GitHub rewrites <c>updated_at</c> on old runs, so the newest run for a commit is the one created last.</summary>
+    [Fact]
+    public void Correlate_reports_the_newest_run_for_the_commit_not_an_older_run_whose_updated_at_was_rewritten()
+    {
+        const string sha = "abc123def456";
+        var diagnostic = PackageWaitDiagnostics.Correlate(
+            sha,
+            PackageWaitDiagnostics.HeadCommitSource,
+            [
+                new GitHubWorkflowRunDto
+                {
+                    Id = 100,
+                    Name = "publish",
+                    HeadSha = sha,
+                    Status = "completed",
+                    Conclusion = "failure",
+                    CreatedAt = DateTimeOffset.Parse("2026-05-04T14:34:29Z"),
+                    UpdatedAt = DateTimeOffset.Parse("2026-12-01T19:38:21Z")
+                },
+                new GitHubWorkflowRunDto
+                {
+                    Id = 200,
+                    Name = "publish",
+                    HeadSha = sha,
+                    Status = "completed",
+                    Conclusion = "success",
+                    CreatedAt = DateTimeOffset.Parse("2026-12-01T18:35:05Z"),
+                    UpdatedAt = DateTimeOffset.Parse("2026-12-01T18:36:34Z")
+                }
+            ],
+            lookupAttempted: true,
+            lookupFailed: false);
+
+        Assert.Equal(200, diagnostic.WorkflowRunId);
+        Assert.Equal(PackageWaitDiagnostics.WorkflowSucceeded, diagnostic.WorkflowStatus);
+    }
+
     [Fact]
     public void Failed_workflow_correlates_only_by_commit_sha_and_does_not_prove_publication()
     {

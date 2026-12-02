@@ -8,6 +8,10 @@ public sealed class ActionStatusInfo
 
     public string? HtmlUrl { get; set; }
 
+    /// <summary>
+    /// When the run last changed: for a finished run when it ended (its start plus its length from GitHub's timing),
+    /// for a run still going GitHub's <c>updated_at</c>. Null when GitHub reports no length for a finished run.
+    /// </summary>
     public DateTimeOffset? UpdatedAt { get; set; }
 
     /// <summary>When the latest run attempt started (<c>run_started_at</c>). Wall-clock duration is this to <see cref="UpdatedAt"/>, or to now while the run is still going.</summary>

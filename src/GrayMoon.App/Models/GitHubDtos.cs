@@ -113,8 +113,17 @@ public class GitHubWorkflowRunDto
     [JsonPropertyName("conclusion")]
     public string? Conclusion { get; set; }
 
+    /// <summary>
+    /// Last change GitHub made to the run. Not a recency signal and not the end time: GitHub rewrites it on runs
+    /// months old (issue 560). Pick the newest run with <see cref="GitHubWorkflowRunRecency.NewestFirst"/> and take
+    /// a finished run's length from <c>GitHubService.GetWorkflowRunDurationAsync</c>.
+    /// </summary>
     [JsonPropertyName("updated_at")]
     public DateTimeOffset? UpdatedAt { get; set; }
+
+    /// <summary>When the run was created. Never changes, also not on a re-run; GitHub lists runs newest first by it.</summary>
+    [JsonPropertyName("created_at")]
+    public DateTimeOffset? CreatedAt { get; set; }
 
     /// <summary>When this attempt started running. Null while the run is still queued. Resets on re-run.</summary>
     [JsonPropertyName("run_started_at")]
@@ -122,6 +131,32 @@ public class GitHubWorkflowRunDto
 
     [JsonPropertyName("html_url")]
     public string HtmlUrl { get; set; } = string.Empty;
+
+    /// <summary>Attempt number, 1 for the first run and one more for each re-run.</summary>
+    [JsonPropertyName("run_attempt")]
+    public int RunAttempt { get; set; }
+
+    /// <summary>The repository the run belongs to.</summary>
+    [JsonPropertyName("repository")]
+    public GitHubWorkflowRunRepositoryDto? Repository { get; set; }
+
+    /// <summary>The repository the run's branch is in. For a pull request from a fork it is the fork, not <see cref="Repository"/>.</summary>
+    [JsonPropertyName("head_repository")]
+    public GitHubWorkflowRunRepositoryDto? HeadRepository { get; set; }
+}
+
+public class GitHubWorkflowRunRepositoryDto
+{
+    [JsonPropertyName("id")]
+    public long Id { get; set; }
+}
+
+/// <summary>GET /repos/{owner}/{repo}/actions/runs/{run_id}/timing</summary>
+public sealed class GitHubWorkflowRunTimingDto
+{
+    /// <summary>Wall-clock length of the run's latest attempt.</summary>
+    [JsonPropertyName("run_duration_ms")]
+    public long? RunDurationMs { get; set; }
 }
 
 public class GitHubWorkflowRunsResponse

@@ -641,6 +641,35 @@ public sealed class WorkspaceReferenceOperationsTests
         Assert.False((await ReadLinkAsync(ctx, graph.ProducerId)).IsReference);
     }
 
+    [Fact]
+    public async Task Read_only_overlay_counts_repositories_and_does_not_name_them()
+    {
+        var manifest = new FakeManifest();
+        await using var ctx = await CreateAsync(manifest);
+        var graph = await SeedGraphAsync(ctx);
+        RespondInspect(ctx, _ => Clean());
+        var progress = new OverlayProgress();
+
+        var all = await RunAsync(ctx, operations =>
+            operations.SetAllAsync(ctx.WorkspaceId, reference: true, alsoSetDefault: false, progress));
+
+        Assert.True(all.Success, all.Error);
+        Assert.Contains(WorkspaceReferenceOperations.MakingMessage(2, true), progress.Messages);
+        Assert.Contains(WorkspaceReferenceOperations.MadeMessage(2, 2, true), progress.Messages);
+        Assert.DoesNotContain(progress.Messages, message =>
+            message.Contains(ProducerName, StringComparison.Ordinal) || message.Contains(ConsumerName, StringComparison.Ordinal));
+
+        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = false);
+        progress.Clear();
+        var one = await RunAsync(ctx, operations =>
+            operations.SetRepositoryAsync(ctx.WorkspaceId, graph.ProducerId, true, progress));
+
+        Assert.True(one.Success, one.Error);
+        Assert.Contains(WorkspaceReferenceOperations.MakingMessage(1, true), progress.Messages);
+        Assert.Contains(WorkspaceReferenceOperations.MadeMessage(1, 1, true), progress.Messages);
+        Assert.DoesNotContain(progress.Messages, message => message.Contains(ProducerName, StringComparison.Ordinal));
+    }
+
     /// <summary>Adds writable Source repositories to the Workspace and returns their ids.</summary>
     private static async Task<List<int>> AddSourcesAsync(SyncStateTestContext ctx, int count)
     {
@@ -686,6 +715,26 @@ public sealed class WorkspaceReferenceOperationsTests
             link.DefaultBranchName = "main";
         });
         return ctx;
+    }
+
+    private sealed class OverlayProgress : IProgress<OperationProgress>
+    {
+        private readonly List<string> _messages = [];
+
+        public IReadOnlyList<string> Messages
+        {
+            get { lock (_messages) return [.. _messages]; }
+        }
+
+        public void Report(OperationProgress value)
+        {
+            lock (_messages) _messages.Add(value.Message);
+        }
+
+        public void Clear()
+        {
+            lock (_messages) _messages.Clear();
+        }
     }
 
     private static async Task<WorkspaceReferenceChangeResult> RunAsync(

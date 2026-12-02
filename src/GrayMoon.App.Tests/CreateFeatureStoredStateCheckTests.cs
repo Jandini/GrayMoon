@@ -1,6 +1,7 @@
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
@@ -39,10 +40,15 @@ public sealed class CreateFeatureStoredStateCheckTests
         // A commit GrayMoon did not see: the stored state of graymoon-ui is one commit behind its checkout.
         await SetStoredUiStateAsync(ctx, s => s.HeadCommit = UiOldSha);
         ctx.WorkerBridge.Respond("SyncRepository", SyncResponse(UiSha, "release/3.0", incoming: 5));
+        var progress = new OverlayProgress();
 
-        var result = await CreateAsync(ctx);
+        var result = await CreateAsync(ctx, progress);
 
         Assert.True(result.Success, result.Error);
+        Assert.Contains(WorkspaceFeatureOperations.StaleStoredStateMessage(1), progress.Messages);
+        Assert.Contains(WorkspaceFeatureOperations.StaleStoredStateProgress(1, 1), progress.Messages);
+        Assert.DoesNotContain(progress.Messages, message =>
+            message.StartsWith("Synchronizing ", StringComparison.Ordinal) && message.Contains("graymoon-ui", StringComparison.Ordinal));
         var counts = WorkerCommandCounts.Of(ctx.WorkerBridge);
         counts.AssertCount("SyncRepository", 1);
         Assert.Equal(["graymoon-ui"], counts.ArgValues("SyncRepository", "repositoryName"));
@@ -145,11 +151,38 @@ public sealed class CreateFeatureStoredStateCheckTests
         Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatures.AnyAsync());
     }
 
-    private static async Task<CreateFeatureResult> CreateAsync(SyncStateTestContext ctx)
+    [Fact]
+    public void Stale_checkout_overlay_counts_repositories()
+    {
+        Assert.Equal(
+            "Synchronizing 1 repository that changed outside GrayMoon...",
+            WorkspaceFeatureOperations.StaleStoredStateMessage(1));
+        Assert.Equal(
+            "Synchronizing 2 repositories that changed outside GrayMoon...",
+            WorkspaceFeatureOperations.StaleStoredStateMessage(2));
+        Assert.Equal("Synchronized 1 of 2 repositories", WorkspaceFeatureOperations.StaleStoredStateProgress(1, 2));
+    }
+
+    private static async Task<CreateFeatureResult> CreateAsync(SyncStateTestContext ctx, IProgress<OperationProgress>? progress = null)
     {
         await using var scope = ctx.CreateScope();
         return await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
-            .CreateFeatureAsync(ctx.WorkspaceId, "feat-check", WorkspaceFeatureBaseKindApplication.CurrentWorkspace);
+            .CreateFeatureAsync(ctx.WorkspaceId, "feat-check", WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress);
+    }
+
+    private sealed class OverlayProgress : IProgress<OperationProgress>
+    {
+        private readonly List<string> _messages = [];
+
+        public IReadOnlyList<string> Messages
+        {
+            get { lock (_messages) return [.. _messages]; }
+        }
+
+        public void Report(OperationProgress value)
+        {
+            lock (_messages) _messages.Add(value.Message);
+        }
     }
 
     /// <summary>Two repositories (graymoon-api on develop, graymoon-ui on release/3.0) with canned HEAD, worktree and file-check answers.</summary>
