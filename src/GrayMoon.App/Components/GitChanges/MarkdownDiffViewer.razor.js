@@ -793,6 +793,115 @@ function attachCodeCopy(root) {
     }
 }
 
+// Syntax highlighting of fenced code (highlight.js, vendored under wwwroot/highlight). The core file holds the
+// "common" languages; these four are added on top. Loaded on first use, like Mermaid.
+const HIGHLIGHT_CORE_SRC = '/highlight/highlight.min.js';
+const HIGHLIGHT_EXTRA_LANGUAGES = ['powershell', 'fsharp', 'dockerfile', 'dos'];
+// Usual fence names highlight.js does not know by itself.
+const HIGHLIGHT_EXTRA_ALIASES = { dos: ['batch'] };
+const FENCE_LANGUAGE_PREFIX = 'language-';
+let highlightReadyPromise = null;
+
+function loadHighlightScript(src) {
+    return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        // Root-absolute for the same reason as the Mermaid bundle.
+        script.src = src;
+        script.dataset.graymoonHighlight = '1';
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error(`Failed to load ${src}`));
+        document.head.appendChild(script);
+    });
+}
+
+function resolveHighlightApi() {
+    const api = window.hljs;
+    return api && typeof api.highlight === 'function' && typeof api.getLanguage === 'function' ? api : null;
+}
+
+function ensureHighlightLoaded() {
+    if (highlightReadyPromise) {
+        return highlightReadyPromise;
+    }
+
+    highlightReadyPromise = (async () => {
+        if (!resolveHighlightApi()) {
+            await loadHighlightScript(HIGHLIGHT_CORE_SRC);
+        }
+        const api = resolveHighlightApi();
+        if (!api) {
+            throw new Error('highlight.js loaded but window.hljs is missing');
+        }
+        // The language files register themselves on window.hljs, so they load after the core.
+        await Promise.all(HIGHLIGHT_EXTRA_LANGUAGES
+            .filter((name) => !api.getLanguage(name))
+            .map((name) => loadHighlightScript(`/highlight/languages/${name}.min.js`)));
+        for (const [languageName, aliases] of Object.entries(HIGHLIGHT_EXTRA_ALIASES)) {
+            if (api.getLanguage(languageName)) {
+                api.registerAliases(aliases, { languageName });
+            }
+        }
+        return api;
+    })().catch((err) => {
+        // A failed load is retried on the next document; the code stays plain until then.
+        highlightReadyPromise = null;
+        throw err;
+    });
+
+    return highlightReadyPromise;
+}
+
+/** The language a fence was tagged with (Markdig writes it as a "language-xxx" class), or null. */
+function fenceLanguage(code) {
+    for (const cls of code.classList) {
+        if (cls.startsWith(FENCE_LANGUAGE_PREFIX) && cls.length > FENCE_LANGUAGE_PREFIX.length) {
+            return cls.slice(FENCE_LANGUAGE_PREFIX.length);
+        }
+    }
+    return null;
+}
+
+/**
+ * Colors every fenced code block that names a language highlight.js knows. A fence without a language, or with one
+ * outside the set, stays plain: the language is never guessed. Mermaid fences are diagrams and are left alone.
+ * The colors come from hljs-* classes (git-changes.css); the text of the block does not change, so copy and find
+ * work as before.
+ */
+async function highlightCodeIn(root) {
+    const blocks = [];
+    for (const code of root.querySelectorAll('pre:not(.mermaid) > code')) {
+        const language = fenceLanguage(code);
+        // Markup inside the code (none today: a fence is one diff block) would be lost by re-rendering it.
+        if (language && code.children.length === 0 && !code.classList.contains('hljs')) {
+            blocks.push({ code, language });
+        }
+    }
+    if (blocks.length === 0) {
+        return;
+    }
+
+    let hljs;
+    try {
+        hljs = await ensureHighlightLoaded();
+    } catch (err) {
+        console.warn('Markdown preview: syntax highlighting is unavailable.', err);
+        return;
+    }
+
+    for (const { code, language } of blocks) {
+        if (!code.isConnected || !hljs.getLanguage(language)) {
+            continue;
+        }
+        try {
+            const result = hljs.highlight(code.textContent ?? '', { language, ignoreIllegals: true });
+            code.innerHTML = result.value;
+            code.classList.add('hljs');
+        } catch {
+            // Leave this block plain; the others are still highlighted.
+        }
+    }
+}
+
 function attachBrokenImageFallbacks(root) {
     for (const img of root.querySelectorAll('img[src]')) {
         if (img.dataset.gmImgFallback === '1') {
@@ -1454,7 +1563,7 @@ export async function setHtml(elementId, html) {
         return;
     }
 
-    await renderMermaidIn(entry.el);
+    await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry.el)]);
     refreshFindAfterContent(entry);
 }
 
