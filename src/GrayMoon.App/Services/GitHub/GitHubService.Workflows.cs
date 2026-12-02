@@ -130,8 +130,20 @@ public sealed partial class GitHubService
         return response?.WorkflowRuns.FirstOrDefault();
     }
 
-    /// <summary>Returns the most recent workflow runs for a specific branch (up to <paramref name="perPage"/> results).</summary>
-    public async Task<List<GitHubWorkflowRunDto>> GetWorkflowRunsForBranchAsync(Connector connector, string owner, string repo, string branch, int perPage = 20, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Returns the workflow runs of <paramref name="branch"/>, read from two GitHub lists because neither is complete on its own:
+    /// <list type="bullet">
+    /// <item>The <c>?branch=</c> filtered list gets a new run minutes after GitHub created it (in one case over 15
+    /// minutes, after the run had finished; issue 560), so on its own a running workflow may never show as running.</item>
+    /// <item>The unfiltered list of the repository's latest runs has every new run at once, but holds only the last
+    /// <see cref="RecentRunsPerPage"/> runs of all branches, so it misses older runs of a quiet branch.</item>
+    /// </list>
+    /// From the unfiltered list only runs of this repository's <paramref name="branch"/> are taken, so a pull request
+    /// from a fork's branch of the same name is not one of them. A run in both lists is taken from the unfiltered one,
+    /// which is the more current. The order is not defined; pick the newest run with
+    /// <see cref="GitHubWorkflowRunRecency.NewestFirst"/>.
+    /// </summary>
+    public async Task<List<GitHubWorkflowRunDto>> GetWorkflowRunsForBranchAsync(Connector connector, string owner, string repo, string branch, CancellationToken cancellationToken = default)
     {
         EnsureConnectorConfigured(connector);
 
@@ -142,13 +154,47 @@ public sealed partial class GitHubService
         if (string.IsNullOrWhiteSpace(branch))
             throw new ArgumentException("Branch is required.", nameof(branch));
 
-        var encodedBranch = Uri.EscapeDataString(branch);
-        var response = await GetETaggedAsync<GitHubWorkflowRunsResponse>(
+        var recent = await GetETaggedAsync<GitHubWorkflowRunsResponse>(
             connector,
-            $"repos/{owner}/{repo}/actions/runs?branch={encodedBranch}&per_page={perPage}",
+            $"repos/{owner}/{repo}/actions/runs?per_page={RecentRunsPerPage}",
             cancellationToken);
 
-        return response?.WorkflowRuns ?? new List<GitHubWorkflowRunDto>();
+        var encodedBranch = Uri.EscapeDataString(branch);
+        var filtered = await GetETaggedAsync<GitHubWorkflowRunsResponse>(
+            connector,
+            $"repos/{owner}/{repo}/actions/runs?branch={encodedBranch}&per_page={BranchRunsPerPage}",
+            cancellationToken);
+
+        return MergeBranchRuns($"{owner}/{repo}", branch, recent?.WorkflowRuns ?? [], filtered?.WorkflowRuns ?? []);
+    }
+
+    private const int RecentRunsPerPage = 100;
+    private const int BranchRunsPerPage = 100;
+
+    /// <summary>
+    /// The runs of <paramref name="branch"/> in either list, once each; a run in both comes from <paramref name="recentRuns"/>.
+    /// A run of <paramref name="recentRuns"/> counts only when its branch is in <paramref name="repositoryFullName"/> itself.
+    /// </summary>
+    internal static List<GitHubWorkflowRunDto> MergeBranchRuns(
+        string repositoryFullName,
+        string branch,
+        IEnumerable<GitHubWorkflowRunDto> recentRuns,
+        IEnumerable<GitHubWorkflowRunDto> branchRuns)
+    {
+        var byId = new Dictionary<long, GitHubWorkflowRunDto>();
+        foreach (var run in recentRuns)
+        {
+            if (string.Equals(run.HeadBranch, branch, StringComparison.Ordinal)
+                && string.Equals(run.HeadRepository?.FullName, repositoryFullName, StringComparison.OrdinalIgnoreCase))
+            {
+                byId[run.Id] = run;
+            }
+        }
+
+        foreach (var run in branchRuns)
+            byId.TryAdd(run.Id, run);
+
+        return byId.Values.ToList();
     }
 
     /// <summary>Lists jobs for a workflow run (steps, status).</summary>

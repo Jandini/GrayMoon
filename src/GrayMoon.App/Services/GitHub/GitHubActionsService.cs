@@ -278,7 +278,9 @@ public sealed class GitHubActionsService(
     }
 
     /// <summary>
-    /// GitHub's branch-filtered runs list intermittently answers HTTP 200 with <c>total_count: 0</c> for a branch that
+    /// The runs of <paramref name="branch"/> (<see cref="GitHubService.GetWorkflowRunsForBranchAsync"/> reads the branch-filtered
+    /// list and the repository's latest runs, because GitHub adds a new run to the filtered list only minutes later).
+    /// GitHub's branch-filtered list also intermittently answers HTTP 200 with <c>total_count: 0</c> for a branch that
     /// has runs (observed more often under bursts of parallel requests, e.g. a full-grid refresh). Taken at face value
     /// that overwrites good state with "none" and persists it, so the row vanishes behind the hidden "none" filter until
     /// a later poll happens to succeed. An empty answer for a repository that has active workflows is therefore only
@@ -292,14 +294,14 @@ public sealed class GitHubActionsService(
         bool expectRuns,
         CancellationToken cancellationToken)
     {
-        var runs = await gitHubService.GetWorkflowRunsForBranchAsync(connector, owner, repoName, branch, perPage: 100, cancellationToken);
+        var runs = await gitHubService.GetWorkflowRunsForBranchAsync(connector, owner, repoName, branch, cancellationToken);
         for (var attempt = 1; expectRuns && runs.Count == 0 && attempt <= EmptyRunsConfirmAttempts; attempt++)
         {
             logger.LogDebug(
                 "No runs returned for {Owner}/{Repo} branch {Branch} despite active workflows; re-reading ({Attempt}/{Max})",
                 owner, repoName, branch, attempt, EmptyRunsConfirmAttempts);
             await Task.Delay(EmptyRunsConfirmDelay * attempt, cancellationToken);
-            runs = await gitHubService.GetWorkflowRunsForBranchAsync(connector, owner, repoName, branch, perPage: 100, cancellationToken);
+            runs = await gitHubService.GetWorkflowRunsForBranchAsync(connector, owner, repoName, branch, cancellationToken);
         }
 
         return runs;

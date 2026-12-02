@@ -130,6 +130,16 @@ public class GitHubWorkflowRunDto
 
     [JsonPropertyName("html_url")]
     public string HtmlUrl { get; set; } = string.Empty;
+
+    /// <summary>The repository the run's branch is in. For a pull request from a fork it is the fork, not this repository.</summary>
+    [JsonPropertyName("head_repository")]
+    public GitHubWorkflowRunRepositoryDto? HeadRepository { get; set; }
+}
+
+public class GitHubWorkflowRunRepositoryDto
+{
+    [JsonPropertyName("full_name")]
+    public string FullName { get; set; } = string.Empty;
 }
 
 public class GitHubWorkflowRunsResponse
