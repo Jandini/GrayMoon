@@ -192,6 +192,7 @@ public sealed class GitHubActionsService(
         var latestByWorkflowId = runs
             .GroupBy(r => r.WorkflowId)
             .ToDictionary(g => g.Key, g => g.NewestFirst().First());
+        var lastActivityByRunId = await GetLastActivityAsync(connector, owner, repoName, latestByWorkflowId.Values, cancellationToken);
 
         var result = new List<ActionStatusInfo>();
         if (workflows.Count > 0)
@@ -220,6 +221,7 @@ public sealed class GitHubActionsService(
                     wf.Id,
                     wf.Name,
                     run,
+                    run == null ? null : lastActivityByRunId[run.Id],
                     supportsDispatch,
                     workflowPageUrl,
                     wf.Path,
@@ -258,6 +260,7 @@ public sealed class GitHubActionsService(
                         run.WorkflowId,
                         run.Name,
                         run,
+                        lastActivityByRunId[run.Id],
                         supportsDispatch,
                         workflowPageUrl,
                         meta?.Path,
@@ -307,6 +310,58 @@ public sealed class GitHubActionsService(
         return runs;
     }
 
+    /// <summary>
+    /// What Last Run shows per run: for a run still going GitHub's <c>updated_at</c>, for a finished run when it
+    /// ended, which is its start plus its length (<see cref="GetCachedRunDurationAsync"/>). <c>updated_at</c> is not
+    /// used for a finished run because GitHub rewrites it months later (issue 560). Null when GitHub reports no length.
+    /// </summary>
+    private async Task<Dictionary<long, DateTimeOffset?>> GetLastActivityAsync(
+        Connector connector,
+        string owner,
+        string repoName,
+        IReadOnlyCollection<GitHubWorkflowRunDto> runs,
+        CancellationToken cancellationToken)
+    {
+        using var gate = CreateGate();
+        var pairs = await Task.WhenAll(runs.Select(async run =>
+        {
+            if (!IsCompleted(run))
+                return (run.Id, LastActivity: run.UpdatedAt);
+
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                var duration = await GetCachedRunDurationAsync(connector, owner, repoName, run, cancellationToken);
+                var started = run.RunStartedAt ?? run.CreatedAt;
+                return (run.Id, LastActivity: started + duration);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+
+        return pairs.ToDictionary(pair => pair.Id, pair => pair.LastActivity);
+    }
+
+    /// <summary>The length of a finished run attempt never changes, so it is read from GitHub once per attempt.</summary>
+    private async Task<TimeSpan?> GetCachedRunDurationAsync(Connector connector, string owner, string repoName, GitHubWorkflowRunDto run, CancellationToken cancellationToken)
+    {
+        var cacheKey = $"gha:run-duration:{connector.ConnectorName}:{owner}/{repoName}:{run.Id}:{run.RunAttempt}";
+        if (memoryCache.TryGetValue(cacheKey, out TimeSpan cached))
+            return cached;
+
+        var duration = await gitHubService.GetWorkflowRunDurationAsync(connector, owner, repoName, run.Id, cancellationToken);
+        if (duration is { } known)
+            memoryCache.Set(cacheKey, known, RunDurationCacheTtl);
+        return duration;
+    }
+
+    private static readonly TimeSpan RunDurationCacheTtl = TimeSpan.FromHours(12);
+
+    private static bool IsCompleted(GitHubWorkflowRunDto run) =>
+        string.Equals(run.Status, "completed", StringComparison.OrdinalIgnoreCase);
+
     private const int EmptyRunsConfirmAttempts = 2;
     private static readonly TimeSpan EmptyRunsConfirmDelay = TimeSpan.FromMilliseconds(400);
 
@@ -350,6 +405,7 @@ public sealed class GitHubActionsService(
         long workflowId,
         string workflowName,
         GitHubWorkflowRunDto? run,
+        DateTimeOffset? lastActivity,
         bool supportsWorkflowDispatch,
         string? workflowPageUrl,
         string? workflowFilePath,
@@ -392,7 +448,7 @@ public sealed class GitHubActionsService(
         {
             Status = status,
             HtmlUrl = htmlUrl,
-            UpdatedAt = run.UpdatedAt,
+            UpdatedAt = lastActivity,
             RunStartedAt = run.RunStartedAt,
             BranchName = branch,
             RunId = run.Id,

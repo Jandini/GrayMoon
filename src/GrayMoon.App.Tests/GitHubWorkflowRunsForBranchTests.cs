@@ -42,18 +42,35 @@ public sealed class GitHubWorkflowRunsForBranchTests
             recent:
             [
                 Run(3, "main", "in_progress"),
-                Run(4, Branch, "in_progress", headRepository: "someone/repo1"),
-                Run(5, Branch, "in_progress", headRepository: null)
+                Run(4, Branch, "in_progress", headRepositoryId: ForkId),
+                Run(5, Branch, "in_progress", headRepositoryId: null)
             ],
             filtered: [Run(1, Branch, "completed")]);
 
         Assert.Equal(1, Assert.Single(runs).Id);
     }
 
-    private static string Run(long id, string branch, string status, string? headRepository = "acme/repo1")
+    /// <summary>
+    /// The run's own repository is compared with the repository of its branch by id. The names in the payload are
+    /// the current ones (here the repository was renamed), not the <c>acme/repo1</c> the request was made with.
+    /// </summary>
+    [Fact]
+    public async Task A_new_run_of_a_renamed_repository_is_returned()
     {
-        var head = headRepository == null ? "null" : $$"""{"full_name":"{{headRepository}}"}""";
-        return $$"""{"id":{{id}},"workflow_id":1,"name":"build","event":"push","head_branch":"{{branch}}","head_repository":{{head}},"status":"{{status}}","conclusion":null,"created_at":"2026-12-02T19:0{{id}}:00Z","html_url":""}""";
+        var runs = await ReadAsync(
+            recent: [Run(2, Branch, "in_progress")],
+            filtered: []);
+
+        Assert.Equal(2, Assert.Single(runs).Id);
+    }
+
+    private const long RepositoryId = 7;
+    private const long ForkId = 8;
+
+    private static string Run(long id, string branch, string status, long? headRepositoryId = RepositoryId)
+    {
+        var head = headRepositoryId == null ? "null" : $$"""{"id":{{headRepositoryId}},"full_name":"someone/renamed"}""";
+        return $$"""{"id":{{id}},"workflow_id":1,"name":"build","event":"push","head_branch":"{{branch}}","repository":{"id":{{RepositoryId}},"full_name":"acme/renamed"},"head_repository":{{head}},"status":"{{status}}","conclusion":null,"created_at":"2026-12-02T19:0{{id}}:00Z","html_url":""}""";
     }
 
     private static async Task<List<GitHubWorkflowRunDto>> ReadAsync(string[] recent, string[] filtered)

@@ -127,6 +127,63 @@ public sealed class GitHubActionsServiceParallelismTests
     }
 
     /// <summary>
+    /// Issue 560: when GitHub rewrites <c>updated_at</c> on the run that is the newest, Last Run must still show when
+    /// the run ended: its start plus the length GitHub's timing reports, read once per run attempt. The values are
+    /// MezzoRecovery.DockerBase run 25325080277 (attempt 2, 158 s), which showed "23 hr ago / 211d 3h".
+    /// </summary>
+    [Fact]
+    public async Task GetWorkflowStatusesForBranch_takes_a_finished_runs_end_from_its_length_not_from_a_rewritten_updated_at()
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.RunDurationMs = 158000;
+        context.Http.RunsJson = """
+            {"total_count":1,"workflow_runs":[
+            {"id":25325080277,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","status":"completed","conclusion":"success","run_attempt":2,"created_at":"2026-05-04T14:34:29Z","run_started_at":"2026-05-04T16:37:04Z","updated_at":"2026-12-01T19:38:21Z","html_url":""}
+            ]}
+            """;
+
+        var first = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+        var second = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+
+        Assert.Equal(DateTimeOffset.Parse("2026-05-04T16:39:42Z"), first.UpdatedAt);
+        Assert.Equal(first.UpdatedAt, second.UpdatedAt);
+        Assert.Equal(1, context.Http.TimingRequestCount);
+    }
+
+    [Fact]
+    public async Task GetWorkflowStatusesForBranch_shows_no_end_time_when_GitHub_reports_no_length()
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.WorkflowCount = 1;
+        context.Http.RunDurationMs = null;
+
+        var status = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+
+        Assert.Equal("success", status.Status);
+        Assert.Null(status.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task GetWorkflowStatusesForBranch_does_not_ask_for_the_length_of_a_run_still_going()
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.RunsJson = """
+            {"total_count":1,"workflow_runs":[
+            {"id":5,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","status":"in_progress","conclusion":null,"run_attempt":1,"created_at":"2026-12-02T19:18:06Z","run_started_at":"2026-12-02T19:18:06Z","updated_at":"2026-12-02T19:18:20Z","html_url":""}
+            ]}
+            """;
+
+        var status = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+
+        Assert.Equal("running", status.Status);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-02T19:18:20Z"), status.UpdatedAt);
+        Assert.Equal(0, context.Http.TimingRequestCount);
+    }
+
+    /// <summary>
     /// Issue 560: GitHub's <c>?branch=</c> runs list gets a new run only minutes after it was created
     /// (observed 2026-12-02: a pull_request run created 19:04 was still missing at 19:19), while the unfiltered list
     /// has it at once. A run that is going on must show as running, not the older run the filtered list still returns.
@@ -138,14 +195,14 @@ public sealed class GitHubActionsServiceParallelismTests
         context.Http.HasActiveWorkflow = true;
         context.Http.RunsJson = """
             {"total_count":1,"workflow_runs":[
-            {"id":46946919603,"workflow_id":1,"name":"wf01","event":"pull_request","head_branch":"#506-gha-last-run","head_repository":{"full_name":"acme/repo1"},"status":"completed","conclusion":"success","created_at":"2026-12-02T19:04:05Z","run_started_at":"2026-12-02T19:04:05Z","updated_at":"2026-12-02T19:14:31Z","html_url":""}
+            {"id":46946919603,"workflow_id":1,"name":"wf01","event":"pull_request","head_branch":"#506-gha-last-run","repository":{"id":7},"head_repository":{"id":7},"status":"completed","conclusion":"success","created_at":"2026-12-02T19:04:05Z","run_started_at":"2026-12-02T19:04:05Z","updated_at":"2026-12-02T19:14:31Z","html_url":""}
             ]}
             """;
         context.Http.RecentRunsJson = """
             {"total_count":3,"workflow_runs":[
-            {"id":46950999999,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","head_repository":{"full_name":"acme/repo1"},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:20:00Z","run_started_at":"2026-12-02T19:20:00Z","updated_at":"2026-12-02T19:20:30Z","html_url":""},
-            {"id":46950134061,"workflow_id":1,"name":"wf01","event":"workflow_dispatch","head_branch":"#506-gha-last-run","head_repository":{"full_name":"acme/repo1"},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:18:06Z","run_started_at":"2026-12-02T19:18:06Z","updated_at":"2026-12-02T19:18:20Z","html_url":""},
-            {"id":46946919603,"workflow_id":1,"name":"wf01","event":"pull_request","head_branch":"#506-gha-last-run","head_repository":{"full_name":"acme/repo1"},"status":"completed","conclusion":"success","created_at":"2026-12-02T19:04:05Z","run_started_at":"2026-12-02T19:04:05Z","updated_at":"2026-12-02T19:14:31Z","html_url":""}
+            {"id":46950999999,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","repository":{"id":7},"head_repository":{"id":7},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:20:00Z","run_started_at":"2026-12-02T19:20:00Z","updated_at":"2026-12-02T19:20:30Z","html_url":""},
+            {"id":46950134061,"workflow_id":1,"name":"wf01","event":"workflow_dispatch","head_branch":"#506-gha-last-run","repository":{"id":7},"head_repository":{"id":7},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:18:06Z","run_started_at":"2026-12-02T19:18:06Z","updated_at":"2026-12-02T19:18:20Z","html_url":""},
+            {"id":46946919603,"workflow_id":1,"name":"wf01","event":"pull_request","head_branch":"#506-gha-last-run","repository":{"id":7},"head_repository":{"id":7},"status":"completed","conclusion":"success","created_at":"2026-12-02T19:04:05Z","run_started_at":"2026-12-02T19:04:05Z","updated_at":"2026-12-02T19:14:31Z","html_url":""}
             ]}
             """;
 
@@ -169,7 +226,7 @@ public sealed class GitHubActionsServiceParallelismTests
             """;
         context.Http.RecentRunsJson = """
             {"total_count":1,"workflow_runs":[
-            {"id":46950999999,"workflow_id":1,"name":"wf01","event":"push","head_branch":"feature","head_repository":{"full_name":"acme/repo1"},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:20:00Z","run_started_at":"2026-12-02T19:20:00Z","updated_at":"2026-12-02T19:20:30Z","html_url":""}
+            {"id":46950999999,"workflow_id":1,"name":"wf01","event":"push","head_branch":"feature","repository":{"id":7},"head_repository":{"id":7},"status":"in_progress","conclusion":null,"created_at":"2026-12-02T19:20:00Z","run_started_at":"2026-12-02T19:20:00Z","updated_at":"2026-12-02T19:20:30Z","html_url":""}
             ]}
             """;
 
@@ -198,6 +255,11 @@ public sealed class GitHubActionsServiceParallelismTests
         public int EmptyRunsResponses { get; set; }
         public string? RunsJson { get; set; }
         public string? RecentRunsJson { get; set; }
+
+        /// <summary>What the run timing endpoint reports for every run; null for a response without a length.</summary>
+        public long? RunDurationMs { get; set; } = 89000;
+        public int TimingRequestCount => Volatile.Read(ref _timingRequests);
+        private int _timingRequests;
         public int RunsRequestCount => Volatile.Read(ref _runsRequests);
         private int _runsRequests;
 
@@ -209,6 +271,12 @@ public sealed class GitHubActionsServiceParallelismTests
                 return Json(HasActiveWorkflow
                     ? """{"workflows":[{"id":1,"name":"wf01","path":".github/workflows/wf01.yml","html_url":"","state":"active"}]}"""
                     : """{"workflows":[]}""");
+            if (uri.EndsWith("/timing", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _timingRequests);
+                return Json(RunDurationMs is long ms ? $$"""{"billable":{},"run_duration_ms":{{ms}}}""" : """{"billable":{}}""");
+            }
+
             if (uri.EndsWith("/actions/runs?per_page=100", StringComparison.Ordinal))
                 return Json(RecentRunsJson ?? """{"total_count":0,"workflow_runs":[]}""");
             if (uri.Contains("/actions/runs?branch=", StringComparison.Ordinal))

@@ -140,8 +140,8 @@ public sealed partial class GitHubService
     /// </list>
     /// From the unfiltered list only runs of this repository's <paramref name="branch"/> are taken, so a pull request
     /// from a fork's branch of the same name is not one of them. A run in both lists is taken from the unfiltered one,
-    /// which is the more current. The order is not defined; pick the newest run with
-    /// <see cref="GitHubWorkflowRunRecency.NewestFirst"/>.
+    /// which is the more current. The two lists are read at the same time. The order is not defined; pick the newest
+    /// run with <see cref="GitHubWorkflowRunRecency.NewestFirst"/>.
     /// </summary>
     public async Task<List<GitHubWorkflowRunDto>> GetWorkflowRunsForBranchAsync(Connector connector, string owner, string repo, string branch, CancellationToken cancellationToken = default)
     {
@@ -154,18 +154,48 @@ public sealed partial class GitHubService
         if (string.IsNullOrWhiteSpace(branch))
             throw new ArgumentException("Branch is required.", nameof(branch));
 
-        var recent = await GetETaggedAsync<GitHubWorkflowRunsResponse>(
+        var recentTask = GetETaggedAsync<GitHubWorkflowRunsResponse>(
             connector,
             $"repos/{owner}/{repo}/actions/runs?per_page={RecentRunsPerPage}",
             cancellationToken);
 
         var encodedBranch = Uri.EscapeDataString(branch);
-        var filtered = await GetETaggedAsync<GitHubWorkflowRunsResponse>(
+        var filteredTask = GetETaggedAsync<GitHubWorkflowRunsResponse>(
             connector,
             $"repos/{owner}/{repo}/actions/runs?branch={encodedBranch}&per_page={BranchRunsPerPage}",
             cancellationToken);
 
-        return MergeBranchRuns($"{owner}/{repo}", branch, recent?.WorkflowRuns ?? [], filtered?.WorkflowRuns ?? []);
+        await Task.WhenAll(recentTask, filteredTask);
+
+        return MergeBranchRuns(branch, (await recentTask)?.WorkflowRuns ?? [], (await filteredTask)?.WorkflowRuns ?? []);
+    }
+
+    /// <summary>
+    /// Wall-clock length of the latest attempt of a finished run (<c>run_duration_ms</c> of
+    /// <c>GET /repos/{owner}/{repo}/actions/runs/{run_id}/timing</c>). The runs list has no end time, and its
+    /// <c>updated_at</c> is not one: GitHub rewrites it on runs months old (issue 560). Null when GitHub reports no length.
+    /// </summary>
+    public async Task<TimeSpan?> GetWorkflowRunDurationAsync(Connector connector, string owner, string repo, long runId, CancellationToken cancellationToken = default)
+    {
+        EnsureConnectorConfigured(connector);
+        if (string.IsNullOrWhiteSpace(owner))
+            throw new ArgumentException("Owner is required.", nameof(owner));
+        if (string.IsNullOrWhiteSpace(repo))
+            throw new ArgumentException("Repository is required.", nameof(repo));
+
+        using var response = await GetResponseAsync(connector, $"repos/{owner}/{repo}/actions/runs/{runId}/timing", cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
+            _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
+                response.StatusCode,
+                response.RequestMessage?.RequestUri,
+                errorContent);
+            ThrowGitHubApiFailure(response, errorContent);
+        }
+
+        var timing = await response.Content.ReadFromJsonAsync<GitHubWorkflowRunTimingDto>(_jsonOptions, cancellationToken);
+        return timing?.RunDurationMs is long milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : null;
     }
 
     private const int RecentRunsPerPage = 100;
@@ -173,10 +203,10 @@ public sealed partial class GitHubService
 
     /// <summary>
     /// The runs of <paramref name="branch"/> in either list, once each; a run in both comes from <paramref name="recentRuns"/>.
-    /// A run of <paramref name="recentRuns"/> counts only when its branch is in <paramref name="repositoryFullName"/> itself.
+    /// A run of <paramref name="recentRuns"/> counts only when its branch is in the repository the run belongs to
+    /// (<c>head_repository</c> is <c>repository</c>, compared by id so a renamed repository still matches).
     /// </summary>
     internal static List<GitHubWorkflowRunDto> MergeBranchRuns(
-        string repositoryFullName,
         string branch,
         IEnumerable<GitHubWorkflowRunDto> recentRuns,
         IEnumerable<GitHubWorkflowRunDto> branchRuns)
@@ -185,7 +215,9 @@ public sealed partial class GitHubService
         foreach (var run in recentRuns)
         {
             if (string.Equals(run.HeadBranch, branch, StringComparison.Ordinal)
-                && string.Equals(run.HeadRepository?.FullName, repositoryFullName, StringComparison.OrdinalIgnoreCase))
+                && run.HeadRepository is { } head
+                && run.Repository is { } target
+                && head.Id == target.Id)
             {
                 byId[run.Id] = run;
             }
