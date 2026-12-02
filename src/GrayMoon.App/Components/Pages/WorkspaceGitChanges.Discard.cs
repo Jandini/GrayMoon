@@ -232,7 +232,7 @@ public sealed partial class WorkspaceGitChanges
             return Task.CompletedTask;
         }
 
-        StartPageJob("Undoing changes in repository...", async (job, ct) =>
+        StartPageJob("Undoing changes in 1 repository...", async (job, ct) =>
         {
             var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
             if (resolved == null)
@@ -244,6 +244,7 @@ public sealed partial class WorkspaceGitChanges
             var result = await WorkerClient.DiscardAsync(
                 resolved.Value.Root, resolved.Value.WorkspaceName, resolved.Value.RepositoryName, resolved.Value.WorkspaceRepositoryName,
                 GitChangeOperationScope.Repository, [], ct);
+            job.ReportProgress("Undone 1 of 1 repositories...");
 
             // reload:false - StartPageJob's own ReloadOnSuccess does the final LoadAsync() once this job
             // body returns, same as the repository-scoped Stage/Unstage job.
@@ -313,9 +314,7 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        var label = targets.Count == 1
-            ? $"Undoing changes in {targets[0].RepositoryName}..."
-            : $"Undoing changes in {targets.Count} repositories...";
+        var label = $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...";
 
         StartPageJob(label, async (job, ct) =>
         {

@@ -1527,7 +1527,9 @@ finish a pending-delete folder of the same name first
 reject the name when its folder already exists on disk (FeatureFolderExists; any file, folder or link, checked read only)
 record HEAD of every Workspace repository (one GetHeadCommits)
 synchronize the repositories whose checkout is not where the Workspace's stored state says (a commit, switch or
-  reset made outside GrayMoon); when one cannot be synchronized, stop with the repository named and create nothing
+  reset made outside GrayMoon); the overlay says "Synchronizing N repositories that changed outside GrayMoon..."
+  then "Synchronized X of Y repositories" and does not name them; when one cannot be synchronized, stop with the
+  repository named and create nothing
 commit the intent in one transaction: Feature Creating + context + one Pending row per repository
 git worktree add, Workspace repository first (its worktree is the Feature root
   {ManagedFeatureStorageRoot}\{FeatureName}), then the Sources in parallel to

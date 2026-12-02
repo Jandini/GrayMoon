@@ -93,10 +93,25 @@ public sealed class WorkspaceReferenceOperations(
         CancellationToken cancellationToken = default) =>
         RunLockedAsync(
             workspaceId,
-            reference ? "Making the repository read only..." : "Making the repository writable...",
+            MakingMessage(1, reference),
             progress,
             (report, ct) => ChangeAsync(workspaceId, repositoryId, reference, referenceDefault: null, report, ct),
             cancellationToken);
+
+    /// <summary>Overlay text while repositories are being locked or unlocked. A count, never a repository name.</summary>
+    internal static string MakingMessage(int count, bool reference)
+    {
+        var repositories = count == 1 ? "repository" : "repositories";
+        return reference
+            ? $"Making {count} {repositories} read only..."
+            : $"Making {count} {repositories} writable...";
+    }
+
+    /// <summary>Overlay text once repositories have been locked or unlocked.</summary>
+    internal static string MadeMessage(int completed, int total, bool reference) =>
+        reference
+            ? $"Made {completed} of {total} repos read only"
+            : $"Made {completed} of {total} repos writable";
 
     /// <summary>
     /// The structural lock: the change cannot start while any operation runs for the Workspace, and no operation
@@ -183,7 +198,7 @@ public sealed class WorkspaceReferenceOperations(
             if (!workerBridge.IsWorkerConnected)
                 return WorkspaceReferenceChangeResult.Failed(WorkerNotConnectedMessage);
 
-            progress.Report(new OperationProgress("Checking repositories..."));
+            progress.Report(new OperationProgress(MakingMessage(changing.Count, true)));
             report = await activationChecker.CheckAsync(workspaceId, [.. changing.Select(link => link.RepositoryId)], cancellationToken, progress);
             if (report.IsBlocked)
             {
@@ -197,6 +212,10 @@ public sealed class WorkspaceReferenceOperations(
             }
 
             warnings.AddRange(report.Warnings.Select(finding => finding.Message));
+        }
+        else if (reference == false && changing.Count > 0)
+        {
+            progress.Report(new OperationProgress(MakingMessage(changing.Count, false)));
         }
 
         // Flags and default in one save: a reader never sees half of a change.
@@ -232,6 +251,9 @@ public sealed class WorkspaceReferenceOperations(
 
         // Open pages reload their rows, badges and notifications.
         await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
+
+        if (reference is not null && changing.Count > 0)
+            progress.Report(new OperationProgress(MadeMessage(changing.Count, changing.Count, reference.Value)));
 
         var anyReference = links.Any(link => link.Role == WorkspaceRepositoryRole.Source && link.IsReference) || workspace.ReferenceDefault;
         return new WorkspaceReferenceChangeResult

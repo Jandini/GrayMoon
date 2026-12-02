@@ -512,7 +512,6 @@ public sealed partial class WorkspaceRepositories
     private Task OnUpdateBranchConfirmedAsync()
     {
         var repositoryId = _updateBranchModal.RepositoryId;
-        var repoName = _updateBranchModal.RepositoryName;
         if (workspace == null || repositoryId <= 0)
         {
             CloseUpdateBranchModal();
@@ -522,10 +521,13 @@ public sealed partial class WorkspaceRepositories
         CloseUpdateBranchModal();
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob($"Updating branch in {repoName}...", async (job, ct) =>
+        StartPageJob("Updating 1 repository...", async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<WorkspaceBranchUpdateHandler, UpdateBranchFromDefaultResult>(
                 svc => svc.UpdateBranchFromDefaultAsync(WorkspaceId, jobContextId, repositoryId, ct));
+
+            if (result.Success)
+                job.ReportProgress("Updated 1 of 1 repositories");
 
             if (result.HasConflicts)
             {
