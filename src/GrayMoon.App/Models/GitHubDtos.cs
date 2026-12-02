@@ -113,8 +113,16 @@ public class GitHubWorkflowRunDto
     [JsonPropertyName("conclusion")]
     public string? Conclusion { get; set; }
 
+    /// <summary>
+    /// Last change GitHub made to the run. Not a recency signal: GitHub rewrites it on runs months old
+    /// (issue 560), so pick the newest run with <see cref="GitHubWorkflowRunRecency.NewestFirst"/>.
+    /// </summary>
     [JsonPropertyName("updated_at")]
     public DateTimeOffset? UpdatedAt { get; set; }
+
+    /// <summary>When the run was created. Never changes, also not on a re-run; GitHub lists runs newest first by it.</summary>
+    [JsonPropertyName("created_at")]
+    public DateTimeOffset? CreatedAt { get; set; }
 
     /// <summary>When this attempt started running. Null while the run is still queued. Resets on re-run.</summary>
     [JsonPropertyName("run_started_at")]

@@ -330,7 +330,7 @@ internal static class PackageWaitDiagnostics
         var matches = (runs ?? [])
             .Where(run => !string.IsNullOrWhiteSpace(run.HeadSha)
                 && string.Equals(run.HeadSha.Trim(), commitSha.Trim(), StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(run => run.UpdatedAt ?? DateTimeOffset.MinValue)
+            .NewestFirst()
             .ToList();
         if (matches.Count == 0)
         {

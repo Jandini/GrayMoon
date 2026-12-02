@@ -191,7 +191,7 @@ public sealed class GitHubActionsService(
             connector, owner, repoName, branch, expectRuns: workflows.Count > 0, cancellationToken);
         var latestByWorkflowId = runs
             .GroupBy(r => r.WorkflowId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.UpdatedAt).First());
+            .ToDictionary(g => g.Key, g => g.NewestFirst().First());
 
         var result = new List<ActionStatusInfo>();
         if (workflows.Count > 0)

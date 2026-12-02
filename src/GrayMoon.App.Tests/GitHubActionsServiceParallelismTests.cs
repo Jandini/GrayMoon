@@ -101,6 +101,31 @@ public sealed class GitHubActionsServiceParallelismTests
         Assert.Equal(3, context.Http.RunsRequestCount);
     }
 
+    /// <summary>
+    /// Issue 560: GitHub rewrites <c>updated_at</c> on old runs months later (run_started_at is unchanged), so the
+    /// newest run of a workflow must be chosen by when it was created, not by <c>updated_at</c>. The values are the
+    /// MezzoRecovery.DockerBase runs that showed "23 hr ago / 211d 3h" on the Actions page.
+    /// </summary>
+    [Fact]
+    public async Task GetWorkflowStatusesForBranch_picks_the_newest_run_not_an_old_run_whose_updated_at_was_rewritten()
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.RunsJson = """
+            {"total_count":2,"workflow_runs":[
+            {"id":46716456406,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-12-01T18:35:05Z","run_started_at":"2026-12-01T18:35:05Z","updated_at":"2026-12-01T18:36:34Z","html_url":""},
+            {"id":25325080277,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-05-04T14:34:29Z","run_started_at":"2026-05-04T16:37:04Z","updated_at":"2026-12-01T19:38:21Z","html_url":""}
+            ]}
+            """;
+
+        var statuses = await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main");
+
+        var status = Assert.Single(statuses!);
+        Assert.Equal(46716456406, status.RunId);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T18:35:05Z"), status.RunStartedAt);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T18:36:34Z"), status.UpdatedAt);
+    }
+
     private static void AssertPeakBounded(int peak, int limit)
     {
         Assert.True(peak <= limit, $"Peak concurrency {peak} exceeded limit {limit}.");
@@ -117,6 +142,7 @@ public sealed class GitHubActionsServiceParallelismTests
         public int WorkflowCount { get; set; }
         public bool HasActiveWorkflow { get; set; }
         public int EmptyRunsResponses { get; set; }
+        public string? RunsJson { get; set; }
         public int RunsRequestCount => Volatile.Read(ref _runsRequests);
         private int _runsRequests;
 
@@ -132,6 +158,8 @@ public sealed class GitHubActionsServiceParallelismTests
             {
                 if (Interlocked.Increment(ref _runsRequests) <= EmptyRunsResponses)
                     return Json("""{"total_count":0,"workflow_runs":[]}""");
+                if (RunsJson != null)
+                    return Json(RunsJson);
 
                 var runs = string.Join(",", Enumerable.Range(1, WorkflowCount).Select(i =>
                     $$"""{"id":{{i}},"workflow_id":{{i}},"name":"wf{{i:D2}}","event":"push","head_branch":"main","status":"completed","conclusion":"success","updated_at":"2026-10-06T00:00:00Z","html_url":""}"""));
