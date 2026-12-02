@@ -1477,6 +1477,28 @@ body.gm-mermaid-lightbox-open {
     white-space: pre-wrap;
 }
 
+/* Frame of one preview code block (wrapCodeBlock in MarkdownDiffViewer.razor.js): anchors the copy icon to the block's
+   top-right corner. The icon reuses .mermaid-panzoom-btn and is hidden until the pointer is over the block. */
+.markdown-code-block {
+    position: relative;
+}
+
+.markdown-code-copy {
+    position: absolute;
+    top: 0.4rem;
+    right: 0.4rem;
+    z-index: 1;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+}
+
+.markdown-code-block:hover .markdown-code-copy,
+.markdown-code-copy:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
 /* Monaco-like Find overlay for rendered markdown Preview. */
 .markdown-find-widget {
     position: absolute;

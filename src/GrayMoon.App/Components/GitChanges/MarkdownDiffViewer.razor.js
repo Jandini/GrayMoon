@@ -635,6 +635,7 @@ async function openMermaidLightbox(source, title) {
         caption.className = 'mermaid-error';
         caption.textContent = err?.message ? `Mermaid: ${err.message}` : 'Mermaid diagram failed to render.';
         stage.replaceWith(caption, pre);
+        wrapCodeBlock(pre);
     }
 }
 
@@ -717,6 +718,7 @@ async function renderMermaidIn(root) {
             caption.className = 'mermaid-error';
             caption.textContent = err?.message ? `Mermaid: ${err.message}` : 'Mermaid diagram failed to render.';
             wrap.replaceWith(caption, pre);
+            wrapCodeBlock(pre);
         }
     }
 }
@@ -725,6 +727,69 @@ function openSafeLinks(root) {
     for (const a of root.querySelectorAll('a[href]')) {
         a.setAttribute('target', '_blank');
         a.setAttribute('rel', 'noopener noreferrer');
+    }
+}
+
+const CODE_COPY_DONE_MS = 1200;
+
+/** The text of one code block: the fence content, without the copy button. */
+function codeBlockText(pre) {
+    const text = (pre.querySelector('code') ?? pre).textContent ?? '';
+    // Markdig ends a fence with a line break; the clipboard should hold the code as typed.
+    return text.endsWith('\n') ? text.slice(0, -1) : text;
+}
+
+async function copyCodeBlock(pre, button) {
+    try {
+        await navigator.clipboard.writeText(codeBlockText(pre));
+    } catch {
+        window.graymoonShowToast?.('Could not copy to clipboard.');
+        return;
+    }
+    window.graymoonShowToast?.('Copied!');
+    const icon = button.querySelector('i');
+    if (!icon) {
+        return;
+    }
+    icon.className = 'bi bi-check2';
+    clearTimeout(button._gmCopyTimer);
+    button._gmCopyTimer = setTimeout(() => {
+        icon.className = 'bi bi-clipboard';
+    }, CODE_COPY_DONE_MS);
+}
+
+/**
+ * Puts one code block in a frame with a copy icon in its top-right corner (shown on hover, see git-changes.css).
+ * The icon is outside the pre, so it stays in the corner while the code scrolls and is never part of the copied text.
+ * The pre keeps its place under any ins/del diff wrapper, so its red/green colors are unchanged.
+ */
+function wrapCodeBlock(pre) {
+    if (!pre || !pre.parentNode || pre.parentElement?.classList.contains('markdown-code-block')) {
+        return;
+    }
+    const frame = document.createElement('div');
+    frame.className = 'markdown-code-block';
+    pre.replaceWith(frame);
+    frame.appendChild(pre);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mermaid-panzoom-btn markdown-code-copy';
+    button.title = 'Copy code';
+    button.setAttribute('aria-label', 'Copy code');
+    button.innerHTML = '<i class="bi bi-clipboard" aria-hidden="true"></i>';
+    button.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        copyCodeBlock(pre, button);
+    });
+    frame.appendChild(button);
+}
+
+/** Every fenced code block gets the copy icon. A Mermaid fence is a diagram with its own controls; its source fallback is wrapped where it is created. */
+function attachCodeCopy(root) {
+    for (const pre of root.querySelectorAll('pre:not(.mermaid)')) {
+        wrapCodeBlock(pre);
     }
 }
 
@@ -752,7 +817,7 @@ function attachBrokenImageFallbacks(root) {
 
 const FIND_MARK = 'markdown-find-match';
 const FIND_MARK_CURRENT = 'markdown-find-match--current';
-const FIND_SKIP_SELECTOR = 'script, style, textarea, input, title, desc, .mermaid-panzoom-controls, .markdown-find-widget';
+const FIND_SKIP_SELECTOR = 'script, style, textarea, input, title, desc, .mermaid-panzoom-controls, .markdown-code-copy, .markdown-find-widget';
 const FIND_TYPE_DELAY_MS = 400;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1381,6 +1446,7 @@ export async function setHtml(elementId, html) {
     entry.changeIndex = -1;
     openSafeLinks(entry.el);
     attachBrokenImageFallbacks(entry.el);
+    attachCodeCopy(entry.el);
 
     if (!html || !html.trim()) {
         entry.el.innerHTML = '<p class="markdown-diff-empty text-muted">Nothing to preview.</p>';
