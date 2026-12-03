@@ -12,11 +12,19 @@ namespace GrayMoon.Worker.Tests;
 /// The CLI gateway against fake provider executables (a <c>.cmd</c> on Windows, a shell script elsewhere), so the tests
 /// never call a real model: argument shape, stdin, isolation folder, output interpretation and failure handling.
 /// </summary>
+/// <remarks>
+/// On Linux and macOS the file that is executed is never one this process wrote (see <see cref="FakeCli"/>): Linux
+/// refuses to start a file that is still open for writing anywhere, and a child forked by a parallel test class
+/// holds a copy of such a handle until it reaches its own exec (issue 580).
+/// </remarks>
 public sealed class AiCliRunnerTests : IDisposable
 {
     private readonly string _bin = Directory.CreateTempSubdirectory("graymoon-fake-ai-cli-").FullName;
     private readonly RecordingRunner _runner = new(new BoundedProcessRunner(NullLogger<BoundedProcessRunner>.Instance));
     private readonly FakeLocator _locator = new();
+
+    /// <summary>The file each fake CLI's commands were written to, by CLI name.</summary>
+    private readonly Dictionary<string, string> _scriptFiles = new(StringComparer.Ordinal);
 
     private static readonly AiCliRequest Request = new("System rules", "<evidence>\nchange\n</evidence>", AiOutputSchemas.Commit, null);
 
@@ -31,24 +39,43 @@ public sealed class AiCliRunnerTests : IDisposable
         _runner,
         NullLogger<AiCliRunner>.Instance);
 
-    /// <summary>A fake CLI that runs <paramref name="windows"/> (cmd) or <paramref name="unix"/> (sh) in the isolated folder.</summary>
+    /// <summary>
+    /// A fake CLI that runs <paramref name="windows"/> (cmd) or <paramref name="unix"/> (sh) in the isolated folder.
+    /// Elsewhere than Windows the executable is a symlink to the checked-in launcher <c>TestAssets/fake-ai-cli.sh</c>,
+    /// which hands <c>&lt;name&gt;.body</c> to <c>/bin/sh</c>: the written file is only read, never executed.
+    /// </summary>
     private void FakeCli(string name, string windows, string unix)
     {
         string path;
+        string script;
         if (OperatingSystem.IsWindows())
         {
-            path = Path.Combine(_bin, name + ".cmd");
-            File.WriteAllText(path, "@echo off\r\n" + windows.Replace("\n", "\r\n") + "\r\n");
+            path = script = Path.Combine(_bin, name + ".cmd");
+            File.WriteAllText(script, "@echo off\r\n" + windows.Replace("\n", "\r\n") + "\r\n");
         }
         else
         {
             path = Path.Combine(_bin, name);
-            File.WriteAllText(path, "#!/bin/sh\n" + unix + "\n");
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            script = path + ".body";
+            File.WriteAllText(script, unix + "\n");
+            if (!File.Exists(path))
+                File.CreateSymbolicLink(path, UnixLauncher.Value);
         }
 
+        _scriptFiles[name] = script;
         _locator.Paths[name] = path;
     }
+
+    /// <summary>The checked-in launcher, made executable once. Changing the mode does not open the file.</summary>
+    private static readonly Lazy<string> UnixLauncher = new(() =>
+    {
+        var launcher = Path.Combine(AppContext.BaseDirectory, "TestAssets", "fake-ai-cli.sh");
+        Assert.True(File.Exists(launcher), $"The fake CLI launcher is missing: {launcher}");
+        var mode = File.GetUnixFileMode(launcher);
+        if ((mode & UnixFileMode.UserExecute) == 0)
+            File.SetUnixFileMode(launcher, mode | UnixFileMode.UserExecute);
+        return launcher;
+    });
 
     private const string ClaudeSuccessJson = """{"type":"result","is_error":false,"result":"done","structured_output":{"subject":"Add the thing","body":"Why it matters."}}""";
 
@@ -108,6 +135,24 @@ public sealed class AiCliRunnerTests : IDisposable
 
         var outcome = await Runner().GenerateAsync(AiProviderIds.Claude, Request, TimeSpan.FromSeconds(30), CancellationToken.None);
 
+        Assert.Equal(AiGenerationErrorKind.NotAuthenticated, outcome.Error);
+    }
+
+    /// <summary>
+    /// Issue 580. A child that a parallel test forked can still hold the script open for writing when the fake CLI
+    /// starts. The open handle here stands for that child: starting a file that is open for writing fails on Linux
+    /// with "Text file busy", which the runner reports as "CLI could not be started".
+    /// </summary>
+    [Fact]
+    public async Task A_fake_cli_starts_while_its_script_is_still_open_for_writing()
+    {
+        FakeCli("claude", "echo Not logged in. Please run /login 1>&2\nexit /b 1", "cat >/dev/null; echo 'Not logged in. Please run /login' >&2; exit 1");
+
+        AiCliOutcome outcome;
+        using (new FileStream(_scriptFiles["claude"], FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            outcome = await Runner().GenerateAsync(AiProviderIds.Claude, Request, TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Null(_runner.Results.Single().StartFailure);
         Assert.Equal(AiGenerationErrorKind.NotAuthenticated, outcome.Error);
     }
 
