@@ -26,7 +26,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation
     public Task WhenCompleted => _completed.Task;
 
     public IProgress<OperationProgress> ToOperationProgress()
-        => new Progress<OperationProgress>(p => ReportProgress(p.Message));
+        => new SynchronousOperationProgress(p => ReportProgress(p.Message));
 
     public string DisplayMessage
     {

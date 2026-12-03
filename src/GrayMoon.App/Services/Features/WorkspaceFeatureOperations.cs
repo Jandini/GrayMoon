@@ -2333,12 +2333,13 @@ public sealed partial class WorkspaceFeatureOperations(
 
     /// <summary>
     /// Forwards progress to the structural overlay operation (so BackgroundJobOverlay updates)
-    /// and to any caller-supplied progress sink.
+    /// and to any caller-supplied progress sink. Both have the report before <c>Report</c> returns, in the order
+    /// the operation reported: a caller reads its sink as soon as the operation has returned (issue 577).
     /// </summary>
-    private static IProgress<OperationProgress> BindOverlayProgress(
+    internal static IProgress<OperationProgress> BindOverlayProgress(
         IWorkspaceLockedOperation op,
         IProgress<OperationProgress>? progress)
-        => new Progress<OperationProgress>(p =>
+        => new SynchronousOperationProgress(p =>
         {
             op.ReportProgress(p.Message);
             progress?.Report(p);

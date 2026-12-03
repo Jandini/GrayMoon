@@ -188,6 +188,19 @@ public sealed record PrepareWorkspaceResult(
     public IReadOnlySet<int> SyncedRepoIds => Combined?.Update?.SyncedRepoIds ?? Update?.SyncedRepoIds ?? new HashSet<int>();
 }
 
+/// <summary>
+/// <see cref="IProgress{T}"/> that runs the callback on the reporting thread, before <c>Report</c> returns.
+/// <see cref="Progress{T}"/> posts each report to the synchronization context it was created on, or to the thread
+/// pool when there is none (a job body, a REST request): a report can then arrive after a later one, or after the
+/// operation has already returned its result. Services build their progress adapters on this class. The callback
+/// runs on the operation's thread, so it must not touch page state; a page that needs its callback on the
+/// dispatcher creates a <see cref="Progress{T}"/> there, or dispatches itself.
+/// </summary>
+public sealed class SynchronousOperationProgress(Action<OperationProgress> report) : IProgress<OperationProgress>
+{
+    public void Report(OperationProgress value) => report(value);
+}
+
 public static class OperationProgressExtensions
 {
     public static void Report(
@@ -201,7 +214,7 @@ public static class OperationProgressExtensions
         => message => progress.Report(message);
 
     public static IProgress<OperationProgress> ToOperationProgress(this Action<string> report)
-        => new Progress<OperationProgress>(p => report(p.Message));
+        => new SynchronousOperationProgress(p => report(p.Message));
 
     /// <summary>
     /// Reports a result's errors. A successful result that carries warnings is not an error: its one-line summary

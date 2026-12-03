@@ -124,6 +124,10 @@ The endpoint should be thin. Pages and endpoints must not resolve `WorkspaceGitS
 
 REST endpoints resolve the special Workspace context (`GetOrCreateSpecialWorkspaceContextIdAsync`); no endpoint maps `IWorkspaceFeatureOperations`. A new endpoint that should act on a Feature needs an explicit context parameter, not an implicit one.
 
+### Progress reaches its target before `Report` returns
+
+A mutation takes `IProgress<OperationProgress>?`. A service that wraps or forwards it (to the overlay operation, a job handle, a message action) builds the wrapper on `SynchronousOperationProgress` (`GrayMoon.Application`), which calls its handler on the reporting thread. Never build it on `Progress<T>`: that class posts each report to the synchronization context it was created on, and to the thread pool when there is none, as in a job body or a REST request. Reports then arrive out of order, or after the operation has returned its result (issue 577: Create Feature returned with no progress message delivered). `BackgroundJobHandle.ToOperationProgress`, `WorkspaceOperation.ToOperationProgress`, `OperationProgressExtensions.ToOperationProgress` and the overlay wrappers of `WorkspaceFeatureOperations` and `WorkspaceRepositoryOperations` are built this way; `OperationProgressDeliveryTests` fails on a `new Progress<OperationProgress>` under `GrayMoon.App/Services`, `GrayMoon.App/Api` or `GrayMoon.Application`. The handler runs on the operation's thread, so it must not touch page state. A page that wants its callback on the dispatcher creates a `Progress<T>` there (as `RemoveFeatureModal` does) or dispatches itself.
+
 ### The typed outcome (`OperationOutcome`)
 
 `OperationResult.Outcome` (`src/GrayMoon.Application/OperationOutcome.cs`) is the typed form of what an operation did, for a caller that must not parse `Error` text, a toast or a log: a page, a REST client, a later MCP tool. It is additive: an operation that does not fill it returns the same JSON as before (the property is left out when null; `OperationResultContractTests` pins the old shapes).
