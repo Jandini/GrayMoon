@@ -61,6 +61,7 @@ Test time is dominated by setup, so shared setup lives in fixtures; do not repea
 - **App database tests**: call `db.Database.CreateSchemaAsync()` (or `TestDatabaseSchema.CopyInto`) instead of `EnsureCreatedAsync()`; it restores a prebuilt schema in about a millisecond instead of rebuilding it in about 100 ms.
 - **Long tests**: a scale or stress test that takes many seconds gets `[Trait("Category", "Long")]`. CI runs it only for a pull request; run it locally with `--filter "Category=Long"`, or skip it with `--filter "Category!=Long"`.
 - **Time**: a test must never depend on real elapsed time. Inject a `TimeProvider` and drive `ManualClock` (App.Tests) so the outcome is the same on a loaded CI runner. If a service has a poll or timeout setting, shorten it in the test instead of waiting.
+- **Scripts a test starts**: on Linux a test never executes a file its own process wrote. Linux refuses to start a file that is open for writing anywhere ("Text file busy"), and a child forked by a parallel test class holds such a handle for a moment (issue 580). Link the name to a checked-in launcher and write only the file the launcher reads, as `AiCliRunnerTests.FakeCli` does with `TestAssets/fake-ai-cli.sh`.
 - **Regression tests**: a fix ships with a test that fails on the old code, and a failure-path test seeds data the failure could destroy (a fan-out test whose failing side has zero rows proves nothing).
 
 ## Defect-prevention rules

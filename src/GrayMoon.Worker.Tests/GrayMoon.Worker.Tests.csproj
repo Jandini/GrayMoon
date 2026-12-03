@@ -28,4 +28,9 @@
     <ProjectReference Include="..\GrayMoon.Worker\GrayMoon.Worker.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Launcher for the fake AI CLIs of AiCliRunnerTests on Linux and macOS; executable in git (mode 755). -->
+    <None Update="TestAssets\fake-ai-cli.sh" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
