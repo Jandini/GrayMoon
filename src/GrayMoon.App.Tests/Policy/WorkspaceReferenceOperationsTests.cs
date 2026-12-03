@@ -868,6 +868,9 @@ public sealed class WorkspaceReferenceOperationsTests
         public Task<(WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             Task.FromResult<(WorkspaceManifestAi?, string?)>((null, null));
 
+        public Task<GrayMoon.Application.OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default) =>
+            Task.FromResult(GrayMoon.Application.OperationResult.Ok());
+
         public Task<OperationResult> WriteCodeGraphConfigAsync(int workspaceId, WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(OperationResult.Ok());
     }

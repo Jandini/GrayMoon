@@ -562,6 +562,49 @@ public sealed class WorkspaceManifestService(
         return (manifest.Ai, null);
     }
 
+    public async Task<OperationResult> RecordAiProviderInUseAsync(
+        int workspaceId,
+        string providerId,
+        string? model,
+        CancellationToken cancellationToken = default)
+    {
+        // The same gate as the other writers of one property: two runs that finish together must not lose an entry.
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            if (args.WorkspaceRepositoryName is null)
+                return OperationResult.Ok();
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
+                workerBridge, args, manifestFile.FileName, cancellationToken);
+            if (read.Error is not null)
+                return OperationResult.Fail(read.Error);
+            if (!read.Found || string.IsNullOrWhiteSpace(read.Content))
+                return OperationResult.Ok();
+            if (!manifestFile.TryParse(read.Content, out var manifest, out var parseError) || manifest is null)
+                return OperationResult.Fail(parseError ?? "The Workspace definition could not be read.");
+
+            var ai = GrayMoon.Common.Ai.AiProviderConfiguration.WithProviderInUse(manifest.Ai, providerId, model);
+            if (ReferenceEquals(ai, manifest.Ai))
+                return OperationResult.Ok();
+
+            // The file is updated in the working tree only. The user commits the Workspace repository.
+            return await WorkspaceRepositoryFileAccess.WriteAsync(
+                workerBridge, args, manifestFile.FileName, manifestFile.Serialize(manifest with { Ai = ai }), cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Writing the AI provider in use to the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return OperationResult.Fail(ex.Message);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     public async Task<OperationResult> WriteCodeGraphConfigAsync(
         int workspaceId,
         WorkspaceFeatureContextId? contextId = null,

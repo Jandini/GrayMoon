@@ -6,6 +6,50 @@ namespace GrayMoon.Common.Tests;
 
 public sealed class AiManifestTests
 {
+    private static string[] Entries(WorkspaceManifestAi? ai) =>
+        [.. (ai?.Providers ?? []).Select(p => p.Model is null ? p.Provider : p.Provider + "=" + p.Model)];
+
+    [Fact]
+    public void A_provider_in_use_is_added_with_the_model_that_was_sent()
+    {
+        Assert.Equal(["claude=haiku"], Entries(AiProviderConfiguration.WithProviderInUse(null, AiProviderIds.Claude, "haiku")));
+        Assert.Equal(
+            ["codex=gpt-5.1-codex", "claude=haiku"],
+            Entries(AiProviderConfiguration.WithProviderInUse(new WorkspaceManifestAi([new("codex", "gpt-5.1-codex")]), AiProviderIds.Claude, "haiku")));
+    }
+
+    [Fact]
+    public void A_provider_used_with_its_cli_default_is_added_without_a_model()
+    {
+        // Codex has no GrayMoon default: nothing is sent, so no model id is invented for the file.
+        Assert.Equal(["codex"], Entries(AiProviderConfiguration.WithProviderInUse(null, AiProviderIds.Codex, null)));
+
+        var listed = new WorkspaceManifestAi([new("codex")]);
+        Assert.Same(listed, AiProviderConfiguration.WithProviderInUse(listed, AiProviderIds.Codex, null));
+    }
+
+    [Fact]
+    public void An_entry_without_a_model_is_filled_in_and_keeps_its_place_and_spelling()
+    {
+        var ai = new WorkspaceManifestAi([new("future-tool", "x1"), new("Cursor"), new("claude", "sonnet")]);
+
+        Assert.Equal(
+            ["future-tool=x1", "Cursor=composer-2.5", "claude=sonnet"],
+            Entries(AiProviderConfiguration.WithProviderInUse(ai, AiProviderIds.Cursor, "composer-2.5")));
+    }
+
+    [Fact]
+    public void An_entry_that_names_a_model_a_duplicate_and_an_unknown_provider_are_left_alone()
+    {
+        var named = new WorkspaceManifestAi([new("claude", "sonnet")]);
+        Assert.Same(named, AiProviderConfiguration.WithProviderInUse(named, AiProviderIds.Claude, "haiku"));
+
+        var duplicate = new WorkspaceManifestAi([new("claude"), new("Claude")]);
+        Assert.Same(duplicate, AiProviderConfiguration.WithProviderInUse(duplicate, AiProviderIds.Claude, "haiku"));
+
+        Assert.Null(AiProviderConfiguration.WithProviderInUse(null, "future-tool", "x1"));
+    }
+
     private static readonly IWorkspaceManifestFile ManifestFile = new WorkspaceManifestFile();
 
     private static WorkspaceManifest Sample(WorkspaceManifestAi? ai) => new(
@@ -79,11 +123,11 @@ public sealed class AiManifestTests
         var ai = new WorkspaceManifestAi([new("Claude", "sonnet"), new("codex"), new("cursor", " ")]);
 
         Assert.Equal("sonnet", AiProviderConfiguration.Resolve(ai, AiProviderIds.Claude).Model);
-        Assert.Equal("grok-4.7-low-fast", AiProviderConfiguration.Resolve(ai, AiProviderIds.Cursor).Model);
+        Assert.Equal("composer-2.5", AiProviderConfiguration.Resolve(ai, AiProviderIds.Cursor).Model);
         // Codex has no inexpensive model every account accepts, so it keeps the CLI default.
         Assert.Null(AiProviderConfiguration.Resolve(ai, AiProviderIds.Codex).Model);
         Assert.Equal("haiku", AiProviderConfiguration.Resolve(null, AiProviderIds.Claude).Model);
-        Assert.Equal("grok-4.7-low-fast", AiProviderConfiguration.Resolve(null, AiProviderIds.Cursor).Model);
+        Assert.Equal("composer-2.5", AiProviderConfiguration.Resolve(null, AiProviderIds.Cursor).Model);
         Assert.True(AiProviderConfiguration.Resolve(null, AiProviderIds.Cursor).IsValid);
         Assert.All(AiProviderIds.All.Select(AiProviderConfiguration.DefaultModel).OfType<string>(), m => Assert.True(AiProviderConfiguration.IsValidModel(m)));
     }

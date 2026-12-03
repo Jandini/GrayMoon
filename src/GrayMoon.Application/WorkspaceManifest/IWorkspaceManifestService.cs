@@ -76,6 +76,16 @@ public interface IWorkspaceManifestService
     Task<(WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Records in the <c>ai</c> section of the special Workspace's <c>graymoon.json</c> that
+    /// <paramref name="providerId"/> was used with <paramref name="model"/> (null: the CLI default, written without a
+    /// model). Adds the provider's entry, or fills in the model of an entry that names none; an entry that names a
+    /// model and every other property stay as written. Writes only when the file changes, in the working tree; the user
+    /// commits it. Succeeds without writing when the Workspace has no Workspace repository or no definition file.
+    /// Never throws.
+    /// </summary>
+    Task<OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Writes <c>codegraph.json</c> (its <c>include</c> lists every source repository folder) into the Workspace
     /// repository of <paramref name="contextId"/>, or of the special Workspace when null. Does not check the
     /// <c>codegraph</c> setting; does nothing when the Workspace has no Workspace repository.
