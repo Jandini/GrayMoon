@@ -60,6 +60,10 @@ internal static class PolicyHarness
         services.AddScoped<IWorkspaceUpdateOperations, WorkspaceUpdateOperations>();
         services.AddScoped<IWorkspaceUpdateAndPushOperations, WorkspaceUpdateAndPushOperations>();
         services.AddScoped<IWorkspaceSyncOperations, WorkspaceSyncOperations>();
+        // Sync and Pull ask this after their own work; the recorder adds nothing unless a test gives it a result.
+        services.AddSingleton<RecordingIncomingRepositories>();
+        services.AddSingleton<GrayMoon.Application.WorkspaceManifest.IWorkspaceIncomingRepositories>(
+            sp => sp.GetRequiredService<RecordingIncomingRepositories>());
         services.AddScoped<IWorkspaceBranchOccupancyService, WorkspaceBranchOccupancyService>();
         services.AddScoped<WorkspaceBranchHandler>();
         services.AddScoped<IPrepareWorkspacePhases, PrepareWorkspacePhases>();

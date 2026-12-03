@@ -187,6 +187,8 @@ public sealed partial class WorkspaceRepositories
                     if (jobContextGeneration != _contextGeneration)
                         return;
                     await ReloadWorkspaceDataFromFreshScopeAsync();
+                    // The sync may have added repositories from the Workspace definition, or found it changed.
+                    InvalidateManifestDriftDetails();
                     ApplySyncStateFromLoadedItems();
                     foreach (var (repoId, info) in repoGitInfos)
                         ApplyRepositorySyncResult(repoId, info);

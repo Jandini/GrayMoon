@@ -148,6 +148,11 @@ public sealed partial class WorkspaceRepositories
 
     private void ApplyPullResult(OperationResult result)
     {
+        // A pull of the Workspace repository may have added repositories from its definition, or left some out.
+        SafeInvoke(InvalidateManifestDriftDetails);
+        if (result.HasWarnings && !string.IsNullOrWhiteSpace(result.WarningSummary))
+            SafeInvoke(() => ToastService.ShowError(result.WarningSummary));
+
         if (result.RepoErrors is { Count: > 0 })
         {
             SafeInvoke(() => ApplyRepositoryErrors(result.RepoErrors));

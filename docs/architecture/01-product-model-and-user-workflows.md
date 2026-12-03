@@ -359,6 +359,8 @@ When the chosen repository will be set up (it is not the current Workspace repos
 
 **Drift.** After a Sync that includes the Workspace repository (and after Workspace-repository checkouts or hook syncs in the special context), GrayMoon compares `graymoon.json` with the database. On a difference the Repositories page shows "Workspace definition on disk differs from this Workspace." with **Write Workspace definition to disk** and **Dismiss**. A missing or unreadable file also counts as drift.
 
+**A repository that arrives with the definition.** When a Sync or a Pull in the Workspace handled the Workspace repository and `graymoon.json` then lists a repository the Workspace does not have, GrayMoon tries to add it inside the same operation. A repository GrayMoon already knows is added at once. One it does not know is looked for with the repository fetch of the Repositories page, and the overlay shows "Fetching repositories..."; the fetch runs only when a connector for the repository's host is configured. A repository that is found is added as a Source with the read only state the file gives it, its version files are imported, the managed `.gitignore` section is rewritten and the repository is synced (cloned). `graymoon.json` is not rewritten. What could not be added stays on the yellow banner with the reason: no active connector for the host, the connector reported an error or did not return the repository, a folder of that name is already in the Workspace, or a Feature exists (the repositories of a Workspace cannot change while it has Features). A pull or checkout made outside a GrayMoon Sync or Pull adds nothing; the banner then says "Sync adds ...". "Write Workspace definition to disk" still replaces the file with this Workspace, which drops a repository that was not added.
+
 ## 4B. graymoon.json from the user's view
 
 `graymoon.json` (root of the Workspace repository) is the shareable Workspace definition. It holds:
@@ -986,5 +988,5 @@ Creating a Feature does not require that switch. When the CodeGraph CLI is insta
 - A Feature can only be based on the current Workspace checkout; other bases are reserved in the model but refused.
 - The bulk New/Switch Branch dialog has no worktree-occupancy awareness, so a bulk switch can fail for a branch held by a Feature.
 - There are no Feature endpoints in the REST API; REST acts on the special Workspace only.
-- The drift banner offers only Write and Dismiss; there is no diff review, and a drifted or Feature-proposed `graymoon.json` cannot be applied to the database.
+- The drift banner offers only Write and Dismiss; there is no diff review. Of a drifted `graymoon.json` only an added repository is applied to the Workspace (by the next Sync or Pull); a removed repository, the profile, connectors and read only state are not, and a Feature-proposed `graymoon.json` is never applied.
 - The Workspace repository must be an imported GitHub repository; there is no local-only Workspace repository.

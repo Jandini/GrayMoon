@@ -38,13 +38,32 @@ public sealed partial class WorkspaceRepositories
 
     private const string ManifestDriftBannerBaseText = "Workspace definition on disk differs from this Workspace.";
 
-    /// <summary>The read-only differences of the last comparison made by this page; null until it ran or when there are none.</summary>
-    private string? _manifestDriftReferenceText;
+    [Inject] private GrayMoon.Application.WorkspaceManifest.IWorkspaceIncomingRepositories IncomingRepositories { get; set; } = default!;
+
+    /// <summary>
+    /// What the last comparison made by this page can name: the repositories the definition lists and the Workspace
+    /// does not have (with why one could not be added), then the read-only differences. Null until it ran or when
+    /// there is nothing to name.
+    /// </summary>
+    private string? _manifestDriftDetailText;
     private bool _manifestDriftDetailsRequested;
 
-    private string ManifestDriftBannerText => _manifestDriftReferenceText is null
+    private string ManifestDriftBannerText => _manifestDriftDetailText is null
         ? ManifestDriftBannerBaseText
-        : $"{ManifestDriftBannerBaseText} {_manifestDriftReferenceText}";
+        : $"{ManifestDriftBannerBaseText} {_manifestDriftDetailText}";
+
+    /// <summary>
+    /// After a job that can change the definition or the Workspace's repositories (Sync, Pull): the banner compares
+    /// again on the next render. Call on the dispatcher.
+    /// </summary>
+    private void InvalidateManifestDriftDetails() => _manifestDriftDetailsRequested = false;
+
+    /// <summary>The banner's detail text: incoming repositories first, read-only differences after. Null when both are empty.</summary>
+    internal static string? JoinManifestDriftDetails(string? incomingText, string? referenceText)
+    {
+        var parts = new[] { incomingText, referenceText }.Where(part => !string.IsNullOrWhiteSpace(part)).ToList();
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
 
     /// <summary>
     /// The database stores only that the definition differs, not how. While the banner is shown the page compares once
@@ -55,7 +74,7 @@ public sealed partial class WorkspaceRepositories
         if (!ShowManifestDriftBanner)
         {
             _manifestDriftDetailsRequested = false;
-            _manifestDriftReferenceText = null;
+            _manifestDriftDetailText = null;
             return;
         }
 
@@ -66,7 +85,9 @@ public sealed partial class WorkspaceRepositories
         try
         {
             var drift = await ManifestService.DetectDriftAsync(WorkspaceId);
-            _manifestDriftReferenceText = drift.DescribeReferenceDifferences();
+            _manifestDriftDetailText = JoinManifestDriftDetails(
+                await IncomingRepositories.DescribeAsync(WorkspaceId, drift),
+                drift.DescribeReferenceDifferences());
             if (!drift.HasDrift)
                 await ReloadWorkspaceHeaderRowAsync();
             await InvokeAsync(StateHasChanged);

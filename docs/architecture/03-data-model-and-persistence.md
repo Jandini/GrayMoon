@@ -421,6 +421,8 @@ drift      a missing or unparsable file counts as drift, with the reason
 
 Triggers: a full or single Sync that includes the Workspace repository, a Workspace-repository branch or tag checkout in the special context, and a non-refs-only hook sync of the Workspace-role repository. Detection runs fire-and-forget in its own DI scope and sets or clears `Workspaces.ManifestDriftDetectedAt`.
 
+**Incoming repositories.** The result also carries `IncomingRepositories`: the entries behind the added names, with URL, connector and read only state. `IWorkspaceIncomingRepositories` (`WorkspaceIncomingRepositories`) uses them. `WorkspaceSyncOperations` calls `AddAsync` after `SyncAsync`, `PullAsync` and `PullLevelAsync` in the special context; it does nothing unless the repositories the operation handled include the Workspace repository. It classifies each entry from stored data (linked already, a Feature exists, known to the repository list, a connector for the host or none), runs `IRepositoryCatalogRefresher.RefreshRepositoriesAsync` only when an unknown repository has a connector, links what is known as Source rows (`IsReference` from the file, inside `DbWriteConflict.RetryAsync`), then calls `MergeVersionFilesFromDefinitionAsync` and `WriteManagedGitIgnoreAsync` and compares again. It never writes `graymoon.json`. The facade syncs the added repositories in the same operation. Nothing about an attempt is stored: the banner's text comes from `DescribeAsync`, which classifies the same way without fetching, so it is always what the stored data says now.
+
 ---
 
 ## 5. Branch and tag inventory
