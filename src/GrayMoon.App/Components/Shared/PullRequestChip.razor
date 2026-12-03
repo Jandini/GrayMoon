@@ -43,7 +43,8 @@ else
     var onDefaultBranch = IsDefaultBranchPullRequest(Pr, IsOnDefaultBranch);
     var openClass = GetOpenPrClass(Pr, IsOnDefaultBranch);
     var openTitle = GetOpenPrTitle(Pr, IsOnDefaultBranch);
-    <span class="pr-merge-chip">
+    var mergeBlocked = IsMergeBlocked(Pr, MergeBlockedReason);
+    <span class="pr-merge-chip @(mergeBlocked ? "pr-merge-chip--merge-blocked" : null)">
         @if (Pr.IsInParentRepository)
         {
             <a href="@Pr.HtmlUrl"
@@ -58,7 +59,8 @@ else
         {
             <button type="button"
                     class="badge pr-merge-chip__merge @openClass"
-                    title="@(Pr.Mergeable == true && !onDefaultBranch ? $"Merge pull request #{Pr.Number}" : openTitle)"
+                    title="@GetMergeButtonTitle(Pr, IsOnDefaultBranch, MergeBlockedReason)"
+                    aria-disabled="@(mergeBlocked ? "true" : null)"
                     @onclick="HandleMergeClick"
                     @onclick:preventDefault
                     @onclick:stopPropagation>
@@ -93,6 +95,12 @@ else
     /// </summary>
     [Parameter] public bool IsOnDefaultBranch { get; set; }
 
+    /// <summary>
+    /// Why this repository's pull request may not be merged from GrayMoon (the policy message, for example for a read
+    /// only repository), or null. The merge segment then looks disabled and says why; it still opens the dialog.
+    /// </summary>
+    [Parameter] public string? MergeBlockedReason { get; set; }
+
     private string Suffix => Pr.IsInParentRepository
         ? (string.IsNullOrWhiteSpace(ParentRepositoryName) ? " (upstream)" : $" (upstream: {ParentRepositoryName})")
         : string.Empty;
@@ -114,6 +122,26 @@ else
         && !pr.IsInParentRepository
         && !pr.IsMerged
         && !pr.IsClosed;
+
+    /// <summary>True when the merge segment of an open pull request of the cloned repository is shown as not available.</summary>
+    internal static bool IsMergeBlocked(PullRequestInfo pr, string? mergeBlockedReason) =>
+        !string.IsNullOrWhiteSpace(mergeBlockedReason)
+        && !pr.IsInParentRepository
+        && !pr.IsMerged
+        && !pr.IsClosed;
+
+    /// <summary>
+    /// Title of the merge segment. A blocked merge names the reason and says that the click only shows the pull
+    /// request (issue 561); otherwise "Merge pull request" for a mergeable one and the mergeability text for the rest.
+    /// </summary>
+    internal static string GetMergeButtonTitle(PullRequestInfo pr, bool isOnDefaultBranch, string? mergeBlockedReason)
+    {
+        if (IsMergeBlocked(pr, mergeBlockedReason))
+            return $"PR #{pr.Number} - {mergeBlockedReason!.Trim()} Merge is not available. Click to view the pull request.";
+        return pr.Mergeable == true && !IsDefaultBranchPullRequest(pr, isOnDefaultBranch)
+            ? $"Merge pull request #{pr.Number}"
+            : GetOpenPrTitle(pr, isOnDefaultBranch);
+    }
 
     /// <summary>Gray for a pull request on the default branch (issue 562), otherwise the mergeability color.</summary>
     internal static string GetOpenPrClass(PullRequestInfo pr, bool isOnDefaultBranch) =>

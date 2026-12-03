@@ -1508,6 +1508,10 @@ table.resizable-columns th:hover .resize-handle::after {
     border-radius: 0;
     text-decoration: none;
 }
+/* Merge is not available for this repository (read only, issue 561): the merge segment looks disabled. It still opens the dialog, so the cursor stays a pointer. */
+.repositories-table td.col-pr .pr-merge-chip--merge-blocked .pr-merge-chip__merge {
+    opacity: 0.5;
+}
 .repositories-table td.col-pr .pr-merge-chip__files {
     /* Background/text color comes from the shared mergeability class (pr-badge-open-*) applied
        alongside this class, same as the pre-chip badge - only the layout (radius reset, separator) is new. */
