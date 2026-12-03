@@ -106,7 +106,7 @@ public sealed class BackgroundJobHandle
     }
 
     public IProgress<OperationProgress> ToOperationProgress()
-        => new Progress<OperationProgress>(p => ReportProgress(p.Message));
+        => new SynchronousOperationProgress(p => ReportProgress(p.Message));
 
     /// <summary>True while the bound operation runs a phase the user may send to the background.</summary>
     public bool CanRunInBackground => _view?.CanRunInBackground ?? _operation?.CanRunInBackground ?? false;
