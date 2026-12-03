@@ -272,6 +272,12 @@ public sealed class EffectiveVersionResolver(
             var parent = parentVersions[candidate.RepositoryId];
             if (probe.IsReferenceSnapshot)
                 results.Add(DecideSnapshot(candidate, baseline, parent, probe.HasVersionConsumer));
+            else if (parent.ParentNotOnRemote)
+            {
+                // No origin/<parent>: nothing published to inherit. Stored under a reason that is never reused, so the
+                // parent branch is looked for again after it is pushed, while this branch point stays the same.
+                results.Add(Own(candidate, EffectiveVersionReasonCodes.ParentBranchNotOnRemote, null));
+            }
             else if (parent.OnRemoteParent == false)
                 results.Add(Own(candidate, EffectiveVersionReasonCodes.BaselineNotOnRemoteParent, null));
             else if (string.IsNullOrWhiteSpace(parent.Version))
@@ -375,16 +381,20 @@ public sealed class EffectiveVersionResolver(
 
         var shortSha = source.BaseCommitSha.Length > 7 ? source.BaseCommitSha[..7] : source.BaseCommitSha;
         var notOnRemote = sourceVersion.OnRemoteParent == false;
-        var reason = notOnRemote ? EffectiveVersionReasonCodes.BaselineNotOnRemoteParent
+        var reason = sourceVersion.ParentNotOnRemote ? EffectiveVersionReasonCodes.ParentBranchNotOnRemote
+            : notOnRemote ? EffectiveVersionReasonCodes.BaselineNotOnRemoteParent
             : sourceVersion.ProbeFailed ? EffectiveVersionReasonCodes.ParentVersionProbeFailed
             : EffectiveVersionReasonCodes.ParentVersionUnavailable;
         logger.LogInformation(
             "Effective version: no version for the read only snapshot {Repository} ({Branch} at {Commit}): {Error}",
-            candidate.RepositoryName, source.ParentBranchName, source.BaseCommitSha, notOnRemote ? "the commit is not on the remote branch" : sourceVersion.Error);
+            candidate.RepositoryName, source.ParentBranchName, source.BaseCommitSha,
+            sourceVersion.ParentNotOnRemote ? "the branch is not on the remote" : notOnRemote ? "the commit is not on the remote branch" : sourceVersion.Error);
         if (!hasVersionConsumer)
             return Own(candidate, reason, null);
 
-        var why = notOnRemote
+        var why = sourceVersion.ParentNotOnRemote
+            ? $"origin/{source.ParentBranchName} does not exist, so no published version exists for it"
+            : notOnRemote
             ? $"its commit {shortSha} is not on origin/{source.ParentBranchName}, so no published version exists for it"
             : $"GitVersion gave no version for {source.ParentBranchName} at {shortSha} ({sourceVersion.Error ?? "no answer"})";
         return Unresolved(candidate, reason,
@@ -477,7 +487,7 @@ public sealed class EffectiveVersionResolver(
         if (payload.Success && payload.BaselineOnRemoteParent != false && !string.IsNullOrWhiteSpace(payload.Version))
             branchPointVersions.Set(cacheKey, payload.Version);
         return payload.Success
-            ? new BranchPointResult(payload.Version, payload.BaselineOnRemoteParent, null)
+            ? new BranchPointResult(payload.Version, payload.BaselineOnRemoteParent, null, ParentNotOnRemote: payload.ParentOnRemote == false)
             : new BranchPointResult(null, payload.BaselineOnRemoteParent, payload.ErrorMessage);
     }
 
@@ -525,7 +535,7 @@ public sealed class EffectiveVersionResolver(
             $"{decision.RepositoryName}: uses the published parent version {decision.EffectiveVersion} ({EffectiveVersionReasonCodes.Describe(decision.ReasonCode)})",
         EffectiveVersionKind.InheritedUnverified =>
             $"{decision.RepositoryName}: uses the parent version {decision.EffectiveVersion} ({EffectiveVersionReasonCodes.Describe(decision.ReasonCode)})",
-        EffectiveVersionKind.Unresolved when decision.ReasonCode is EffectiveVersionReasonCodes.BaselineNotOnRemoteParent or EffectiveVersionReasonCodes.ParentVersionUnavailable or EffectiveVersionReasonCodes.ParentVersionProbeFailed =>
+        EffectiveVersionKind.Unresolved when decision.ReasonCode is EffectiveVersionReasonCodes.ParentBranchNotOnRemote or EffectiveVersionReasonCodes.BaselineNotOnRemoteParent or EffectiveVersionReasonCodes.ParentVersionUnavailable or EffectiveVersionReasonCodes.ParentVersionProbeFailed =>
             $"{decision.RepositoryName}: cannot calculate its version ({decision.Message ?? EffectiveVersionReasonCodes.Describe(decision.ReasonCode)})",
         EffectiveVersionKind.Unresolved =>
             $"{decision.RepositoryName}: cannot verify its packages ({decision.Message ?? EffectiveVersionReasonCodes.Describe(decision.ReasonCode)})",
@@ -652,7 +662,8 @@ public sealed class EffectiveVersionResolver(
     private sealed record Candidate(int RepositoryId, int WorkspaceRepositoryId, string RepositoryName, string? HeadCommit, string? GitVersion);
 
     /// <param name="ProbeFailed">The Worker call itself failed, so nothing is known about the branch point. Not the same as GitVersion answering without a version.</param>
-    private sealed record BranchPointResult(string? Version, bool? OnRemoteParent, string? Error, bool ProbeFailed = false);
+    /// <param name="ParentNotOnRemote">The Worker answered that <c>origin/&lt;parent&gt;</c> does not exist. An answer, not a failure; not kept.</param>
+    private sealed record BranchPointResult(string? Version, bool? OnRemoteParent, string? Error, bool ProbeFailed = false, bool ParentNotOnRemote = false);
 
     private sealed class BranchPointWorkerResponse
     {
@@ -667,5 +678,8 @@ public sealed class EffectiveVersionResolver(
 
         [JsonPropertyName("baselineOnRemoteParent")]
         public bool? BaselineOnRemoteParent { get; set; }
+
+        [JsonPropertyName("parentOnRemote")]
+        public bool? ParentOnRemote { get; set; }
     }
 }

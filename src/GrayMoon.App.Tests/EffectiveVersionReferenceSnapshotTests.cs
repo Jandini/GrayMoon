@@ -151,6 +151,27 @@ public sealed class EffectiveVersionReferenceSnapshotTests
     }
 
     [Fact]
+    public async Task A_consumed_snapshot_whose_source_branch_is_not_on_the_remote_stops_operations_and_is_asked_again()
+    {
+        // Issue 589: no origin/<branch> at all. The stop names the missing branch, and the answer is not kept.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        var feature = await s.AddFeatureWithProducerSnapshotAsync();
+        s.RespondParentNotOnRemote();
+
+        var resolution = await s.ResolveAsync(feature, bypassCache: false);
+
+        var producer = resolution.Decisions.Single(d => d.RepositoryId == s.ProducerId);
+        Assert.Equal(EffectiveVersionKind.Unresolved, producer.Kind);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentBranchNotOnRemote, producer.ReasonCode);
+        Assert.Contains("origin/release/2.4 does not exist", resolution.StopMessage);
+
+        s.RespondBranchPoint(success: true, version: EffectiveVersionScenario.ParentVersion, onRemoteParent: true);
+        var pushed = await s.ResolveAsync(feature, bypassCache: false);
+
+        Assert.Equal(EffectiveVersionKind.InheritedUnverified, pushed.Decisions.Single(d => d.RepositoryId == s.ProducerId).Kind);
+    }
+
+    [Fact]
     public async Task An_unconsumed_snapshot_whose_source_version_cannot_be_calculated_stops_nothing()
     {
         await using var s = await EffectiveVersionScenario.CreateAsync();

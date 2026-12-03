@@ -36,6 +36,12 @@ public static class EffectiveVersionReasonCodes
     public const string NotOnBaseline = "NotOnBaseline";
     public const string NoBaseline = "NoBaseline";
     public const string BaselineNotOnRemoteParent = "BaselineNotOnRemoteParent";
+
+    /// <summary>
+    /// The parent branch has no <c>origin/&lt;parent&gt;</c> (it was never pushed), so no parent version is published. Never
+    /// reused: the next resolution asks again and sees the branch once it is pushed or fetched.
+    /// </summary>
+    public const string ParentBranchNotOnRemote = "ParentBranchNotOnRemote";
     public const string PolicyProtected = "PolicyProtected";
     public const string NoRequiredPackages = "NoRequiredPackages";
     public const string TokenConsumersOnly = "TokenConsumersOnly";
@@ -57,6 +63,7 @@ public static class EffectiveVersionReasonCodes
         NotOnBaseline => "the branch has commits of its own",
         NoBaseline => "GrayMoon did not record where this branch started",
         BaselineNotOnRemoteParent => "the branch point is not on the remote parent branch",
+        ParentBranchNotOnRemote => "the parent branch is not on the remote",
         PolicyProtected => "the repository is protected (tag, read only, archived)",
         NoRequiredPackages => "no repository in this context uses its version",
         TokenConsumersOnly => "only version files use its version, so there is no package to check",

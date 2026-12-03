@@ -18,4 +18,12 @@ public sealed class GetGitVersionAtBranchPointResponse : ICommandOutcome
     /// <summary>True when the commit is reachable from <c>origin/&lt;parent&gt;</c>; null when that could not be decided.</summary>
     [JsonPropertyName("baselineOnRemoteParent")]
     public bool? BaselineOnRemoteParent { get; set; }
+
+    /// <summary>
+    /// False when <c>refs/remotes/origin/&lt;parent&gt;</c> does not exist: the parent branch was never pushed (or never
+    /// fetched), so there is no published parent version. <see cref="Success"/> is then true, <see cref="BaselineOnRemoteParent"/>
+    /// false and no version is given. Null in every other answer.
+    /// </summary>
+    [JsonPropertyName("parentOnRemote")]
+    public bool? ParentOnRemote { get; set; }
 }
