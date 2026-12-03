@@ -966,7 +966,7 @@
 
 .markdown-diff-viewer-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 0.45rem;
     flex: 0 0 auto;
     padding: 0.3rem 0.75rem;
@@ -985,9 +985,10 @@
     color: var(--text-secondary);
 }
 
-/* Back to the file a link was followed from; the header aligns its text on the baseline. */
+/* Back to the file a link was followed from. The button (1.35rem) is taller than one line of the header
+   (0.8rem at line height 1.5 = 1.2rem); the negative margin keeps it from making the header taller. */
 .markdown-diff-viewer-header__back {
-    align-self: center;
+    margin-block: -0.15rem;
 }
 
 .markdown-diff-viewer.markdown-body {
