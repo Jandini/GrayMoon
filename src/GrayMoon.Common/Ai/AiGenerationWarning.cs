@@ -18,6 +18,12 @@ public static class AiGenerationWarningCodes
     /// answered. Raised by the App, never by the Worker.
     /// </summary>
     public const string EnvironmentVariableAdded = "EnvironmentVariableAdded";
+
+    /// <summary>
+    /// The text was generated, but the provider and model in use could not be written into <c>graymoon.json</c>.
+    /// Raised by the App, never by the Worker.
+    /// </summary>
+    public const string DefinitionNotUpdated = "DefinitionNotUpdated";
 }
 
 /// <summary>
@@ -46,6 +52,11 @@ public sealed record AiGenerationWarning(
     /// <summary>What GrayMoon did after a failed run: the variable it added and for which agent. The value is not shown.</summary>
     public static string EnvironmentVariableAddedMessage(string providerId, string variableName) =>
         $"{AiProviderIds.DisplayName(providerId)} failed the first time, so GrayMoon added the environment variable {variableName} for {AiProviderIds.DisplayName(providerId)} and tried again. See Worker, Environment.";
+
+    /// <summary>The generated text is kept; only the record of the provider and model in <c>graymoon.json</c> is missing.</summary>
+    public static AiGenerationWarning DefinitionNotUpdated(string providerId, string reason) =>
+        new(AiGenerationWarningCodes.DefinitionNotUpdated,
+            $"graymoon.json could not be updated with the {AiProviderIds.DisplayName(providerId)} model in use: {reason}");
 
     public static AiGenerationWarning EnvironmentVariableAdded(string providerId, string variableName) =>
         new(AiGenerationWarningCodes.EnvironmentVariableAdded, EnvironmentVariableAddedMessage(providerId, variableName));

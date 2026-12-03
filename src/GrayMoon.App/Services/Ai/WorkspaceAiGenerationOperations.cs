@@ -304,6 +304,19 @@ public sealed class WorkspaceAiGenerationOperations(
             _ => GenerationRun.Fail(answer.ErrorKind == AiGenerationErrorKind.None ? AiGenerationErrorKind.ProviderFailed : answer.ErrorKind,
                 answer.ErrorMessage ?? "The AI provider did not answer.", prompt.Coverage),
         };
+        // The request went to the provider with this model, whatever it answered: the definition now names it, so the
+        // model in use is visible and can be changed there. A run that stopped earlier used no model and records nothing.
+        var recorded = await manifestService.RecordAiProviderInUseAsync(workspaceId, providerId, choice.Model, cancellationToken);
+        if (!recorded.Success)
+        {
+            // The text is kept. The warning slot holds one notice; when it is taken, or the run failed, the log has it.
+            logger.LogWarning(
+                "The AI provider in use was not written to the Workspace definition. WorkspaceId={WorkspaceId} Provider={Provider} Error={Error}",
+                workspaceId, providerId, recorded.Error);
+            if (outcome.Failure is null && outcome.Warning is null && addedVariable is null)
+                outcome = outcome with { Warning = AiGenerationWarning.DefinitionNotUpdated(providerId, recorded.Error ?? "the file could not be written.") };
+        }
+
         if (addedVariable is not null)
         {
             // The user is always told that GrayMoon changed the Environment list, whether the second run answered or not.
@@ -352,11 +365,12 @@ public sealed class WorkspaceAiGenerationOperations(
 
     /// <summary>
     /// Attaches a warning only after consumer validation succeeded; never promote an unvalidated Worker candidate. The
-    /// App's own notice that it added an environment variable keeps its text; a Worker candidate gets the consumer's copy.
+    /// App's own notices (it added an environment variable, it could not update graymoon.json) keep their text; a Worker
+    /// candidate gets the consumer's copy.
     /// </summary>
     private static AiGenerationWarning? AcceptedWarning(AiGenerationWarning? candidate, string userMessage) =>
         candidate is null ? null
-        : candidate.Code == AiGenerationWarningCodes.EnvironmentVariableAdded ? candidate
+        : candidate.Code is AiGenerationWarningCodes.EnvironmentVariableAdded or AiGenerationWarningCodes.DefinitionNotUpdated ? candidate
         : candidate with { Message = userMessage };
 
     private static string Describe(IReadOnlyList<RepositoryGitEvidence> failed)

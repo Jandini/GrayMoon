@@ -95,6 +95,15 @@ public sealed class AiGenerationTests
         public object Generation { get; set; } = new { success = true, json = """{"subject":"Add the feature","body":"Details."}""", errorKind = "None" };
         public bool ClaudeInstalled { get; set; } = true;
 
+        /// <summary>When set, the Worker refuses to write graymoon.json with this message.</summary>
+        public string? DefinitionWriteError { get; set; }
+
+        /// <summary>The ai.providers entries of the definition as it is on disk now, as "provider=model" ("provider" alone without a model).</summary>
+        public string[] AiEntries() =>
+            new WorkspaceManifestFile().TryParse(ManifestContent, out var manifest, out _) && manifest?.Ai is { } ai
+                ? [.. ai.Providers.Select(p => p.Model is null ? p.Provider : p.Provider + "=" + p.Model)]
+                : [];
+
         /// <summary>Which providers the Worker's host check lists. An older Worker does not know every id.</summary>
         public Func<string, bool> ProviderReported { get; set; } = _ => true;
 
@@ -156,10 +165,20 @@ public sealed class AiGenerationTests
                 }).ToArray(),
             }, null),
             WorkerHubMethods.CollectGitEvidence => new WorkerCommandResponse(true, harness.Evidence(ManifestTestFixture.ToJson(args)), null),
+            WorkerHubMethods.WriteRepositoryFile => WriteDefinition(harness, ManifestTestFixture.ToJson(args)),
             WorkerHubMethods.GenerateAiText => new WorkerCommandResponse(true, harness.GenerationFor?.Invoke(ManifestTestFixture.ToJson(args)) ?? harness.Generation, null),
             _ => new WorkerCommandResponse(false, null, $"unexpected {command}"),
         };
         return harness;
+    }
+
+    private static WorkerCommandResponse WriteDefinition(Harness harness, JsonElement args)
+    {
+        if (harness.DefinitionWriteError is { } error)
+            return new WorkerCommandResponse(true, new { success = false, errorMessage = error }, null);
+
+        harness.ManifestContent = args.GetProperty("content").GetString()!;
+        return new WorkerCommandResponse(true, new { success = true, written = true }, null);
     }
 
     private static object EvidenceFor(JsonElement request, Func<JsonElement, object>? perRepository = null) => new
@@ -247,7 +266,7 @@ public sealed class AiGenerationTests
         Assert.Equal("haiku", generation.GetProperty("model").GetString());
         var menu = await h.Operations.GetProvidersAsync(h.Workspace.WorkspaceId, CancellationToken.None);
         Assert.Equal("haiku", menu.Options.Single(o => o.Id == AiProviderIds.Claude).Model);
-        Assert.Equal("grok-4.7-low-fast", menu.Options.Single(o => o.Id == AiProviderIds.Cursor).Model);
+        Assert.Equal("composer-2.5", menu.Options.Single(o => o.Id == AiProviderIds.Cursor).Model);
     }
 
     [Fact]
@@ -821,5 +840,123 @@ public sealed class AiGenerationTests
 
         Assert.Equal(a.Fingerprint(), reordered.Fingerprint());
         Assert.NotEqual(a.Fingerprint(), retargeted.Fingerprint());
+    }
+
+    // ---- graymoon.json: the provider and model a run used are written back (issue 581) ----
+
+    private static AiCommitScope OneRepositoryScope(Harness h) =>
+        new(h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.All, [new(h.RepositoryIds["Api"], "main")]);
+
+    private static int DefinitionWrites(Harness h) => h.Sent.Count(s => s.Command == WorkerHubMethods.WriteRepositoryFile);
+
+    [Fact]
+    public async Task A_run_writes_the_provider_and_the_default_model_it_sent_into_the_definition_once()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+        var before = h.ManifestContent;
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        Assert.Null(result.Warning);
+        Assert.Equal(["claude=haiku"], h.AiEntries());
+        // Only the ai section was added: without it the definition is the text it was.
+        Assert.True(new WorkspaceManifestFile().TryParse(h.ManifestContent, out var written, out _));
+        Assert.Equal(before, Definition(written! with { Ai = null }));
+
+        // The next run finds its model in the file and writes nothing.
+        await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.Equal(1, DefinitionWrites(h));
+        Assert.Equal(2, h.Sent.Count(s => s.Command == WorkerHubMethods.GenerateAiText));
+    }
+
+    [Fact]
+    public async Task An_entry_that_names_a_model_stays_as_written_and_a_provider_that_was_not_used_stays_out()
+    {
+        await using var h = await CreateHarnessAsync(new WorkspaceManifestAi([new("claude", "sonnet")]));
+        h.Evidence = request => EvidenceFor(request);
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        Assert.Equal(0, DefinitionWrites(h));
+        Assert.Equal(["claude=sonnet"], h.AiEntries());
+    }
+
+    [Fact]
+    public async Task An_entry_without_a_model_gets_the_model_the_run_sent_and_the_other_entries_are_kept()
+    {
+        await using var h = await CreateHarnessAsync(new WorkspaceManifestAi([new("future-tool", "x1"), new("Cursor"), new("claude", "sonnet")]));
+        h.Evidence = request => EvidenceFor(request);
+        h.CursorInstalled = true;
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Cursor, progress: null, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        var generation = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText).Args;
+        Assert.Equal(AiProviderConfiguration.DefaultModel(AiProviderIds.Cursor), generation.GetProperty("model").GetString());
+        Assert.Equal(["future-tool=x1", "Cursor=" + AiProviderConfiguration.DefaultModel(AiProviderIds.Cursor), "claude=sonnet"], h.AiEntries());
+    }
+
+    [Fact]
+    public async Task A_run_that_never_reached_the_provider_writes_nothing()
+    {
+        await using var h = await CreateHarnessAsync();
+        // The default evidence answer has no changes, so the run stops before the provider is called.
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText);
+        Assert.Equal(0, DefinitionWrites(h));
+        Assert.Empty(h.AiEntries());
+    }
+
+    [Fact]
+    public async Task A_provider_that_failed_was_still_used_so_its_model_is_written()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+        h.Generation = new { success = false, errorKind = "ProviderFailed", errorMessage = "The model haiku is not available." };
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("The model haiku is not available.", result.Failure!.Message);
+        Assert.Equal(["claude=haiku"], h.AiEntries());
+    }
+
+    [Fact]
+    public async Task When_the_definition_cannot_be_written_the_text_is_kept_and_a_warning_says_so()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+        h.DefinitionWriteError = "The file is in use.";
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        Assert.Equal("Add the feature\n\nDetails.", result.Value!.Message);
+        Assert.Equal(AiGenerationWarningCodes.DefinitionNotUpdated, result.Warning!.Code);
+        Assert.Equal("graymoon.json could not be updated with the Claude model in use: The file is in use.", result.Warning.Message);
+        Assert.Empty(h.AiEntries());
+    }
+
+    [Fact]
+    public async Task Recording_the_provider_in_use_does_nothing_without_a_definition_file()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        fixture.Bridge.Handler = (command, _) => command == "GetFileContents"
+            ? new WorkerCommandResponse(true, new { errorMessage = "File not found: graymoon.json" }, null)
+            : new WorkerCommandResponse(false, null, $"unexpected {command}");
+
+        var result = await service.RecordAiProviderInUseAsync(workspace.WorkspaceId, AiProviderIds.Claude, "haiku");
+
+        Assert.True(result.Success, result.Error);
+        Assert.DoesNotContain(fixture.Bridge.Sent, s => s.Command == WorkerHubMethods.WriteRepositoryFile);
     }
 }

@@ -56,7 +56,7 @@ public static partial class AiProviderConfiguration
     public static string? DefaultModel(string providerId) => providerId switch
     {
         AiProviderIds.Claude => "haiku",
-        AiProviderIds.Cursor => "grok-4.7-low-fast",
+        AiProviderIds.Cursor => "composer-2.5",
         _ => null,
     };
 
@@ -85,6 +85,38 @@ public static partial class AiProviderConfiguration
             ? new AiProviderModelChoice(providerId, model, null)
             : new AiProviderModelChoice(providerId, null,
                 $"graymoon.json has an invalid model for the AI provider \"{providerId}\". Use the model id as the CLI accepts it (letters, digits and . _ - : / @ [ ], at most {MaxModelLength} characters).");
+    }
+
+    /// <summary>
+    /// The section with <paramref name="providerId"/> recorded as in use with the model a run sent (null when the CLI
+    /// default was used). A provider that is not listed gets an entry at the end; an entry without a model gets the
+    /// model; an entry that names a model stays as written, and so does every other entry. Returns
+    /// <paramref name="ai"/> itself when there is nothing to record, so the caller can tell that the file is current.
+    /// A provider listed more than once is a configuration error (<see cref="Resolve"/>) and is left alone.
+    /// </summary>
+    public static WorkspaceManifestAi? WithProviderInUse(WorkspaceManifestAi? ai, string providerId, string? model)
+    {
+        if (!AiProviderIds.IsKnown(providerId))
+            return ai;
+
+        var modelInUse = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
+        var providers = (ai?.Providers ?? []).ToList();
+        var matches = providers
+            .Select((entry, index) => (entry, index))
+            .Where(x => string.Equals(x.entry.Provider, providerId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (matches.Count == 0)
+        {
+            providers.Add(new WorkspaceManifestAiProvider(providerId, modelInUse));
+            return new WorkspaceManifestAi(providers);
+        }
+
+        if (matches.Count > 1 || modelInUse is null || !string.IsNullOrWhiteSpace(matches[0].entry.Model))
+            return ai;
+
+        providers[matches[0].index] = matches[0].entry with { Model = modelInUse };
+        return new WorkspaceManifestAi(providers);
     }
 
     /// <summary>Provider ids in the section that this GrayMoon does not know. They are kept in the file and otherwise ignored.</summary>
