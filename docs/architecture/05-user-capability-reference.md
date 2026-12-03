@@ -306,7 +306,8 @@ Install tab       labelled "Update" and shown red while the state is VersionMism
                   (gray "Installing" while that install runs, gray "Restarting" while a restart runs), "Download"
 Uninstall tab
 Host tab          only while Online or VersionMismatch; Worker version, .NET SDK, Git, GitVersion,
-                  CodeGraph (codeGraphVersion, optional, informational only),
+                  CodeGraph (codeGraphVersion; listed with its install command, never required: the npm
+                  command when the Worker found Node.js (nodeVersion), else CodeGraph's Windows installer),
                   Claude (claudeVersion; listed with its install command, never required),
                   Codex (codexVersion; listed with its install command, never required),
                   Cursor Agent (cursorAgentVersion; listed with its install command, never required)
@@ -333,7 +334,7 @@ Environment tab   always shown; a grid of the environment variables GrayMoon set
                   removed afterwards stays removed until the App starts again.
 ```
 
-`GetHostInfo` (one of the two commands allowed on a version mismatch) supplies the host versions and which AI CLIs are installed. It probes .NET, Git, GitVersion, CodeGraph, and each AI CLI together, at most four at a time. Required prerequisites follow the Workspace profiles (`HostPrerequisiteRequirements.For`): Git always, GitVersion when any Workspace uses it, the .NET SDK when any Workspace uses GitVersion, package restore or dependency-aware update. Missing optional tools are labelled "(optional)". The Home nav circle is red only while the Worker is down, and it clears as soon as the Worker is up; it does not check host prerequisites or connectors. Claude, Codex and Cursor Agent count as missing but are never required.
+`GetHostInfo` (one of the two commands allowed on a version mismatch) supplies the host versions and which AI CLIs are installed. It probes .NET, Git, GitVersion, CodeGraph, Node.js and each AI CLI together, at most four at a time. Node.js (`nodeVersion`) is not a row and is never installed by GrayMoon: it only picks the CodeGraph install command (`HostPrerequisiteInstallCommands.CodeGraph`). Required prerequisites follow the Workspace profiles (`HostPrerequisiteRequirements.For`): Git always, GitVersion when any Workspace uses it, the .NET SDK when any Workspace uses GitVersion, package restore or dependency-aware update. Missing optional tools are labelled "(optional)". The Home nav circle is red only while the Worker is down, and it clears as soon as the Worker is up; it does not check host prerequisites or connectors. CodeGraph, Claude, Codex and Cursor Agent count as missing (so Install Now offers them) but are never required.
 
 ### Environment variables for AI agents
 

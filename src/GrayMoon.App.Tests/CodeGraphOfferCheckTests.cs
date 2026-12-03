@@ -6,7 +6,7 @@ namespace GrayMoon.App.Tests;
 public sealed class CodeGraphOfferCheckTests
 {
     private static HostInfoQuery Answer(string? codeGraphVersion) =>
-        new(new HostInfoRead(new HostPrerequisiteVersions(null, null, null, null, null, null), codeGraphVersion, null, []), null);
+        new(new HostInfoRead(new HostPrerequisiteVersions(null, null, null, CodeGraphVersion: codeGraphVersion), null, []), null);
 
     private static readonly HostInfoQuery NoAnswer = new(null, "Worker is not connected.");
 

@@ -17,6 +17,7 @@ public sealed class GetHostInfoCommand(ICommandLineService commandLine, CodeGrap
         string? gitVersion = null;
         string? gitVersionToolVersion = null;
         string? codeGraphVersion = null;
+        string? nodeVersion = null;
         var providers = new AiCliAvailability?[AiProviderIds.All.Count];
 
         var probes = new List<Func<CancellationToken, Task>>
@@ -25,6 +26,7 @@ public sealed class GetHostInfoCommand(ICommandLineService commandLine, CodeGrap
             async ct => gitVersion = await GetVersionAsync("git", "--version", null, ct),
             async ct => gitVersionToolVersion = await GetVersionAsync("dotnet", "gitversion version", null, ct),
             async ct => codeGraphVersion = await codeGraph.GetVersionAsync(ct),
+            async ct => nodeVersion = await GetVersionAsync("node", "--version", null, ct),
         };
         for (var i = 0; i < AiProviderIds.All.Count; i++)
         {
@@ -53,6 +55,7 @@ public sealed class GetHostInfoCommand(ICommandLineService commandLine, CodeGrap
             GitVersion = gitVersion,
             GitVersionToolVersion = gitVersionToolVersion,
             CodeGraphVersion = codeGraphVersion,
+            NodeVersion = nodeVersion,
             CursorAgentVersion = InstalledVersion(AiProviderIds.Cursor),
             ClaudeVersion = InstalledVersion(AiProviderIds.Claude),
             CodexVersion = InstalledVersion(AiProviderIds.Codex),

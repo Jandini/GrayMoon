@@ -9,6 +9,7 @@ public static class HostPrerequisiteIds
     public const string DotnetSdk = "dotnetSdk";
     public const string Git = "git";
     public const string GitVersion = "gitVersion";
+    public const string CodeGraph = "codeGraph";
     public const string Claude = "claudeCli";
     public const string Codex = "codexCli";
     public const string CursorAgent = "cursorAgent";
@@ -23,16 +24,33 @@ public static class HostPrerequisiteInstallCommands
     public const string Claude = "irm 'https://claude.ai/install.ps1' | iex";
     public const string Codex = "irm 'https://chatgpt.com/codex/install.ps1' | iex";
     public const string CursorAgent = "irm 'https://cursor.com/install?win32=true' | iex";
+
+    /// <summary>CodeGraph's Windows installer. The bundle carries its own Node.js runtime.</summary>
+    public const string CodeGraphInstaller = "irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex";
+
+    /// <summary>CodeGraph from npm, for a host that already has Node.js.</summary>
+    public const string CodeGraphNpm = "npm i -g @colbymchenry/codegraph";
+
+    /// <summary>npm when the Worker found Node.js on the host, else the installer that needs none.</summary>
+    public static string CodeGraph(bool nodeInstalled) => nodeInstalled ? CodeGraphNpm : CodeGraphInstaller;
 }
 
-/// <summary>Detected Host prerequisite versions from GetHostInfo.</summary>
+/// <summary>
+/// Detected Host prerequisite versions from GetHostInfo. <see cref="NodeVersion"/> is not a host tool of its own:
+/// it only picks the CodeGraph install command.
+/// </summary>
 public sealed record HostPrerequisiteVersions(
     string? DotnetSdkVersion,
     string? GitVersion,
     string? GitVersionToolVersion,
     string? CursorAgentVersion = null,
     string? ClaudeVersion = null,
-    string? CodexVersion = null);
+    string? CodexVersion = null,
+    string? CodeGraphVersion = null,
+    string? NodeVersion = null)
+{
+    public bool IsNodeInstalled => !HostPrerequisiteState.IsMissing(NodeVersion);
+}
 
 /// <summary>
 /// Pure helpers for Host tab missing-state, notes, and Install All payload. <see cref="AnyMissing"/> and
@@ -47,19 +65,22 @@ public static class HostPrerequisiteState
         IsMissing(versions.DotnetSdkVersion)
         || IsMissing(versions.GitVersion)
         || IsMissing(versions.GitVersionToolVersion)
+        || IsMissing(versions.CodeGraphVersion)
         || IsMissing(versions.ClaudeVersion)
         || IsMissing(versions.CodexVersion)
         || IsMissing(versions.CursorAgentVersion);
 
     public static IReadOnlyList<string> GetMissingIds(HostPrerequisiteVersions versions)
     {
-        var ids = new List<string>(6);
+        var ids = new List<string>(7);
         if (IsMissing(versions.DotnetSdkVersion))
             ids.Add(HostPrerequisiteIds.DotnetSdk);
         if (IsMissing(versions.GitVersion))
             ids.Add(HostPrerequisiteIds.Git);
         if (IsMissing(versions.GitVersionToolVersion))
             ids.Add(HostPrerequisiteIds.GitVersion);
+        if (IsMissing(versions.CodeGraphVersion))
+            ids.Add(HostPrerequisiteIds.CodeGraph);
         if (IsMissing(versions.ClaudeVersion))
             ids.Add(HostPrerequisiteIds.Claude);
         if (IsMissing(versions.CodexVersion))
@@ -94,13 +115,16 @@ public static class HostPrerequisiteState
             return "All prerequisites are installed.";
 
         var sentences = new List<string> { "All required prerequisites are installed." };
-        var unusedTools = optional.Where(id => !IsAiCli(id)).ToList();
+        var unusedTools = optional.Where(id => !IsAiCli(id) && id != HostPrerequisiteIds.CodeGraph).ToList();
         if (unusedTools.Count > 0)
         {
             var names = string.Join(" and ", unusedTools.Select(DisplayName));
             var verb = unusedTools.Count == 1 ? "is" : "are";
             sentences.Add($"{names} {verb} optional: no workspace uses {(unusedTools.Count == 1 ? "it" : "them")}.");
         }
+
+        if (optional.Contains(HostPrerequisiteIds.CodeGraph))
+            sentences.Add(CodeGraphNote);
 
         foreach (var id in optional.Where(IsAiCli))
             sentences.Add(AiCliNote(id));
@@ -112,6 +136,9 @@ public static class HostPrerequisiteState
     private static bool IsAiCli(string id) =>
         id is HostPrerequisiteIds.Claude or HostPrerequisiteIds.Codex or HostPrerequisiteIds.CursorAgent;
 
+    /// <summary>CodeGraph is never required by a Workspace profile; a Workspace or a Feature can still ask for an index.</summary>
+    private const string CodeGraphNote = "CodeGraph is optional: it is only needed to build a CodeGraph index for a Workspace or a Feature.";
+
     private static string AiCliNote(string id) => id switch
     {
         HostPrerequisiteIds.Claude => "Claude is optional: it is only needed to write AI text with Claude.",
@@ -120,11 +147,13 @@ public static class HostPrerequisiteState
         _ => $"{DisplayName(id)} is optional: it is only needed to write AI text.",
     };
 
-    public static string CommandFor(string id) => id switch
+    /// <summary>The install command shown for <paramref name="id"/>. Only CodeGraph's depends on the host (Node.js or not).</summary>
+    public static string CommandFor(string id, bool nodeInstalled = false) => id switch
     {
         HostPrerequisiteIds.DotnetSdk => HostPrerequisiteInstallCommands.DotnetSdk,
         HostPrerequisiteIds.Git => HostPrerequisiteInstallCommands.Git,
         HostPrerequisiteIds.GitVersion => HostPrerequisiteInstallCommands.GitVersion,
+        HostPrerequisiteIds.CodeGraph => HostPrerequisiteInstallCommands.CodeGraph(nodeInstalled),
         HostPrerequisiteIds.Claude => HostPrerequisiteInstallCommands.Claude,
         HostPrerequisiteIds.Codex => HostPrerequisiteInstallCommands.Codex,
         HostPrerequisiteIds.CursorAgent => HostPrerequisiteInstallCommands.CursorAgent,
@@ -136,6 +165,7 @@ public static class HostPrerequisiteState
         HostPrerequisiteIds.DotnetSdk => ".NET SDK",
         HostPrerequisiteIds.Git => "Git",
         HostPrerequisiteIds.GitVersion => "GitVersion",
+        HostPrerequisiteIds.CodeGraph => "CodeGraph",
         HostPrerequisiteIds.Claude => "Claude",
         HostPrerequisiteIds.Codex => "Codex",
         HostPrerequisiteIds.CursorAgent => "Cursor Agent",

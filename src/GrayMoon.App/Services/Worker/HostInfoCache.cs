@@ -7,11 +7,12 @@ namespace GrayMoon.App.Services.Worker;
 /// <summary>One successful <c>GetHostInfo</c>: prerequisite versions plus the AI CLIs that probe reported.</summary>
 public sealed record HostInfoRead(
     HostPrerequisiteVersions Versions,
-    string? CodeGraphVersion,
     string? UserProfilePath,
     IReadOnlyList<AiProviderAvailability> AiProviders)
 {
-    /// <summary>True when the Worker reported a CodeGraph CLI. CodeGraph is not a host prerequisite.</summary>
+    public string? CodeGraphVersion => Versions.CodeGraphVersion;
+
+    /// <summary>True when the Worker reported a CodeGraph CLI. CodeGraph is optional: no Workspace profile requires it.</summary>
     public bool IsCodeGraphInstalled => !HostPrerequisiteState.IsMissing(CodeGraphVersion);
 }
 
@@ -98,8 +99,9 @@ public sealed class HostInfoCache(ILogger<HostInfoCache> logger, AgentEnvironmen
                 dto.GitVersionToolVersion,
                 dto.CursorAgentVersion,
                 dto.ClaudeVersion,
-                dto.CodexVersion),
-            dto.CodeGraphVersion,
+                dto.CodexVersion,
+                dto.CodeGraphVersion,
+                dto.NodeVersion),
             dto.UserProfilePath,
             ProvidersFrom(dto));
     }
@@ -198,6 +200,7 @@ public sealed class HostInfoCache(ILogger<HostInfoCache> logger, AgentEnvironmen
         public string? GitVersion { get; set; }
         public string? GitVersionToolVersion { get; set; }
         public string? CodeGraphVersion { get; set; }
+        public string? NodeVersion { get; set; }
         public string? CursorAgentVersion { get; set; }
         public string? ClaudeVersion { get; set; }
         public string? CodexVersion { get; set; }

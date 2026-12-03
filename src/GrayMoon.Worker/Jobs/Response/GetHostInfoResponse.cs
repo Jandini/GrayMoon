@@ -13,9 +13,16 @@ public sealed class GetHostInfoResponse
     [JsonPropertyName("gitVersionToolVersion")]
     public string? GitVersionToolVersion { get; set; }
 
-    /// <summary>Optional CodeGraph CLI version; null when it is not installed. Not a prerequisite.</summary>
+    /// <summary>Optional CodeGraph CLI version; null when it is not installed. Never required by a Workspace profile.</summary>
     [JsonPropertyName("codeGraphVersion")]
     public string? CodeGraphVersion { get; set; }
+
+    /// <summary>
+    /// Node.js version (<c>node --version</c>, e.g. <c>v22.11.0</c>); null when it is not installed. Not shown as a host
+    /// tool: the App reads it to pick the CodeGraph install command (npm when Node.js is there, else the installer).
+    /// </summary>
+    [JsonPropertyName("nodeVersion")]
+    public string? NodeVersion { get; set; }
 
     /// <summary>Optional Cursor Agent CLI version (<c>agent</c> or <c>cursor-agent</c>); null when it is not installed. Only the Cursor AI provider needs it.</summary>
     [JsonPropertyName("cursorAgentVersion")]

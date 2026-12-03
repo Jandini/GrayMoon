@@ -16,6 +16,7 @@ public sealed class HostInfoCacheTests
               "gitVersion": "2.47.0",
               "gitVersionToolVersion": "5.12.0",
               "codeGraphVersion": "0.4.0",
+              "nodeVersion": "v22.11.0",
               "claudeVersion": "2.1.0",
               "codexVersion": "0.98.0",
               "cursorAgentVersion": null,
@@ -35,6 +36,8 @@ public sealed class HostInfoCacheTests
         Assert.Null(read.Versions.CursorAgentVersion);
         Assert.Equal("0.4.0", read.CodeGraphVersion);
         Assert.True(read.IsCodeGraphInstalled);
+        Assert.Equal("v22.11.0", read.Versions.NodeVersion);
+        Assert.True(read.Versions.IsNodeInstalled);
         Assert.Equal([HostPrerequisiteIds.CursorAgent], HostPrerequisiteState.GetMissingIds(read.Versions));
         var claude = Assert.Single(read.AiProviders, p => p.ProviderId == AiProviderIds.Claude);
         Assert.True(claude.IsInstalled);
@@ -49,7 +52,7 @@ public sealed class HostInfoCacheTests
     [InlineData("0.4.0", true)]
     public void IsCodeGraphInstalled_follows_the_reported_cli(string? version, bool expected)
     {
-        var read = new HostInfoRead(new HostPrerequisiteVersions(null, null, null), version, null, []);
+        var read = new HostInfoRead(new HostPrerequisiteVersions(null, null, null, CodeGraphVersion: version), null, []);
 
         Assert.Equal(expected, read.IsCodeGraphInstalled);
     }
