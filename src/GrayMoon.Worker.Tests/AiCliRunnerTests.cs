@@ -143,7 +143,7 @@ public sealed class AiCliRunnerTests : IDisposable
     /// starts. The open handle here stands for that child: starting a file that is open for writing fails on Linux
     /// with "Text file busy", which the runner reports as "CLI could not be started".
     /// </summary>
-    [Fact]
+    [ForkedWriterFact]
     public async Task A_fake_cli_starts_while_its_script_is_still_open_for_writing()
     {
         FakeCli("claude", "echo Not logged in. Please run /login 1>&2\nexit /b 1", "cat >/dev/null; echo 'Not logged in. Please run /login' >&2; exit 1");
@@ -341,6 +341,19 @@ public sealed class AiCliRunnerTests : IDisposable
 
         var call = Assert.Single(_runner.Requests);
         Assert.NotEqual("git", Path.GetFileNameWithoutExtension(call.FileName));
+    }
+
+    /// <summary>
+    /// Runs where a forked child can hold another thread's open file (Linux, macOS). On Windows a child process does
+    /// not inherit the handle of a file .NET opened, so the situation of issue 580 cannot arise there.
+    /// </summary>
+    private sealed class ForkedWriterFactAttribute : FactAttribute
+    {
+        public ForkedWriterFactAttribute()
+        {
+            if (OperatingSystem.IsWindows())
+                Skip = "Windows child processes do not inherit a file another thread has open for writing.";
+        }
     }
 
     private sealed class FakeLocator : IAiCliExecutableLocator
