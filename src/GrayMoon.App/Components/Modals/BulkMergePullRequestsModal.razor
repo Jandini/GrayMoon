@@ -21,7 +21,7 @@
                     <div class="bulk-merge-pr-toolbar">
                         <div class="form-check mb-0 bulk-merge-pr-select-all">
                             <input class="form-check-input" type="checkbox" id="bulk-merge-pr-select-all"
-                                   checked="@AllSelected" disabled="@(IsRunning || Total == 0)" @onchange="ToggleSelectAll" />
+                                   checked="@AllSelected" disabled="@(IsRunning || SelectableCount == 0)" @onchange="ToggleSelectAll" />
                             <span class="bulk-merge-pr-header-icon" aria-hidden="true">
                                 <PullRequestIcon />
                             </span>
@@ -70,7 +70,8 @@
                                         <div class="form-check bulk-merge-pr-row__check mb-0">
                                             <input class="form-check-input" type="checkbox"
                                                    checked="@row.IsSelected"
-                                                   disabled="@IsRunning"
+                                                   disabled="@(IsRunning || !row.CanSelect)"
+                                                   title="@row.MergeBlockedReason"
                                                    aria-label="Select @row.RepositoryName PR #@row.PrNumber"
                                                    @onchange="() => ToggleRow(row)" />
                                         </div>
@@ -224,7 +225,9 @@
 
     private int Total => Rows.Count;
     private int SelectedCount => Rows.Count(r => r.IsSelected);
-    private bool AllSelected => Rows.Count > 0 && Rows.All(r => r.IsSelected);
+    private int SelectableCount => Rows.Count(r => r.CanSelect);
+    /// <summary>Over the rows that can be selected: a row whose merge is not allowed (read only) never counts against "all".</summary>
+    private bool AllSelected => SelectableCount > 0 && Rows.Where(r => r.CanSelect).All(r => r.IsSelected);
     /// <summary>Also true while GitHub hasn't finished computing a selected row's mergeability yet (CheckingMergeability) - Merge must wait for that to resolve for every selected PR before it can proceed, same as it already waits for the initial snapshot load.</summary>
     private bool AnySelectedSnapshotPending => Rows.Any(r => r.IsSelected && r.Status is BulkMergeRowStatus.LoadingSnapshot or BulkMergeRowStatus.CheckingMergeability);
     /// <summary>Computed from the durable per-row state, not the transient Completed/Failed progress counters (which reset on every run, including a retry) - so the finished summary describes the whole batch, not just the last retry. Excludes no-open-PR companion rows (they were never merged).</summary>
@@ -283,7 +286,11 @@
             row.IsSelected = next;
     }
 
-    private void ToggleRow(BulkMergePrRow row) => row.IsSelected = !row.IsSelected;
+    private void ToggleRow(BulkMergePrRow row)
+    {
+        if (row.CanSelect)
+            row.IsSelected = !row.IsSelected;
+    }
 
     private async Task OnSyncCheckboxChanged(ChangeEventArgs e)
     {
@@ -315,7 +322,7 @@
         _ => "Each repository merges using whichever method its own GitHub settings allow by default."
     };
 
-    private static string GetRowIconClass(BulkMergePrRow row) => row.Status switch
+    private static string GetRowIconClass(BulkMergePrRow row) => IsShownAsMergeBlocked(row) ? "merge-pr-status-icon--neutral" : row.Status switch
     {
         BulkMergeRowStatus.LoadingSnapshot or BulkMergeRowStatus.CheckingMergeability => "merge-pr-status-icon--neutral",
         BulkMergeRowStatus.Ready => GetReadyIconClass(row),
@@ -326,7 +333,7 @@
         _ => "merge-pr-status-icon--neutral"
     };
 
-    private static string GetRowIconGlyph(BulkMergePrRow row) => row.Status switch
+    private static string GetRowIconGlyph(BulkMergePrRow row) => IsShownAsMergeBlocked(row) ? "bi-dash-lg" : row.Status switch
     {
         BulkMergeRowStatus.LoadingSnapshot or BulkMergeRowStatus.CheckingMergeability => "bi-three-dots",
         BulkMergeRowStatus.Ready => GetReadyIconGlyph(row),
@@ -375,7 +382,15 @@
         return "bi-dash-lg";
     }
 
-    private static string GetRowStatusText(BulkMergePrRow row) => row.Status switch
+    /// <summary>
+    /// True while a row whose merge is not allowed shows that reason instead of its mergeability. A result reached
+    /// another way (closed from the details dialog) is shown as that result.
+    /// </summary>
+    internal static bool IsShownAsMergeBlocked(BulkMergePrRow row) =>
+        !row.CanSelect && row.Status is BulkMergeRowStatus.LoadingSnapshot or BulkMergeRowStatus.CheckingMergeability
+            or BulkMergeRowStatus.Ready or BulkMergeRowStatus.Conflict or BulkMergeRowStatus.Skipped;
+
+    internal static string GetRowStatusText(BulkMergePrRow row) => IsShownAsMergeBlocked(row) ? $"{row.MergeBlockedReason} Not merged." : row.Status switch
     {
         BulkMergeRowStatus.LoadingSnapshot => "Checking...",
         BulkMergeRowStatus.CheckingMergeability => "Checking mergeability...",

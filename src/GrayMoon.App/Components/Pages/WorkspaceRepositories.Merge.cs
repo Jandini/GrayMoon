@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Policy;
 using GrayMoon.App.Components.Modals;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Models;
@@ -34,6 +35,7 @@ public sealed partial class WorkspaceRepositories
             RepositoryId = link.RepositoryId,
             RepositoryName = link.Repository?.RepositoryName,
             PrNumber = prNumber,
+            MergeBlockedReason = link.BlockedReason(RepositoryOperation.MergePullRequest, _isFeatureContext),
             // Already known from the polled PR badge state - link the header immediately and seed the Conflicts
             // row so it doesn't render blank while the (now ETag-cheap) snapshot call below confirms it.
             PrHtmlUrl = string.IsNullOrWhiteSpace(prInfo?.HtmlUrl) ? null : prInfo.HtmlUrl,
@@ -592,5 +594,7 @@ public sealed partial class WorkspaceRepositories
         public bool IsSyncingLocalState { get; init; }
         public PullRequestMergeDetails? Details { get; init; }
         public string? ErrorMessage { get; init; }
+        /// <summary>The policy message when this repository's pull request may not be merged (a read only repository), else null. The dialog stays open for inspection with its merge action disabled.</summary>
+        public string? MergeBlockedReason { get; init; }
     }
 }

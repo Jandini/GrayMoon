@@ -221,6 +221,7 @@
                             IsPrVerified="@IsPrVerified"
                             IsOnTag="@Link.IsOnTag"
                             CanCreate="@Link.Allows(RepositoryOperation.CreatePullRequest)"
+                            MergeBlockedReason="@Link.BlockedReason(RepositoryOperation.MergePullRequest)"
                             HasNewerTag="@(Link.HasNewerTag == true)"
                             OnCreateClick="@(() => OnCreatePr.InvokeAsync(Link))"
                             OnUpgradeClick="@(() => OnUpgradeClick.InvokeAsync(Link))"

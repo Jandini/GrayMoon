@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Components.Modals;
 using GrayMoon.App.Models;
@@ -117,6 +118,8 @@ public sealed partial class WorkspaceRepositories
                 PrHtmlUrl = string.IsNullOrWhiteSpace(pr.HtmlUrl) ? null : pr.HtmlUrl,
                 Mergeable = pr.Mergeable,
                 MergeableState = pr.MergeableState,
+                // Skip in bulk, never silent: a read only repository's pull request is listed with the reason, not selectable.
+                MergeBlockedReason = link.BlockedReason(RepositoryOperation.MergePullRequest, _isFeatureContext, RepositoryOperationScope.Bulk),
                 IsSelected = pr.Mergeable != false,
                 Status = BulkMergeRowStatus.LoadingSnapshot
             });

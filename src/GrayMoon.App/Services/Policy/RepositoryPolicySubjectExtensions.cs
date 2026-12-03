@@ -53,6 +53,20 @@ public static class RepositoryPolicySubjectExtensions
         RepositoryOperationPolicy.IsAllowed(operation, row.ToPolicySubject(isFeatureContext), scope);
 
     /// <summary>
+    /// The policy's message when <paramref name="operation"/> may not run on the repository this link describes,
+    /// null when it may. For a control that stays visible and shows why it is not available.
+    /// </summary>
+    public static string? BlockedReason(
+        this WorkspaceRepositoryLink link,
+        RepositoryOperation operation,
+        bool isFeatureContext = false,
+        RepositoryOperationScope scope = RepositoryOperationScope.Individual)
+    {
+        var decision = RepositoryOperationPolicy.Evaluate(operation, scope, link.ToPolicySubject(isFeatureContext));
+        return decision.IsAllowed ? null : decision.Message ?? "The operation is not possible for this repository.";
+    }
+
+    /// <summary>
     /// True when a bulk <paramref name="operation"/> includes the repository of this link only when it can take part
     /// and must not depend on it (<see cref="RepositoryOperationPolicy.IsOptional"/>).
     /// </summary>

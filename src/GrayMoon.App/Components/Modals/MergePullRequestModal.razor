@@ -289,6 +289,10 @@
                             </div>
                         </div>
 
+                        @if (!string.IsNullOrWhiteSpace(MergeBlockedReason))
+                        {
+                            <div class="gm-callout gm-callout--warning @(ErrorMessage != null ? "mb-2" : "mb-0")" role="note">@GetMergeBlockedText(MergeBlockedReason)</div>
+                        }
                         @if (ErrorMessage != null)
                         {
                             <div class="gm-callout gm-callout--error mb-0" role="alert">@ErrorMessage</div>
@@ -385,6 +389,12 @@
     [Parameter] public bool IsLoadingReviewDetails { get; set; }
     [Parameter] public bool IsMerging { get; set; }
     [Parameter] public string? ErrorMessage { get; set; }
+    /// <summary>
+    /// Why this repository's pull request may not be merged from GrayMoon (the policy message, for example for a read
+    /// only repository), or null. The merge action is then disabled and the reason is shown; the pull request can
+    /// still be inspected.
+    /// </summary>
+    [Parameter] public string? MergeBlockedReason { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback<MergePullRequestChoice> OnMerge { get; set; }
     /// <summary>Raised when the user chooses Close pull request from the merge-action dropdown (or the primary button when that action is selected). The parent still shows its own confirmation before closing the PR.</summary>
@@ -669,7 +679,23 @@
 
     private bool IsPrimaryActionDisabled => _closePrSelected
         ? IsLoading || IsMerging
-        : IsLoading || IsLoadingReviewDetails || IsMerging || Details is not { CanMergeNow: true };
+        : IsMergeActionDisabled(IsLoading, IsLoadingReviewDetails, IsMerging, Details, MergeBlockedReason);
+
+    /// <summary>True when the merge button cannot be used: still loading, merging, GitHub says it cannot merge now, or the repository does not allow a merge (issue 561).</summary>
+    internal static bool IsMergeActionDisabled(
+        bool isLoading,
+        bool isLoadingReviewDetails,
+        bool isMerging,
+        PullRequestMergeDetails? details,
+        string? mergeBlockedReason) =>
+        isLoading
+        || isLoadingReviewDetails
+        || isMerging
+        || !string.IsNullOrWhiteSpace(mergeBlockedReason)
+        || details is not { CanMergeNow: true };
+
+    internal static string GetMergeBlockedText(string mergeBlockedReason) =>
+        $"{mergeBlockedReason.Trim()} The pull request cannot be merged from GrayMoon.";
 
     private string PrimaryActionButtonClass
     {

@@ -79,7 +79,19 @@ public sealed class BulkMergePrRow
     public int UncommittedChangesCount { get; set; }
     public int UnpushedCommitsCount { get; set; }
     public int IncomingCommitsCount { get; set; }
-    public bool IsSelected { get; set; }
+    /// <summary>
+    /// The policy message when this repository's pull request may not be merged (a read only repository), else null.
+    /// Such a row is listed with the reason and is never selected, whatever a snapshot load or Select all sets.
+    /// </summary>
+    public string? MergeBlockedReason { get; init; }
+    /// <summary>False for a row that can never be part of the merge selection.</summary>
+    public bool CanSelect => MergeBlockedReason == null;
+    private bool _isSelected;
+    public bool IsSelected
+    {
+        get => _isSelected && CanSelect;
+        set => _isSelected = value;
+    }
     public BulkMergeRowStatus Status { get; set; } = BulkMergeRowStatus.LoadingSnapshot;
     public string? ErrorMessage { get; set; }
     /// <summary>
