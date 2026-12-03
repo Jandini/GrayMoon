@@ -228,6 +228,53 @@ public sealed class EffectiveVersionResolverTests
     }
 
     [Fact]
+    public async Task A_parent_branch_that_is_not_on_the_remote_keeps_its_own_version_and_is_asked_again()
+    {
+        // Issue 589: the Feature was cut from a Workspace branch that was never pushed. That is an own version and
+        // no failure, and it is not kept: after the parent branch is pushed, the same branch point inherits.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        s.RespondParentNotOnRemote();
+
+        var first = await s.ResolveAsync(bypassCache: false);
+
+        var producer = first.Decisions.Single(d => d.RepositoryId == s.ProducerId);
+        Assert.Equal(EffectiveVersionKind.Own, producer.Kind);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentBranchNotOnRemote, producer.ReasonCode);
+        Assert.Null(first.StopMessage);
+        Assert.Equal(0, s.Registry.Lookups);
+
+        s.RespondBranchPoint(success: true, version: EffectiveVersionScenario.ParentVersion, onRemoteParent: true);
+        var pushed = await s.ResolveAsync(bypassCache: false);
+
+        Assert.Equal(EffectiveVersionKind.InheritedVerified, pushed.Decisions.Single(d => d.RepositoryId == s.ProducerId).Kind);
+        Assert.Equal(2, s.BranchPointCalls);
+    }
+
+    [Fact]
+    public async Task A_branch_point_that_is_not_on_the_remote_parent_is_kept_for_the_same_commit()
+    {
+        // The other "own version" answer keeps its lifetime: origin/<parent> exists and does not hold the commit.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        s.RespondBranchPoint(success: true, version: null, onRemoteParent: false);
+
+        await s.ResolveAsync(bypassCache: false);
+        var second = await s.ResolveAsync(bypassCache: false);
+
+        Assert.Equal(EffectiveVersionReasonCodes.BaselineNotOnRemoteParent, second.Decisions.Single(d => d.RepositoryId == s.ProducerId).ReasonCode);
+        Assert.Equal(1, s.BranchPointCalls);
+    }
+
+    [Fact]
+    public void The_terminal_line_of_an_unpushed_parent_branch_says_own_version_and_why()
+    {
+        var line = EffectiveVersionResolver.TerminalLine(new EffectiveVersionDecision(
+            1, 1, "graymoon-api", EffectiveVersionKind.Own, "1.2.3", "1.2.3", "abc",
+            EffectiveVersionReasonCodes.ParentBranchNotOnRemote, null));
+
+        Assert.Equal("graymoon-api: own version 1.2.3 (the parent branch is not on the remote)", line);
+    }
+
+    [Fact]
     public async Task A_parent_version_that_cannot_be_calculated_keeps_its_own_version_and_stops_nothing()
     {
         await using var s = await EffectiveVersionScenario.CreateAsync();

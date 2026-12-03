@@ -127,6 +127,45 @@ public sealed class GitVersionAtBranchPointTests : IDisposable
         Assert.Null(response.Version);
     }
 
+    [Fact]
+    public async Task A_parent_branch_that_was_never_pushed_is_an_answer_and_not_a_git_failure()
+    {
+        // Issue 589: the Workspace is on a local branch that has no origin ref, and a Feature is cut from it. The
+        // command used to run merge-base against the missing ref, so git printed "fatal: Not a valid object name" in
+        // the operation terminal and the command failed.
+        Git(_repo, "branch feature-parent");
+        Assert.Empty(Git(_repo, "for-each-ref refs/remotes/origin/feature-parent"));
+
+        var response = await RunAsync("feature-parent", _baseline);
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Assert.False(response.ParentOnRemote);
+        Assert.False(response.BaselineOnRemoteParent);
+        Assert.Null(response.Version);
+        Assert.Null(response.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task A_longer_remote_branch_name_does_not_stand_in_for_the_parent()
+    {
+        // origin/release/2.4 exists; "release" is not a branch on origin, although the ref pattern matches below it.
+        var response = await RunAsync("release", _baseline);
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Assert.False(response.ParentOnRemote);
+        Assert.Null(response.Version);
+    }
+
+    [Fact]
+    public async Task A_commit_that_is_not_in_the_repository_still_fails_when_the_parent_is_on_the_remote()
+    {
+        var response = await RunAsync("release/2.4", new string('a', 40));
+
+        Assert.False(response.Success);
+        Assert.Null(response.ParentOnRemote);
+        Assert.NotNull(response.ErrorMessage);
+    }
+
     [FactIfGitVersion]
     public async Task A_Feature_worktree_gets_the_parent_version_and_keeps_its_checkout()
     {

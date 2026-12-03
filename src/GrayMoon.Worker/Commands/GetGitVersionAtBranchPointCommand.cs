@@ -11,6 +11,9 @@ namespace GrayMoon.Worker.Commands;
 /// (<c>git merge-base --is-ancestor</c>) and what GitVersion reports for the parent at that commit
 /// (<c>/b &lt;parent&gt; /c &lt;sha&gt; /nocache</c>). A version counts only when GitVersion's output names the parent
 /// branch and the commit. Never fetches, never changes the checkout.
+/// A parent branch without <c>refs/remotes/origin/&lt;parent&gt;</c> (never pushed, or never fetched) is an answer of its
+/// own (<see cref="GetGitVersionAtBranchPointResponse.ParentOnRemote"/> false): there is no published parent version,
+/// and neither check runs.
 /// </summary>
 public sealed class GetGitVersionAtBranchPointCommand(
     IRepositoryVersionProvider versionProvider,
@@ -39,11 +42,34 @@ public sealed class GetGitVersionAtBranchPointCommand(
         if (!Directory.Exists(repoPath))
             return Fail("Repository not found.");
 
-        // Exit 0: an ancestor; exit 1: not an ancestor; anything else (no origin/<parent>, bad object) is not an answer.
+        // A Feature cut from a Workspace branch that was never pushed has no origin/<parent>. That is asked first and
+        // with a listing, which exits 0 either way: merge-base against a missing ref exits 128 and git's fatal would be
+        // shown in the operation terminal as a failure (issue 589). The pattern also matches below a name
+        // ("origin/release" lists "origin/release/2.4"), so only the exact name counts.
+        var remoteParentRef = "refs/remotes/origin/" + parentBranch;
+        var (listExit, listOut, listErr) = await runner.RunAsync(
+            "git", ["for-each-ref", "--format=%(refname)", remoteParentRef], repoPath, null, cancellationToken, GitLockIntent.Read);
+        if (listExit != 0)
+            return Fail(GitCliOutput.CombineOutput(listOut, listErr) ?? $"origin/{parentBranch} could not be looked up.");
+        var parentOnRemote = (listOut ?? string.Empty)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains(remoteParentRef, StringComparer.Ordinal);
+        if (!parentOnRemote)
+        {
+            logger.LogDebug("Branch point check for {RepoPath}: origin/{Parent} does not exist, so there is no published parent version", repoPath, parentBranch);
+            return new GetGitVersionAtBranchPointResponse
+            {
+                Success = true,
+                BaselineOnRemoteParent = false,
+                ParentOnRemote = false,
+            };
+        }
+
+        // Exit 0: an ancestor; exit 1: not an ancestor; anything else (a bad object) is not an answer.
         // "^{commit}" makes git itself refuse a SHA that is not a commit of this repository, which used to be a
         // git cat-file of its own before this call: one process less for every repository of a new Feature.
         var (ancestorExit, ancestorOut, ancestorErr) = await runner.RunAsync(
-            "git", ["merge-base", "--is-ancestor", commitSha + "^{commit}", "refs/remotes/origin/" + parentBranch], repoPath, null, cancellationToken, GitLockIntent.Read);
+            "git", ["merge-base", "--is-ancestor", commitSha + "^{commit}", remoteParentRef], repoPath, null, cancellationToken, GitLockIntent.Read);
         if (ancestorExit is not (0 or 1))
         {
             logger.LogInformation(

@@ -81,10 +81,13 @@ internal sealed class EffectiveVersionScenario : IAsyncDisposable
     public ValueTask DisposeAsync() => Ctx.DisposeAsync();
 
     /// <summary>The Worker's answer to <c>GetGitVersionAtBranchPoint</c>.</summary>
-    public void RespondBranchPoint(bool success, string? version, bool? onRemoteParent, string? error = null)
+    public void RespondBranchPoint(bool success, string? version, bool? onRemoteParent, string? error = null, bool? parentOnRemote = null)
         => Ctx.WorkerBridge.Respond(
             GrayMoon.Abstractions.Worker.WorkerHubMethods.GetGitVersionAtBranchPoint,
-            new { success, version, baselineOnRemoteParent = onRemoteParent, errorMessage = error });
+            new { success, version, baselineOnRemoteParent = onRemoteParent, errorMessage = error, parentOnRemote });
+
+    /// <summary>The Worker's answer for a parent branch that has no <c>origin/&lt;parent&gt;</c>.</summary>
+    public void RespondParentNotOnRemote() => RespondBranchPoint(success: true, version: null, onRemoteParent: false, parentOnRemote: false);
 
     public int BranchPointCalls
         => Ctx.WorkerBridge.Calls.Count(c => c.Command == GrayMoon.Abstractions.Worker.WorkerHubMethods.GetGitVersionAtBranchPoint);
