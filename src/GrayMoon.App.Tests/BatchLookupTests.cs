@@ -265,6 +265,9 @@ public sealed class BatchLookupTests
         public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
+        public Task<GitChangesFileTextResult> GetFileTextAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
         public Task<GitChangesMutationResult> StageAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 

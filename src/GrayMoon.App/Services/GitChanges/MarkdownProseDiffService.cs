@@ -201,9 +201,14 @@ public sealed class MarkdownProseDiffService
 
     // Generic attributes would read a literal {PLACEHOLDER} after a heading, paragraph or inline element as an
     // attribute block and drop it from the visible text, so it is removed from the advanced set.
+    // Heading ids are GitHub's ("## 1. Setup" is "1-setup"), because that is what a link to a heading is written
+    // for; added before the advanced set, which would otherwise add Markdig's own id style.
     private static MarkdownPipeline CreatePipeline()
     {
-        var builder = new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml();
+        var builder = new MarkdownPipelineBuilder()
+            .UseAutoIdentifiers(Markdig.Extensions.AutoIdentifiers.AutoIdentifierOptions.GitHub)
+            .UseAdvancedExtensions()
+            .DisableHtml();
         builder.Extensions.RemoveAll(static extension => extension is Markdig.Extensions.GenericAttributes.GenericAttributesExtension);
         return builder.Build();
     }

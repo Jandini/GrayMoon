@@ -985,6 +985,11 @@
     color: var(--text-secondary);
 }
 
+/* Back to the file a link was followed from; the header aligns its text on the baseline. */
+.markdown-diff-viewer-header__back {
+    align-self: center;
+}
+
 .markdown-diff-viewer.markdown-body {
     flex: 1 1 auto;
     min-height: 0;

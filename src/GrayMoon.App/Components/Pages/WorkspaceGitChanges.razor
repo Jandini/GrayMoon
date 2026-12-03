@@ -282,6 +282,9 @@
                         {
                             <div class="git-diff-chrome">
                                 <div class="git-diff-chrome__tools">
+                                    @* A linked file that is not a change has no diff: only its Preview. *@
+                                    @if (_linkedDocument == null)
+                                    {
                                     <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown surface">
                                         <button type="button"
                                                 class="btn btn-sm text-nowrap @(_mdSurface == MdSurface.Source ? "btn-secondary" : "btn-outline-secondary")"
@@ -311,6 +314,7 @@
                                                     disabled="@IsMdBeforeDisabled"
                                                     @onclick="() => SetMdPreviewModeAsync(MarkdownProsePreviewMode.Before)">Before</button>
                                         </div>
+                                    }
                                     }
                                 </div>
                                 <div class="git-diff-chrome__actions">
@@ -380,8 +384,12 @@
                             <div class="git-diff-markdown-loading text-muted">Loading document…</div>
                         }
                         <MarkdownDiffViewer @ref="_markdownViewerRef"
-                                            FileName="@System.IO.Path.GetFileName(_selectedRow.FilePath)"
-                                            SideLabel="@MarkdownSideLabel" />
+                                            FileName="@System.IO.Path.GetFileName(MarkdownPreviewFilePath)"
+                                            FilePath="@MarkdownPreviewFilePath"
+                                            SideLabel="@MarkdownSideLabel"
+                                            CanGoBack="@CanGoBackInPreview"
+                                            OnGoBack="GoBackInPreviewAsync"
+                                            OnOpenLink="OpenMarkdownLinkAsync" />
                     </div>
                 }
             </div>

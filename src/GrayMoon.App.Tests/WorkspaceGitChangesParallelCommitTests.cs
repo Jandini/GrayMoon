@@ -125,6 +125,11 @@ public sealed class WorkspaceGitChangesParallelCommitTests
             string path, GitDiffComparison comparison, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public Task<GitChangesFileTextResult> GetFileTextAsync(
+            string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
+            string path, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public Task<GitChangesMutationResult> DiscardAsync(
             string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
             GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>

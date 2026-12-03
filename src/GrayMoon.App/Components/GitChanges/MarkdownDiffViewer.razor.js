@@ -253,7 +253,14 @@ function attachPanZoom(container, content, options = {}) {
         showExpand = true,
         host = null,
         directInteract = false,
+        onLink = null,
     } = options;
+    // A press that starts a pan captures the pointer, so the browser sends no click to a link under it.
+    let panAnchor = null;
+    let panMoved = false;
+    let panDownX = 0;
+    let panDownY = 0;
+    let suppressClick = false;
     const diagramHost = host || content.querySelector('.mermaid') || content;
 
     const apply = () => {
@@ -368,6 +375,10 @@ function attachPanZoom(container, content, options = {}) {
         e.preventDefault();
         clearTextSelection();
         isPanning = true;
+        panAnchor = e.target.closest?.('a') ?? null;
+        panMoved = false;
+        panDownX = e.clientX;
+        panDownY = e.clientY;
         const local = localScale();
         startX = e.clientX / local - translateX;
         startY = e.clientY / local - translateY;
@@ -381,6 +392,9 @@ function attachPanZoom(container, content, options = {}) {
         }
         e.preventDefault();
         clearTextSelection();
+        if (!panMoved && Math.hypot(e.clientX - panDownX, e.clientY - panDownY) > PAN_CLICK_SLOP_PX) {
+            panMoved = true;
+        }
         const local = localScale();
         translateX = e.clientX / local - startX;
         translateY = e.clientY / local - startY;
@@ -399,10 +413,32 @@ function attachPanZoom(container, content, options = {}) {
         } catch {
             // ignore
         }
+
+        // Released where it was pressed: that was a click on the link, not a pan.
+        const anchor = e.type === 'pointerup' && !panMoved ? panAnchor : null;
+        panAnchor = null;
+        // Whatever click the browser still sends for this press must not follow the link a second time.
+        suppressClick = true;
+        setTimeout(() => {
+            suppressClick = false;
+        }, 0);
+        if (anchor && typeof onLink === 'function') {
+            onLink(anchor);
+        }
     };
 
     container.addEventListener('pointerup', endPan);
     container.addEventListener('pointercancel', endPan);
+    container.addEventListener(
+        'click',
+        (e) => {
+            if (suppressClick && !e.target.closest('.mermaid-panzoom-controls')) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        },
+        true,
+    );
 
     container.addEventListener('dblclick', (e) => {
         if (e.target.closest('.mermaid-panzoom-controls')) {
@@ -559,7 +595,7 @@ function onMermaidLightboxKeydown(e) {
     }
 }
 
-async function openMermaidLightbox(source, title) {
+async function openMermaidLightbox(entry, source, title) {
     closeMermaidLightbox();
 
     let mermaid;
@@ -620,11 +656,15 @@ async function openMermaidLightbox(source, title) {
             cleanupMermaidScratch(id);
         }
         host.innerHTML = svg;
+        openSafeLinks(host);
+        // Keyboard activation of a diagram link; a mouse press is a pan and goes through onLink.
+        overlay.addEventListener('click', (e) => onPreviewLinkClick(entry, e));
         attachPanZoom(stage, content, {
             showExpand: false,
             host,
             directInteract: true,
             onClose: closeMermaidLightbox,
+            onLink: (anchor) => activateLink(entry, anchor),
         });
         closeBtn.focus();
     } catch (err) {
@@ -650,7 +690,8 @@ function resolveMermaidDiffKind(node) {
     return null;
 }
 
-async function renderMermaidIn(root) {
+async function renderMermaidIn(entry) {
+    const root = entry.el;
     const nodes = Array.from(root.querySelectorAll('pre.mermaid'));
     if (nodes.length === 0) {
         return;
@@ -704,11 +745,13 @@ async function renderMermaidIn(root) {
                 cleanupMermaidScratch(id);
             }
             host.innerHTML = svg;
+            openSafeLinks(host);
             sizeMermaidFrame(wrap);
             attachPanZoom(wrap, content, {
                 showExpand: true,
                 host,
-                onExpand: () => openMermaidLightbox(source, title),
+                onExpand: () => openMermaidLightbox(entry, source, title),
+                onLink: (anchor) => activateLink(entry, anchor),
             });
         } catch (err) {
             const pre = document.createElement('pre');
@@ -723,10 +766,101 @@ async function renderMermaidIn(root) {
     }
 }
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const LINK_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const PAN_CLICK_SLOP_PX = 4;
+
+/** The address of a document link, or of the SVG link Mermaid draws around a node that has a click target. */
+function linkHref(a) {
+    return (a.getAttribute('href') ?? a.getAttributeNS(XLINK_NS, 'href') ?? '').trim();
+}
+
+/**
+ * external: a scheme or a host, opened by the browser in a new tab. heading: only "#id", a heading of the
+ * document shown. file: a path; the page decides whether it is a markdown file of the repository.
+ */
+function linkKind(href) {
+    if (!href) {
+        return 'none';
+    }
+    if (href.startsWith('#')) {
+        return 'heading';
+    }
+    if (href.startsWith('//') || LINK_SCHEME.test(href)) {
+        return 'external';
+    }
+    return 'file';
+}
+
+/** Only external links leave the page; heading and file links are followed by onPreviewLinkClick. */
 function openSafeLinks(root) {
-    for (const a of root.querySelectorAll('a[href]')) {
-        a.setAttribute('target', '_blank');
-        a.setAttribute('rel', 'noopener noreferrer');
+    for (const a of root.querySelectorAll('a')) {
+        if (linkKind(linkHref(a)) === 'external') {
+            a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
+        } else {
+            a.removeAttribute('target');
+        }
+    }
+}
+
+/** Scrolls the document to the heading with this id (already decoded). False when it has none. */
+function scrollToHeadingIn(entry, headingId) {
+    if (!headingId) {
+        return false;
+    }
+    const target = entry.el.querySelector(`[id="${CSS.escape(headingId)}"]`);
+    if (!target) {
+        return false;
+    }
+    target.scrollIntoView({ block: 'start' });
+    return true;
+}
+
+/** Follows a heading or file link inside the Preview. False for a link the browser has to open itself. */
+function followLink(entry, anchor, event) {
+    const href = linkHref(anchor);
+    const kind = linkKind(href);
+    if (kind !== 'heading' && kind !== 'file') {
+        return false;
+    }
+
+    event?.preventDefault();
+    if (kind === 'heading') {
+        let headingId = href.slice(1);
+        try {
+            headingId = decodeURIComponent(headingId);
+        } catch {
+            // not percent-encoding: the id is used as written
+        }
+        closeMermaidLightbox();
+        scrollToHeadingIn(entry, headingId);
+        return true;
+    }
+
+    // The page resolves the path against the file shown and replaces the document when it can be opened.
+    entry.dotNetRef?.invokeMethodAsync('OpenLinkAsync', href).catch(() => {});
+    return true;
+}
+
+/** A link of a diagram whose press was taken by pan: there is no browser click to open an external link. */
+function activateLink(entry, anchor) {
+    if (followLink(entry, anchor, null)) {
+        return;
+    }
+    const href = linkHref(anchor);
+    if (linkKind(href) === 'external') {
+        window.open(href, '_blank', 'noopener,noreferrer');
+    }
+}
+
+function onPreviewLinkClick(entry, e) {
+    if (e.defaultPrevented || e.button !== 0) {
+        return;
+    }
+    const anchor = e.target.closest?.('a');
+    if (anchor) {
+        followLink(entry, anchor, e);
     }
 }
 
@@ -1502,7 +1636,7 @@ function releaseFindKeyListener() {
     findKeyListener = null;
 }
 
-export async function init(elementId) {
+export async function init(elementId, dotNetRef) {
     const el = document.getElementById(elementId);
     if (!el) {
         return false;
@@ -1514,6 +1648,9 @@ export async function init(elementId) {
 
     const entry = {
         el,
+        dotNetRef: dotNetRef ?? null,
+        contentVersion: 0,
+        onLinkClick: null,
         changeIndex: -1,
         findOpen: false,
         findQuery: '',
@@ -1529,6 +1666,8 @@ export async function init(elementId) {
         wrap: null,
     };
     viewers.set(elementId, entry);
+    entry.onLinkClick = (e) => onPreviewLinkClick(entry, e);
+    el.addEventListener('click', entry.onLinkClick);
     el.addEventListener('wheel', onPreviewWheel, { passive: false });
     applyPreviewZoom(entry);
     ensureFindWidget(entry);
@@ -1544,12 +1683,13 @@ export function zoomPreview(action) {
         : 1);
 }
 
-export async function setHtml(elementId, html) {
+export async function setHtml(elementId, html, headingId) {
     const entry = viewers.get(elementId);
     if (!entry) {
         return;
     }
 
+    const version = ++entry.contentVersion;
     closeMermaidLightbox();
     entry.el.innerHTML = html || '';
     entry.changeIndex = -1;
@@ -1563,8 +1703,20 @@ export async function setHtml(elementId, html) {
         return;
     }
 
-    await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry.el)]);
+    await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);
     refreshFindAfterContent(entry);
+    // After the diagrams: they change the height of everything above the heading.
+    if (headingId && version === entry.contentVersion) {
+        scrollToHeadingIn(entry, headingId);
+    }
+}
+
+/** Scrolls the document shown to one of its headings (the id as the page resolved it). */
+export function scrollToHeading(elementId, headingId) {
+    const entry = viewers.get(elementId);
+    if (entry) {
+        scrollToHeadingIn(entry, headingId);
+    }
 }
 
 export function clear(elementId) {
@@ -1573,6 +1725,7 @@ export function clear(elementId) {
         return;
     }
 
+    entry.contentVersion++;
     closeMermaidLightbox();
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);
@@ -1641,6 +1794,8 @@ export function dispose(elementId) {
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);
     entry.widget?.remove();
+    entry.el.removeEventListener('click', entry.onLinkClick);
+    entry.dotNetRef = null;
     entry.el.removeEventListener('wheel', onPreviewWheel);
     entry.el.innerHTML = '';
     viewers.delete(elementId);

@@ -390,33 +390,7 @@ public sealed class MarkdownImageEmbedder(
             return null;
         }
 
-        var combined = string.IsNullOrEmpty(markdownDir)
-            ? cleaned
-            : $"{markdownDir.TrimEnd('/')}/{cleaned}";
-
-        var segments = new List<string>();
-        foreach (var part in combined.Split('/', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (part == ".")
-            {
-                continue;
-            }
-
-            if (part == "..")
-            {
-                if (segments.Count == 0)
-                {
-                    return null;
-                }
-
-                segments.RemoveAt(segments.Count - 1);
-                continue;
-            }
-
-            segments.Add(part);
-        }
-
-        return segments.Count == 0 ? null : string.Join('/', segments);
+        return MarkdownLinkResolver.CombinePath(markdownDir, cleaned);
     }
 
     private static bool IsHttpUrl(string src) =>
