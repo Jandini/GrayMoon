@@ -352,6 +352,46 @@ public sealed class MarkdownPreviewLinkTests
         Assert.Contains("OnOpenLink=\"OpenMarkdownLinkAsync\"", PageMarkup);
     }
 
+    /// <summary>
+    /// Issue 587: the Back button made the preview header taller, and the file name was not level with it. The
+    /// button (1.35rem) is taller than one line of the header, so its margin has to take the difference, and the
+    /// header has to center its items. Measured in a browser once; this holds the numbers that give the result.
+    /// </summary>
+    [Fact]
+    public void The_back_button_does_not_make_the_preview_header_taller_and_is_level_with_the_text()
+    {
+        var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "git-changes.css"));
+
+        var header = CssRule(css, ".markdown-diff-viewer-header {");
+        Assert.Contains("align-items: center;", header);
+
+        // Bootstrap's body line height, which the header inherits.
+        const decimal lineHeight = 1.5m;
+        var line = Rem(header, "font-size") * lineHeight;
+
+        var button = Rem(CssRule(css, ".git-diff-expand-btn {"), "height");
+        var margin = Rem(CssRule(css, ".markdown-diff-viewer-header__back {"), "margin-block");
+        Assert.True(button > line, "The button is expected to be taller than the line; if not, the margin can go.");
+        Assert.True(
+            button + (2 * margin) <= line,
+            $"The Back button takes {button + (2 * margin)}rem of the header row and one line of text is {line}rem.");
+    }
+
+    private static string CssRule(string css, string selectorStart)
+    {
+        var start = css.IndexOf("\n" + selectorStart, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Expected CSS rule '{selectorStart}'.");
+        return css[start..css.IndexOf('}', start)];
+    }
+
+    private static decimal Rem(string rule, string property)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            rule, @"(?<![\w-])" + property + @":\s*(-?[\d.]+)rem;");
+        Assert.True(match.Success, $"Expected '{property}' in rem in: {rule}");
+        return decimal.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     [Fact]
     public void A_linked_file_that_is_not_a_change_has_no_diff_controls()
     {
