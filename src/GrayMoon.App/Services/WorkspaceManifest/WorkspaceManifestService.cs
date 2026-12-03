@@ -681,14 +681,22 @@ public sealed class WorkspaceManifestService(
     private static WorkspaceManifestDrift Compare(WorkspaceManifest file, WorkspaceManifest database)
     {
         var added = new List<string>();
+        var incoming = new List<GrayMoon.Application.WorkspaceManifest.WorkspaceManifestIncomingRepository>();
         var removed = new List<string>();
 
         var databaseByUrl = ByRepositoryUrl(database.Repositories);
         var fileByUrl = ByRepositoryUrl(file.Repositories);
         foreach (var (url, repository) in fileByUrl.OrderBy(p => p.Value.Name, StringComparer.OrdinalIgnoreCase))
         {
-            if (!databaseByUrl.ContainsKey(url))
-                added.Add(repository.Name);
+            if (databaseByUrl.ContainsKey(url))
+                continue;
+
+            added.Add(repository.Name);
+            incoming.Add(new(
+                repository.Name,
+                repository.RepositoryUrl,
+                repository.ConnectorUrl,
+                WorkspaceRepositoryRevisionPins.IsReference(file, repository)));
         }
 
         foreach (var (url, repository) in databaseByUrl.OrderBy(p => p.Value.Name, StringComparer.OrdinalIgnoreCase))
@@ -730,6 +738,7 @@ public sealed class WorkspaceManifestService(
         {
             ChangedReference = changedReference,
             ReferenceDefaultChanged = referenceDefaultChanged,
+            IncomingRepositories = incoming,
         };
     }
 

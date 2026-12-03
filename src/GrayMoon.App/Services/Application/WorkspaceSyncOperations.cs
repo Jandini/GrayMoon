@@ -2,6 +2,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Queries;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.WorkspaceManifest;
 
 namespace GrayMoon.App.Services.Application;
 
@@ -12,9 +13,11 @@ public sealed class WorkspaceSyncOperations(
     WorkspaceRepository workspaceRepository,
     WorkspaceGitService workspaceGitService,
     IWorkspaceFeatureContextResolver contextResolver,
-    IWorkspaceRepositoryLinkListQueryService linkListQueryService) : IWorkspaceSyncOperations
+    IWorkspaceRepositoryLinkListQueryService linkListQueryService,
+    IWorkspaceIncomingRepositories incomingRepositories,
+    ILogger<WorkspaceSyncOperations> logger) : IWorkspaceSyncOperations
 {
-    public Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
+    public async Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         IReadOnlyList<int>? repositoryIds,
@@ -23,7 +26,8 @@ public sealed class WorkspaceSyncOperations(
         IProgress<OperationProgress>? progress,
         Action<int, RepoGitVersionInfo> updateRepoGitInfo,
         Action<int, RepoSyncStatus> setRepoSyncStatus)
-        => syncHandler.RunSyncAsync(
+    {
+        var results = await syncHandler.RunSyncAsync(
             workspaceId,
             contextId,
             repositoryIds,
@@ -32,6 +36,107 @@ public sealed class WorkspaceSyncOperations(
             progress,
             updateRepoGitInfo,
             setRepoSyncStatus);
+
+        // Null and empty both mean every repository, as in the sync itself.
+        var incoming = await AddIncomingRepositoriesAsync(
+            workspaceId, contextId, repositoryIds is { Count: > 0 } ? repositoryIds : null, progress, cancellationToken);
+        if (incoming.AddedRepositoryIds.Count == 0)
+            return results;
+
+        // The first sync of the added repositories clones them, inside the same operation.
+        var addedResults = await syncHandler.RunSyncAsync(
+            workspaceId,
+            contextId,
+            incoming.AddedRepositoryIds,
+            skipDependencyLevelPersistence: false,
+            cancellationToken,
+            progress,
+            updateRepoGitInfo,
+            setRepoSyncStatus);
+
+        var all = new Dictionary<int, RepoGitVersionInfo>(results);
+        foreach (var (repositoryId, info) in addedResults)
+            all[repositoryId] = info;
+        return all;
+    }
+
+    /// <summary>
+    /// After a Sync or Pull in the special Workspace that handled the Workspace repository: links the repositories
+    /// its definition lists and the Workspace does not have (issue 590). A Feature context never does this.
+    /// </summary>
+    private async Task<IncomingRepositoriesResult> AddIncomingRepositoriesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyCollection<int>? handledRepositoryIds,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (handledRepositoryIds is { Count: 0 })
+            return IncomingRepositoriesResult.None;
+
+        var context = await contextResolver.GetRequiredAsync(contextId, workspaceId, cancellationToken);
+        if (!context.IsSpecialWorkspace)
+            return IncomingRepositoriesResult.None;
+
+        var incoming = await incomingRepositories.AddAsync(workspaceId, handledRepositoryIds, progress, cancellationToken);
+        foreach (var warning in incoming.Warnings)
+            logger.LogWarning("Workspace definition repositories: {Warning} WorkspaceId={WorkspaceId}", warning, workspaceId);
+        return incoming;
+    }
+
+    /// <summary>
+    /// The incoming-repository step of a Pull whose own work is in <paramref name="result"/>. The added repositories
+    /// are synced (cloned) here; one that could not be synced is reported on its row, and a failed follow-up step as
+    /// a warning. The pull's own outcome is kept.
+    /// </summary>
+    private async Task<OperationResult> WithIncomingRepositoriesAsync(
+        OperationResult result,
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyCollection<int> pulledRepositoryIds,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var incoming = await AddIncomingRepositoriesAsync(workspaceId, contextId, pulledRepositoryIds, progress, cancellationToken);
+        var warnings = incoming.Warnings.ToList();
+        var repoErrors = result.RepoErrors is null
+            ? new Dictionary<int, string>()
+            : new Dictionary<int, string>(result.RepoErrors);
+
+        if (incoming.AddedRepositoryIds.Count > 0)
+        {
+            try
+            {
+                var infos = await syncHandler.RunSyncAsync(
+                    workspaceId,
+                    contextId,
+                    incoming.AddedRepositoryIds,
+                    skipDependencyLevelPersistence: false,
+                    cancellationToken,
+                    progress,
+                    (_, _) => { },
+                    (_, _) => { });
+                foreach (var (repositoryId, info) in infos)
+                {
+                    if (info.FatalSyncFailure)
+                        repoErrors[repositoryId] = string.IsNullOrWhiteSpace(info.ErrorMessage) ? "Sync failed." : info.ErrorMessage;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Syncing the repositories added from the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+                warnings.Add($"{string.Join(", ", incoming.AddedNames)} was added from the Workspace definition but could not be synced: {ex.Message}");
+            }
+        }
+
+        if (warnings.Count == 0 && repoErrors.Count == (result.RepoErrors?.Count ?? 0))
+            return result;
+
+        var updated = result with { RepoErrors = repoErrors.Count > 0 ? repoErrors : null };
+        return result.Success && warnings.Count > 0
+            ? updated with { Warnings = warnings, WarningSummary = string.Join(" ", warnings) }
+            : updated;
+    }
 
     public Task<ReturnToDefaultPlan> AnalyzeReturnToDefaultAsync(
         int workspaceId,
@@ -93,7 +198,8 @@ public sealed class WorkspaceSyncOperations(
         if (!string.IsNullOrWhiteSpace(pageError))
             return OperationResult.Fail(pageError);
 
-        return OperationResult.Ok();
+        return await WithIncomingRepositoriesAsync(
+            OperationResult.Ok(), workspaceId, contextId, [repositoryId], progress, cancellationToken);
     }
 
     public async Task<OperationResult> PullLevelAsync(
@@ -122,12 +228,19 @@ public sealed class WorkspaceSyncOperations(
             },
             err => pageError = err);
 
-        if (repoErrors.Count > 0)
-            return OperationResult.Fail("Pull failed.", repoErrors) with { Skipped = skipped };
-        if (!string.IsNullOrWhiteSpace(pageError))
-            return OperationResult.Fail(pageError);
+        // A repository whose pull failed or that the policy left out did not bring a new definition.
+        var pulled = repositoryIds
+            .Where(id => !repoErrors.ContainsKey(id) && skipped.All(skip => skip.RepositoryId != id))
+            .ToList();
+        var result = repoErrors.Count > 0
+            ? OperationResult.Fail("Pull failed.", repoErrors) with { Skipped = skipped }
+            : !string.IsNullOrWhiteSpace(pageError)
+                ? OperationResult.Fail(pageError)
+                : OperationResult.Ok() with { Skipped = skipped };
+        if (!string.IsNullOrWhiteSpace(pageError) && repoErrors.Count == 0)
+            return result;
 
-        return OperationResult.Ok() with { Skipped = skipped };
+        return await WithIncomingRepositoriesAsync(result, workspaceId, contextId, pulled, progress, cancellationToken);
     }
 
     public async Task<OperationResult> UndoPushAsync(

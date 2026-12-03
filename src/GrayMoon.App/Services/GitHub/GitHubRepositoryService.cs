@@ -9,7 +9,7 @@ public sealed class GitHubRepositoryService(
     GitHubRepositoryRepository repositoryRepository,
     GitHubService gitHubService,
     IOptions<WorkspaceOptions> workspaceOptions,
-    ILogger<GitHubRepositoryService> logger)
+    ILogger<GitHubRepositoryService> logger) : IRepositoryCatalogRefresher
 {
     public async Task<List<GitHubRepositoryEntry>> GetRepositoriesAsync()
     {

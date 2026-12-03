@@ -117,6 +117,8 @@ public sealed class SharedLinkWriteConventionTests
             "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
         ["GrayMoon.App.Services.Application.WorkspaceRepositoryOperations"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
             "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
+        ["GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
+            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
     };
 
     [Fact]

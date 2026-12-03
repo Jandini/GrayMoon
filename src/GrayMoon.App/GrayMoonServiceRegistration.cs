@@ -133,6 +133,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<ConnectorHealthService>();
         services.AddScoped<HomeNavAttentionMonitor>();
         services.AddScoped<GitHubRepositoryService>();
+        services.AddScoped<IRepositoryCatalogRefresher>(provider => provider.GetRequiredService<GitHubRepositoryService>());
         services.AddScoped<IRepositoryListQueryService, RepositoryListQueryService>();
         services.AddScoped<IWorkspaceProjectListQueryService, WorkspaceProjectListQueryService>();
         services.AddScoped<IWorkspaceRepositoryLinkListQueryService, WorkspaceRepositoryLinkListQueryService>();
@@ -211,6 +212,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspaceAiGenerationOperations, WorkspaceAiGenerationOperations>();
         services.AddSingleton<IWorkspaceManifestFile, WorkspaceManifestFile>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService, GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService>();
+        services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceIncomingRepositories, GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories>();
         services.AddScoped<GrayMoon.App.Services.WorkspaceManifest.IRemoteWorkspaceManifestReader, GrayMoon.App.Services.WorkspaceManifest.GitHubRemoteWorkspaceManifestReader>();
         services.AddScoped<GrayMoon.Application.Workspaces.IRemoteRepositoryBranchReader, GrayMoon.App.Services.WorkspaceManifest.GitHubRemoteWorkspaceManifestReader>();
         services.AddScoped<WorkspaceRepositoryDetacher>();

@@ -18,6 +18,12 @@ public sealed record WorkspaceManifestDrift(
     /// <summary>True when the read-only default for new repositories differs between the file and the database.</summary>
     public bool ReferenceDefaultChanged { get; init; }
 
+    /// <summary>
+    /// The entries behind <see cref="AddedRepositories"/>: repositories the file lists and the Workspace does not
+    /// have, with what is needed to find and link them.
+    /// </summary>
+    public IReadOnlyList<WorkspaceManifestIncomingRepository> IncomingRepositories { get; init; } = [];
+
     /// <summary>Most repository names one sentence lists; the rest is "and N more".</summary>
     public const int MaxNamedRepositories = 5;
 
@@ -40,3 +46,12 @@ public sealed record WorkspaceManifestDrift(
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 }
+/// <summary>
+/// A repository that the Workspace definition lists and the Workspace does not have. <see cref="IsReference"/> is
+/// the read only state the file gives it (its own <c>reference</c>, else the file's <c>workspace.reference</c>).
+/// </summary>
+public sealed record WorkspaceManifestIncomingRepository(
+    string Name,
+    string RepositoryUrl,
+    string ConnectorUrl,
+    bool IsReference);

@@ -148,6 +148,7 @@ User can
   restore a Workspace from a Workspace repository
   see it first on the Repositories page, under its own "Workspace" group header
   resolve a definition-drift banner with "Write Workspace definition to disk" or "Dismiss"
+  get a repository that arrived with a pulled definition added by Sync or Pull, or read on the banner why it was not
 
 Rules
   at most one per Workspace; Role = Workspace on WorkspaceRepositoryLink
@@ -542,6 +543,8 @@ recompute dependencies
 refresh PR as needed
 import versionFiles from graymoon.json when the Sync includes the Workspace repository (special context)
 detect definition drift when the Sync includes the Workspace repository
+add the repositories graymoon.json lists and the Workspace does not have (IWorkspaceSyncOperations only, special
+  context, when the Sync or Pull handled the Workspace repository): fetch repositories if one is unknown, link, sync
 broadcast Workspace sync
 ```
 
@@ -1483,7 +1486,7 @@ Those are future architecture projects and must not be described as current prod
 bulk New Branch / Switch Branch (BranchModal) has no worktree-occupancy awareness; a bulk switch can hit
   "already checked out" for a branch held by a Feature
 the context selector has no type-to-filter
-the drift banner offers only Write / Dismiss (no diff review)
+the drift banner offers only Write / Dismiss (no diff review); only an added repository is applied from the file
 the Workspace repository must be an imported GitHub repository (no local-only Workspace repository)
 Restore does not import unknown repositories; missing ones are only reported
 ```
