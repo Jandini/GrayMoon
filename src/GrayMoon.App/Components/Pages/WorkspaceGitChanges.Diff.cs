@@ -181,9 +181,16 @@ public sealed partial class WorkspaceGitChanges
         _diffReviewEscDotNetRef = null;
     }
 
-    private async Task LoadDiffAsync(GitChangesTreeRow row, DiffLanding landing = DiffLanding.Default)
+    /// <param name="followedLink">The file was reached by a link of the markdown Preview (or its Back button): the way back is kept.</param>
+    /// <param name="heading">Heading the markdown Preview scrolls to; only with <paramref name="followedLink"/>.</param>
+    private async Task LoadDiffAsync(
+        GitChangesTreeRow row, DiffLanding landing = DiffLanding.Default, bool followedLink = false, string? heading = null)
     {
         var requestVersion = ++_diffRequestVersion;
+
+        // Any other way to a file (the tree, the change walk, the restored selection) starts a new history.
+        ResetMarkdownLinkState(keepHistory: followedLink);
+        _pendingMdHeading = heading;
 
         _selectedDiff = null;
         _diffError = null;

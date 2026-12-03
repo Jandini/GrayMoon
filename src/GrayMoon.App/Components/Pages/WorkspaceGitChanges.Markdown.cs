@@ -103,33 +103,15 @@ public sealed partial class WorkspaceGitChanges
     }
 
     private string MarkdownSideLabel =>
-        _selectedRow == null
+        _linkedDocument != null
+            ? "(Working Tree)"
+            : _selectedRow == null
             ? string.Empty
             : _selectedRow.IsStagedSection
                 ? (EffectiveMdPreviewMode == MarkdownProsePreviewMode.Before ? "(HEAD)" : "(Index)")
                 : (EffectiveMdPreviewMode == MarkdownProsePreviewMode.Before ? "(Index)" : "(Working Tree)");
 
-    /// <summary>
-    /// Extensions treated as markdown on Changes. Includes Cursor rules (<c>.mdc</c>) and the
-    /// older aliases recognized by GitHub Linguist, VS Code, Pandoc, and Docusaurus.
-    /// </summary>
-    private static readonly HashSet<string> MarkdownExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".md",
-        ".markdown",
-        ".mdown",
-        ".mkdn",
-        ".mkd",
-        ".mdwn",
-        ".mkdown",
-        ".mdtxt",
-        ".mdtext",
-        ".markdn",
-        ".mdc",
-    };
-
-    private static bool IsMarkdownPath(string path) =>
-        MarkdownExtensions.Contains(Path.GetExtension(path));
+    private static bool IsMarkdownPath(string path) => MarkdownLinkResolver.IsMarkdownPath(path);
 
     private async Task EnsureMdPreferenceLoadedAsync()
     {
@@ -309,35 +291,22 @@ public sealed partial class WorkspaceGitChanges
             }
 
             var html = result.Html ?? string.Empty;
-            if (!string.IsNullOrEmpty(html)
-                && _selectedRow is { FilePath: { } mdPath, WorkspaceRepositoryId: var wrId })
+            if (_selectedRow is { FilePath: { } mdPath, WorkspaceRepositoryId: var wrId })
             {
-                var resolved = await ResolveRepositoryAsync(wrId);
-                if (resolved is { } repo)
-                {
-                    var githubToken = await TryGetRepositoryGitHubTokenAsync(wrId);
-                    html = await MarkdownImageEmbedder.EmbedAsync(
-                        html,
-                        repo.Root,
-                        repo.WorkspaceName,
-                        repo.RepositoryName,
-                        repo.WorkspaceRepositoryName,
-                        mdPath,
-                        githubToken);
-                }
-                else
-                {
-                    html = MarkdownImageEmbedder.RewriteUnembeddedRemoteImages(html);
-                }
+                html = await EmbedPreviewImagesAsync(html, wrId, mdPath);
             }
             else if (!string.IsNullOrEmpty(html))
             {
                 html = MarkdownImageEmbedder.RewriteUnembeddedRemoteImages(html);
             }
 
+            // A followed link names the heading once; a later mode switch shows the document from its top.
+            var heading = _pendingMdHeading;
+            _pendingMdHeading = null;
+
             if (_markdownViewerRef != null)
             {
-                await _markdownViewerRef.SetHtmlAsync(html);
+                await _markdownViewerRef.SetHtmlAsync(html, heading);
             }
         }
         finally
@@ -345,6 +314,31 @@ public sealed partial class WorkspaceGitChanges
             _isMarkdownPreviewLoading = false;
             StateHasChanged();
         }
+    }
+
+    /// <summary>Embeds the images of a rendered markdown file of the repository (relative to that file).</summary>
+    private async Task<string> EmbedPreviewImagesAsync(string html, int workspaceRepositoryId, string markdownPath)
+    {
+        if (string.IsNullOrEmpty(html))
+        {
+            return html;
+        }
+
+        var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
+        if (resolved is not { } repo)
+        {
+            return MarkdownImageEmbedder.RewriteUnembeddedRemoteImages(html);
+        }
+
+        var githubToken = await TryGetRepositoryGitHubTokenAsync(workspaceRepositoryId);
+        return await MarkdownImageEmbedder.EmbedAsync(
+            html,
+            repo.Root,
+            repo.WorkspaceName,
+            repo.RepositoryName,
+            repo.WorkspaceRepositoryName,
+            markdownPath,
+            githubToken);
     }
 
     private async Task<string?> TryGetRepositoryGitHubTokenAsync(int workspaceRepositoryId)

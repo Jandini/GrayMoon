@@ -15,8 +15,23 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
     [Parameter] public string? FileName { get; set; }
     [Parameter] public string SideLabel { get; set; } = string.Empty;
 
+    /// <summary>Repository-relative path of the file shown; the tooltip of the file name.</summary>
+    [Parameter] public string? FilePath { get; set; }
+
+    /// <summary>
+    /// Raised with the link as written when a link to a file is clicked, in the document or in a diagram.
+    /// Links with a scheme and links to a heading of the same document are handled by the script.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnOpenLink { get; set; }
+
+    /// <summary>Shows the Back button of the header.</summary>
+    [Parameter] public bool CanGoBack { get; set; }
+
+    [Parameter] public EventCallback OnGoBack { get; set; }
+
     private readonly string _elementId = $"markdown-diff-viewer-{Guid.NewGuid():N}";
     private IJSObjectReference? _module;
+    private DotNetObjectReference<MarkdownDiffViewer>? _dotNetRef;
     private bool _initialized;
     private bool _disposed;
 
@@ -31,7 +46,8 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
         {
             _module = await JSRuntime.InvokeAsync<IJSObjectReference>(
                 "import", "./Components/GitChanges/MarkdownDiffViewer.razor.js");
-            _initialized = await _module.InvokeAsync<bool>("init", _elementId);
+            _dotNetRef = DotNetObjectReference.Create(this);
+            _initialized = await _module.InvokeAsync<bool>("init", _elementId, _dotNetRef);
         }
         catch (JSDisconnectedException)
         {
@@ -41,7 +57,14 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
         }
     }
 
-    public async Task SetHtmlAsync(string html)
+    /// <summary>Invoked by the script when a link to a file is clicked.</summary>
+    [JSInvokable]
+    public Task OpenLinkAsync(string href) =>
+        _disposed ? Task.CompletedTask : InvokeAsync(() => OnOpenLink.InvokeAsync(href));
+
+    /// <param name="html">The rendered document.</param>
+    /// <param name="headingId">Heading to scroll to once the document and its diagrams are drawn; null for the top.</param>
+    public async Task SetHtmlAsync(string html, string? headingId = null)
     {
         if (!await EnsureReadyAsync())
         {
@@ -50,7 +73,27 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
 
         try
         {
-            await _module!.InvokeVoidAsync("setHtml", _elementId, html ?? string.Empty);
+            await _module!.InvokeVoidAsync("setHtml", _elementId, html ?? string.Empty, headingId);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    /// <summary>Scrolls the document that is shown to one of its headings.</summary>
+    public async Task ScrollToHeadingAsync(string headingId)
+    {
+        if (!await EnsureReadyAsync())
+        {
+            return;
+        }
+
+        try
+        {
+            await _module!.InvokeVoidAsync("scrollToHeading", _elementId, headingId);
         }
         catch (JSDisconnectedException)
         {
@@ -167,5 +210,8 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
             {
             }
         }
+
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
     }
 }

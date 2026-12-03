@@ -655,6 +655,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         _selectedRow = null;
         _selectedDiff = null;
         _diffError = null;
+        ResetMarkdownLinkState(keepHistory: false);
         _scrollSelectionIntoViewPending = false;
         _hideTreePendingRestore = false;
 

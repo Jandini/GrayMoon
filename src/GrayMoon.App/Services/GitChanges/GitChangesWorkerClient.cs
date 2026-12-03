@@ -1,4 +1,5 @@
 using GrayMoon.Abstractions.Workspaces;
+using GrayMoon.App.Models.Api;
 using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Git;
 
@@ -17,6 +18,14 @@ public sealed class GitChangesDiffResult
     public bool Success { get; set; }
     public string? ErrorMessage { get; set; }
     public GitDiffDocument? Diff { get; set; }
+}
+
+/// <summary>The text of one repository file as it is on disk, or why it could not be read.</summary>
+public sealed class GitChangesFileTextResult
+{
+    public bool Success { get; set; }
+    public string? ErrorMessage { get; set; }
+    public string? Content { get; set; }
 }
 
 /// <summary>
@@ -58,6 +67,14 @@ public interface IGitChangesWorkerClient
     Task<GitChangesDiffResult> GetDiffAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
         string path, GitDiffComparison comparison, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads a text file of the repository from disk (Worker <c>GetFileContents</c>). The Worker rejects a path
+    /// that leaves the repository; a file that is not there, is binary or is too large is an error with its reason.
+    /// </summary>
+    Task<GitChangesFileTextResult> GetFileTextAsync(
+        string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
+        string path, CancellationToken cancellationToken);
 
     Task<GitChangesMutationResult> StageAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
@@ -123,6 +140,28 @@ public sealed class GitChangesWorkerClient(
         var response = await workerBridge.SendCommandAsync("GetGitFileDiff", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesDiffResult>(response.Data)
             ?? new GitChangesDiffResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };
+    }
+
+    public async Task<GitChangesFileTextResult> GetFileTextAsync(
+        string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
+        string path, CancellationToken cancellationToken)
+    {
+        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, filePath = path };
+        var response = await workerBridge.SendCommandAsync("GetFileContents", args, cancellationToken);
+        if (!response.Success)
+        {
+            return new GitChangesFileTextResult { ErrorMessage = response.Error ?? "No response from worker." };
+        }
+
+        var data = WorkerResponseJson.DeserializeWorkerResponse<WorkerGetFileContentsResponse>(response.Data);
+        if (data is null)
+        {
+            return new GitChangesFileTextResult { ErrorMessage = $"The Worker returned an unreadable response for {path}." };
+        }
+
+        return string.IsNullOrWhiteSpace(data.ErrorMessage)
+            ? new GitChangesFileTextResult { Success = true, Content = data.Content ?? string.Empty }
+            : new GitChangesFileTextResult { ErrorMessage = data.ErrorMessage };
     }
 
     public async Task<GitChangesMutationResult> StageAsync(

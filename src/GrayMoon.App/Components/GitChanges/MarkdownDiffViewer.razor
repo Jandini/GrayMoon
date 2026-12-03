@@ -3,9 +3,19 @@
 
 <div class="markdown-diff-viewer-wrap">
     <div class="markdown-diff-viewer-header">
+        @if (CanGoBack)
+        {
+            <button type="button"
+                    class="git-diff-expand-btn markdown-diff-viewer-header__back"
+                    title="Back to the file you came from"
+                    aria-label="Back to the file you came from"
+                    @onclick="OnGoBack">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </button>
+        }
         @if (!string.IsNullOrEmpty(FileName))
         {
-            <strong class="markdown-diff-viewer-header__file">@FileName</strong>
+            <strong class="markdown-diff-viewer-header__file" title="@FilePath">@FileName</strong>
         }
         @if (!string.IsNullOrEmpty(SideLabel))
         {
