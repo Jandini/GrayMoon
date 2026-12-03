@@ -979,7 +979,7 @@ Creating a Feature does not require that switch. When the CodeGraph CLI is insta
 
 - At the end of Create, when the box is ticked, and at the end of Repair when the switch is on, the Worker starts `codegraph init` in the Feature root in the background. The overlay shows its output with a Background button instead of Abort; Background stops only the watching, the build continues and the operation completes.
 - At the start of Remove and Roll back, before any worktree goes, GrayMoon stops a running build, ends the CodeGraph processes recorded in the Feature's `.codegraph` folder (typically an AI tool's MCP daemon that keeps the database open), runs `codegraph uninit` and deletes `.codegraph` if that fails. Files of `.codegraph` that are committed in the Workspace repository (CodeGraph's own `.gitignore`) are put back afterwards, so removing the index never leaves the Feature with an uncommitted change. This runs even when the switch is off, because a ticked box can leave an index behind, and a leftover index blocks removing the worktree.
-- Every CodeGraph failure is only logged and never fails the Feature operation. CodeGraph is not a host prerequisite; the Worker page shows its version when installed.
+- Every CodeGraph failure is only logged and never fails the Feature operation. CodeGraph is never required by a Workspace profile. The Worker page's Host tab shows its version when installed, and otherwise its install command (`npm i -g @colbymchenry/codegraph` when the Worker found Node.js on the host, else CodeGraph's Windows installer, which brings its own Node.js runtime); GrayMoon Desktop's Install Now installs it with the other missing tools.
 
 ### 22D. Known gaps
 

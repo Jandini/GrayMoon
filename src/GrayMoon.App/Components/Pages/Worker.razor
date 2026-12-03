@@ -135,7 +135,7 @@
                                         <span class="text-muted">@PrerequisiteLabel(HostPrerequisiteIds.GitVersion)</span>
                                         <span>@PrerequisiteCell(hostInfo.Versions.GitVersionToolVersion, HostPrerequisiteInstallCommands.GitVersion)</span>
                                         <span class="text-muted" title="Optional. Features get their own CodeGraph index when the Workspace definition has &quot;codegraph&quot;: true.">CodeGraph</span>
-                                        <span>@VersionBadge(hostInfo.CodeGraphVersion)</span>
+                                        <span>@PrerequisiteCell(hostInfo.Versions.CodeGraphVersion, HostPrerequisiteInstallCommands.CodeGraph(hostInfo.Versions.IsNodeInstalled))</span>
                                         <span class="text-muted">@PrerequisiteLabel(HostPrerequisiteIds.Claude)</span>
                                         <span>@PrerequisiteCell(hostInfo.Versions.ClaudeVersion, HostPrerequisiteInstallCommands.Claude)</span>
                                         <span class="text-muted">@PrerequisiteLabel(HostPrerequisiteIds.Codex)</span>

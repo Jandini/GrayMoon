@@ -34,6 +34,7 @@ public sealed class GetHostInfoCommandTests
         Assert.Equal("2.49.0", response.GitVersion);
         Assert.Equal("5.12.0", response.GitVersionToolVersion);
         Assert.Equal("1.2.3", response.CodeGraphVersion);
+        Assert.Equal("v22.11.0", response.NodeVersion);
         Assert.Null(response.CursorAgentVersion);
     }
 
@@ -92,6 +93,7 @@ public sealed class GetHostInfoCommandTests
             ("dotnet", "--version") => "10.0.1",
             ("git", "--version") => "git version 2.49.0",
             ("dotnet", "gitversion version") => "5.12.0",
+            ("node", "--version") => "v22.11.0",
             _ => "",
         };
     }
