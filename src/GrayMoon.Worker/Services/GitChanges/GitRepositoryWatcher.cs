@@ -232,7 +232,8 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         GitRepositoryObservedChangeKind kind,
         DateTimeOffset observedAt,
         string? oldPath,
-        IReadOnlyCollection<string>? nestedRepoRoots = null)
+        IReadOnlyCollection<string>? nestedRepoRoots = null,
+        string? repositoryRoot = null)
     {
         if (IsUnderGitDirectory(fullPath))
         {
@@ -240,8 +241,9 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         }
 
         // The Documents index lives in the context root and is Git-ignored. A write there is never a change of the
-        // repository, and reporting it would start a git status after every catalog write.
-        if (Documents.DocumentCatalogPaths.IsUnderCacheFolder(fullPath))
+        // repository, and reporting it would start a git status after every catalog write. Only the folder directly
+        // under the watched repository is the cache: a Feature's files all lie below a folder of the same name.
+        if (repositoryRoot is not null && Documents.DocumentCatalogPaths.IsUnderCacheFolder(repositoryRoot, fullPath))
         {
             return null;
         }
@@ -273,7 +275,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             RefreshNestedRepoRoots();
         }
 
-        var observation = TryCreateWorkTreeObservation(e.FullPath, kind, DateTimeOffset.UtcNow, oldPath, _nestedRepoRoots);
+        var observation = TryCreateWorkTreeObservation(e.FullPath, kind, DateTimeOffset.UtcNow, oldPath, _nestedRepoRoots, _repoPath);
         if (observation is null)
         {
             return;

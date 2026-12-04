@@ -784,8 +784,8 @@ App: `IWorkspaceGitChangesMonitoringPause` makes the keeper and the audit schedu
 The Documents page lists markdown files from a catalog the Worker keeps per context root:
 
 ```text
-<context-root>/.graymoon-documents/index.sqlite     the catalog (SQLite, rollback journal)
-<context-root>/.graymoon-documents/.gitignore       "*": the folder ignores itself, so Git never lists it
+<context-root>/.graymoon/documents.db     the catalog (SQLite, rollback journal)
+<context-root>/.graymoon/.gitignore       "*": the folder ignores itself, so Git never lists it
 ```
 
 It is a cache. Deleting the folder loses nothing: the next scan builds it again. It holds one row per markdown file (path relative to the root, last-write time) and three meta values (`generation`, `last_full_scan_utc_ticks`, `last_scan_was_partial`). The App database stores nothing about documents.
@@ -804,8 +804,8 @@ Rules:
 - **One scan per root** (`DocumentCatalogCoordinator`): a call that arrives while a scan of the same root runs gets that scan's result. A progress line every two seconds keeps the App's inactivity timeout from ending a long scan.
 - **A read during a scan wins**: a row `ReadDocumentFile` writes after a scan started is newer than what the scan saw, and the publish step keeps it.
 - **The catalog is read in pages**; the App (`WorkspaceDocumentsOperations.ReadCatalogAsync`) starts over when `generation` changes between two pages, and gives up as `busy` after three attempts.
-- **Ownership**: the Worker writes into `.graymoon-documents` only when the folder is absent or holds nothing but the cache's own files. A file of that name, a link, or a folder with anything else is a `conflict`: nothing is written and nothing is deleted. A damaged database inside a folder that is ours is replaced by the next scan.
-- **Removal is never blocked**: every command takes a shared `IRepositoryAccess` lease on the root and answers `removalInProgress` while a removal claims it; no SQLite connection is kept open between commands (pooling is off), so the Worker holds no handle on the folder when it is idle. `GitRepositoryWatcher` ignores the cache folder, so a scan does not look like a change of the repository.
+- **Ownership**: the Worker writes into `.graymoon` only when the folder is absent or holds nothing but the cache's own files. A file of that name, a link, or a folder with anything else is a `conflict`: nothing is written and nothing is deleted. A damaged database inside a folder that is ours is replaced by the next scan.
+- **Removal is never blocked**: every command takes a shared `IRepositoryAccess` lease on the root and answers `removalInProgress` while a removal claims it; no SQLite connection is kept open between commands (pooling is off), so the Worker holds no handle on the folder when it is idle. `GitRepositoryWatcher` ignores the cache folder directly under the repository it watches, so a scan does not look like a change of the repository. Only that folder: `.graymoon` is also the name of the Feature storage folder, so every file of a Feature has a folder of that name above it and must still be reported.
 - **Paths from the App are untrusted**: `DocumentCatalogPaths.GetRejection` refuses empty, rooted, drive and UNC paths, `.` and `..`, control characters, `.git` and the cache folder; `GitRepositoryPathValidator` and `RepositoryPathContainment` then check the resolved path, links included.
 - **Native AOT**: the Worker uses `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`; the native `e_sqlite3` library ships next to the exe like `git2-*`, and `WorkerInstallProbe` reports an install without it as damaged. `dev/Test-LibGit2SharpAot.ps1` runs the catalog checks of `GrayMoon.Worker.AotProbe` on the normal runtime and as Native AOT.
 

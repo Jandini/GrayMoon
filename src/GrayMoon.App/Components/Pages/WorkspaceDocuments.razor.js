@@ -102,18 +102,85 @@ function onKeyDown(root, dotNetRef, event) {
     }
 }
 
+// ---- Outline: the heading the reader is at ----
+// The mark is a class this script sets on the outline button. The server renders the buttons with a class that
+// never changes, so a render does not take the mark away; a new document renders new buttons and is marked anew.
+
+const OUTLINE_ITEM = '.documents-reader__outline-item[data-heading-id]';
+const OUTLINE_CURRENT = 'documents-reader__outline-item--current';
+// A heading counts as reached a little before it touches the top edge of the pane.
+const OUTLINE_REACHED_PX = 72;
+
+function currentOutlineItem(root) {
+    const viewer = root.querySelector('.documents-reader__viewer .markdown-diff-viewer');
+    const items = root.querySelectorAll(OUTLINE_ITEM);
+    if (!viewer || items.length === 0 || viewer.getClientRects().length === 0) return null;
+
+    const top = viewer.getBoundingClientRect().top;
+    // At the end of the document the last headings can not reach the top: the last one found is the place.
+    const atEnd = viewer.scrollTop > 0 && viewer.scrollTop + viewer.clientHeight >= viewer.scrollHeight - 2;
+    let current = null;
+    for (const item of items) {
+        const heading = viewer.querySelector(`[id="${CSS.escape(item.dataset.headingId)}"]`);
+        if (!heading) continue;
+        if (!atEnd && heading.getBoundingClientRect().top - top > OUTLINE_REACHED_PX) break;
+        current = item;
+    }
+
+    return current;
+}
+
+function syncOutline(root) {
+    const current = currentOutlineItem(root);
+    const marked = root.querySelector('.' + OUTLINE_CURRENT);
+    if (marked === current) return;
+    if (marked) {
+        marked.classList.remove(OUTLINE_CURRENT);
+        marked.removeAttribute('aria-current');
+    }
+    if (current) {
+        current.classList.add(OUTLINE_CURRENT);
+        current.setAttribute('aria-current', 'location');
+        // A long outline follows the document.
+        current.scrollIntoView({ block: 'nearest' });
+    }
+}
+
+function scheduleOutlineSync(root, state) {
+    if (state.outlineFrame) return;
+    state.outlineFrame = requestAnimationFrame(() => {
+        state.outlineFrame = 0;
+        syncOutline(root);
+    });
+}
+
 export function init(root, dotNetRef) {
     if (!root) return;
     const handler = (event) => onKeyDown(root, dotNetRef, event);
     // Document level: Escape and the Alt shortcuts must work while the focus is in the rendered document.
     document.addEventListener('keydown', handler);
-    states.set(root, { handler });
+
+    const state = { handler, outlineFrame: 0 };
+    // Scroll does not bubble: capture it for the document pane, wherever it is rendered inside the page.
+    state.scrollHandler = (event) => {
+        if (event.target instanceof Element && event.target.classList.contains('markdown-diff-viewer')) {
+            scheduleOutlineSync(root, state);
+        }
+    };
+    root.addEventListener('scroll', state.scrollHandler, true);
+    // A new document, diagrams that finish drawing, the outline shown or hidden: the place is worked out again.
+    state.observer = new MutationObserver(() => scheduleOutlineSync(root, state));
+    state.observer.observe(root, { childList: true, subtree: true });
+    states.set(root, state);
 }
 
 export function dispose(root) {
     const state = root ? states.get(root) : null;
     if (!state) return;
     document.removeEventListener('keydown', state.handler);
+    root.removeEventListener('scroll', state.scrollHandler, true);
+    state.observer.disconnect();
+    if (state.outlineFrame) cancelAnimationFrame(state.outlineFrame);
     states.delete(root);
 }
 

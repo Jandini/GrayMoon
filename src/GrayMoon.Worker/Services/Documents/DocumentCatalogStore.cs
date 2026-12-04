@@ -30,7 +30,7 @@ public sealed record DocumentCatalogPage(
 public sealed record DocumentCatalogPublishCounts(int Added, int Updated, int Removed, bool Rebuilt);
 
 /// <summary>
-/// The SQLite file of one context root: <c>&lt;root&gt;/.graymoon-documents/index.sqlite</c>. Every method opens one
+/// The SQLite file of one context root: <c>&lt;root&gt;/.graymoon/documents.db</c>. Every method opens one
 /// connection without pooling and closes it before it returns, so no handle on the root outlives a call. Callers
 /// serialize writes per root (<see cref="DocumentCatalogCoordinator"/>).
 /// </summary>

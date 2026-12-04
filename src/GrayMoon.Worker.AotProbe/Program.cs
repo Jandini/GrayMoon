@@ -130,7 +130,7 @@ internal static class Program
             return $"{first.Rows.Count} next={first.NextAfter} then {second.Rows.Count} next={second.NextAfter ?? "<null>"}";
         }, "3 next=docs/rule.mdc then 1 next=<null>");
         Check("cache ignores itself", () =>
-            File.ReadAllText(Path.Combine(documentsRoot, ".graymoon-documents", ".gitignore")), "*\n");
+            File.ReadAllText(Path.Combine(documentsRoot, ".graymoon", ".gitignore")), "*\n");
         Check("one row upsert and delete", () =>
         {
             coordinator.WriteRowAsync(documentsRoot, "docs/new.md", 42, CancellationToken.None).GetAwaiter().GetResult();
@@ -147,14 +147,14 @@ internal static class Program
         }, "success added=1 removed=1");
         Check("a damaged index is replaced by the next scan", () =>
         {
-            File.WriteAllText(Path.Combine(documentsRoot, ".graymoon-documents", "index.sqlite"), "this is not a database, it is long enough to be read as a header by sqlite ............................................");
+            File.WriteAllText(Path.Combine(documentsRoot, ".graymoon", "documents.db"), "this is not a database, it is long enough to be read as a header by sqlite ............................................");
             var before = coordinator.ReadPage(documentsRoot, null, 100).State;
             var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
             return $"{before} {result.Outcome} rebuilt={result.Rebuilt} documents={result.DocumentCount}";
         }, "missing success rebuilt=True documents=4");
         Check("a foreign file in the cache folder is a conflict and is kept", () =>
         {
-            var foreign = Path.Combine(documentsRoot, ".graymoon-documents", "mine.txt");
+            var foreign = Path.Combine(documentsRoot, ".graymoon", "mine.txt");
             File.WriteAllText(foreign, "user file");
             var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
             var kept = File.Exists(foreign);

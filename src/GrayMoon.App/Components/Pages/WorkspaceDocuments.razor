@@ -266,6 +266,16 @@
                     <div class="git-diff-chrome__actions">
                         @if (_currentDiff is not null)
                         {
+                            @* First of the group: they come and go with the Changes mode, and what is to their right must not move. *@
+                            @if (EffectiveMode == MarkdownProsePreviewMode.Changes)
+                            {
+                                <button type="button" class="git-diff-expand-btn" title="Previous change" aria-label="Previous change" @onclick="() => StepChangeAsync(false)">
+                                    <i class="bi bi-arrow-up" aria-hidden="true"></i>
+                                </button>
+                                <button type="button" class="git-diff-expand-btn" title="Next change" aria-label="Next change" @onclick="() => StepChangeAsync(true)">
+                                    <i class="bi bi-arrow-down" aria-hidden="true"></i>
+                                </button>
+                            }
                             @if (CurrentRow?.Change is { IsStaged: true, IsChanged: true })
                             {
                                 <div class="btn-group git-diff-chrome__group" role="group" aria-label="Version">
@@ -296,15 +306,6 @@
                                         disabled="@IsBeforeModeDisabled"
                                         @onclick="() => SetModeAsync(MarkdownProsePreviewMode.Before)">Before</button>
                             </div>
-                            @if (EffectiveMode == MarkdownProsePreviewMode.Changes)
-                            {
-                                <button type="button" class="git-diff-expand-btn" title="Previous change" aria-label="Previous change" @onclick="() => StepChangeAsync(false)">
-                                    <i class="bi bi-arrow-up" aria-hidden="true"></i>
-                                </button>
-                                <button type="button" class="git-diff-expand-btn" title="Next change" aria-label="Next change" @onclick="() => StepChangeAsync(true)">
-                                    <i class="bi bi-arrow-down" aria-hidden="true"></i>
-                                </button>
-                            }
                             <span class="documents-reader__divider" aria-hidden="true"></span>
                         }
                         <button type="button" class="git-diff-expand-btn" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
@@ -365,6 +366,7 @@
                                     <button type="button"
                                             class="documents-reader__outline-item documents-reader__outline-item--h@(heading.Level)"
                                             title="@heading.Text"
+                                            data-heading-id="@heading.Id"
                                             @onclick="() => ScrollToHeadingAsync(heading.Id)">@heading.Text</button>
                                 }
                             }

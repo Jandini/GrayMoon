@@ -536,6 +536,13 @@
     outline: none;
 }
 
+/* Where the reader is in the document; set by the page script as the document scrolls. */
+.documents-reader__outline-item--current {
+    color: var(--text-primary);
+    border-left-color: var(--accent-blue-hover);
+    background: var(--bg-hover);
+}
+
 .documents-reader__outline-item--h1 { color: var(--text-primary); font-weight: 600; }
 .documents-reader__outline-item--h2 { padding-left: 0.35rem; }
 .documents-reader__outline-item--h3 { padding-left: 1.1rem; }

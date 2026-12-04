@@ -394,7 +394,7 @@ Ignore rules have a single predicate: `IGitIgnoreSession.IsExcluded(path, GitPat
 ## 12A. Documents changes
 
 - The Documents page gets everything through `IWorkspaceDocumentsOperations`. It does not run Git, start a watcher or write the App database; Git status comes from the stored Git Changes projection.
-- The catalog (`<context-root>/.graymoon-documents/index.sqlite`) is a cache the Worker owns. Do not store anything there that cannot be rebuilt by a scan, and do not read it from the App.
+- The catalog (`<context-root>/.graymoon/documents.db`) is a cache the Worker owns. Do not store anything there that cannot be rebuilt by a scan, and do not read it from the App.
 - A schema change of the catalog raises `DocumentCatalogStore.SchemaVersion`; a database with another version is replaced by the next scan. There is no migration.
 - One list of markdown extensions: `MarkdownFileExtensions` (Common). The Changes preview, the link resolver, the Worker's walk and the overlay query all use it; the SQL filter in `GetGitOverlayAsync` lists the same extensions and is followed by the exact check.
 - One place for status letters, texts and colors: `GitChangeStatusPresentation`, used by the Changes tree and the Documents grid.

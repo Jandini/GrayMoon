@@ -4,11 +4,11 @@ namespace GrayMoon.Worker.Services.Documents;
 public static class DocumentCatalogPaths
 {
     /// <summary>The cache folder directly under the context root. It ignores itself, so Git never sees it.</summary>
-    public const string CacheFolderName = ".graymoon-documents";
+    public const string CacheFolderName = ".graymoon";
 
-    public const string DatabaseFileName = "index.sqlite";
+    public const string DatabaseFileName = "documents.db";
 
-    public const string JournalFileName = "index.sqlite-journal";
+    public const string JournalFileName = "documents.db-journal";
 
     public const string IgnoreFileName = ".gitignore";
 
@@ -19,13 +19,25 @@ public static class DocumentCatalogPaths
 
     public static string DatabaseFile(string contextRoot) => Path.Combine(contextRoot, CacheFolderName, DatabaseFileName);
 
-    /// <summary>True for a path at or below a cache folder. Used by the file watcher, which must not report cache writes.</summary>
-    public static bool IsUnderCacheFolder(string fullPath)
+    /// <summary>
+    /// True for the cache folder directly under <paramref name="repositoryRoot"/>, or a path below it. Used by the
+    /// file watcher, which must not report cache writes. Only the folder directly under the root counts: the name
+    /// is also the name of the Feature storage folder, so every file of a Feature has it somewhere above it.
+    /// </summary>
+    public static bool IsUnderCacheFolder(string repositoryRoot, string fullPath)
     {
-        var separator = Path.DirectorySeparatorChar;
-        return fullPath.Contains($"{separator}{CacheFolderName}{separator}", StringComparison.OrdinalIgnoreCase)
-            || fullPath.EndsWith($"{separator}{CacheFolderName}", StringComparison.OrdinalIgnoreCase);
+        var root = Path.TrimEndingDirectorySeparator(repositoryRoot);
+        if (fullPath.Length <= root.Length + 1
+            || !fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            || !IsSeparator(fullPath[root.Length]))
+            return false;
+
+        var below = fullPath.AsSpan(root.Length + 1);
+        return below.StartsWith(CacheFolderName, StringComparison.OrdinalIgnoreCase)
+            && (below.Length == CacheFolderName.Length || IsSeparator(below[CacheFolderName.Length]));
     }
+
+    private static bool IsSeparator(char c) => c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar;
 
     /// <summary>
     /// Checks a context-root-relative path the App sent. Accepted: segments joined by <c>/</c> (a <c>\</c> is read

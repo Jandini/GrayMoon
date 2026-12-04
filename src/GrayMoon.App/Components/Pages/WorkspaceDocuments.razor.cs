@@ -386,7 +386,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             ? message
             : state switch
             {
-                DocumentStates.Conflict => "The folder .graymoon-documents in this context was not created by GrayMoon, so Documents does not use it.",
+                DocumentStates.Conflict => "The folder .graymoon in this context was not created by GrayMoon, so Documents does not use it.",
                 DocumentStates.RootMissing => "The folder of this context is not on disk.",
                 DocumentStates.Busy => "The documents index is busy. Try again in a moment.",
                 DocumentStates.RemovalInProgress => "This Feature is being removed.",

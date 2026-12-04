@@ -66,7 +66,7 @@ public sealed class DocumentCatalogPathsTests
     [InlineData("docs/a.md/")]
     [InlineData(".git/config")]
     [InlineData("repo/.GIT/HEAD")]
-    [InlineData(".graymoon-documents/index.sqlite")]
+    [InlineData(".graymoon/documents.db")]
     [InlineData("docs/a\u0001.md")]
     public void Refuses_a_path_that_leaves_the_root_or_names_metadata(string? path)
     {
@@ -81,14 +81,34 @@ public sealed class DocumentCatalogPathsTests
         var cache = Path.Combine(root, DocumentCatalogPaths.CacheFolderName);
 
         Assert.Null(GitRepositoryWatcher.TryCreateWorkTreeObservation(
-            Path.Combine(cache, DocumentCatalogPaths.DatabaseFileName), GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, []));
+            Path.Combine(cache, DocumentCatalogPaths.DatabaseFileName), GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], root));
         Assert.Null(GitRepositoryWatcher.TryCreateWorkTreeObservation(
-            Path.Combine(cache, DocumentCatalogPaths.JournalFileName), GitRepositoryObservedChangeKind.Created, DateTimeOffset.UtcNow, null, []));
+            Path.Combine(cache, DocumentCatalogPaths.JournalFileName), GitRepositoryObservedChangeKind.Created, DateTimeOffset.UtcNow, null, [], root));
         Assert.Null(GitRepositoryWatcher.TryCreateWorkTreeObservation(
-            cache, GitRepositoryObservedChangeKind.Created, DateTimeOffset.UtcNow, null, []));
+            cache, GitRepositoryObservedChangeKind.Created, DateTimeOffset.UtcNow, null, [], root));
         // A document next to the cache folder is still reported.
         Assert.NotNull(GitRepositoryWatcher.TryCreateWorkTreeObservation(
-            Path.Combine(root, "docs", "a.md"), GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, []));
+            Path.Combine(root, "docs", "a.md"), GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], root));
+    }
+
+    [Fact]
+    public void A_feature_below_the_storage_folder_of_the_same_name_is_still_watched()
+    {
+        // Feature worktrees live under <home>/.graymoon/<Workspace>/features: the name of the cache folder is above
+        // every file of a Feature. Only the folder directly under the watched repository is the cache.
+        var repository = Path.Combine(Path.GetTempPath(), DocumentCatalogPaths.CacheFolderName, "Shop", "features", "checkout", "api");
+
+        Assert.NotNull(GitRepositoryWatcher.TryCreateWorkTreeObservation(
+            Path.Combine(repository, "docs", "a.md"), GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], repository));
+        Assert.NotNull(GitRepositoryWatcher.TryCreateWorkTreeObservation(
+            Path.Combine(repository, "src", DocumentCatalogPaths.CacheFolderName, "notes.md"),
+            GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], repository));
+        Assert.NotNull(GitRepositoryWatcher.TryCreateWorkTreeObservation(
+            Path.Combine(repository, DocumentCatalogPaths.CacheFolderName + "-notes", "a.md"),
+            GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], repository));
+        Assert.Null(GitRepositoryWatcher.TryCreateWorkTreeObservation(
+            Path.Combine(repository, DocumentCatalogPaths.CacheFolderName, DocumentCatalogPaths.DatabaseFileName),
+            GitRepositoryObservedChangeKind.Changed, DateTimeOffset.UtcNow, null, [], repository));
     }
 }
 
@@ -125,13 +145,13 @@ public sealed class DocumentDiscoveryServiceTests : IDisposable
         _root.Write("a.md");
         _root.Write(".git/description.md");
         _root.Write("repo/.git/hooks/readme.md");
-        _root.Write(".graymoon-documents/stray.md");
+        _root.Write(".graymoon/stray.md");
         // Only the folder at the root is the cache; the same name deeper down is an ordinary folder.
-        _root.Write("repo/.graymoon-documents/kept.md");
+        _root.Write("repo/.graymoon/kept.md");
 
         var result = new DocumentDiscoveryService(new DocumentFileSystem()).Discover(_root.Path, CancellationToken.None);
 
-        Assert.Equal(["a.md", "repo/.graymoon-documents/kept.md"], result.Rows.Select(r => r.RelativePath).Order(StringComparer.Ordinal));
+        Assert.Equal(["a.md", "repo/.graymoon/kept.md"], result.Rows.Select(r => r.RelativePath).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -621,7 +641,7 @@ public sealed class DocumentCatalogCommandTests : IDisposable
     [InlineData("../outside.md")]
     [InlineData("/abs.md")]
     [InlineData(".git/config")]
-    [InlineData(".graymoon-documents/index.sqlite")]
+    [InlineData(".graymoon/documents.db")]
     [InlineData("")]
     public async Task A_path_that_leaves_the_root_is_refused_and_removes_nothing(string path)
     {
