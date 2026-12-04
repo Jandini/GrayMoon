@@ -1258,7 +1258,7 @@ closed/other state
 mergeability/check-related styling
 ```
 
-An open pull request whose branch is the repository default branch (the row is checked out on the default branch) is gray instead of a mergeability color, and its title says "on the default branch" (`PullRequestChip.GetOpenPrClass`, `.pr-badge-open-default-branch`). It still opens and merges the same way. A pull request that lives in the upstream repository of a fork keeps its mergeability color.
+An open pull request whose branch is the repository default branch (the row is checked out on the default branch) is gray instead of a mergeability color, and its title says "on the default branch" (`PullRequestChip.GetOpenPrClass`, `.pr-badge-default-branch`). It still opens and merges the same way. A merged or closed pull request on the default branch is gray too, with the same class, instead of purple or red (`GetMergedPrClass`, `GetClosedPrClass`); the words "merged" and "closed" stay and the title ends with "on the default branch". A pull request that lives in the upstream repository of a fork keeps its color in every state.
 
 ### Persistence
 
