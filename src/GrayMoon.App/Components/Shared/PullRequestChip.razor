@@ -4,17 +4,18 @@
 @* One pull request chip (merged / closed / open). An open pull request in the cloned repository is a merge button plus a changed-files link; a pull request in the upstream repository (IsInParentRepository) is link-only. *@
 @if (Pr.IsMerged)
 {
+    var mergedClass = GetMergedPrClass(Pr, IsOnDefaultBranch);
     <a href="@Pr.HtmlUrl"
        target="_blank"
        rel="noopener noreferrer"
-       class="badge pr-badge pr-badge-merged"
-       title="@($"PR #{Pr.Number} merged{Suffix}")">merged</a>
+       class="badge pr-badge @mergedClass"
+       title="@($"PR #{Pr.Number} merged{Suffix}{GetDefaultBranchTitleSuffix(Pr, IsOnDefaultBranch)}")">merged</a>
     @if (Pr.ChangedFiles is int)
     {
         <a href="@($"{Pr.HtmlUrl}/changes")"
            target="_blank"
            rel="noopener noreferrer"
-           class="badge pr-badge pr-badge-merged pr-badge-files-changed"
+           class="badge pr-badge @mergedClass pr-badge-files-changed"
            title="@FilesTitle(Pr.ChangedFiles.Value)">
             @Pr.ChangedFiles
         </a>
@@ -22,17 +23,18 @@
 }
 else if (Pr.IsClosed)
 {
+    var closedClass = GetClosedPrClass(Pr, IsOnDefaultBranch);
     <a href="@Pr.HtmlUrl"
        target="_blank"
        rel="noopener noreferrer"
-       class="badge pr-badge pr-badge-closed"
-       title="@($"PR #{Pr.Number} closed{Suffix}")">closed</a>
+       class="badge pr-badge @closedClass"
+       title="@($"PR #{Pr.Number} closed{Suffix}{GetDefaultBranchTitleSuffix(Pr, IsOnDefaultBranch)}")">closed</a>
     @if (Pr.ChangedFiles is int)
     {
         <a href="@($"{Pr.HtmlUrl}/changes")"
            target="_blank"
            rel="noopener noreferrer"
-           class="badge pr-badge pr-badge-closed pr-badge-files-changed"
+           class="badge pr-badge @closedClass pr-badge-files-changed"
            title="@FilesTitle(Pr.ChangedFiles.Value)">
             @Pr.ChangedFiles
         </a>
@@ -91,7 +93,8 @@ else
 
     /// <summary>
     /// True when the repository is checked out on its default branch, so the pull request found for that branch is one
-    /// left open on the default branch (for example a reverse pull request used to resolve conflicts). An open one is gray.
+    /// left on the default branch (for example a reverse pull request used to resolve conflicts). It is gray, whether it
+    /// is open, merged or closed.
     /// </summary>
     [Parameter] public bool IsOnDefaultBranch { get; set; }
 
@@ -123,6 +126,25 @@ else
         && !pr.IsMerged
         && !pr.IsClosed;
 
+    /// <summary>
+    /// True for a pull request of the cloned repository, in any state, while the row is on its default branch: its badge
+    /// is gray like "none" (issues 562 and 593). A pull request that lives in the upstream repository keeps its color.
+    /// </summary>
+    internal static bool IsGrayOnDefaultBranch(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        isOnDefaultBranch && !pr.IsInParentRepository;
+
+    /// <summary>Gray for a merged pull request on the default branch (issue 593), otherwise purple.</summary>
+    internal static string GetMergedPrClass(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        IsGrayOnDefaultBranch(pr, isOnDefaultBranch) ? "pr-badge-default-branch" : "pr-badge-merged";
+
+    /// <summary>Gray for a closed pull request on the default branch (issue 593), otherwise red.</summary>
+    internal static string GetClosedPrClass(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        IsGrayOnDefaultBranch(pr, isOnDefaultBranch) ? "pr-badge-default-branch" : "pr-badge-closed";
+
+    /// <summary>End of a merged or closed badge title that says why the badge is gray; empty when it is colored.</summary>
+    internal static string GetDefaultBranchTitleSuffix(PullRequestInfo pr, bool isOnDefaultBranch) =>
+        IsGrayOnDefaultBranch(pr, isOnDefaultBranch) ? " - on the default branch" : string.Empty;
+
     /// <summary>True when the merge segment of an open pull request of the cloned repository is shown as not available.</summary>
     internal static bool IsMergeBlocked(PullRequestInfo pr, string? mergeBlockedReason) =>
         !string.IsNullOrWhiteSpace(mergeBlockedReason)
@@ -145,7 +167,7 @@ else
 
     /// <summary>Gray for a pull request on the default branch (issue 562), otherwise the mergeability color.</summary>
     internal static string GetOpenPrClass(PullRequestInfo pr, bool isOnDefaultBranch) =>
-        IsDefaultBranchPullRequest(pr, isOnDefaultBranch) ? "pr-badge-open-default-branch" : GetOpenPrMergeabilityClass(pr);
+        IsDefaultBranchPullRequest(pr, isOnDefaultBranch) ? "pr-badge-default-branch" : GetOpenPrMergeabilityClass(pr);
 
     internal static string GetOpenPrTitle(PullRequestInfo pr, bool isOnDefaultBranch) =>
         IsDefaultBranchPullRequest(pr, isOnDefaultBranch) ? "PR #" + pr.Number + " - on the default branch" : GetOpenPrMergeabilityTitle(pr);

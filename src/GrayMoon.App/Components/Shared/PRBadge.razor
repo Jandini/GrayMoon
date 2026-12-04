@@ -1,7 +1,7 @@
 @using GrayMoon.App.Models
 @using Microsoft.AspNetCore.Components.Web
 
-@* PR column badge: uncommitted count (red, highest priority), none (dark gray), create (yellow, black text), #number (green; gray on the default branch), merged (purple), closed (red). Default "none" until data loads. *@
+@* PR column badge: uncommitted count (red, highest priority), none (dark gray), create (yellow, black text), #number (green), merged (purple), closed (red); all three are gray on the default branch. Default "none" until data loads. *@
 @if (ShowsUncommittedChangesBadge(UncommittedChangedFileCount))
 {
     var filesWord = UncommittedChangedFileCount == 1 ? "file" : "files";
@@ -61,7 +61,7 @@ else
     [Parameter] public PullRequestInfo? PullRequest { get; set; }
     /// <summary>Name (<c>owner/repo</c>) of the upstream repository for a fork, used in the titles of upstream pull request chips.</summary>
     [Parameter] public string? ParentRepositoryName { get; set; }
-    /// <summary>True when the checked-out branch is the repository default branch: an open pull request on it is gray.</summary>
+    /// <summary>True when the checked-out branch is the repository default branch: a pull request on it (open, merged or closed) is gray.</summary>
     [Parameter] public bool IsOnDefaultBranch { get; set; }
     [Parameter] public int UncommittedChangedFileCount { get; set; }
     /// <summary>Git Changes page URL. Used by the red uncommitted-count badge.</summary>
