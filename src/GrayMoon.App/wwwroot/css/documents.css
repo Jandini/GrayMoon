@@ -1,0 +1,589 @@
+/* Documents page: the grid, the reading view, its tree and outline.
+   Global, not scoped: the classes are shared by the page and the components under Components/Documents
+   (DocumentsGrid, DocumentsTree, DocumentStatus). Status letters, tree rows and the viewer chrome are the
+   Changes classes of git-changes.css, used as they are. */
+
+/* The body has a fixed height (as on Changes), so the grid and the reader fill it and scroll inside. */
+.documents-page .grid-page-body {
+    height: calc(100vh - var(--topbar-height) - 120px);
+}
+
+/* The document has the whole page: the header is gone and the body takes its place. The page (a column already)
+   becomes as high as the space below the top bar, so the body needs no fixed number for the height of what is hidden. */
+.documents-page--expanded {
+    box-sizing: border-box;
+    /* 2rem: the padding above the page, and the same space below it. */
+    height: calc(100vh - var(--topbar-height) - 2rem);
+    overflow: hidden;
+}
+
+.documents-page--expanded .grid-page-header {
+    display: none;
+}
+
+.documents-page--expanded .grid-page-body {
+    flex: 1 1 0;
+    height: auto;
+    /* app.css caps every grid page body at the height it has below a header. */
+    max-height: none;
+    min-height: 0;
+}
+
+/* Status filter: one toggle per status letter the documents carry, inside the search box at its right end.
+   The toggles fill the height of the box, and the gap to its edge is the same above, below and on both sides. */
+.documents-status-filter {
+    display: flex;
+    align-items: stretch;
+    align-self: stretch;
+    flex: 0 0 auto;
+    gap: 2px;
+    padding: 4px;
+}
+
+.documents-status-filter__letter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.6rem;
+    padding: 0 0.2rem;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    line-height: 1;
+    cursor: pointer;
+}
+
+/* Off: the letter is there, but quiet. */
+.documents-status-filter__letter .git-changes-tree__status {
+    opacity: 0.5;
+}
+
+.documents-status-filter__letter:hover:not(:disabled) .git-changes-tree__status,
+.documents-status-filter__letter--on .git-changes-tree__status {
+    opacity: 1;
+}
+
+.documents-status-filter__letter:hover:not(:disabled) {
+    border-color: var(--border-light);
+}
+
+.documents-status-filter__letter:focus-visible {
+    outline: 1px solid var(--accent-blue-hover);
+    outline-offset: 1px;
+}
+
+.documents-status-filter__letter:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.documents-status-filter__letter--on {
+    background: var(--border-light);
+    border-color: var(--border-light);
+}
+
+.documents-page__notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex: 0 0 auto;
+    margin: 0 0 0.5rem;
+}
+
+.documents-reader__main > .documents-page__notice {
+    margin: 0.4rem 0.5rem 0;
+}
+
+/* ---- Stage: the grid and the reader share one box ---- */
+
+.documents-stage {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-card);
+    overflow: hidden;
+}
+
+.documents-stage__grid,
+.documents-reader {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+}
+
+/* Hidden, not removed: the scroll position and the rendered rows are there when the user returns. */
+.documents-stage__grid--hidden {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+/* ---- Grid ---- */
+
+.documents-grid {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    font-size: 0.85rem;
+}
+
+.documents-grid__head,
+.documents-grid__row {
+    display: grid;
+    grid-template-columns: minmax(14rem, 2fr) minmax(12rem, 3fr) 9.5rem;
+    align-items: center;
+    column-gap: 0.75rem;
+    padding: 0 0.75rem;
+}
+
+.documents-grid__head {
+    flex: 0 0 auto;
+    height: 2rem;
+    background: var(--bg-tertiary);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.documents-grid__sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-align: left;
+    cursor: pointer;
+}
+
+.documents-grid__sort:hover,
+.documents-grid__sort--active {
+    color: var(--text-primary);
+}
+
+.documents-grid__sort:focus-visible {
+    outline: 1px solid var(--accent-blue-hover);
+    outline-offset: 2px;
+}
+
+/* Over right-aligned values: the header sits at the right edge of its column. */
+.documents-grid__sort.documents-grid__col--modified {
+    justify-self: end;
+    justify-content: flex-end;
+    text-align: right;
+}
+
+.documents-grid__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.documents-grid__row {
+    box-sizing: border-box;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    color: var(--text-primary);
+    cursor: pointer;
+    outline: none;
+}
+
+.documents-grid__row:hover {
+    background: var(--bg-hover);
+}
+
+.documents-grid__row:focus-visible {
+    background: var(--bg-active);
+    box-shadow: inset 2px 0 0 var(--accent-blue-hover);
+}
+
+/* The row that was read last: the place to pick up from after returning. */
+.documents-grid__row--last-read {
+    box-shadow: inset 2px 0 0 var(--border-light);
+}
+
+.documents-grid__row--deleted .documents-grid__name {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+}
+
+/* The Git letters of a row: at the right edge of the Name column. */
+.documents-grid__status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.1rem;
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+.documents-grid__col--name {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+}
+
+.documents-grid__file-icon {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+}
+
+.documents-grid__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.documents-grid__match {
+    padding: 0;
+    border-radius: 2px;
+    background: rgba(255, 193, 7, 0.28);
+    color: #fff;
+}
+
+.documents-grid__col--location {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    /* A path that does not fit loses its start, not the folder the file is in: the cell is a right-to-left line,
+       so it overflows and gets its ellipsis on the left. A path that fits is still aligned to the left. */
+    direction: rtl;
+    text-align: left;
+}
+
+/* The header button and the root label are ordinary left-to-right text. */
+.documents-grid__sort.documents-grid__col--location {
+    direction: ltr;
+}
+
+/* The path itself reads left to right, slashes included. */
+.documents-grid__path {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
+.documents-grid__root {
+    font-style: italic;
+    color: var(--text-muted);
+}
+
+.documents-grid__col--modified {
+    color: var(--text-secondary);
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.documents-status--unknown {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+/* ---- Empty, loading and blocked states ---- */
+
+.documents-grid__empty {
+    height: 100%;
+    display: flex;
+}
+
+.documents-empty {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 2rem;
+    text-align: center;
+}
+
+.documents-empty__icon {
+    font-size: 2.6rem;
+    line-height: 1;
+    color: var(--border-light);
+}
+
+.documents-empty__title {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.documents-empty__text {
+    max-width: 34rem;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.documents-empty__spinner {
+    width: 1.6rem;
+    height: 1.6rem;
+    border: 2px solid var(--border-light);
+    border-top-color: var(--accent-blue-hover);
+    border-radius: 50%;
+    animation: documents-spin 0.9s linear infinite;
+}
+
+/* ---- Reader ---- */
+
+/* A row: the tree column (when shown), then the document column. Both start with a bar of the same height. */
+.documents-reader {
+    flex-direction: row;
+    background: var(--bg-primary);
+}
+
+.documents-reader__main {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
+
+.documents-reader__bar,
+.documents-tree-head {
+    box-sizing: border-box;
+    height: 2.5rem;
+}
+
+.documents-reader__bar {
+    padding: 0.3rem 0.5rem;
+    gap: 0.75rem;
+}
+
+/* The tree's own bar: a filter for the tree only, then its switches. */
+.documents-tree-head {
+    padding: 0.3rem 0.35rem 0.3rem 0.4rem;
+    gap: 0.15rem;
+}
+
+/* Lower than the page's filter box. The horizontal padding stays: the colored copy of the text repeats it. */
+.documents-tree-head .filter-search-input {
+    height: 1.8rem;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+/* Smaller text, close to the tree rows below. The input and its colored copy must have the same font size. */
+.documents-tree-head .filter-search-input,
+.documents-tree-head .filter-search-backdrop {
+    font-size: 0.8rem;
+}
+
+.documents-tree-head .git-diff-expand-btn {
+    flex: 0 0 auto;
+}
+
+.documents-tree-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 1.5rem 0.75rem;
+    font-size: 0.8rem;
+    text-align: center;
+}
+
+.documents-tree-foot {
+    flex: 0 0 auto;
+    padding: 0.2rem 0.6rem;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.documents-reader__left {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    gap: 0.6rem;
+    overflow: hidden;
+}
+
+.documents-reader__crumbs {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.documents-reader__crumb {
+    flex: 0 1 auto;
+    min-width: 1.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.documents-reader__crumb:last-child {
+    flex: 0 0 auto;
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.documents-reader__crumb-sep {
+    flex: 0 0 auto;
+    font-size: 0.6rem;
+    color: var(--text-muted);
+}
+
+.documents-reader__stats {
+    flex: 0 0 auto;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.documents-reader__divider {
+    width: 1px;
+    height: 1rem;
+    margin: 0 0.15rem;
+    background: var(--border-color);
+}
+
+.documents-reader__bar .git-diff-expand-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.documents-reader__toggle--on {
+    color: var(--info);
+}
+
+.documents-reader__body {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+}
+
+/* The width is this default until the handle is dragged; then the splitter script sets it (a percentage, stored
+   per Workspace) on the element. */
+.documents-reader__tree {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    width: 19rem;
+    min-width: 12rem;
+    border-right: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    overflow: hidden;
+}
+
+.documents-reader__tree--hidden,
+.documents-reader__tree--hidden + .git-changes-splitter__handle {
+    display: none;
+}
+
+.documents-reader__tree .documents-tree {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    scrollbar-width: thin;
+}
+
+.documents-reader__viewer {
+    flex: 1 1 auto;
+}
+
+/* The width is this default until its handle is dragged; then the page script sets the variable. */
+.documents-reader__outline {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 var(--documents-outline-width, 15rem);
+    min-width: 0;
+    padding: 0.5rem 0.35rem 0.75rem 0.6rem;
+    border-left: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.documents-reader__outline-title {
+    margin-bottom: 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.documents-reader__outline-empty {
+    font-size: 0.8rem;
+}
+
+.documents-reader__outline-item {
+    display: block;
+    width: 100%;
+    padding: 0.14rem 0.35rem;
+    border: none;
+    border-left: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.35;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+
+.documents-reader__outline-item:hover,
+.documents-reader__outline-item:focus-visible {
+    color: var(--text-primary);
+    border-left-color: var(--accent-blue-hover);
+    background: var(--bg-hover);
+    outline: none;
+}
+
+/* Where the reader is in the document; set by the page script as the document scrolls. */
+.documents-reader__outline .documents-reader__outline-item--current,
+.documents-reader__outline .documents-reader__outline-item--current:hover,
+.documents-reader__outline .documents-reader__outline-item--current:focus-visible {
+    color: goldenrod;
+    border-left-color: goldenrod;
+    background: var(--bg-hover);
+}
+
+.documents-reader__outline-item--h1 { color: var(--text-primary); font-weight: 600; }
+.documents-reader__outline-item--h2 { padding-left: 0.35rem; }
+.documents-reader__outline-item--h3 { padding-left: 1.1rem; }
+.documents-reader__outline-item--h4 { padding-left: 1.85rem; }
+.documents-reader__outline-item--h5,
+.documents-reader__outline-item--h6 { padding-left: 2.6rem; }
+
+@media (max-width: 1100px) {
+    .documents-reader__outline,
+    .documents-reader__outline-handle,
+    .documents-reader__stats {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .documents-empty__spinner {
+        animation-duration: 3s;
+    }
+}

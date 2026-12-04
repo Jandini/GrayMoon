@@ -1,0 +1,23 @@
+@namespace GrayMoon.App.Components.Documents
+@using GrayMoon.App.Services.Documents
+
+@* The Git state of one document: the letters of the Changes tree, a neutral mark when nothing is known, nothing when clean. *@
+@if (Row is { } row)
+{
+    if (row.Markers.Count > 0)
+    {
+        foreach (var marker in row.Markers)
+        {
+            <span class="git-changes-tree__status git-changes-tree__status--@marker.CssClass" title="@marker.Label">@marker.Letter</span>
+        }
+    }
+    else if (!row.IsStatusKnown)
+    {
+        <span class="git-changes-tree__status documents-status--unknown"
+              title="@(row.Repository is null ? "Not in a repository of this Workspace: Git status unknown" : "No Git status stored for this repository yet")">?</span>
+    }
+}
+
+@code {
+    [Parameter] public DocumentRow? Row { get; set; }
+}

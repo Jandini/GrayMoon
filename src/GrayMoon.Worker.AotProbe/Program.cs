@@ -68,6 +68,7 @@ internal static class Program
         Directory.CreateDirectory(root);
 
         Section("native library", () => NativeLibraryChecks());
+        Section("documents catalog (SQLite)", () => DocumentCatalogChecks(Path.Combine(root, "documents-root")));
         Fixture? fixture = null;
         Section("fixture", () => fixture = Fixture.Build(root));
         if (fixture is not null)
@@ -85,6 +86,86 @@ internal static class Program
         if (canonicalFile is not null)
             File.WriteAllLines(canonicalFile, Canonical, new UTF8Encoding(false));
         return _failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The Documents catalog end to end: the native SQLite library loads, a scan fills the index, pages read back,
+    /// single rows change, a damaged index is replaced, and no handle stays on the folder.
+    /// </summary>
+    private static void DocumentCatalogChecks(string documentsRoot)
+    {
+        Directory.CreateDirectory(Path.Combine(documentsRoot, "docs", "designs"));
+        Directory.CreateDirectory(Path.Combine(documentsRoot, ".git"));
+        Directory.CreateDirectory(Path.Combine(documentsRoot, "node_modules", "pkg"));
+        File.WriteAllText(Path.Combine(documentsRoot, "README.md"), "# root");
+        File.WriteAllText(Path.Combine(documentsRoot, "docs", "designs", "\u00DCn\u00EFcode plan.MD"), "# plan");
+        File.WriteAllText(Path.Combine(documentsRoot, "docs", "rule.mdc"), "rule");
+        File.WriteAllText(Path.Combine(documentsRoot, "docs", "notes.txt"), "not a document");
+        File.WriteAllText(Path.Combine(documentsRoot, ".git", "inside.md"), "git metadata");
+        File.WriteAllText(Path.Combine(documentsRoot, "node_modules", "pkg", "README.md"), "ignored by git, still a document");
+
+        using var loggers = Microsoft.Extensions.Logging.LoggerFactory.Create(_ => { });
+        var access = new RepositoryAccess(Microsoft.Extensions.Logging.Abstractions.NullLogger<RepositoryAccess>.Instance);
+        var coordinator = new Services.Documents.DocumentCatalogCoordinator(
+            access,
+            new Services.Documents.DocumentDiscoveryService(new Services.Documents.DocumentFileSystem()),
+            TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Services.Documents.DocumentCatalogCoordinator>.Instance);
+
+        string Paths() =>
+            string.Join("|", coordinator.ReadPage(documentsRoot, null, 100).Page?.Rows.Select(r => r.RelativePath) ?? ["<no page>"]);
+
+        Check("sqlite provider loads", () => { Services.Documents.DocumentCatalogStore.EnsureProvider(); return "ok"; }, "ok");
+        Check("state before the first scan", () => coordinator.ReadPage(documentsRoot, null, 100).State, "missing");
+        Check("first scan", () =>
+        {
+            var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
+            return $"{result.Outcome} documents={result.DocumentCount} added={result.Added}";
+        }, "success documents=4 added=4");
+        Check("rows in path order", Paths, "README.md|docs/designs/\u00DCn\u00EFcode plan.MD|docs/rule.mdc|node_modules/pkg/README.md");
+        Check("paging", () =>
+        {
+            var first = coordinator.ReadPage(documentsRoot, null, 3).Page!;
+            var second = coordinator.ReadPage(documentsRoot, first.NextAfter, 3).Page!;
+            return $"{first.Rows.Count} next={first.NextAfter} then {second.Rows.Count} next={second.NextAfter ?? "<null>"}";
+        }, "3 next=docs/rule.mdc then 1 next=<null>");
+        Check("cache ignores itself", () =>
+            File.ReadAllText(Path.Combine(documentsRoot, ".graymoon", ".gitignore")), "*\n");
+        Check("one row upsert and delete", () =>
+        {
+            coordinator.WriteRowAsync(documentsRoot, "docs/new.md", 42, CancellationToken.None).GetAwaiter().GetResult();
+            var withRow = Paths().Contains("docs/new.md", StringComparison.Ordinal);
+            coordinator.WriteRowAsync(documentsRoot, "docs/new.md", null, CancellationToken.None).GetAwaiter().GetResult();
+            return $"{withRow} {Paths().Contains("docs/new.md", StringComparison.Ordinal)}";
+        }, "True False");
+        Check("second scan sees a deletion and an addition", () =>
+        {
+            File.Delete(Path.Combine(documentsRoot, "docs", "rule.mdc"));
+            File.WriteAllText(Path.Combine(documentsRoot, "docs", "added.markdown"), "new");
+            var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
+            return $"{result.Outcome} added={result.Added} removed={result.Removed}";
+        }, "success added=1 removed=1");
+        Check("a damaged index is replaced by the next scan", () =>
+        {
+            File.WriteAllText(Path.Combine(documentsRoot, ".graymoon", "documents.db"), "this is not a database, it is long enough to be read as a header by sqlite ............................................");
+            var before = coordinator.ReadPage(documentsRoot, null, 100).State;
+            var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
+            return $"{before} {result.Outcome} rebuilt={result.Rebuilt} documents={result.DocumentCount}";
+        }, "missing success rebuilt=True documents=4");
+        Check("a foreign file in the cache folder is a conflict and is kept", () =>
+        {
+            var foreign = Path.Combine(documentsRoot, ".graymoon", "mine.txt");
+            File.WriteAllText(foreign, "user file");
+            var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
+            var kept = File.Exists(foreign);
+            File.Delete(foreign);
+            return $"{result.Outcome} kept={kept}";
+        }, "conflict kept=True");
+        Check("no handle is left: the folder deletes", () =>
+        {
+            Directory.Delete(documentsRoot, recursive: true);
+            return Directory.Exists(documentsRoot) ? "still there" : "ok";
+        }, "ok");
     }
 
     /// <summary>Raw LibGit2Sharp calls on an existing repository, each printed with its result or exception.</summary>

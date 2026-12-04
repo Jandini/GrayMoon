@@ -10,6 +10,9 @@ using Microsoft.Extensions.Options;
 
 namespace GrayMoon.App.Services.GitChanges;
 
+/// <summary>The bytes of an image next to a markdown file, and its content type when the source knows it.</summary>
+public sealed record MarkdownLocalImage(byte[] Bytes, string? ContentType);
+
 /// <summary>
 /// Rewrites relative (and remote) markdown image <c>src</c> values to data URIs so Preview can render
 /// them inside the App (no repository filesystem access; WebView2 also has no GitHub session cookies).
@@ -32,7 +35,7 @@ public sealed class MarkdownImageEmbedder(
         @"<script[\s>]|javascript:|\bon[a-z]+\s*=",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    public async Task<string> EmbedAsync(
+    public Task<string> EmbedAsync(
         string html,
         string workspaceRoot,
         string workspaceName,
@@ -40,7 +43,61 @@ public sealed class MarkdownImageEmbedder(
         string? workspaceRepositoryName,
         string markdownRelativePath,
         string? githubBearerToken = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        EmbedCoreAsync(
+            html,
+            markdownRelativePath,
+            (path, ct) => TryLoadRepoFileAsync(workspaceRoot, workspaceName, repositoryName, workspaceRepositoryName, path, ct),
+            githubBearerToken,
+            cancellationToken);
+
+    /// <summary>
+    /// The same embedding with the caller's own file source: <paramref name="loadLocalImage"/> gets the path of an
+    /// image relative to the root <paramref name="markdownRelativePath"/> is relative to (the repository, or the
+    /// context root for a document outside every repository) and returns its bytes, or null when it cannot be read.
+    /// The Documents page reads through the Worker's context-root read, which also refuses a path that leaves the root.
+    /// </summary>
+    public Task<string> EmbedAsync(
+        string html,
+        string markdownRelativePath,
+        Func<string, CancellationToken, Task<MarkdownLocalImage?>> loadLocalImage,
+        string? githubBearerToken = null,
+        CancellationToken cancellationToken = default) =>
+        EmbedCoreAsync(
+            html,
+            markdownRelativePath,
+            async (path, ct) =>
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    var image = await loadLocalImage(path, ct);
+                    return image is null
+                        ? null
+                        : TryBuildDataUri(
+                            path,
+                            string.IsNullOrWhiteSpace(image.ContentType) ? GuessContentTypeFromPath(path) : image.ContentType,
+                            image.Bytes);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogDebug(ex, "Failed to embed markdown image {Path}", path);
+                    return null;
+                }
+            },
+            githubBearerToken,
+            cancellationToken);
+
+    private async Task<string> EmbedCoreAsync(
+        string html,
+        string markdownRelativePath,
+        Func<string?, CancellationToken, Task<string?>> loadLocalDataUri,
+        string? githubBearerToken,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(html))
         {
@@ -80,13 +137,7 @@ public sealed class MarkdownImageEmbedder(
             var raw = System.Net.WebUtility.HtmlDecode(src);
             return IsHttpUrl(raw)
                 ? await TryDownloadRemoteAsync(raw, githubBearerToken, cancellationToken)
-                : await TryLoadRepoFileAsync(
-                    workspaceRoot,
-                    workspaceName,
-                    repositoryName,
-                    workspaceRepositoryName,
-                    ResolveRepoRelativePath(markdownDir, raw),
-                    cancellationToken);
+                : await loadLocalDataUri(ResolveRepoRelativePath(markdownDir, raw), cancellationToken);
         }
 
         // Load in document-order batches of at most MaxParallelOperations. A batch never holds more sources

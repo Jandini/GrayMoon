@@ -229,65 +229,14 @@
         _ => "bi-dash",
     };
 
-    private static string StatusLetter(GitChangesTreeRow row)
-    {
-        var kind = row.IsStagedSection ? row.IndexChange : row.WorktreeChange;
-        if (row.IsConflicted)
-        {
-            return "U";
-        }
+    private static GitChangeKind StatusKind(GitChangesTreeRow row) => row.IsStagedSection ? row.IndexChange : row.WorktreeChange;
 
-        return kind switch
-        {
-            GitChangeKind.Added or GitChangeKind.Untracked => "A",
-            GitChangeKind.Modified => "M",
-            GitChangeKind.Deleted => "D",
-            GitChangeKind.Renamed => "R",
-            GitChangeKind.Copied => "C",
-            GitChangeKind.TypeChanged => "T",
-            GitChangeKind.Unmerged => "U",
-            _ => "",
-        };
-    }
+    // The Documents grid shows the same letters, texts and colors: GitChangeStatusPresentation is the one place.
+    private static string StatusLetter(GitChangesTreeRow row) => GitChangeStatusPresentation.Letter(StatusKind(row), row.IsConflicted);
 
-    private static string StatusLabel(GitChangesTreeRow row)
-    {
-        var kind = row.IsStagedSection ? row.IndexChange : row.WorktreeChange;
-        if (row.IsConflicted)
-        {
-            return "Conflict";
-        }
+    private static string StatusLabel(GitChangesTreeRow row) => GitChangeStatusPresentation.Label(StatusKind(row), row.IsConflicted);
 
-        return kind switch
-        {
-            GitChangeKind.Added => "Added",
-            GitChangeKind.Untracked => "New file",
-            GitChangeKind.Modified => "Modified",
-            GitChangeKind.Deleted => "Deleted",
-            GitChangeKind.Renamed => "Renamed",
-            GitChangeKind.Copied => "Copied",
-            GitChangeKind.TypeChanged => "Type changed",
-            GitChangeKind.Unmerged => "Unmerged",
-            _ => "Unchanged",
-        };
-    }
-
-    private static string StatusClass(GitChangesTreeRow row)
-    {
-        if (row.IsConflicted)
-        {
-            return "conflict";
-        }
-
-        var kind = row.IsStagedSection ? row.IndexChange : row.WorktreeChange;
-        return kind switch
-        {
-            GitChangeKind.Added or GitChangeKind.Untracked => "added",
-            GitChangeKind.Deleted => "deleted",
-            GitChangeKind.Renamed => "renamed",
-            _ => "modified",
-        };
-    }
+    private static string StatusClass(GitChangesTreeRow row) => GitChangeStatusPresentation.CssClass(StatusKind(row), row.IsConflicted);
 
     private RenderFragment RenderActions(GitChangesTreeRow row) => builder =>
     {

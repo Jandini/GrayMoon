@@ -100,6 +100,8 @@ flowchart LR
 
 Routing is by command name in `WorkerCommandPoolRouter` (called from `SignalRConnectionHostedService`): `ReadOnlyCommands` = `GetGitChangeStatus`, `EnsureGitChangesWatchers`, `ListGitWorktrees`, `InspectWorktree`, `GetGitChangesMonitoring`, `ListWorkspaceRootFolders`, `InspectWorkspaceFolder`; `DiffCommands` = `GetGitFileDiff`, `HoldWorktreeHookSyncs` (a flag in memory), `CheckFileVersions`, `ResolveGeneratedPackageReferences` (the last two only read files and take milliseconds, and the App waits for them each time it applies hook syncs, so they wait neither behind the GitVersion runs of the main pool nor behind the status scans and worktree inspections of the read pool); `AiCommands` = `CollectGitEvidence`, `GenerateAiText`, `GetAiProviders`; everything else goes to the main pool. Each pool is a bounded `Channel<JobEnvelope>` drained by its own hosted service (`MainJobBackgroundService`, `ReadJobBackgroundService`, `DiffJobBackgroundService`, `AiJobBackgroundService`, all derived from `JobBackgroundService`).
 
+The Documents commands stay out of the main pool too: `ReconcileDocumentCatalog` (a folder walk) runs in the read pool, `ReadDocumentCatalog` and `ReadDocumentFile` (short reads) in the diff pool.
+
 Sizes (`WorkerOptions`):
 
 ```text
@@ -774,6 +776,40 @@ Worker: `IGitChangesRefreshSuppressor.BeginExternalRepositoryMutation(repoPath)`
 - Not suppressed: manual `RefreshNowAsync`, stage, unstage and commit.
 
 App: `IWorkspaceGitChangesMonitoringPause` makes the keeper and the audit scheduler skip a Feature context while Remove Feature or Roll back deletes its worktrees, and while Create Feature checks them out (from the moment the context is stored until the last worktree exists). A watcher that starts during a checkout overflows, and its status scan reads a half-written tree whose result is thrown away. When Create Feature releases the pause it requests one audit (`GitChangesAuditReason.FeatureCreated`), which starts the watchers and reads the state at once instead of at the next keeper tick. Ref-counted per context id; the special Workspace context is never paused.
+
+---
+
+## 9B. Documents catalog
+
+The Documents page lists markdown files from a catalog the Worker keeps per context root:
+
+```text
+<context-root>/.graymoon/documents.db     the catalog (SQLite, rollback journal)
+<context-root>/.graymoon/.gitignore       "*": the folder ignores itself, so Git never lists it
+```
+
+It is a cache. Deleting the folder loses nothing: the next scan builds it again. It holds one row per markdown file (path relative to the root, last-write time) and three meta values (`generation`, `last_full_scan_utc_ticks`, `last_scan_was_partial`). The App database stores nothing about documents.
+
+Three commands, all on a context root (`workspaceRoot` + `workspaceName`, as every workspace command):
+
+| Command | Pool | Does |
+|---|---|---|
+| `ReadDocumentCatalog` | diff | One page of rows in path order (`after`, `take` up to 5,000) with the meta values. Never scans. States: `ready`, `missing`, `conflict`, `rootMissing`, `busy`, `removalInProgress`. |
+| `ReconcileDocumentCatalog` | read | Walks the root once and replaces the catalog in one transaction. Outcomes: `success`, `partial`, `cancelled`, `limitExceeded`, `conflict`, `rootMissing`, `busy`, `removalInProgress`, `failed`. |
+| `ReadDocumentFile` | diff | Reads one file by its path relative to the root, as text or (for an image) base64 up to 2 MB, and stores or deletes the file's catalog row to match what it found. |
+
+Rules:
+
+- **The walk** (`DocumentDiscoveryService`) lists files by extension (`MarkdownFileExtensions` in Common, the same list the Changes preview uses). It opens no file, does not ask Git, skips `.git` at any depth and the cache folder at the root, does not follow links to folders, and lists a linked file only when it stays inside the root. A folder that cannot be read is recorded and the walk goes on: the scan is then `partial`, and rows under that folder are kept as they were. More than 200,000 documents ends the scan with `limitExceeded` and changes nothing.
+- **One scan per root** (`DocumentCatalogCoordinator`): a call that arrives while a scan of the same root runs gets that scan's result. A progress line every two seconds keeps the App's inactivity timeout from ending a long scan.
+- **A read during a scan wins**: a row `ReadDocumentFile` writes after a scan started is newer than what the scan saw, and the publish step keeps it.
+- **The catalog is read in pages**; the App (`WorkspaceDocumentsOperations.ReadCatalogAsync`) starts over when `generation` changes between two pages, and gives up as `busy` after three attempts.
+- **Ownership**: the Worker writes into `.graymoon` only when the folder is absent or holds nothing but the cache's own files. A file of that name, a link, or a folder with anything else is a `conflict`: nothing is written and nothing is deleted. A damaged database inside a folder that is ours is replaced by the next scan.
+- **Removal is never blocked**: every command takes a shared `IRepositoryAccess` lease on the root and answers `removalInProgress` while a removal claims it; no SQLite connection is kept open between commands (pooling is off), so the Worker holds no handle on the folder when it is idle. `GitRepositoryWatcher` ignores the cache folder directly under the repository it watches, so a scan does not look like a change of the repository. Only that folder: `.graymoon` is also the name of the Feature storage folder, so every file of a Feature has a folder of that name above it and must still be reported.
+- **Paths from the App are untrusted**: `DocumentCatalogPaths.GetRejection` refuses empty, rooted, drive and UNC paths, `.` and `..`, control characters, `.git` and the cache folder; `GitRepositoryPathValidator` and `RepositoryPathContainment` then check the resolved path, links included.
+- **Native AOT**: the Worker uses `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`; the native `e_sqlite3` library ships next to the exe like `git2-*`, and `WorkerInstallProbe` reports an install without it as damaged. `dev/Test-LibGit2SharpAot.ps1` runs the catalog checks of `GrayMoon.Worker.AotProbe` on the normal runtime and as Native AOT.
+
+Git status is not part of the catalog. The page reads the stored Git Changes projection of the context (`WorkspaceDocumentsOperations.GetGitOverlayAsync`: context tables only, the markdown extension filter in SQL), maps each repository to its folder under the context root (`IWorkspaceContextPathResolver` and `WorkerPath`; the longest containing folder owns a file) and re-reads it on `ContextGitChangesUpdated`.
 
 ---
 

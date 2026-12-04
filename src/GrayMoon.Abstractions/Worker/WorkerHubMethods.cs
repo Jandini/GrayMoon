@@ -92,6 +92,15 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: read-only look at one folder under the workspace root: its Git repositories, their origins and its Workspace definition file.</summary>
     public const string InspectWorkspaceFolder = "InspectWorkspaceFolder";
 
+    /// <summary>Documents: one page of the markdown catalog of a context root. Never scans.</summary>
+    public const string ReadDocumentCatalog = "ReadDocumentCatalog";
+
+    /// <summary>Documents: scans a context root for markdown files and replaces its catalog.</summary>
+    public const string ReconcileDocumentCatalog = "ReconcileDocumentCatalog";
+
+    /// <summary>Documents: reads one file by its path relative to the context root.</summary>
+    public const string ReadDocumentFile = "ReadDocumentFile";
+
     /// <summary>App → Worker: write one text file inside a repository working tree (atomic, UTF-8 without BOM, optionally only when the content changed).</summary>
     public const string WriteRepositoryFile = "WriteRepositoryFile";
 

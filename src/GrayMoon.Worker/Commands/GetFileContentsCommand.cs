@@ -58,7 +58,7 @@ public sealed class GetFileContentsCommand() : ICommandHandler<GetFileContentsRe
         return new GetFileContentsResponse { Content = content };
     }
 
-    private static string GuessContentType(string fullPath)
+    internal static string GuessContentType(string fullPath)
     {
         var ext = Path.GetExtension(fullPath).ToLowerInvariant();
         return ext switch

@@ -49,6 +49,10 @@
 		</PackageReference>
 
 		<PackageReference Include="GrayMoon.LibGit2Sharp" Version="0.32.0-aot.3" />
+		<!-- The Documents catalog (one SQLite file per context root). Direct SQL, no EF Core. The same native bundle
+		     the App uses; the native e_sqlite3 library ships next to the exe, like git2-*. -->
+		<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.*" />
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
 		<PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.*" />
 		<PackageReference Include="System.CommandLine" Version="2.0.2" />
 		<PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.*" />

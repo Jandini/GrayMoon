@@ -28,7 +28,7 @@ public sealed class ContextPageBindingDisciplineTests
     [Fact]
     public void The_pages_this_test_knows_are_the_pages_that_take_a_context()
         => Assert.Equal(
-            ["WorkspaceActions", "WorkspaceDependencies", "WorkspaceFiles", "WorkspaceGitChanges", "WorkspacePackages", "WorkspaceProjects", "WorkspaceRepositories"],
+            ["WorkspaceActions", "WorkspaceDependencies", "WorkspaceDocuments", "WorkspaceFiles", "WorkspaceGitChanges", "WorkspacePackages", "WorkspaceProjects", "WorkspaceRepositories"],
             FindContextPages());
 
     [Theory]
@@ -52,6 +52,7 @@ public sealed class ContextPageBindingDisciplineTests
     [Theory]
     [InlineData("WorkspaceActions", "LoadWorkspaceAsync")]
     [InlineData("WorkspaceDependencies", "LoadAsync")]
+    [InlineData("WorkspaceDocuments", "LoadAsync")]
     [InlineData("WorkspaceFiles", "LoadAsync")]
     [InlineData("WorkspacePackages", "LoadAsync")]
     public void A_bound_page_loads_one_at_a_time_and_drops_a_load_that_was_overtaken(string page, string loadMethod)

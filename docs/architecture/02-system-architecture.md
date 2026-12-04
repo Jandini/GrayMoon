@@ -223,7 +223,7 @@ Pages generally read fast SQLite projections, then schedule or react to backgrou
 
 They should not synchronously execute Git just to paint a cell.
 
-Workspace pages are gated by the Workspace profile (`WorkspacePageAccess`): Repositories, Changes and Files are always available; Projects, Packages and Dependencies only for a .NET Dependency Workspace; Actions only when a CI provider is set. Direct navigation to an unavailable page renders `WorkspacePageGate` instead of redirecting.
+Workspace pages are gated by the Workspace profile (`WorkspacePageAccess`): Repositories, Changes, Documents and Files are always available; Projects, Packages and Dependencies only for a .NET Dependency Workspace; Actions only when a CI provider is set. Direct navigation to an unavailable page renders `WorkspacePageGate` instead of redirecting.
 
 ---
 

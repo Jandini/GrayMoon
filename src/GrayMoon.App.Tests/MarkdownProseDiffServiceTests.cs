@@ -68,10 +68,77 @@ public sealed class MarkdownProseDiffServiceTests
         Assert.True(string.IsNullOrEmpty(result.Html));
     }
 
+    private const string HtmlTableDocument =
+        "<a id=\"section-2-2\"></a>\r\n###### 2.2 Index and Kind\r\n\r\nThe structure.\r\n\r\n"
+        + "<table>\r\n<colgroup>\r\n<col style=\"width: 50%\" />\r\n<col style=\"width: 50%\" />\r\n</colgroup>\r\n"
+        + "<thead>\r\n<tr class=\"header\">\r\n<th>0</th>\r\n<th><p>1</p>\r\n<p>0</p></th>\r\n</tr>\r\n</thead>\r\n"
+        + "<tbody>\r\n<tr class=\"odd\">\r\n<td colspan=\"2\">Property Index</td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n";
+
+    [Theory]
+    [InlineData(MarkdownProsePreviewMode.After)]
+    [InlineData(MarkdownProsePreviewMode.Changes)]
+    public void An_html_table_in_the_markdown_is_rendered_as_a_table(MarkdownProsePreviewMode mode)
+    {
+        var result = _sut.Render(mode == MarkdownProsePreviewMode.Changes ? "Old text.\r\n" : null, HtmlTableDocument, mode);
+
+        Assert.True(result.Success);
+        var html = result.Html!;
+        Assert.Contains("<table>", html);
+        // In Changes the cell text is wrapped in the mark of an insertion.
+        Assert.Contains("<td colspan=\"2\">", html);
+        Assert.Contains("Property Index", html);
+        Assert.Contains("<tr class=\"header\">", html);
+        Assert.Contains("width: 50%", html);
+        Assert.DoesNotContain("&lt;table", html);
+        Assert.DoesNotContain("&lt;td", html);
+        // The anchor a link to the section points at, and the heading right below it.
+        Assert.Contains("<a id=\"section-2-2\"></a>", html);
+        Assert.Contains("<h6", html);
+    }
+
+    [Fact]
+    public void A_tag_that_is_not_plain_document_html_stays_visible_text()
+    {
+        var result = _sut.Render(
+            null,
+            "Set <PackageVersion> and List<string> here.\n\n<div>\n<script>alert(1)</script>\n<iframe src=\"https://example.com\"></iframe>\n"
+            + "<form action=\"https://example.com\"><input name=\"a\"><button>Go</button></form>\n</div>\n",
+            MarkdownProsePreviewMode.After);
+
+        Assert.True(result.Success);
+        var html = result.Html!;
+        Assert.Contains("&lt;PackageVersion&gt;", html);
+        Assert.Contains("List&lt;string&gt;", html);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.Contains("&lt;iframe", html);
+        Assert.Contains("&lt;form", html);
+        foreach (var tag in new[] { "<script", "<iframe", "<form", "<input", "<button" })
+            Assert.DoesNotContain(tag, html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Html_in_the_markdown_cannot_run_script_or_cover_the_page()
+    {
+        var result = _sut.Render(
+            null,
+            "<div onclick=\"alert(1)\" style=\"position: fixed; top: 0; width: 40%; background: url(javascript:alert(1))\">x</div>\n\n"
+            + "<a href=\"javascript:alert(1)\">link</a> <img src=\"x\" onerror=\"alert(1)\">\n",
+            MarkdownProsePreviewMode.After);
+
+        Assert.True(result.Success);
+        var html = result.Html!;
+        Assert.DoesNotContain("onclick", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("onerror", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("javascript:", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("position", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("background", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("width: 40%", html);
+    }
+
     [Fact]
     public void Strips_script_payload_from_markdown_html_attempt()
     {
-        // DisableHtml means raw HTML in the source is not parsed as tags; still assert no script survives.
+        // A script tag is not document HTML: it is shown as text, and the sanitizer would drop it anyway.
         var result = _sut.Render(
             "Safe",
             "Safe <script>alert(1)</script>",

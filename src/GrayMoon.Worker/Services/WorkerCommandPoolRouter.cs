@@ -18,7 +18,10 @@ public static class WorkerCommandPoolRouter
     /// run on the dedicated read pool instead of queuing behind long-running writes.</summary>
     private static readonly HashSet<string> ReadOnlyCommands =
         ["GetGitChangeStatus", "EnsureGitChangesWatchers", WorkerHubMethods.ListGitWorktrees, WorkerHubMethods.InspectWorktree,
-         WorkerHubMethods.GetGitChangesMonitoring, WorkerHubMethods.ListWorkspaceRootFolders, WorkerHubMethods.InspectWorkspaceFolder];
+         WorkerHubMethods.GetGitChangesMonitoring, WorkerHubMethods.ListWorkspaceRootFolders, WorkerHubMethods.InspectWorkspaceFolder,
+         // A scan of a context root for markdown files: long, and it never touches a working tree or an index. Not
+         // on the main pool, whose queue status disables the Workspace's actions while it has work.
+         WorkerHubMethods.ReconcileDocumentCatalog];
 
     /// <summary>Short reads that someone is waiting for get their own dedicated pool, separate from
     /// <see cref="ReadOnlyCommands"/>, so they never queue behind a workspace status rescan (which can fan out many
@@ -29,7 +32,9 @@ public static class WorkerCommandPoolRouter
     private static readonly HashSet<string> DiffCommands =
         ["GetGitFileDiff", WorkerHubMethods.CheckFileVersions, WorkerHubMethods.ResolveGeneratedPackageReferences,
          // Changes a flag in memory. On the main pool a release would wait behind the very work it is meant to follow.
-         WorkerHubMethods.HoldWorktreeHookSyncs];
+         WorkerHubMethods.HoldWorktreeHookSyncs,
+         // Documents: a page of the catalog and one file, both short reads the page waits for.
+         WorkerHubMethods.ReadDocumentCatalog, WorkerHubMethods.ReadDocumentFile];
 
     /// <summary>AI commands: bounded read-only Git evidence and one provider CLI process per generation. They get
     /// their own pool so a long CLI run never holds a main-pool slot (Sync, push, Update, hook syncs) or a read-pool

@@ -205,6 +205,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspacePullRequestOperations, WorkspacePullRequestOperations>();
         services.AddScoped<IWorkspaceFileOperations, WorkspaceFileOperations>();
         services.AddScoped<IWorkspaceGitChangesOperations, WorkspaceGitChangesOperations>();
+        services.AddScoped<GrayMoon.Application.Documents.IWorkspaceDocumentsOperations, WorkspaceDocumentsOperations>();
         services.AddSingleton<HostInfoCache>();
         services.AddSingleton<AiProviderAvailabilityCache>();
         services.AddSingleton<AgentEnvironmentStore>();
@@ -246,6 +247,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<GitChangesSnapshotPushHandler>();
         services.AddSingleton<IWorkspaceGitChangesNotifier, WorkspaceGitChangesNotifier>();
         services.AddScoped<WorkspaceGitChangesSelectionMemory>();
+        services.AddScoped<GrayMoon.App.Services.Documents.WorkspaceDocumentsViewMemory>();
         services.AddSingleton<IGitChangesFileOrdering, TreeGitChangesFileOrdering>();
         services.AddSingleton<WorkspaceGitChangesCommitMessageMemory>();
         services.AddSingleton<WorkspaceGitChangesPushAfterCommitMemory>();

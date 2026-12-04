@@ -13,6 +13,7 @@ using GrayMoon.Worker.Platform.Windows;
 using GrayMoon.Worker.Queue;
 using GrayMoon.Worker.Services;
 using GrayMoon.Worker.Services.Ai;
+using GrayMoon.Worker.Services.Documents;
 using GrayMoon.Worker.Services.GitChanges;
 using GrayMoon.Worker.Services.GitEvidence;
 using Microsoft.Extensions.Configuration;
@@ -206,6 +207,16 @@ builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, E
         builder.Services.AddSingleton<ICommandHandler<GetGitChangesMonitoringRequest, GetGitChangesMonitoringResponse>, GetGitChangesMonitoringCommand>();
         builder.Services.AddSingleton<ICommandHandler<ListWorkspaceRootFoldersRequest, ListWorkspaceRootFoldersResponse>, ListWorkspaceRootFoldersCommand>();
         builder.Services.AddSingleton<ICommandHandler<InspectWorkspaceFolderRequest, InspectWorkspaceFolderResponse>, InspectWorkspaceFolderCommand>();
+        builder.Services.AddSingleton<IDocumentFileSystem, DocumentFileSystem>();
+        builder.Services.AddSingleton<DocumentDiscoveryService>();
+        builder.Services.AddSingleton(sp => new DocumentCatalogCoordinator(
+            sp.GetRequiredService<IRepositoryAccess>(),
+            sp.GetRequiredService<DocumentDiscoveryService>(),
+            TimeProvider.System,
+            sp.GetRequiredService<ILogger<DocumentCatalogCoordinator>>()));
+        builder.Services.AddSingleton<ICommandHandler<ReadDocumentCatalogRequest, ReadDocumentCatalogResponse>, ReadDocumentCatalogCommand>();
+        builder.Services.AddSingleton<ICommandHandler<ReconcileDocumentCatalogRequest, ReconcileDocumentCatalogResponse>, ReconcileDocumentCatalogCommand>();
+        builder.Services.AddSingleton<ICommandHandler<ReadDocumentFileRequest, ReadDocumentFileResponse>, ReadDocumentFileCommand>();
         builder.Services.AddSingleton<CodeGraphCli>();
         builder.Services.AddSingleton<ICommandHandler<InitCodeGraphRequest, InitCodeGraphResponse>, InitCodeGraphCommand>();
         builder.Services.AddSingleton<ICommandHandler<UninitCodeGraphRequest, UninitCodeGraphResponse>, UninitCodeGraphCommand>();

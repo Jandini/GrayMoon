@@ -161,6 +161,12 @@ public sealed class CommandJobFactory
                 ?? throw new ArgumentException("Invalid ListWorkspaceRootFolders args"),
             WorkerHubMethods.InspectWorkspaceFolder => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.InspectWorkspaceFolderRequest)
                 ?? throw new ArgumentException("Invalid InspectWorkspaceFolder args"),
+            WorkerHubMethods.ReadDocumentCatalog => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ReadDocumentCatalogRequest)
+                ?? throw new ArgumentException("Invalid ReadDocumentCatalog args"),
+            WorkerHubMethods.ReconcileDocumentCatalog => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ReconcileDocumentCatalogRequest)
+                ?? throw new ArgumentException("Invalid ReconcileDocumentCatalog args"),
+            WorkerHubMethods.ReadDocumentFile => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ReadDocumentFileRequest)
+                ?? throw new ArgumentException("Invalid ReadDocumentFile args"),
             _ => throw new NotSupportedException($"Unknown command: {command}")
         };
     }

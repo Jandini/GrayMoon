@@ -1,0 +1,51 @@
+@namespace GrayMoon.App.Components.Documents
+@using GrayMoon.App.Services.Documents
+
+@* The folders that lead to a document. The rows come flattened from DocumentTree; expanding a folder reads nothing. *@
+<div class="git-changes-tree documents-tree" role="tree" aria-label="Documents by folder">
+    <Virtualize Items="Rows" ItemSize="RowHeightPx" OverscanCount="16" Context="row">
+        @if (row.IsFolder)
+        {
+            <div class="git-changes-tree__row git-changes-tree__row--folder"
+                 role="treeitem"
+                 aria-expanded="@(row.IsExpanded ? "true" : "false")"
+                 style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
+                 title="@row.Path"
+                 @key="row.Key"
+                 @onclick="() => OnToggle.InvokeAsync(row)">
+                <span class="git-changes-tree__toggle">
+                    <i class="bi @(row.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                </span>
+                <span class="git-changes-tree__icon"><i class="bi @(row.IsExpanded ? "bi-folder2-open" : "bi-folder")" aria-hidden="true"></i></span>
+                <span class="git-changes-tree__label">@row.Label</span>
+                <span class="git-changes-tree__count-badge">@row.DocumentCount</span>
+            </div>
+        }
+        else
+        {
+            <div class="git-changes-tree__row git-changes-tree__row--file @(row.Path == SelectedPath ? "git-changes-tree__row--selected" : null)"
+                 role="treeitem"
+                 aria-selected="@(row.Path == SelectedPath ? "true" : "false")"
+                 data-tree-path="@row.Path"
+                 style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
+                 title="@row.Path"
+                 @key="row.Key"
+                 @onclick="() => OnOpen.InvokeAsync(row.Document!)">
+                <span class="git-changes-tree__toggle"></span>
+                <span class="git-changes-tree__icon"><i class="bi bi-file-earmark-text" aria-hidden="true"></i></span>
+                <span class="git-changes-tree__label">@row.Label</span>
+                <DocumentStatus Row="row.Document" />
+            </div>
+        }
+    </Virtualize>
+</div>
+
+@code {
+    /// <summary>Fixed row height for <see cref="Virtualize{TItem}"/> (the height of <c>.git-changes-tree__row</c>).</summary>
+    private const float RowHeightPx = 28f;
+
+    [Parameter, EditorRequired] public ICollection<DocumentTreeRow> Rows { get; set; } = [];
+    [Parameter] public string? SelectedPath { get; set; }
+    [Parameter] public EventCallback<DocumentTreeRow> OnToggle { get; set; }
+    [Parameter] public EventCallback<DocumentRow> OnOpen { get; set; }
+}
