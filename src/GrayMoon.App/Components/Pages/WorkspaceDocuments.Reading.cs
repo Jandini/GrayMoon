@@ -606,6 +606,13 @@ public sealed partial class WorkspaceDocuments
         ToastService.Show("Path copied.");
     }
 
+    /// <summary>The document has the whole page: the page header is hidden while a document is read.</summary>
+    private bool _expanded;
+
+    private bool IsExpanded => _expanded && IsReading;
+
+    private void ToggleExpanded() => _expanded = !_expanded;
+
     private async Task ToggleOutlineAsync()
     {
         _showOutline = !_showOutline;

@@ -8,6 +8,24 @@
     height: calc(100vh - var(--topbar-height) - 120px);
 }
 
+/* The document has the whole page: the header is gone and the body takes its place. The page (a column already)
+   becomes as high as the space below the top bar, so the body needs no fixed number for the height of what is hidden. */
+.documents-page--expanded {
+    box-sizing: border-box;
+    height: calc(100vh - var(--topbar-height));
+    overflow: hidden;
+}
+
+.documents-page--expanded .grid-page-header {
+    display: none;
+}
+
+.documents-page--expanded .grid-page-body {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+}
+
 /* Status filter: one toggle per status letter the documents carry, inside the search box at its right end.
    The toggles fill the height of the box, and the gap to its edge is the same above, below and on both sides. */
 .documents-status-filter {
@@ -485,10 +503,11 @@
     flex: 1 1 auto;
 }
 
+/* The width is this default until its handle is dragged; then the page script sets the variable. */
 .documents-reader__outline {
     display: flex;
     flex-direction: column;
-    flex: 0 0 15rem;
+    flex: 0 0 var(--documents-outline-width, 15rem);
     min-width: 0;
     padding: 0.5rem 0.35rem 0.75rem 0.6rem;
     border-left: 1px solid var(--border-color);
@@ -537,9 +556,11 @@
 }
 
 /* Where the reader is in the document; set by the page script as the document scrolls. */
-.documents-reader__outline-item--current {
-    color: var(--text-primary);
-    border-left-color: var(--accent-blue-hover);
+.documents-reader__outline .documents-reader__outline-item--current,
+.documents-reader__outline .documents-reader__outline-item--current:hover,
+.documents-reader__outline .documents-reader__outline-item--current:focus-visible {
+    color: goldenrod;
+    border-left-color: goldenrod;
     background: var(--bg-hover);
 }
 
@@ -552,6 +573,7 @@
 
 @media (max-width: 1100px) {
     .documents-reader__outline,
+    .documents-reader__outline-handle,
     .documents-reader__stats {
         display: none;
     }

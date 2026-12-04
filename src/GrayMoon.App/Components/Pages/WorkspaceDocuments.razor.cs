@@ -826,11 +826,20 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         {
             "back" => NavigateBackAsync(),
             "forward" => NavigateForwardAsync(),
+            // Escape first gives the page header back, then returns to the list.
+            "return" when IsExpanded => CollapseExpandedAsync(),
             "return" when IsReading => ReturnToGridAsync(),
             "previous" when IsReading => WalkAsync(-1),
             "next" when IsReading => WalkAsync(1),
             _ => Task.CompletedTask,
         };
+    }
+
+    private Task CollapseExpandedAsync()
+    {
+        _expanded = false;
+        StateHasChanged();
+        return Task.CompletedTask;
     }
 
     private async Task InvokeModuleAsync(string identifier, params object?[] args)

@@ -154,6 +154,66 @@ function scheduleOutlineSync(root, state) {
     });
 }
 
+// ---- Outline: its width ----
+// The width is a variable on the page element, which the server never restyles, so it outlives every render of
+// the outline. It is stored in the browser.
+
+const OUTLINE_WIDTH_KEY = 'graymoon.documents.outline-width';
+const OUTLINE_WIDTH_VARIABLE = '--documents-outline-width';
+const OUTLINE_MIN_PX = 160;
+const OUTLINE_MAX_SHARE = 0.6;
+
+function applyStoredOutlineWidth(root) {
+    try {
+        const stored = parseFloat(window.localStorage.getItem(OUTLINE_WIDTH_KEY) || '');
+        if (Number.isFinite(stored) && stored >= OUTLINE_MIN_PX) {
+            root.style.setProperty(OUTLINE_WIDTH_VARIABLE, stored + 'px');
+        }
+    } catch {
+        /* storage unavailable: the default width is used */
+    }
+}
+
+function bindOutlineResize(root, state) {
+    let body = null;
+
+    state.outlineDown = (event) => {
+        const handle = event.target instanceof Element ? event.target.closest('.documents-reader__outline-handle') : null;
+        if (!handle || event.button !== 0) return;
+        body = handle.parentElement;
+        document.body.style.userSelect = 'none';
+        event.preventDefault();
+    };
+    state.outlineMove = (event) => {
+        if (!body) return;
+        const rect = body.getBoundingClientRect();
+        const width = Math.max(OUTLINE_MIN_PX, Math.min(rect.width * OUTLINE_MAX_SHARE, rect.right - event.clientX));
+        root.style.setProperty(OUTLINE_WIDTH_VARIABLE, Math.round(width) + 'px');
+    };
+    state.outlineUp = () => {
+        if (!body) return;
+        body = null;
+        document.body.style.userSelect = '';
+        try {
+            const width = parseFloat(root.style.getPropertyValue(OUTLINE_WIDTH_VARIABLE));
+            if (Number.isFinite(width)) window.localStorage.setItem(OUTLINE_WIDTH_KEY, String(width));
+        } catch {
+            /* storage unavailable: the width lasts until the page is left */
+        }
+    };
+
+    root.addEventListener('mousedown', state.outlineDown);
+    document.addEventListener('mousemove', state.outlineMove);
+    document.addEventListener('mouseup', state.outlineUp);
+}
+
+function unbindOutlineResize(root, state) {
+    root.removeEventListener('mousedown', state.outlineDown);
+    document.removeEventListener('mousemove', state.outlineMove);
+    document.removeEventListener('mouseup', state.outlineUp);
+    document.body.style.userSelect = '';
+}
+
 export function init(root, dotNetRef) {
     if (!root) return;
     const handler = (event) => onKeyDown(root, dotNetRef, event);
@@ -161,6 +221,8 @@ export function init(root, dotNetRef) {
     document.addEventListener('keydown', handler);
 
     const state = { handler, outlineFrame: 0 };
+    applyStoredOutlineWidth(root);
+    bindOutlineResize(root, state);
     // Scroll does not bubble: capture it for the document pane, wherever it is rendered inside the page.
     state.scrollHandler = (event) => {
         if (event.target instanceof Element && event.target.classList.contains('markdown-diff-viewer')) {
@@ -179,6 +241,7 @@ export function dispose(root) {
     if (!state) return;
     document.removeEventListener('keydown', state.handler);
     root.removeEventListener('scroll', state.scrollHandler, true);
+    unbindOutlineResize(root, state);
     state.observer.disconnect();
     if (state.outlineFrame) cancelAnimationFrame(state.outlineFrame);
     states.delete(root);

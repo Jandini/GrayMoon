@@ -9,7 +9,7 @@
 
 <PageTitle>Documents - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page documents-page" @ref="_pageElement">
+<div class="container-fluid page-container grid-page documents-page @(IsExpanded ? "documents-page--expanded" : null)" @ref="_pageElement">
     <div class="grid-page-header">
         <div class="workspace-repos-header">
             <div class="workspace-repos-title-row">
@@ -328,6 +328,15 @@
                                 @onclick="ToggleOutlineAsync">
                             <i class="bi bi-list-nested" aria-hidden="true"></i>
                         </button>
+                        @* The icons of the Changes page's wider review. Here the page header gives way to the document. *@
+                        <button type="button"
+                                class="git-diff-expand-btn text-nowrap flex-shrink-0"
+                                title="@(_expanded ? "Show the page header (Esc)" : "Give the document the whole page")"
+                                aria-label="@(_expanded ? "Show the page header" : "Give the document the whole page")"
+                                aria-pressed="@(_expanded ? "true" : "false")"
+                                @onclick="ToggleExpanded">
+                            <i class="bi @(_expanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
+                        </button>
                     </div>
                 </div>
 
@@ -353,6 +362,8 @@
                     </div>
                     @if (_showOutline)
                     {
+                        @* Dragged by the page script, which keeps the width in a variable on the page element. *@
+                        <div class="git-changes-splitter__handle documents-reader__outline-handle" aria-hidden="true"></div>
                         <nav class="documents-reader__outline" aria-label="Outline">
                             <div class="documents-reader__outline-title">Outline</div>
                             @if (_outline.Count == 0)
