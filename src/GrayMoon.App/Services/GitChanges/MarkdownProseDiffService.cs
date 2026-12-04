@@ -2,6 +2,11 @@
 using System.Text.RegularExpressions;
 using Ganss.Xss;
 using Markdig;
+using Markdig.Renderers;
+using Markdig.Renderers.Html;
+using Markdig.Renderers.Html.Inlines;
+using Markdig.Syntax;
+using Markdig.Syntax.Inlines;
 
 namespace GrayMoon.App.Services.GitChanges;
 
@@ -22,6 +27,9 @@ public sealed class MarkdownProseDiffResult
 
 /// <summary>
 /// Renders markdown (GFM-ish) to sanitized HTML for Git Changes Preview, including HtmlDiff for Changes mode.
+/// HTML written in the markdown is rendered when its tag is one of <see cref="RawHtmlTags"/> (a table, an anchor,
+/// details); any other tag stays visible text. The sanitizer then removes every attribute, URL scheme and style
+/// that is not allowed, whatever wrote it.
 /// Mermaid fences are rewritten to <c>pre.mermaid</c> so client JS can render them; they are treated as atomic
 /// blocks during HtmlDiff so diagram source is never word-diffed inside the fence.
 /// </summary>
@@ -203,14 +211,72 @@ public sealed class MarkdownProseDiffService
     // attribute block and drop it from the visible text, so it is removed from the advanced set.
     // Heading ids are GitHub's ("## 1. Setup" is "1-setup"), because that is what a link to a heading is written
     // for; added before the advanced set, which would otherwise add Markdig's own id style.
+    // HTML in the markdown is parsed (CommonMark), and SafeRawHtmlExtension decides tag by tag what is rendered.
     private static MarkdownPipeline CreatePipeline()
     {
         var builder = new MarkdownPipelineBuilder()
             .UseAutoIdentifiers(Markdig.Extensions.AutoIdentifiers.AutoIdentifierOptions.GitHub)
-            .UseAdvancedExtensions()
-            .DisableHtml();
+            .UseAdvancedExtensions();
         builder.Extensions.RemoveAll(static extension => extension is Markdig.Extensions.GenericAttributes.GenericAttributesExtension);
+        builder.Extensions.Add(new SafeRawHtmlExtension());
         return builder.Build();
+    }
+
+    /// <summary>
+    /// The tags of HTML written in a markdown file that are rendered as HTML: text, lists, tables, images,
+    /// anchors and details, about what GitHub renders. A tag that is not here (a literal &lt;PackageVersion&gt; in
+    /// a sentence, script, style, iframe, form and its controls) is shown as the text that was typed.
+    /// </summary>
+    private static readonly HashSet<string> RawHtmlTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "a", "abbr", "b", "blockquote", "br", "caption", "center", "cite", "code", "col", "colgroup", "dd", "del",
+        "details", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+        "i", "img", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "small", "span", "strike",
+        "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "tt", "u", "ul", "var",
+    };
+
+    // The start of an opening or closing tag: "<name" or "</name".
+    private static readonly Regex RawTagStart = new(@"<(?=/?([A-Za-z][A-Za-z0-9:-]*))", RegexOptions.Compiled);
+
+    /// <summary>Escapes the opening bracket of every tag that is not in <see cref="RawHtmlTags"/>, so it is shown as text.</summary>
+    internal static string EscapeUnknownRawTags(string html) =>
+        RawTagStart.Replace(html, static match => RawHtmlTags.Contains(match.Groups[1].Value) ? "<" : "&lt;");
+
+    private sealed class SafeRawHtmlExtension : IMarkdownExtension
+    {
+        public void Setup(MarkdownPipelineBuilder pipeline)
+        {
+        }
+
+        public void Setup(MarkdownPipeline pipeline, IMarkdownRenderer renderer)
+        {
+            if (renderer is not HtmlRenderer html)
+            {
+                return;
+            }
+
+            // First in the list: the renderer that accepts the object first writes it.
+            html.ObjectRenderers.Insert(0, new SafeHtmlBlockRenderer());
+            html.ObjectRenderers.Insert(0, new SafeHtmlInlineRenderer());
+        }
+    }
+
+    private sealed class SafeHtmlBlockRenderer : HtmlObjectRenderer<HtmlBlock>
+    {
+        protected override void Write(HtmlRenderer renderer, HtmlBlock obj)
+        {
+            renderer.EnsureLine();
+            renderer.Write(EscapeUnknownRawTags(obj.Lines.ToString()));
+            renderer.EnsureLine();
+        }
+    }
+
+    private sealed class SafeHtmlInlineRenderer : HtmlObjectRenderer<HtmlInline>
+    {
+        protected override void Write(HtmlRenderer renderer, HtmlInline obj)
+        {
+            renderer.Write(EscapeUnknownRawTags(obj.Tag));
+        }
     }
 
     private static HtmlSanitizer CreateSanitizer()
@@ -234,6 +300,12 @@ public sealed class MarkdownProseDiffService
         sanitizer.AllowedAttributes.Add("disabled");
         // data: URIs after MarkdownImageEmbedder rewrites relative/remote images.
         sanitizer.AllowedSchemes.Add("data");
+        // A style attribute may only size and align (a table column of a document, the alignment Markdig writes for
+        // a table cell). Nothing that positions, hides or covers.
+        sanitizer.AllowedCssProperties.Clear();
+        sanitizer.AllowedCssProperties.Add("text-align");
+        sanitizer.AllowedCssProperties.Add("vertical-align");
+        sanitizer.AllowedCssProperties.Add("width");
         return sanitizer;
     }
 }

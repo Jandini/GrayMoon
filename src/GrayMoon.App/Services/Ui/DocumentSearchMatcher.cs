@@ -26,6 +26,16 @@ public static class DocumentSearchMatcher
                && row.Directory.Contains(NormalizeDirectory(term.Value), StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The filter of the reading view's tree. A tree is folders and files together, so a plain term matches
+    /// anywhere in the path; <c>path:</c> is the directory, as in the grid, and an unknown field matches nothing.
+    /// </summary>
+    public static bool MatchesInTree(DocumentRow row, string? query) =>
+        FilterSearchMatcher.Matches(query, term =>
+            string.IsNullOrEmpty(term.Field)
+                ? row.RelativePath.Contains(NormalizeDirectory(term.Value), StringComparison.OrdinalIgnoreCase)
+                : MatchesTerm(row, term));
+
     /// <summary>A directory typed with <c>\</c> matches too: the stored separator is <c>/</c>.</summary>
     private static string NormalizeDirectory(string value) => value.Replace('\\', '/');
 

@@ -151,7 +151,7 @@ public sealed class DocumentRowQueryTests
     {
         var rows = Rows(("b.md", 10, false), ("a.md", 10, false), ("new.md", 99, false), ("deleted.md", null, true), ("old.md", 1, false));
 
-        var result = DocumentRowQuery.Apply(rows, null, false, DocumentSortColumn.Modified, descending: true);
+        var result = DocumentRowQuery.Apply(rows, null, null, DocumentSortColumn.Modified, descending: true);
 
         Assert.Equal(["new.md", "a.md", "b.md", "old.md", "deleted.md"], Paths(result));
     }
@@ -161,7 +161,7 @@ public sealed class DocumentRowQueryTests
     {
         var rows = Rows(("a.md", 10, false), ("deleted.md", null, true), ("old.md", 1, false));
 
-        var result = DocumentRowQuery.Apply(rows, null, false, DocumentSortColumn.Modified, descending: false);
+        var result = DocumentRowQuery.Apply(rows, null, null, DocumentSortColumn.Modified, descending: false);
 
         Assert.Equal(["old.md", "a.md", "deleted.md"], Paths(result));
     }
@@ -172,31 +172,104 @@ public sealed class DocumentRowQueryTests
         var rows = Rows(("docs/Zeta.md", 3, false), ("api/alpha.md", 2, true), ("readme.md", 1, false));
 
         Assert.Equal(["api/alpha.md", "readme.md", "docs/Zeta.md"],
-            Paths(DocumentRowQuery.Apply(rows, null, false, DocumentSortColumn.Name, descending: false)));
+            Paths(DocumentRowQuery.Apply(rows, null, null, DocumentSortColumn.Name, descending: false)));
         Assert.Equal(["docs/Zeta.md", "api/alpha.md", "readme.md"],
-            Paths(DocumentRowQuery.Apply(rows, null, false, DocumentSortColumn.Location, descending: true)));
+            Paths(DocumentRowQuery.Apply(rows, null, null, DocumentSortColumn.Location, descending: true)));
         Assert.Equal("api/alpha.md",
-            DocumentRowQuery.Apply(rows, null, false, DocumentSortColumn.Status, descending: false)[0].RelativePath);
+            DocumentRowQuery.Apply(rows, null, null, DocumentSortColumn.Status, descending: false)[0].RelativePath);
     }
 
+    private static HashSet<string> Letters(params string[] letters) => new(letters, StringComparer.Ordinal);
+
     [Fact]
-    public void Changed_only_combines_with_the_query_and_keeps_the_sort()
+    public void A_status_letter_combines_with_the_query_and_keeps_the_sort()
     {
         var rows = Rows(("docs/design.md", 5, true), ("docs/design-old.md", 9, false), ("api/design.md", 7, true), ("api/other.md", 8, true));
 
-        var result = DocumentRowQuery.Apply(rows, "design", changedOnly: true, DocumentSortColumn.Modified, descending: true);
+        var result = DocumentRowQuery.Apply(rows, "design", Letters("M"), DocumentSortColumn.Modified, descending: true);
 
         Assert.Equal(["api/design.md", "docs/design.md"], Paths(result));
     }
 
     [Fact]
+    public void Each_status_letter_filters_on_its_own_and_several_show_their_documents_together()
+    {
+        var rows = Rows(("modified.md", 5, true), ("clean.md", 9, false), ("deleted.md", null, true));
+
+        Assert.Equal(["modified.md"], Paths(DocumentRowQuery.Apply(rows, null, Letters("M"), DocumentSortColumn.Name, descending: false)));
+        Assert.Equal(["deleted.md"], Paths(DocumentRowQuery.Apply(rows, null, Letters("D"), DocumentSortColumn.Name, descending: false)));
+        Assert.Equal(["deleted.md", "modified.md"],
+            Paths(DocumentRowQuery.Apply(rows, null, Letters("M", "D"), DocumentSortColumn.Name, descending: false)));
+        Assert.Empty(DocumentRowQuery.Apply(rows, null, Letters("A"), DocumentSortColumn.Name, descending: false));
+        // Nothing switched on is every document.
+        Assert.Equal(3, DocumentRowQuery.Apply(rows, null, Letters(), DocumentSortColumn.Name, descending: false).Count);
+    }
+    [Fact]
     public void The_sort_order_does_not_change_with_the_query()
     {
         var rows = Rows(("a/plan.md", 1, false), ("b/plan-b.md", 3, false), ("c/planning.md", 2, false));
 
-        var result = DocumentRowQuery.Apply(rows, "plan", false, DocumentSortColumn.Modified, descending: true);
+        var result = DocumentRowQuery.Apply(rows, "plan", null, DocumentSortColumn.Modified, descending: true);
 
         Assert.Equal(["b/plan-b.md", "c/planning.md", "a/plan.md"], Paths(result));
+    }
+}
+
+public sealed class DocumentStatusFilterTests
+{
+    private static readonly DocumentRepositoryRoot Repository = new(1, 11, "repo", string.Empty, HasStoredStatus: true);
+
+    private static List<DocumentRow> Rows(params DocumentChange[] changes) =>
+        DocumentCatalogMerger.Merge(
+            [new DocumentCatalogEntry("clean.md", 1)], new DocumentGitOverlay([Repository], changes));
+
+    private static DocumentChange Change(string path, GitChangeKind index, GitChangeKind worktree, bool conflicted = false) =>
+        new(1, path, null, index, worktree, conflicted);
+
+    [Fact]
+    public void Only_the_letters_the_documents_carry_are_offered_in_a_fixed_order_with_their_counts()
+    {
+        var rows = Rows(
+            Change("gone.md", GitChangeKind.None, GitChangeKind.Deleted),
+            Change("new.md", GitChangeKind.None, GitChangeKind.Untracked),
+            Change("added.md", GitChangeKind.Added, GitChangeKind.None),
+            Change("edited.md", GitChangeKind.None, GitChangeKind.Modified));
+
+        var letters = DocumentStatusFilter.Summarize(rows);
+
+        Assert.Equal([("M", 1, "modified"), ("A", 2, "added"), ("D", 1, "deleted")],
+            letters.Select(l => (l.Letter, l.Count, l.CssClass)));
+        Assert.Empty(DocumentStatusFilter.Summarize(Rows()));
+    }
+
+    [Fact]
+    public void A_document_staged_and_changed_counts_once_per_letter()
+    {
+        var rows = Rows(
+            Change("twice.md", GitChangeKind.Modified, GitChangeKind.Modified),
+            Change("both.md", GitChangeKind.Added, GitChangeKind.Modified),
+            Change("fight.md", GitChangeKind.Unmerged, GitChangeKind.Unmerged, conflicted: true));
+
+        var letters = DocumentStatusFilter.Summarize(rows);
+
+        Assert.Equal([("M", 2), ("A", 1), ("U", 1)], letters.Select(l => (l.Letter, l.Count)));
+        Assert.Equal("conflict", letters[2].CssClass);
+        // A document with two letters is found by either.
+        var both = rows.Single(r => r.RelativePath == "both.md");
+        Assert.True(DocumentStatusFilter.Matches(both, new HashSet<string> { "A" }));
+        Assert.True(DocumentStatusFilter.Matches(both, new HashSet<string> { "M" }));
+        Assert.False(DocumentStatusFilter.Matches(both, new HashSet<string> { "D" }));
+    }
+
+    [Fact]
+    public void A_letter_that_is_switched_on_stays_offered_when_no_document_carries_it_any_more()
+    {
+        var present = DocumentStatusFilter.Summarize(Rows(Change("edited.md", GitChangeKind.None, GitChangeKind.Modified)));
+
+        var toggles = DocumentStatusFilter.Toggles(present, new HashSet<string> { "D", "M" });
+
+        Assert.Equal([("M", 1), ("D", 0)], toggles.Select(l => (l.Letter, l.Count)));
+        Assert.Equal(["M"], DocumentStatusFilter.Toggles(present, new HashSet<string>()).Select(l => l.Letter));
     }
 }
 
@@ -226,6 +299,20 @@ public sealed class DocumentSearchMatcherTests
     [InlineData("README.md", "readme", true)]
     public void A_plain_term_is_the_name_and_path_is_the_directory(string path, string query, bool expected) =>
         Assert.Equal(expected, DocumentSearchMatcher.Matches(Row(path), query));
+
+    [Theory]
+    // In the tree a plain term matches anywhere in the path: the folder or the file.
+    [InlineData("docs/authentication/design.md", "authentication", true)]
+    [InlineData("docs/authentication/design.md", "design", true)]
+    [InlineData("docs/authentication/design.md", "tion\\des", true)]
+    [InlineData("docs/authentication/design.md", "docs design", true)]
+    [InlineData("docs/authentication/design.md", "docs billing", false)]
+    [InlineData("docs/authentication/design.md", "path:authentication", true)]
+    [InlineData("docs/authentication/design.md", "path:design", false)]
+    [InlineData("docs/authentication/design.md", "status:design", false)]
+    [InlineData("docs/authentication/design.md", "", true)]
+    public void The_tree_filter_matches_a_plain_term_anywhere_in_the_path(string path, string query, bool expected) =>
+        Assert.Equal(expected, DocumentSearchMatcher.MatchesInTree(Row(path), query));
 
     [Theory]
     [InlineData("status:design")]
@@ -337,6 +424,141 @@ public sealed class DocumentTreeTests
         var tree = DocumentTree.Build(Rows(deep));
 
         Assert.Single(tree.Flatten(new HashSet<string>()));
+    }
+}
+
+public sealed class DocumentTrailTests
+{
+    private static DocumentTrail<string> Trail(int capacity = 100) =>
+        new(capacity, (a, b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
+
+    private static string[] Entries(DocumentTrail<string> trail) => Enumerable.Range(0, trail.Count).Select(i => trail[i]).ToArray();
+
+    [Fact]
+    public void Nothing_read_means_nowhere_to_go()
+    {
+        var trail = Trail();
+
+        Assert.False(trail.CanGoBack(isReading: false));
+        Assert.False(trail.CanGoForward);
+        Assert.Equal(-1, trail.Index);
+    }
+
+    [Fact]
+    public void From_the_list_back_returns_to_the_document_that_was_being_read()
+    {
+        var trail = Trail();
+        trail.Record("a.md", DocumentTrailStep.Push);
+
+        // Reading the only document: nothing is before it. Back on the list (a search was typed): it is.
+        Assert.False(trail.CanGoBack(isReading: true));
+        Assert.True(trail.CanGoBack(isReading: false));
+        Assert.Equal(0, trail.TargetIndex(-1, isReading: false));
+    }
+
+    [Fact]
+    public void Back_and_forward_move_along_the_documents_read()
+    {
+        var trail = Trail();
+        trail.Record("a.md", DocumentTrailStep.Push);
+        trail.Record("b.md", DocumentTrailStep.Push);
+        trail.Record("c.md", DocumentTrailStep.Push);
+
+        var back = trail.TargetIndex(-1, isReading: true);
+        trail.Record(trail[back], DocumentTrailStep.Jump, back);
+        Assert.Equal("b.md", trail[trail.Index]);
+        Assert.True(trail.CanGoForward);
+
+        var forward = trail.TargetIndex(1, isReading: true);
+        trail.Record(trail[forward], DocumentTrailStep.Jump, forward);
+        Assert.Equal("c.md", trail[trail.Index]);
+        Assert.False(trail.CanGoForward);
+        Assert.Equal(["a.md", "b.md", "c.md"], Entries(trail));
+    }
+
+    [Fact]
+    public void A_new_choice_after_going_back_drops_what_was_ahead()
+    {
+        var trail = Trail();
+        trail.Record("a.md", DocumentTrailStep.Push);
+        trail.Record("b.md", DocumentTrailStep.Push);
+        trail.Record("a.md", DocumentTrailStep.Jump, 0);
+
+        trail.Record("c.md", DocumentTrailStep.Push);
+
+        Assert.Equal(["a.md", "c.md"], Entries(trail));
+        Assert.Equal(1, trail.Index);
+        Assert.False(trail.CanGoForward);
+    }
+
+    [Fact]
+    public void Opening_the_current_document_again_or_reloading_it_is_not_a_new_step()
+    {
+        var trail = Trail();
+        trail.Record("a.md", DocumentTrailStep.Push);
+        trail.Record("A.md", DocumentTrailStep.Push);
+        trail.Record("a.md#staged", DocumentTrailStep.Replace);
+
+        Assert.Equal(["a.md#staged"], Entries(trail));
+        Assert.Equal(0, trail.Index);
+    }
+
+    [Fact]
+    public void A_document_that_is_gone_is_taken_out_and_the_position_stays_on_the_same_document()
+    {
+        var trail = Trail();
+        trail.Record("a.md", DocumentTrailStep.Push);
+        trail.Record("gone.md", DocumentTrailStep.Push);
+        trail.Record("c.md", DocumentTrailStep.Push);
+
+        trail.RemoveAt(1);
+
+        Assert.Equal(["a.md", "c.md"], Entries(trail));
+        Assert.Equal("c.md", trail[trail.Index]);
+        Assert.Equal(0, trail.TargetIndex(-1, isReading: true));
+
+        // The only document read is gone, seen from the list: nothing is left to go back to.
+        var single = Trail();
+        single.Record("gone.md", DocumentTrailStep.Push);
+        single.RemoveAt(0);
+        Assert.False(single.CanGoBack(isReading: false));
+        Assert.False(single.CanGoForward);
+    }
+
+    [Fact]
+    public void The_oldest_entry_is_dropped_at_the_capacity_and_clear_forgets_everything()
+    {
+        var trail = Trail(capacity: 2);
+        trail.Record("a.md", DocumentTrailStep.Push);
+        trail.Record("b.md", DocumentTrailStep.Push);
+        trail.Record("c.md", DocumentTrailStep.Push);
+
+        Assert.Equal(["b.md", "c.md"], Entries(trail));
+        Assert.Equal(1, trail.Index);
+
+        trail.Clear();
+        Assert.Equal(0, trail.Count);
+        Assert.Equal(-1, trail.Index);
+    }
+}
+
+public sealed class WorkspaceDocumentsViewMemoryTests
+{
+    [Fact]
+    public void The_last_view_of_a_workspace_is_kept_apart_from_other_workspaces()
+    {
+        var memory = new WorkspaceDocumentsViewMemory();
+        var context = new WorkspaceFeatureContextId(7);
+        Assert.Null(memory.Get(1));
+
+        memory.Set(1, new WorkspaceDocumentsViewMemory.View(context, "docs/a.md", false, "design", new HashSet<string> { "M" }));
+        memory.Set(1, new WorkspaceDocumentsViewMemory.View(context, "docs/b.md", true, "plan", new HashSet<string>()));
+
+        var view = memory.Get(1);
+        Assert.NotNull(view);
+        Assert.Equal(("docs/b.md", true, "plan"), (view.DocumentPath, view.Staged, view.Query));
+        Assert.Equal(context, view.ContextId);
+        Assert.Null(memory.Get(2));
     }
 }
 

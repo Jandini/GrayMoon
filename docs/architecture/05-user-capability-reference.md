@@ -1231,10 +1231,10 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 
 ### User sees
 
-- A full-width grid: Status, Name, Location (the folder, relative to the context root; the root itself shows the Workspace or Feature name), Last modified. Newest first by default; every column sorts. Rows are virtualized.
+- A full-width grid: Name, Location (the folder, relative to the context root; the root itself shows the Workspace or Feature name; left aligned, and a path too long for the column loses its start behind an ellipsis so the folder that holds the file stays visible, with the full path in the tooltip), Last modified. Newest first by default; every column sorts. Rows are virtualized. The Git status letters of a row sit at the right edge of its Name cell.
 - The shared filter box. A plain term matches the file name, `path:value` matches the folder. Terms combine as in every grid (`and`, `or`, parentheses). An unknown field such as `status:x` matches nothing. Matches are highlighted in the Name column. The sort order does not change with the query.
-- A **Changed only** switch with the number of changed documents, and **Refresh**.
-- Status uses the letters, texts and colors of the Changes tree (`GitChangeStatusPresentation`, shared by both). A path that is staged and changed is one row with both letters. A clean file shows nothing. A file under no configured repository, or in a repository without a stored Git status, shows a gray `?` (unknown, not clean).
+- **Status toggles** inside the filter box at its right end: one for each status letter the documents carry (M, A, D, and R, C, T, U when there are such documents; none when nothing is changed), in the letter's Changes color, gray when on, with the number of documents in the tooltip. Each is switched on its own; the list keeps the documents that carry a letter that is on, and all documents when none is. A letter that is on stays in the box while no document carries it, so it can be switched off (`DocumentStatusFilter`). Then **Next document** and **Previous document** (down and up chevrons, as on Changes), **Back**, **Forward** and **Refresh**. While a refresh runs, Refresh is disabled and the top right corner of the header says what runs; otherwise that corner shows when the folder was last scanned.
+- The status letters are the letters, texts and colors of the Changes tree (`GitChangeStatusPresentation`, shared by both). A path that is staged and changed is one row with both letters. A clean file shows nothing. A file under no configured repository, or in a repository without a stored Git status, shows a gray `?` (unknown, not clean).
 - A changed markdown file that the catalog does not hold (a deletion, or a file created after the last scan) is a row built from the Git projection, with no time.
 
 ### Reading view
@@ -1242,13 +1242,15 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 Choosing a row replaces the grid by the reading view (the grid is hidden, not removed, so its scroll position is there on return):
 
 - the rendered document (`MarkdownDiffViewer`, the viewer of the Changes preview: same sanitizing, link policy, diagrams, zoom);
-- a breadcrumb, the status letters, word count and reading time;
+- a breadcrumb of the path below the context root, the status letters and the reading time;
 - for a changed document the Changes / After / Before modes of the Changes preview, with a Working tree / Staged switch when the path has both, and previous / next change;
-- previous / next document of the list as it is filtered and sorted (Alt+Up, Alt+Down);
-- an **Outline** of the document's headings (on by default; the choice is stored in the browser under `graymoon.documents.view`, apart from the Changes preview's own preference) and an optional folder **tree** built from all rows, not from the filtered list;
-- **Documents** (Esc) returns to the grid with the focus on the row that was read. **Back** in the viewer header (Alt+Left) goes to the document a link was followed from.
+- next / previous document of the list as it is filtered and sorted: the chevron buttons after the filter box in the page header (Alt+Down, Alt+Up). They are enabled while a document of the list is open; the tooltip gives its place ("4 of 8");
+- an **Outline** of the document's headings (on by default; the choice is stored in the browser under `graymoon.documents.view`, apart from the Changes preview's own preference) and an optional folder **tree** in a column of its own, with a bar as high as the document's. The column is resized by dragging its right edge, with the splitter of the Changes page (`git-changes-splitter.js`: 20 to 70 percent of the reader, stored in the browser per Workspace). The tree and the outline scroll with thin scrollbars. The bar holds a filter for the tree only (a plain term matches anywhere in the path, `path:` the folder; the list does not see it), a funnel toggle (on: the tree shows the documents of the list, so the list's query and status toggles apply; off: every document, to reach a neighbour of the open document; stored with the view preference), a button that shows the open document in the tree (a filter that hides it gives way) and collapse all. A narrowed tree of up to 200 documents opens down to its matches, and closes those folders again when the filter goes. The line below the tree counts what it shows;
+- the list button (Esc) returns to the grid with the focus on the row that was read. Typing in the filter box does the same without moving the focus: a search is a request for the list. **Enter** in the filter box, with a search or a status toggle active, opens the first document of the list (the list is filtered once more first, so it is the list of the text in the box). The button that shows and hides the tree is the first one of the document's bar, next to the tree column, before the list button.
+- Leaving the page and coming back in the same browser tab shows what was there: the search, the status toggles, and the document that was open when it still exists in that Workspace or Feature (`WorkspaceDocumentsViewMemory`, circuit-scoped, one view per Workspace; nothing is stored in the browser or the database). The trail of Back and Forward starts again with that document.
+- **Back** and **Forward** in the page header (Alt+Left, Alt+Right) move along the documents read in this session, however each was opened (list, tree, link, previous / next), as in a browser: a new choice after Back drops what was ahead. From the list, Back returns to the document that was being read. A document that is gone is reported and skipped. The trail (`DocumentTrail`) holds 100 documents and ends with the session.
 
-A link to another markdown file opens it in place. The boundary is the owning repository (as on Changes), or the context root for a document under no repository; a link into another repository is refused with a message. A link that cannot be opened leaves the document and the way back as they are. There is no source view and no stage, commit, discard or edit control here; those stay on Changes.
+A link to another markdown file opens it in place. The boundary is the owning repository (as on Changes), or the context root for a document under no repository; a link into another repository is refused with a message. A link that cannot be opened leaves the document and the trail as they are. There is no source view and no stage, commit, discard or edit control here; those stay on Changes.
 
 Keyboard: `/` focuses the filter box, Enter in the box moves to the first row, Up / Down move between rows, Enter opens.
 
@@ -1261,17 +1263,17 @@ The list comes from a catalog the Worker keeps per context root; opening the pag
 | Page opens, catalog exists | The catalog is shown. No scan. |
 | Page opens, no catalog yet | One scan with a loading state. |
 | A complete, valid query matches nothing and no scan of this session saw the whole folder | One scan, once per session. Then the query in the box is applied again. |
-| Refresh | Always scans, and asks for one Git status refresh of the context. Query, sort, switch and scroll position stay. |
+| Refresh | Always scans, and asks for one Git status refresh of the context. Query, sort, status toggles and scroll position stay. |
 | A document is opened | The Worker reads the file and stores its current time; a file that is gone loses its row and the message says so. |
 | A scan fails, is cancelled, cannot read some folders or finds more than 200,000 documents | The list stays as it was and the reason is shown above it. Refresh is the retry. |
 
-A session is one activation of the page for one context. The Changed only switch never starts a scan.
+A session is one activation of the page for one context. A status toggle never starts a scan.
 
 ### Implementation areas
 
 - Page: `Components/Pages/WorkspaceDocuments.razor`, `.razor.cs` (catalog, grid, session rules), `.Reading.cs` (reading view), `.razor.js` (keyboard, focus, stored preference); components in `Components/Documents/`; styles in `wwwroot/css/documents.css`.
 - Facade: `IWorkspaceDocumentsOperations` (`GrayMoon.Application/Documents`), implemented by `WorkspaceDocumentsOperations`. The page calls nothing else for data.
-- In-memory model: `Services/Documents` (`DocumentCatalogMerger`, `DocumentRowQuery`, `DocumentTree`, `DocumentOutline`) and `DocumentSearchMatcher`.
+- In-memory model: `Services/Documents` (`DocumentCatalogMerger`, `DocumentRowQuery`, `DocumentTree`, `DocumentOutline`, `DocumentTrail`) and `DocumentSearchMatcher`.
 - Worker: `Services/Documents` and the three commands in `Commands/DocumentCatalogCommands.cs`; see "Documents catalog" in `04-runtime-communication-and-concurrency.md`.
 
 ---

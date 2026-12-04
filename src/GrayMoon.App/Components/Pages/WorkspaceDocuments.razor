@@ -17,12 +17,22 @@
                 <p class="text-muted mb-0 workspace-repos-subtitle">
                     <WorkspaceSubtitleName Name="@_workspaceName" />
                     <span>@CountText</span>
-                    @if (IndexedText is { } indexed)
-                    {
-                        <span class="documents-page__indexed" title="@IndexedTitle">@indexed</span>
-                    }
                 </p>
                 <span class="workspace-repos-title-spacer"></span>
+                @* The place of the Changes page's refresh indicator: the work that runs, or when the folder was last scanned. *@
+                @if (IsRefreshing)
+                {
+                    <div class="git-changes-header__scan-indicator" role="status">
+                        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                        <span>@RefreshStatusText</span>
+                    </div>
+                }
+                else if (IndexedText is { } indexed)
+                {
+                    <div class="git-changes-header__scan-indicator" title="@IndexedTitle">
+                        <span>@indexed</span>
+                    </div>
+                }
             </div>
             <div class="d-flex gap-2 align-items-center workspace-repos-header-actions">
                 <WorkspaceContextBar WorkspaceId="WorkspaceId"
@@ -37,31 +47,68 @@
                                        Disabled="@(_phase != CatalogPhase.Ready)"
                                        AutoFocus="true"
                                        OnCommandKeyDown="OnSearchKeyDownAsync" />
+                    @* Part of the search box: one toggle per status letter the documents carry. The list is the query and these together. *@
+                    @if (_statusToggles.Count > 0)
+                    {
+                        <span class="documents-status-filter" role="group" aria-label="Filter by Git status">
+                            @foreach (var toggle in _statusToggles)
+                            {
+                                var letter = toggle.Letter;
+                                var on = _statusFilter.Contains(letter);
+                                <button type="button"
+                                        @key="letter"
+                                        class="documents-status-filter__letter @(on ? "documents-status-filter__letter--on" : null)"
+                                        title="@StatusToggleTitle(toggle, on)"
+                                        aria-label="@toggle.Label documents only"
+                                        aria-pressed="@(on ? "true" : "false")"
+                                        disabled="@(_phase != CatalogPhase.Ready)"
+                                        @onclick="() => ToggleStatusAsync(letter)">
+                                    <span class="git-changes-tree__status git-changes-tree__status--@toggle.CssClass" aria-hidden="true">@letter</span>
+                                </button>
+                            }
+                        </span>
+                    }
                 </WorkspaceContextBar>
-                <div class="form-check form-switch mb-0 flex-shrink-0 documents-page__toggle"
-                     title="@(GitStatusUnavailableReason ?? "Show only the documents Git reports as changed")">
-                    <input class="form-check-input"
-                           type="checkbox"
-                           role="switch"
-                           id="documentsChangedOnly"
-                           checked="@_changedOnly"
-                           disabled="@(_phase != CatalogPhase.Ready)"
-                           @onchange="OnChangedOnlyChangedAsync" />
-                    <label class="form-check-label text-nowrap" for="documentsChangedOnly">
-                        Changed only
-                        @if (ChangedCount > 0)
-                        {
-                            <span class="git-changes-tree__count-badge">@ChangedCount</span>
-                        }
-                    </label>
-                </div>
+                @* As on Changes: down is the next one, up the previous one, of the list as it is filtered and sorted. *@
                 <button type="button"
-                        class="btn btn-outline-primary text-nowrap flex-shrink-0"
-                        title="Scan the folder for markdown files again and refresh Git status"
+                        class="btn btn-outline-secondary flex-shrink-0"
+                        title="@WalkTitle("Next document in the list (Alt+Down)")"
+                        aria-label="Next document"
+                        disabled="@(!CanWalk(1))"
+                        @onclick="() => WalkAsync(1)">
+                    <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary flex-shrink-0"
+                        title="@WalkTitle("Previous document in the list (Alt+Up)")"
+                        aria-label="Previous document"
+                        disabled="@(!CanWalk(-1))"
+                        @onclick="() => WalkAsync(-1)">
+                    <i class="bi bi-chevron-up" aria-hidden="true"></i>
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary flex-shrink-0"
+                        title="Back to the document read before (Alt+Left)"
+                        aria-label="Back"
+                        disabled="@(!CanNavigateBack)"
+                        @onclick="NavigateBackAsync">
+                    <i class="bi bi-arrow-left" aria-hidden="true"></i>
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary flex-shrink-0"
+                        title="Forward (Alt+Right)"
+                        aria-label="Forward"
+                        disabled="@(!CanNavigateForward)"
+                        @onclick="NavigateForwardAsync">
+                    <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary flex-shrink-0"
+                        title="Refresh - scans the folder for markdown files again and refreshes Git status"
+                        aria-label="Refresh"
                         disabled="@(IsRefreshing || _phase == CatalogPhase.Loading)"
                         @onclick="RefreshAsync">
-                    <i class="bi bi-arrow-clockwise @(IsRefreshing ? "documents-page__spin" : null)" aria-hidden="true"></i>
-                    @(IsRefreshing ? "Refreshing" : "Refresh")
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                 </button>
             </div>
         </div>
@@ -124,27 +171,96 @@
                 }
             </div>
 
-            <div class="documents-reader" style="display: @(IsReading ? "flex" : "none")">
+            @* The tree column and its drag handle are the shared splitter of Changes (git-changes-splitter.js). Both stay
+               in the page while the tree is hidden: the script keeps the elements it found, and a class (not the style
+               attribute, which holds the dragged width) hides them. *@
+            <div class="graymoon-splitter documents-reader" id="documents-reader-splitter" data-workspace-id="@WorkspaceId"
+                 style="display: @(IsReading ? "flex" : "none")">
+                <div class="graymoon-splitter__left documents-reader__tree @(_showTree ? null : "documents-reader__tree--hidden")">
+                @if (_showTree)
+                {
+                        <div class="git-diff-chrome documents-tree-head">
+                            <FilterSearchInput Value="@_treeQuery"
+                                               ValueChanged="OnTreeQueryChangedAsync"
+                                               InputId="workspace-documents-tree-filter"
+                                               Placeholder="Find in tree ..."
+                                               ClearAriaLabel="Clear the tree filter"
+                                               OnCommandKeyDown="OnTreeFilterKeyDownAsync" />
+                            <button type="button"
+                                    class="git-diff-expand-btn @(_treeFollowsList ? "documents-reader__toggle--on" : null)"
+                                    title="@TreeFollowsListTitle"
+                                    aria-label="Show only the documents of the list in the tree"
+                                    aria-pressed="@(_treeFollowsList ? "true" : "false")"
+                                    @onclick="ToggleTreeFollowsListAsync">
+                                <i class="bi bi-funnel" aria-hidden="true"></i>
+                            </button>
+                            <button type="button"
+                                    class="git-diff-expand-btn"
+                                    title="Show this document in the tree"
+                                    aria-label="Show this document in the tree"
+                                    @onclick="LocateCurrentInTreeAsync">
+                                <i class="bi bi-crosshair" aria-hidden="true"></i>
+                            </button>
+                            <button type="button"
+                                    class="git-diff-expand-btn"
+                                    title="Collapse all folders"
+                                    aria-label="Collapse all folders"
+                                    @onclick="CollapseTree">
+                                <i class="bi bi-arrows-collapse" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        @if (_treeRows.Count == 0)
+                        {
+                            <div class="documents-tree-empty text-muted">
+                                <div>@TreeEmptyText</div>
+                                @if (IsTreeNarrowed)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowWholeTreeAsync">Show all documents</button>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <DocumentsTree Rows="_treeRows" SelectedPath="@_current?.RelativePath" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
+                            <div class="documents-tree-foot text-muted text-nowrap">@TreeCountText</div>
+                        }
+                }
+                </div>
+                <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
+                <div class="graymoon-splitter__right documents-reader__main">
                 <div class="git-diff-chrome documents-reader__bar">
                     <div class="git-diff-chrome__tools documents-reader__left">
+                        @* Next to the tree column it shows and hides. *@
+                        <button type="button" class="git-diff-expand-btn @(_showTree ? "documents-reader__toggle--on" : null)"
+                                title="@(_showTree ? "Hide tree" : "Show tree")"
+                                aria-label="@(_showTree ? "Hide tree" : "Show tree")"
+                                aria-pressed="@(_showTree ? "true" : "false")"
+                                @onclick="ToggleTreeAsync">
+                            <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
+                        </button>
                         <button type="button"
-                                class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0"
+                                class="git-diff-expand-btn"
                                 title="Return to the documents list (Esc)"
+                                aria-label="Return to the documents list"
                                 @onclick="ReturnToGridAsync">
-                            <i class="bi bi-list-ul" aria-hidden="true"></i> Documents
+                            <i class="bi bi-list-ul" aria-hidden="true"></i>
                         </button>
                         <div class="documents-reader__crumbs" title="@_current?.RelativePath">
-                            <span class="documents-reader__crumb documents-reader__crumb--root">@_rootLabel</span>
+                            @{ var firstCrumb = true; }
                             @foreach (var crumb in CurrentCrumbs)
                             {
-                                <i class="bi bi-chevron-right documents-reader__crumb-sep" aria-hidden="true"></i>
+                                if (!firstCrumb)
+                                {
+                                    <i class="bi bi-chevron-right documents-reader__crumb-sep" aria-hidden="true"></i>
+                                }
+                                firstCrumb = false;
                                 <span class="documents-reader__crumb">@crumb</span>
                             }
                         </div>
                         <DocumentStatus Row="CurrentRow" />
                         @if (_stats is { } stats)
                         {
-                            <span class="documents-reader__stats text-nowrap">@stats.Words.ToString("N0") words - @stats.Minutes min read</span>
+                            <span class="documents-reader__stats text-nowrap">@stats.Minutes min read</span>
                         }
                     </div>
                     <div class="git-diff-chrome__actions">
@@ -191,19 +307,6 @@
                             }
                             <span class="documents-reader__divider" aria-hidden="true"></span>
                         }
-                        @if (WalkPosition is { } position)
-                        {
-                            <button type="button" class="git-diff-expand-btn" title="Previous document in the list (Alt+Up)" aria-label="Previous document"
-                                    disabled="@(position.Index <= 0)" @onclick="() => WalkAsync(-1)">
-                                <i class="bi bi-chevron-up" aria-hidden="true"></i>
-                            </button>
-                            <span class="documents-reader__position text-nowrap">@((position.Index + 1).ToString("N0")) of @position.Count.ToString("N0")</span>
-                            <button type="button" class="git-diff-expand-btn" title="Next document in the list (Alt+Down)" aria-label="Next document"
-                                    disabled="@(position.Index >= position.Count - 1)" @onclick="() => WalkAsync(1)">
-                                <i class="bi bi-chevron-down" aria-hidden="true"></i>
-                            </button>
-                            <span class="documents-reader__divider" aria-hidden="true"></span>
-                        }
                         <button type="button" class="git-diff-expand-btn" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
                             <i class="bi bi-zoom-in" aria-hidden="true"></i>
                         </button>
@@ -224,13 +327,6 @@
                                 @onclick="ToggleOutlineAsync">
                             <i class="bi bi-list-nested" aria-hidden="true"></i>
                         </button>
-                        <button type="button" class="git-diff-expand-btn @(_showTree ? "documents-reader__toggle--on" : null)"
-                                title="@(_showTree ? "Hide tree" : "Show tree")"
-                                aria-label="@(_showTree ? "Hide tree" : "Show tree")"
-                                aria-pressed="@(_showTree ? "true" : "false")"
-                                @onclick="ToggleTreeAsync">
-                            <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
-                        </button>
                     </div>
                 </div>
 
@@ -243,12 +339,6 @@
                 }
 
                 <div class="documents-reader__body">
-                    @if (_showTree)
-                    {
-                        <div class="documents-reader__tree">
-                            <DocumentsTree Rows="_treeRows" SelectedPath="@_current?.RelativePath" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
-                        </div>
-                    }
                     <div class="git-diff-viewer-container git-diff-markdown-container documents-reader__viewer">
                         @if (_isDocumentLoading)
                         {
@@ -258,8 +348,6 @@
                                             FileName="@_current?.Name"
                                             FilePath="@_current?.RelativePath"
                                             SideLabel="@SideLabel"
-                                            CanGoBack="@(_history.Count > 0)"
-                                            OnGoBack="GoBackAsync"
                                             OnOpenLink="OpenLinkAsync" />
                     </div>
                     @if (_showOutline)
@@ -282,6 +370,7 @@
                             }
                         </nav>
                     }
+                </div>
                 </div>
             </div>
         </div>

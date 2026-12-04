@@ -39,30 +39,35 @@ function moveRowFocus(row, step, attempt) {
 function onKeyDown(root, dotNetRef, event) {
     const target = event.target;
 
-    if (isReading(root)) {
-        if (event.key === 'Escape' && !isTyping(target)) {
-            event.preventDefault();
-            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'return');
-        } else if (event.altKey && event.key === 'ArrowLeft') {
-            event.preventDefault();
-            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'back');
-        } else if (event.altKey && event.key === 'ArrowUp') {
-            event.preventDefault();
-            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'previous');
-        } else if (event.altKey && event.key === 'ArrowDown') {
-            event.preventDefault();
-            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'next');
-        }
+    // Back and Forward along the documents read, from the list and from a document alike.
+    if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        dotNetRef.invokeMethodAsync('OnShortcutAsync', event.key === 'ArrowLeft' ? 'back' : 'forward');
         return;
     }
 
-    // "/" goes to the search box from anywhere on the page, as in most document tools.
+    // "/" goes to the search box from anywhere on the page, as in most document tools. Typing there while a
+    // document is open shows the list.
     if (event.key === '/' && !isTyping(target) && !event.ctrlKey && !event.altKey && !event.metaKey) {
         const search = document.getElementById(SEARCH_ID);
         if (search && !search.disabled) {
             event.preventDefault();
             search.focus();
             search.select();
+        }
+        return;
+    }
+
+    if (isReading(root)) {
+        if (event.key === 'Escape' && !isTyping(target)) {
+            event.preventDefault();
+            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'return');
+        } else if (event.altKey && event.key === 'ArrowUp') {
+            event.preventDefault();
+            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'previous');
+        } else if (event.altKey && event.key === 'ArrowDown') {
+            event.preventDefault();
+            dotNetRef.invokeMethodAsync('OnShortcutAsync', 'next');
         }
         return;
     }

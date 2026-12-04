@@ -176,17 +176,18 @@ public enum DocumentSortColumn
     Status,
 }
 
-/// <summary>Filters and sorts the grid rows in memory.</summary>
+/// <summary>Filters and sorts the grid rows in memory. No status letter, or null, means every status.</summary>
 public static class DocumentRowQuery
 {
     public static List<DocumentRow> Apply(
-        IReadOnlyList<DocumentRow> rows, string? query, bool changedOnly, DocumentSortColumn column, bool descending)
+        IReadOnlyList<DocumentRow> rows, string? query, IReadOnlySet<string>? statusLetters, DocumentSortColumn column, bool descending)
     {
         var hasQuery = !string.IsNullOrWhiteSpace(query);
-        var result = new List<DocumentRow>(hasQuery || changedOnly ? 256 : rows.Count);
+        var hasStatus = statusLetters is { Count: > 0 };
+        var result = new List<DocumentRow>(hasQuery || hasStatus ? 256 : rows.Count);
         foreach (var row in rows)
         {
-            if (changedOnly && !row.IsChanged)
+            if (hasStatus && !DocumentStatusFilter.Matches(row, statusLetters!))
                 continue;
             if (hasQuery && !Ui.DocumentSearchMatcher.Matches(row, query))
                 continue;
@@ -197,7 +198,7 @@ public static class DocumentRowQuery
         return result;
     }
 
-    /// <summary>How many rows the query matches when the Changed only toggle is left out.</summary>
+    /// <summary>True when the query matches a row with the status toggles left out.</summary>
     public static bool AnyMatch(IReadOnlyList<DocumentRow> rows, string? query)
     {
         foreach (var row in rows)

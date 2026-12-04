@@ -10,8 +10,8 @@ using Microsoft.JSInterop;
 namespace GrayMoon.App.Components.Pages;
 
 /// <summary>
-/// The reading view of Documents: one rendered document, the way back through followed links, the optional
-/// folder tree and outline. It only ever shows the rendered document; the source view stays on Changes, and
+/// The reading view of Documents: one rendered document, the trail of documents read (Back and Forward), the
+/// optional folder tree and outline. It only ever shows the rendered document; the source view stays on Changes, and
 /// there is no stage, commit, discard or edit control here.
 /// </summary>
 public sealed partial class WorkspaceDocuments
@@ -39,6 +39,8 @@ public sealed partial class WorkspaceDocuments
         Superseded,
     }
 
+    private const int MaxTrailLength = 100;
+
     private const string PreferenceKey = "graymoon.documents.view";
 
     private MarkdownDiffViewer? _viewer;
@@ -47,8 +49,9 @@ public sealed partial class WorkspaceDocuments
     private LoadedDocument? _loaded;
     private GitDiffDocument? _currentDiff;
 
-    /// <summary>The documents the user came from by following links, most recent on top. A new choice in the grid or the tree starts over.</summary>
-    private readonly Stack<DocumentLocation> _history = new();
+    /// <summary>The documents read in this session (from the list, the tree, a link or previous / next): what Back and Forward move along.</summary>
+    private readonly DocumentTrail<DocumentLocation> _trail = new(
+        MaxTrailLength, (a, b) => string.Equals(a.RelativePath, b.RelativePath, StringComparison.OrdinalIgnoreCase));
 
     private int _readVersion;
     private bool _isDocumentLoading;
@@ -63,13 +66,25 @@ public sealed partial class WorkspaceDocuments
     private bool _showOutline = true;
     private bool _showTree;
     private bool _treeStale = true;
+    private int _treeBuildVersion;
     private DocumentTree _tree = DocumentTree.Empty;
     private List<DocumentTreeRow> _treeRows = [];
+    /// <summary>The filter of the tree only; the list does not see it.</summary>
+    private string _treeQuery = string.Empty;
+    /// <summary>On: the tree shows the documents of the list (its query and toggle). Off: every document.</summary>
+    private bool _treeFollowsList = true;
+    /// <summary>The folders the user opened.</summary>
     private readonly HashSet<string> _expandedFolders = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The folders a narrowed tree opens by itself to show its matches. Replaced with every build, so they close again when the filter goes.</summary>
+    private HashSet<string> _matchFolders = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _queryMatchesAny = true;
 
     private bool IsReading => _current is not null;
+
+    private bool CanNavigateBack => _trail.CanGoBack(IsReading);
+
+    private bool CanNavigateForward => _trail.CanGoForward;
 
     private DocumentRow? CurrentRow =>
         _current is { } current && _rowByPath.TryGetValue(current.RelativePath, out var row) ? row : null;
@@ -77,7 +92,13 @@ public sealed partial class WorkspaceDocuments
     private IEnumerable<string> CurrentCrumbs =>
         _current is { } current ? current.RelativePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : [];
 
-    private (int Index, int Count)? WalkPosition => _walkIndex >= 0 ? (_walkIndex, _visible.Count) : null;
+    /// <summary>True while a document of the list is read and the list has one before (-1) or after (+1) it.</summary>
+    private bool CanWalk(int step) =>
+        IsReading && _walkIndex >= 0 && _walkIndex + step >= 0 && _walkIndex + step < _visible.Count;
+
+    /// <summary>The tooltip of a walk button, with the place of the open document in the list.</summary>
+    private string WalkTitle(string text) =>
+        IsReading && _walkIndex >= 0 ? $"{text} - {_walkIndex + 1:N0} of {_visible.Count:N0}" : text;
 
     // ---- Preview mode: the same rules as the Changes preview ----
 
@@ -124,20 +145,15 @@ public sealed partial class WorkspaceDocuments
 
     // ---- Opening ----
 
-    private async Task OpenFromGridAsync(DocumentRow row)
-    {
-        _history.Clear();
-        await ShowAsync(new DocumentLocation(row.RelativePath, Staged: false), heading: null, cameFrom: null);
-    }
+    private Task OpenFromGridAsync(DocumentRow row) =>
+        ShowAsync(new DocumentLocation(row.RelativePath, Staged: false), heading: null, DocumentTrailStep.Push);
 
     private async Task OpenFromTreeAsync(DocumentRow row)
     {
         if (_current?.RelativePath == row.RelativePath)
             return;
 
-        // A choice in the tree starts a new way back, as a choice in the Changes tree does.
-        _history.Clear();
-        await ShowAsync(new DocumentLocation(row.RelativePath, Staged: false), heading: null, cameFrom: null);
+        await ShowAsync(new DocumentLocation(row.RelativePath, Staged: false), heading: null, DocumentTrailStep.Push);
     }
 
     /// <summary>The previous or next document of the list as it is filtered and sorted now.</summary>
@@ -147,24 +163,24 @@ public sealed partial class WorkspaceDocuments
         if (_walkIndex < 0 || index < 0 || index >= _visible.Count)
             return;
 
-        _history.Clear();
-        await ShowAsync(new DocumentLocation(_visible[index].RelativePath, Staged: false), heading: null, cameFrom: null);
+        await ShowAsync(new DocumentLocation(_visible[index].RelativePath, Staged: false), heading: null, DocumentTrailStep.Push);
     }
 
     private Task ReloadCurrentAsync() =>
-        _current is { } current ? ShowAsync(current, heading: null, cameFrom: null) : Task.CompletedTask;
+        _current is { } current ? ShowAsync(current, heading: null, DocumentTrailStep.Replace) : Task.CompletedTask;
 
     private Task SwitchSectionAsync(bool staged) =>
         _current is { } current && current.Staged != staged
-            ? ShowAsync(current with { Staged = staged }, heading: null, cameFrom: null)
+            ? ShowAsync(current with { Staged = staged }, heading: null, DocumentTrailStep.Replace)
             : Task.CompletedTask;
 
     /// <summary>
-    /// Reads and shows a document. When it cannot be shown, the document on screen and the way back stay as they
+    /// Reads and shows a document. When it cannot be shown, the document on screen and the trail stay as they
     /// are and the reason is reported.
     /// </summary>
-    /// <param name="cameFrom">The document to go back to; pushed only after the new one was read. Null for a new choice or for going back.</param>
-    private async Task<ShowOutcome> ShowAsync(DocumentLocation location, string? heading, DocumentLocation? cameFrom)
+    /// <param name="step">What the trail does once the document was read; nothing before that.</param>
+    /// <param name="jumpIndex">The trail position to move to, for <see cref="DocumentTrailStep.Jump"/>.</param>
+    private async Task<ShowOutcome> ShowAsync(DocumentLocation location, string? heading, DocumentTrailStep step, int jumpIndex = -1)
     {
         if (_disposed || _selectedContextId is not { } contextId || _sessionCts is not { } session)
             return ShowOutcome.Superseded;
@@ -202,9 +218,7 @@ public sealed partial class WorkspaceDocuments
                 return ShowOutcome.Failed;
             }
 
-            if (cameFrom is not null)
-                _history.Push(cameFrom);
-
+            _trail.Record(loaded.Location, step, jumpIndex);
             _loaded = loaded;
             _current = loaded.Location;
             _currentDiff = loaded.Diff;
@@ -213,6 +227,7 @@ public sealed partial class WorkspaceDocuments
             _outline = DocumentOutline.Extract(html);
             _stats = DocumentOutline.Measure(loaded.Diff is { } diff ? diff.ModifiedContent ?? diff.OriginalContent : loaded.Content);
             UpdateWalkIndex();
+            RememberView();
             if (_showTree)
                 RevealInTree(loaded.Location.RelativePath);
 
@@ -449,20 +464,33 @@ public sealed partial class WorkspaceDocuments
             return;
         }
 
-        await ShowAsync(new DocumentLocation(path, loaded.Location.Staged), target.Fragment, cameFrom: loaded.Location);
+        await ShowAsync(new DocumentLocation(path, loaded.Location.Staged), target.Fragment, DocumentTrailStep.Push);
     }
 
-    /// <summary>Back: the document the user came from. One that has gone missing is reported and skipped.</summary>
-    private async Task GoBackAsync()
+    private Task NavigateBackAsync() => NavigateAsync(-1);
+
+    private Task NavigateForwardAsync() => NavigateAsync(1);
+
+    /// <summary>
+    /// Back or Forward along the trail. From the list, Back shows the document that was being read. A document
+    /// that has gone missing is reported, taken out of the trail and skipped.
+    /// </summary>
+    private async Task NavigateAsync(int direction)
     {
-        while (!_disposed && _history.TryPop(out var previous))
+        if (_disposed || (direction < 0 ? !CanNavigateBack : !CanNavigateForward))
+            return;
+
+        var target = _trail.TargetIndex(direction, IsReading);
+        while (!_disposed && target >= 0 && target < _trail.Count)
         {
-            var outcome = await ShowAsync(previous, heading: null, cameFrom: null);
-            if (outcome == ShowOutcome.Missing)
-                continue;
-            if (outcome == ShowOutcome.Failed)
-                _history.Push(previous);
-            break;
+            var outcome = await ShowAsync(_trail[target], heading: null, DocumentTrailStep.Jump, target);
+            if (outcome != ShowOutcome.Missing || target >= _trail.Count)
+                break;
+
+            _trail.RemoveAt(target);
+            // Going forward, the next entry has moved into this position.
+            if (direction < 0)
+                target--;
         }
 
         StateHasChanged();
@@ -475,17 +503,25 @@ public sealed partial class WorkspaceDocuments
             return;
 
         var path = _lastReadPath;
-        await ResetReadingAsync();
+        await CloseReaderAsync();
+        RememberView();
         StateHasChanged();
         if (path is not null)
             await InvokeModuleAsync("focusRow", _pageElement, path);
     }
 
-    /// <summary>Drops the document on screen, the way back and any read that is still running.</summary>
+    /// <summary>A session ended: no document, no trail.</summary>
     private async Task ResetReadingAsync()
     {
+        _trail.Clear();
+        _treeQuery = string.Empty;
+        await CloseReaderAsync();
+    }
+
+    /// <summary>Shows the list again: drops the document on screen and any read that is still running. The trail stays.</summary>
+    private async Task CloseReaderAsync()
+    {
         _readVersion++;
-        _history.Clear();
         _current = null;
         _loaded = null;
         _currentDiff = null;
@@ -589,20 +625,164 @@ public sealed partial class WorkspaceDocuments
             RevealInTree(current.RelativePath);
     }
 
-    /// <summary>Builds the tree from all rows (never from the filtered list) when the rows changed since it was built.</summary>
+    private bool HasTreeQuery => !string.IsNullOrWhiteSpace(_treeQuery);
+
+    /// <summary>The tree shows fewer documents than there are: by its own filter, or by the list's.</summary>
+    private bool IsTreeNarrowed => HasTreeQuery || (_treeFollowsList && HasFilter);
+
+    private string TreeFollowsListTitle =>
+        _treeFollowsList
+            ? HasFilter
+                ? "The tree shows only the documents of the list. Click to show all documents."
+                : "The tree follows the search of the list (no search is active). Click to always show all documents."
+            : "The tree shows all documents. Click to show only the documents of the list.";
+
+    private string TreeCountText =>
+        IsTreeNarrowed
+            ? $"{_tree.DocumentCount:N0} of {_rows.Count:N0} documents"
+            : $"{_tree.DocumentCount:N0} {(_tree.DocumentCount == 1 ? "document" : "documents")}";
+
+    private string TreeEmptyText =>
+        HasTreeQuery
+            ? "Nothing in the tree matches."
+            : _treeFollowsList && HasFilter ? "The list is empty, so the tree is too." : "No documents.";
+
+    /// <summary>The list changed (rows, query or switch): the tree shows the same documents.</summary>
+    private async Task RebuildTreeAsync()
+    {
+        _treeStale = true;
+        if (_showTree)
+            await EnsureTreeAsync();
+    }
+
+    /// <summary>
+    /// Builds the tree when what it shows changed: the documents of the list (or all of them when the tree does
+    /// not follow the list), narrowed by the tree's own filter.
+    /// </summary>
     private async Task EnsureTreeAsync()
     {
         if (!_treeStale)
             return;
 
-        var rows = _rows;
-        var tree = await Task.Run(() => DocumentTree.Build(rows));
-        if (!ReferenceEquals(rows, _rows))
+        var version = ++_treeBuildVersion;
+        var source = _treeFollowsList ? _visible : _rows;
+        var query = _treeQuery;
+        var narrowed = IsTreeNarrowed;
+        var (tree, matchFolders) = await Task.Run(() =>
+        {
+            var rows = string.IsNullOrWhiteSpace(query)
+                ? source
+                : source.Where(r => DocumentSearchMatcher.MatchesInTree(r, query)).ToList();
+            var built = DocumentTree.Build(rows);
+            // A short narrowed tree opens down to its matches: they are what the user asked to see.
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (narrowed && rows.Count <= MaxAutoExpandedMatches)
+            {
+                foreach (var row in rows)
+                {
+                    folders.UnionWith(DocumentTree.AncestorsOf(row.RelativePath));
+                }
+            }
+
+            return (built, folders);
+        });
+        // A newer build was started while this one ran; it has the current input.
+        if (version != _treeBuildVersion)
             return;
 
         _tree = tree;
         _treeStale = false;
-        _treeRows = _tree.Flatten(_expandedFolders);
+        _matchFolders = matchFolders;
+        FlattenTree();
+    }
+
+    private const int MaxAutoExpandedMatches = 200;
+
+    private void FlattenTree()
+    {
+        if (_matchFolders.Count == 0)
+        {
+            _treeRows = _tree.Flatten(_expandedFolders);
+            return;
+        }
+
+        var open = new HashSet<string>(_expandedFolders, StringComparer.OrdinalIgnoreCase);
+        open.UnionWith(_matchFolders);
+        _treeRows = _tree.Flatten(open);
+    }
+
+    private async Task OnTreeQueryChangedAsync(string value)
+    {
+        value ??= string.Empty;
+        if (string.Equals(value, _treeQuery, StringComparison.Ordinal))
+            return;
+
+        _treeQuery = value;
+        await RebuildTreeAsync();
+    }
+
+    private async Task OnTreeFilterKeyDownAsync(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _treeQuery.Length > 0)
+        {
+            _treeQuery = string.Empty;
+            await RebuildTreeAsync();
+        }
+    }
+
+    private async Task ToggleTreeFollowsListAsync()
+    {
+        _treeFollowsList = !_treeFollowsList;
+        await SavePreferencesAsync();
+        await RebuildTreeAsync();
+        if (_current is { } current && IsInTree(current.RelativePath))
+            RevealInTree(current.RelativePath);
+    }
+
+    /// <summary>Everything: no tree filter, and the tree no longer follows the list.</summary>
+    private async Task ShowWholeTreeAsync()
+    {
+        _treeQuery = string.Empty;
+        if (_treeFollowsList && HasFilter)
+        {
+            _treeFollowsList = false;
+            await SavePreferencesAsync();
+        }
+
+        await RebuildTreeAsync();
+        if (_current is { } current)
+            RevealInTree(current.RelativePath);
+    }
+
+    /// <summary>Shows the open document in the tree. When a filter hides it, the filter gives way.</summary>
+    private async Task LocateCurrentInTreeAsync()
+    {
+        if (_current is not { } current)
+            return;
+
+        if (!IsInTree(current.RelativePath))
+        {
+            await ShowWholeTreeAsync();
+            return;
+        }
+
+        RevealInTree(current.RelativePath);
+    }
+
+    private bool IsInTree(string relativePath)
+    {
+        if (!_rowByPath.TryGetValue(relativePath, out var row))
+            return false;
+        if (_treeFollowsList && HasFilter && !_visible.Contains(row))
+            return false;
+        return !HasTreeQuery || DocumentSearchMatcher.MatchesInTree(row, _treeQuery);
+    }
+
+    private void CollapseTree()
+    {
+        _expandedFolders.Clear();
+        _matchFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        FlattenTree();
     }
 
     private void RevealInTree(string relativePath)
@@ -612,15 +792,23 @@ public sealed partial class WorkspaceDocuments
             _expandedFolders.Add(folder);
         }
 
-        _treeRows = _tree.Flatten(_expandedFolders);
+        FlattenTree();
         _ = InvokeModuleAsync("revealTreeRow", _pageElement, relativePath);
     }
 
     private void ToggleFolder(DocumentTreeRow row)
     {
-        if (!_expandedFolders.Remove(row.Path))
+        if (row.IsExpanded)
+        {
+            _expandedFolders.Remove(row.Path);
+            _matchFolders.Remove(row.Path);
+        }
+        else
+        {
             _expandedFolders.Add(row.Path);
-        _treeRows = _tree.Flatten(_expandedFolders);
+        }
+
+        FlattenTree();
     }
 
     // ---- After the rows changed ----
@@ -628,12 +816,9 @@ public sealed partial class WorkspaceDocuments
     private async Task OnRowsChangedAsync(int generation)
     {
         UpdateWalkIndex();
-        if (_showTree)
-        {
-            await EnsureTreeAsync();
-            if (!IsCurrent(generation))
-                return;
-        }
+        await RebuildTreeAsync();
+        if (!IsCurrent(generation))
+            return;
 
         // The document stays as it is shown; the user decides when to load its new state.
         if (_loaded is { } loaded)
@@ -654,7 +839,7 @@ public sealed partial class WorkspaceDocuments
 
     // ---- Preferences: Documents keeps its own, apart from the Changes preview ----
 
-    private sealed record ViewPreference(bool Outline, string? Mode);
+    private sealed record ViewPreference(bool Outline, string? Mode, bool? TreeFollowsList = null);
 
     private async Task LoadPreferencesAsync()
     {
@@ -672,6 +857,7 @@ public sealed partial class WorkspaceDocuments
                 return;
 
             _showOutline = preference.Outline;
+            _treeFollowsList = preference.TreeFollowsList ?? true;
             if (Enum.TryParse<MarkdownProsePreviewMode>(preference.Mode, ignoreCase: true, out var mode))
                 _mode = mode;
             StateHasChanged();
@@ -686,5 +872,5 @@ public sealed partial class WorkspaceDocuments
         InvokeModuleAsync(
             "writePreference",
             PreferenceKey,
-            JsonSerializer.Serialize(new ViewPreference(_showOutline, _mode.ToString()), JsonSerializerOptions.Web));
+            JsonSerializer.Serialize(new ViewPreference(_showOutline, _mode.ToString(), _treeFollowsList), JsonSerializerOptions.Web));
 }

@@ -47,6 +47,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     [Inject] private MarkdownProseDiffService ProseDiff { get; set; } = default!;
     [Inject] private MarkdownImageEmbedder Embedder { get; set; } = default!;
     [Inject] private IToastService ToastService { get; set; } = default!;
+    [Inject] private WorkspaceDocumentsViewMemory ViewMemory { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
     [Inject] private IJSRuntime JSRuntime { get; set; } = default!;
     [Inject] private ILogger<WorkspaceDocuments> Logger { get; set; } = default!;
@@ -85,10 +86,14 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     private Dictionary<string, DocumentRow> _rowByPath = new(StringComparer.OrdinalIgnoreCase);
     private List<DocumentRow> _visible = [];
     private IReadOnlyList<string> _highlightTerms = [];
-    private int _changedCount;
+    /// <summary>The status letters the documents carry, with their counts.</summary>
+    private IReadOnlyList<DocumentStatusLetter> _statusLetters = [];
+    /// <summary>The toggles of the search box: <see cref="_statusLetters"/> and what is switched on.</summary>
+    private IReadOnlyList<DocumentStatusLetter> _statusToggles = [];
 
     private string _query = string.Empty;
-    private bool _changedOnly;
+    /// <summary>The status letters switched on. Replaced, never changed in place: a rebuild reads it off the dispatcher.</summary>
+    private HashSet<string> _statusFilter = new(StringComparer.Ordinal);
     private DocumentSortColumn _sortColumn = DocumentSortColumn.Modified;
     private bool _sortDescending = true;
 
@@ -104,9 +109,19 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     private bool IsRefreshing => _scanInFlight || _statusRefreshInFlight;
 
-    private int ChangedCount => _changedCount;
+    private string RefreshStatusText => _scanInFlight ? "Scanning for documents..." : "Refreshing Git status...";
 
-    private bool HasFilter => _changedOnly || !string.IsNullOrWhiteSpace(_query);
+    private bool HasStatusFilter => _statusFilter.Count > 0;
+
+    private static string StatusToggleTitle(DocumentStatusLetter toggle, bool on)
+    {
+        var count = $"{toggle.Count:N0} {(toggle.Count == 1 ? "document" : "documents")}";
+        return on
+            ? $"{toggle.Label}: {count}. Shown. Click to stop filtering by it."
+            : $"{toggle.Label}: {count}. Click to show only these.";
+    }
+
+    private bool HasFilter => HasStatusFilter || !string.IsNullOrWhiteSpace(_query);
 
     private string CountText
     {
@@ -121,7 +136,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     private string? IndexedText =>
         _phase == CatalogPhase.Ready && _lastFullScanUtcTicks is { } ticks
-            ? $"- scanned {DocumentTimeText.Relative(ticks, TimeProvider.System)}{(_lastScanWasPartial ? " (some folders could not be read)" : null)}"
+            ? $"Scanned {DocumentTimeText.Relative(ticks, TimeProvider.System)}{(_lastScanWasPartial ? " (some folders could not be read)" : null)}"
             : null;
 
     private string? IndexedTitle =>
@@ -144,9 +159,9 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
                 return "Looking on disk";
             if (_rows.Count == 0)
                 return "No markdown files";
-            if (_changedOnly && GitStatusUnavailableReason is not null)
+            if (HasStatusFilter && GitStatusUnavailableReason is not null)
                 return "Git status is unavailable";
-            return _changedOnly && string.IsNullOrWhiteSpace(_query) ? "No changed documents" : "No documents match";
+            return HasStatusFilter && string.IsNullOrWhiteSpace(_query) ? "No documents with this status" : "No documents match";
         }
     }
 
@@ -158,10 +173,10 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
                 return "Scanning the folder for markdown files...";
             if (_rows.Count == 0)
                 return "This folder holds no markdown files. Refresh scans it again.";
-            if (_changedOnly && GitStatusUnavailableReason is { } reason)
+            if (HasStatusFilter && GitStatusUnavailableReason is { } reason)
                 return reason;
-            if (_changedOnly && string.IsNullOrWhiteSpace(_query))
-                return "Git reports no changed markdown file in this context.";
+            if (HasStatusFilter && string.IsNullOrWhiteSpace(_query))
+                return "Git reports no markdown file with the selected status in this context.";
             return _scannedThisSession
                 ? "The folder was scanned in this session and nothing matches."
                 : "Nothing in the list matches. Refresh scans the folder again.";
@@ -170,8 +185,39 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     protected override async Task OnInitializedAsync()
     {
+        // Back on the page in the same tab: the search and the toggles are there from the first render; the
+        // document that was open is opened again once the rows are there (RestoreViewAsync).
+        _viewToRestore = ViewMemory.Get(WorkspaceId);
+        if (_viewToRestore is { } view)
+        {
+            _query = view.Query;
+            _statusFilter = new HashSet<string>(view.StatusLetters, StringComparer.Ordinal);
+        }
+
         var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
         await SelectContextAsync(info);
+    }
+
+    /// <summary>What this page showed before it was left; taken once, by the first session whose rows are loaded.</summary>
+    private WorkspaceDocumentsViewMemory.View? _viewToRestore;
+
+    /// <summary>Opens the document that was open when the page was left, when it is still a document of this context.</summary>
+    private async Task RestoreViewAsync(WorkspaceFeatureContextId contextId)
+    {
+        var view = _viewToRestore;
+        _viewToRestore = null;
+        if (view is { DocumentPath: { } path } && view.ContextId == contextId && _rowByPath.ContainsKey(path))
+            await ShowAsync(new DocumentLocation(path, view.Staged), heading: null, DocumentTrailStep.Push);
+    }
+
+    /// <summary>Stores what is shown now, for the next visit of the page in this tab.</summary>
+    private void RememberView()
+    {
+        if (_disposed || _selectedContextId is not { } contextId)
+            return;
+
+        ViewMemory.Set(WorkspaceId, new WorkspaceDocumentsViewMemory.View(
+            contextId, _current?.RelativePath, _current?.Staged ?? false, _query, _statusFilter));
     }
 
     /// <summary>Browser back and forward change <c>?context=</c> while the page stays open; the selector is not involved.</summary>
@@ -276,6 +322,12 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             ApplySnapshot(snapshot);
             _phase = CatalogPhase.Ready;
             await RebuildRowsAsync(generation);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
+
+            await RestoreViewAsync(contextId);
+            if (_contextBinding.IsCurrent(generation, _disposed))
+                RememberView();
         }
         catch (OperationCanceledException)
         {
@@ -318,7 +370,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         _rows = [];
         _rowByPath = new Dictionary<string, DocumentRow>(StringComparer.OrdinalIgnoreCase);
         _visible = [];
-        _changedCount = 0;
+        _statusLetters = [];
+        _statusToggles = DocumentStatusFilter.Toggles(_statusLetters, _statusFilter);
         _blockedMessage = null;
         _notice = null;
         _scanInFlight = false;
@@ -404,7 +457,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     // ---- Rows: merge, filter, sort ----
 
     private sealed record BuiltRows(
-        List<DocumentRow> Rows, Dictionary<string, DocumentRow> ByPath, List<DocumentRow> Visible, int ChangedCount, bool QueryMatchesAny);
+        List<DocumentRow> Rows, Dictionary<string, DocumentRow> ByPath, List<DocumentRow> Visible,
+        IReadOnlyList<DocumentStatusLetter> StatusLetters, bool QueryMatchesAny);
 
     /// <summary>Builds the rows from the catalog and the overlay, then filters and sorts them. Off the dispatcher; applied on it.</summary>
     private async Task RebuildRowsAsync(int generation)
@@ -412,21 +466,16 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         var version = ++_rebuildVersion;
         var entries = _entries;
         var overlay = _overlay;
-        var (query, changedOnly, column, descending) = (_query, _changedOnly, _sortColumn, _sortDescending);
+        var (query, statusFilter, column, descending) = (_query, _statusFilter, _sortColumn, _sortDescending);
 
         var built = await Task.Run(() =>
         {
             var rows = DocumentCatalogMerger.Merge(entries, overlay);
             var byPath = new Dictionary<string, DocumentRow>(rows.Count, StringComparer.OrdinalIgnoreCase);
-            var changed = 0;
             foreach (var row in rows)
-            {
                 byPath[row.RelativePath] = row;
-                if (row.IsChanged)
-                    changed++;
-            }
 
-            return Filter(rows, byPath, changed, query, changedOnly, column, descending);
+            return Filter(rows, byPath, DocumentStatusFilter.Summarize(rows), query, statusFilter, column, descending);
         });
 
         if (version != _rebuildVersion || !_contextBinding.IsCurrent(generation, _disposed))
@@ -442,27 +491,31 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     {
         var generation = _contextBinding.Generation;
         var version = ++_rebuildVersion;
-        var (rows, byPath, changed) = (_rows, _rowByPath, _changedCount);
-        var (query, changedOnly, column, descending) = (_query, _changedOnly, _sortColumn, _sortDescending);
+        var (rows, byPath, letters) = (_rows, _rowByPath, _statusLetters);
+        var (query, statusFilter, column, descending) = (_query, _statusFilter, _sortColumn, _sortDescending);
 
-        var built = await Task.Run(() => Filter(rows, byPath, changed, query, changedOnly, column, descending));
+        var built = await Task.Run(() => Filter(rows, byPath, letters, query, statusFilter, column, descending));
         if (version != _rebuildVersion || !_contextBinding.IsCurrent(generation, _disposed))
             return;
 
         ApplyBuilt(built, query);
         UpdateWalkIndex();
+        await RebuildTreeAsync();
+        if (!_contextBinding.IsCurrent(generation, _disposed))
+            return;
+
         StateHasChanged();
         StartAutomaticScanIfNothingMatches(generation);
     }
 
     private static BuiltRows Filter(
-        List<DocumentRow> rows, Dictionary<string, DocumentRow> byPath, int changedCount,
-        string query, bool changedOnly, DocumentSortColumn column, bool descending)
+        List<DocumentRow> rows, Dictionary<string, DocumentRow> byPath, IReadOnlyList<DocumentStatusLetter> statusLetters,
+        string query, IReadOnlySet<string> statusFilter, DocumentSortColumn column, bool descending)
     {
-        var visible = DocumentRowQuery.Apply(rows, query, changedOnly, column, descending);
-        // Only a query that matches no catalog row at all is a reason to look on disk; the toggle never is.
-        var matchesAny = visible.Count > 0 || (changedOnly && DocumentRowQuery.AnyMatch(rows, query));
-        return new BuiltRows(rows, byPath, visible, changedCount, matchesAny);
+        var visible = DocumentRowQuery.Apply(rows, query, statusFilter, column, descending);
+        // Only a query that matches no catalog row at all is a reason to look on disk; a status toggle never is.
+        var matchesAny = visible.Count > 0 || (statusFilter.Count > 0 && DocumentRowQuery.AnyMatch(rows, query));
+        return new BuiltRows(rows, byPath, visible, statusLetters, matchesAny);
     }
 
     private void ApplyBuilt(BuiltRows built, string query)
@@ -470,7 +523,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         _rows = built.Rows;
         _rowByPath = built.ByPath;
         _visible = built.Visible;
-        _changedCount = built.ChangedCount;
+        _statusLetters = built.StatusLetters;
+        _statusToggles = DocumentStatusFilter.Toggles(_statusLetters, _statusFilter);
         _queryMatchesAny = built.QueryMatchesAny;
         _highlightTerms = DocumentSearchMatcher.GetNameTerms(query);
     }
@@ -492,7 +546,13 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     private async Task OnQueryChangedAsync(string value)
     {
-        _query = value ?? string.Empty;
+        value ??= string.Empty;
+        var changed = !string.Equals(value, _query, StringComparison.Ordinal);
+        _query = value;
+        // Typing a search is asking for the list: the document gives way, and Back returns to it.
+        if (changed && IsReading)
+            await CloseReaderAsync();
+        RememberView();
         await RefilterAsync();
     }
 
@@ -501,7 +561,16 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         if (e.Key == "Escape" && _query.Length > 0)
         {
             _query = string.Empty;
+            RememberView();
             await RefilterAsync();
+        }
+        else if (e.Key == "Enter" && HasFilter)
+        {
+            // Enter after a search opens its first result. The list is filtered again first, so that it is the
+            // list of the text that is in the box now, whatever an earlier filter run was still doing.
+            await RefilterAsync();
+            if (_visible.Count > 0)
+                await OpenFromGridAsync(_visible[0]);
         }
         else if (e.Key is "ArrowDown" or "Enter" && _module is not null)
         {
@@ -510,9 +579,15 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         }
     }
 
-    private async Task OnChangedOnlyChangedAsync(ChangeEventArgs e)
+    /// <summary>Switches one status letter on or off. The letters switched on are shown together.</summary>
+    private async Task ToggleStatusAsync(string letter)
     {
-        _changedOnly = e.Value is true;
+        var next = new HashSet<string>(_statusFilter, StringComparer.Ordinal);
+        if (!next.Remove(letter))
+            next.Add(letter);
+        _statusFilter = next;
+        _statusToggles = DocumentStatusFilter.Toggles(_statusLetters, next);
+        RememberView();
         await RefilterAsync();
     }
 
@@ -740,19 +815,20 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         }
     }
 
-    /// <summary>A page shortcut from the script: Escape, Alt+Left, Alt+Up, Alt+Down.</summary>
+    /// <summary>A page shortcut from the script: Escape, Alt+Left, Alt+Right, Alt+Up, Alt+Down.</summary>
     [JSInvokable]
     public Task OnShortcutAsync(string name)
     {
-        if (_disposed || !IsReading)
+        if (_disposed)
             return Task.CompletedTask;
 
         return name switch
         {
-            "return" => ReturnToGridAsync(),
-            "back" => GoBackAsync(),
-            "previous" => WalkAsync(-1),
-            "next" => WalkAsync(1),
+            "back" => NavigateBackAsync(),
+            "forward" => NavigateForwardAsync(),
+            "return" when IsReading => ReturnToGridAsync(),
+            "previous" when IsReading => WalkAsync(-1),
+            "next" when IsReading => WalkAsync(1),
             _ => Task.CompletedTask,
         };
     }

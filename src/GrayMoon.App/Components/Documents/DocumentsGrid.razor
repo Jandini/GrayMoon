@@ -9,7 +9,6 @@
 *@
 <div class="documents-grid" role="grid" aria-rowcount="@Rows.Count" aria-label="Documents">
     <div class="documents-grid__head" role="row">
-        @HeaderCell(DocumentSortColumn.Status, "Status", "documents-grid__col--status")
         @HeaderCell(DocumentSortColumn.Name, "Name", "documents-grid__col--name")
         @HeaderCell(DocumentSortColumn.Location, "Location", "documents-grid__col--location")
         @HeaderCell(DocumentSortColumn.Modified, "Last modified", "documents-grid__col--modified")
@@ -30,9 +29,6 @@
                      title="@row.RelativePath"
                      @key="row.RelativePath"
                      @onclick="() => OnOpen.InvokeAsync(row)">
-                    <span class="documents-grid__col--status" role="gridcell">
-                        <DocumentStatus Row="row" />
-                    </span>
                     <span class="documents-grid__col--name" role="gridcell">
                         <i class="bi @(row.IsDeleted ? "bi-file-earmark-x" : "bi-file-earmark-text") documents-grid__file-icon" aria-hidden="true"></i>
                         <span class="documents-grid__name">
@@ -52,15 +48,19 @@
                         {
                             <span class="git-changes-tree__rename-from text-muted">&larr; @originalPath</span>
                         }
+                        <span class="documents-grid__status">
+                            <DocumentStatus Row="row" />
+                        </span>
                     </span>
-                    <span class="documents-grid__col--location" role="gridcell">
+                    <span class="documents-grid__col--location" role="gridcell" title="@(row.Directory.Length == 0 ? null : row.Directory)">
                         @if (row.Directory.Length == 0)
                         {
                             <span class="documents-grid__root">@RootLabel</span>
                         }
                         else
                         {
-                            @row.Directory
+                            @* Its own left-to-right run inside the right-to-left cell: see documents-grid__col--location. *@
+                            <bdi class="documents-grid__path">@row.Directory</bdi>
                         }
                     </span>
                     <span class="documents-grid__col--modified" role="gridcell" title="@ExactTime(row)">@RelativeTime(row)</span>

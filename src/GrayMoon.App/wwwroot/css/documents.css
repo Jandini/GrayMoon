@@ -8,25 +8,57 @@
     height: calc(100vh - var(--topbar-height) - 120px);
 }
 
-.documents-page__indexed {
-    margin-inline-start: 0.35em;
-    color: var(--text-muted);
+/* Status filter: one toggle per status letter the documents carry, inside the search box at its right end.
+   The toggles fill the height of the box, and the gap to its edge is the same above, below and on both sides. */
+.documents-status-filter {
+    display: flex;
+    align-items: stretch;
+    align-self: stretch;
+    flex: 0 0 auto;
+    gap: 2px;
+    padding: 4px;
 }
 
-.documents-page__toggle .form-check-label {
+.documents-status-filter__letter {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    white-space: nowrap;
+    justify-content: center;
+    min-width: 1.6rem;
+    padding: 0 0.2rem;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    line-height: 1;
+    cursor: pointer;
 }
 
-.documents-page__spin {
-    display: inline-block;
-    animation: documents-spin 0.9s linear infinite;
+/* Off: the letter is there, but quiet. */
+.documents-status-filter__letter .git-changes-tree__status {
+    opacity: 0.5;
 }
 
-@keyframes documents-spin {
-    to { transform: rotate(360deg); }
+.documents-status-filter__letter:hover:not(:disabled) .git-changes-tree__status,
+.documents-status-filter__letter--on .git-changes-tree__status {
+    opacity: 1;
+}
+
+.documents-status-filter__letter:hover:not(:disabled) {
+    border-color: var(--border-light);
+}
+
+.documents-status-filter__letter:focus-visible {
+    outline: 1px solid var(--accent-blue-hover);
+    outline-offset: 1px;
+}
+
+.documents-status-filter__letter:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.documents-status-filter__letter--on {
+    background: var(--border-light);
+    border-color: var(--border-light);
 }
 
 .documents-page__notice {
@@ -38,7 +70,7 @@
     margin: 0 0 0.5rem;
 }
 
-.documents-reader > .documents-page__notice {
+.documents-reader__main > .documents-page__notice {
     margin: 0.4rem 0.5rem 0;
 }
 
@@ -83,7 +115,7 @@
 .documents-grid__head,
 .documents-grid__row {
     display: grid;
-    grid-template-columns: 3.4rem minmax(14rem, 2fr) minmax(12rem, 3fr) 9.5rem;
+    grid-template-columns: minmax(14rem, 2fr) minmax(12rem, 3fr) 9.5rem;
     align-items: center;
     column-gap: 0.75rem;
     padding: 0 0.75rem;
@@ -123,8 +155,11 @@
     outline-offset: 2px;
 }
 
+/* Over right-aligned values: the header sits at the right edge of its column. */
 .documents-grid__sort.documents-grid__col--modified {
+    justify-self: end;
     justify-content: flex-end;
+    text-align: right;
 }
 
 .documents-grid__body {
@@ -161,11 +196,13 @@
     text-decoration: line-through;
 }
 
-.documents-grid__col--status {
+/* The Git letters of a row: at the right edge of the Name column. */
+.documents-grid__status {
     display: inline-flex;
     align-items: center;
     gap: 0.1rem;
-    min-width: 0;
+    flex: 0 0 auto;
+    margin-left: auto;
 }
 
 .documents-grid__col--name {
@@ -202,10 +239,21 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-secondary);
-    /* Long paths lose their start, not the folder the file is in. */
+    /* A path that does not fit loses its start, not the folder the file is in: the cell is a right-to-left line,
+       so it overflows and gets its ellipsis on the left. A path that fits is still aligned to the left. */
     direction: rtl;
     text-align: left;
-    unicode-bidi: plaintext;
+}
+
+/* The header button and the root label are ordinary left-to-right text. */
+.documents-grid__sort.documents-grid__col--location {
+    direction: ltr;
+}
+
+/* The path itself reads left to right, slashes included. */
+.documents-grid__path {
+    direction: ltr;
+    unicode-bidi: isolate;
 }
 
 .documents-grid__root {
@@ -272,13 +320,73 @@
 
 /* ---- Reader ---- */
 
+/* A row: the tree column (when shown), then the document column. Both start with a bar of the same height. */
 .documents-reader {
+    flex-direction: row;
     background: var(--bg-primary);
+}
+
+.documents-reader__main {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
+
+.documents-reader__bar,
+.documents-tree-head {
+    box-sizing: border-box;
+    height: 2.5rem;
 }
 
 .documents-reader__bar {
     padding: 0.3rem 0.5rem;
     gap: 0.75rem;
+}
+
+/* The tree's own bar: a filter for the tree only, then its switches. */
+.documents-tree-head {
+    padding: 0.3rem 0.35rem 0.3rem 0.4rem;
+    gap: 0.15rem;
+}
+
+/* Lower than the page's filter box. The horizontal padding stays: the colored copy of the text repeats it. */
+.documents-tree-head .filter-search-input {
+    height: 1.8rem;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+/* Smaller text, close to the tree rows below. The input and its colored copy must have the same font size. */
+.documents-tree-head .filter-search-input,
+.documents-tree-head .filter-search-backdrop {
+    font-size: 0.8rem;
+}
+
+.documents-tree-head .git-diff-expand-btn {
+    flex: 0 0 auto;
+}
+
+.documents-tree-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 1.5rem 0.75rem;
+    font-size: 0.8rem;
+    text-align: center;
+}
+
+.documents-tree-foot {
+    flex: 0 0 auto;
+    padding: 0.2rem 0.6rem;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .documents-reader__left {
@@ -312,18 +420,13 @@
     font-weight: 600;
 }
 
-.documents-reader__crumb--root {
-    font-style: italic;
-}
-
 .documents-reader__crumb-sep {
     flex: 0 0 auto;
     font-size: 0.6rem;
     color: var(--text-muted);
 }
 
-.documents-reader__stats,
-.documents-reader__position {
+.documents-reader__stats {
     flex: 0 0 auto;
     font-size: 0.75rem;
     color: var(--text-muted);
@@ -353,22 +456,29 @@
     min-width: 0;
 }
 
+/* The width is this default until the handle is dragged; then the splitter script sets it (a percentage, stored
+   per Workspace) on the element. */
 .documents-reader__tree {
     display: flex;
+    flex-direction: column;
     flex: 0 0 auto;
     width: 19rem;
     min-width: 12rem;
-    max-width: 50%;
     border-right: 1px solid var(--border-color);
     background: var(--bg-secondary);
-    /* The browser's own handle in the corner changes the width. */
-    resize: horizontal;
     overflow: hidden;
+}
+
+.documents-reader__tree--hidden,
+.documents-reader__tree--hidden + .git-changes-splitter__handle {
+    display: none;
 }
 
 .documents-reader__tree .documents-tree {
     flex: 1 1 auto;
     min-width: 0;
+    min-height: 0;
+    scrollbar-width: thin;
 }
 
 .documents-reader__viewer {
@@ -384,6 +494,7 @@
     border-left: 1px solid var(--border-color);
     background: var(--bg-secondary);
     overflow-y: auto;
+    scrollbar-width: thin;
 }
 
 .documents-reader__outline-title {
@@ -440,7 +551,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .documents-page__spin,
     .documents-empty__spinner {
         animation-duration: 3s;
     }
