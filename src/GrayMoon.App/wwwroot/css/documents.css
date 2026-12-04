@@ -12,7 +12,8 @@
    becomes as high as the space below the top bar, so the body needs no fixed number for the height of what is hidden. */
 .documents-page--expanded {
     box-sizing: border-box;
-    height: calc(100vh - var(--topbar-height));
+    /* 2rem: the padding above the page, and the same space below it. */
+    height: calc(100vh - var(--topbar-height) - 2rem);
     overflow: hidden;
 }
 
@@ -23,6 +24,8 @@
 .documents-page--expanded .grid-page-body {
     flex: 1 1 0;
     height: auto;
+    /* app.css caps every grid page body at the height it has below a header. */
+    max-height: none;
     min-height: 0;
 }
 
