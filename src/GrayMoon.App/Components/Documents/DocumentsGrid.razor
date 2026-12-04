@@ -1,0 +1,115 @@
+@namespace GrayMoon.App.Components.Documents
+@using GrayMoon.App.Services.Documents
+@using GrayMoon.App.Services.Ui
+
+@*
+    The full-width documents grid: a sticky header with sortable columns and virtualized rows, so 200,000 rows
+    cost the browser what one screen of them costs. A row is a focusable element; the page script moves the focus
+    with the arrow keys and opens the focused row on Enter.
+*@
+<div class="documents-grid" role="grid" aria-rowcount="@Rows.Count" aria-label="Documents">
+    <div class="documents-grid__head" role="row">
+        @HeaderCell(DocumentSortColumn.Status, "Status", "documents-grid__col--status")
+        @HeaderCell(DocumentSortColumn.Name, "Name", "documents-grid__col--name")
+        @HeaderCell(DocumentSortColumn.Location, "Location", "documents-grid__col--location")
+        @HeaderCell(DocumentSortColumn.Modified, "Last modified", "documents-grid__col--modified")
+    </div>
+    <div class="documents-grid__body">
+        @if (Rows.Count == 0)
+        {
+            <div class="documents-grid__empty text-muted">@EmptyContent</div>
+        }
+        else
+        {
+            <Virtualize Items="Rows" ItemSize="RowHeightPx" OverscanCount="24" Context="row">
+                <div class="documents-grid__row @(row.RelativePath == SelectedPath ? "documents-grid__row--last-read" : null) @(row.IsDeleted ? "documents-grid__row--deleted" : null)"
+                     role="row"
+                     tabindex="0"
+                     data-doc-path="@row.RelativePath"
+                     style="height: @(RowHeightPx)px"
+                     title="@row.RelativePath"
+                     @key="row.RelativePath"
+                     @onclick="() => OnOpen.InvokeAsync(row)">
+                    <span class="documents-grid__col--status" role="gridcell">
+                        <DocumentStatus Row="row" />
+                    </span>
+                    <span class="documents-grid__col--name" role="gridcell">
+                        <i class="bi @(row.IsDeleted ? "bi-file-earmark-x" : "bi-file-earmark-text") documents-grid__file-icon" aria-hidden="true"></i>
+                        <span class="documents-grid__name">
+                            @foreach (var segment in DocumentSearchMatcher.Highlight(row.Name, HighlightTerms))
+                            {
+                                if (segment.IsMatch)
+                                {
+                                    <mark class="documents-grid__match">@segment.Text</mark>
+                                }
+                                else
+                                {
+                                    @segment.Text
+                                }
+                            }
+                        </span>
+                        @if (row.Change?.OriginalPath is { Length: > 0 } originalPath)
+                        {
+                            <span class="git-changes-tree__rename-from text-muted">&larr; @originalPath</span>
+                        }
+                    </span>
+                    <span class="documents-grid__col--location" role="gridcell">
+                        @if (row.Directory.Length == 0)
+                        {
+                            <span class="documents-grid__root">@RootLabel</span>
+                        }
+                        else
+                        {
+                            @row.Directory
+                        }
+                    </span>
+                    <span class="documents-grid__col--modified" role="gridcell" title="@ExactTime(row)">@RelativeTime(row)</span>
+                </div>
+            </Virtualize>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>Fixed row height for <see cref="Virtualize{TItem}"/> (must match <c>.documents-grid__row</c>).</summary>
+    public const float RowHeightPx = 32f;
+
+    [Parameter, EditorRequired] public ICollection<DocumentRow> Rows { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> HighlightTerms { get; set; } = [];
+    [Parameter] public string? RootLabel { get; set; }
+    [Parameter] public string? SelectedPath { get; set; }
+    [Parameter] public DocumentSortColumn SortColumn { get; set; }
+    [Parameter] public bool SortDescending { get; set; }
+    [Parameter] public EventCallback<DocumentSortColumn> OnSort { get; set; }
+    [Parameter] public EventCallback<DocumentRow> OnOpen { get; set; }
+    [Parameter] public RenderFragment? EmptyContent { get; set; }
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    private RenderFragment HeaderCell(DocumentSortColumn column, string label, string cssClass) => builder =>
+    {
+        var active = SortColumn == column;
+        builder.OpenElement(0, "button");
+        builder.AddAttribute(1, "type", "button");
+        builder.AddAttribute(2, "class", $"documents-grid__sort text-nowrap {cssClass} {(active ? "documents-grid__sort--active" : null)}");
+        builder.AddAttribute(3, "role", "columnheader");
+        builder.AddAttribute(4, "aria-sort", active ? (SortDescending ? "descending" : "ascending") : "none");
+        builder.AddAttribute(5, "title", $"Sort by {label.ToLowerInvariant()}");
+        builder.AddAttribute(6, "onclick", EventCallback.Factory.Create(this, () => OnSort.InvokeAsync(column)));
+        builder.AddContent(7, label);
+        if (active)
+        {
+            builder.OpenElement(8, "i");
+            builder.AddAttribute(9, "class", $"bi {(SortDescending ? "bi-arrow-down-short" : "bi-arrow-up-short")}");
+            builder.AddAttribute(10, "aria-hidden", "true");
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    };
+
+    private string ExactTime(DocumentRow row) =>
+        row.ModifiedUtcTicks is { } ticks ? DocumentTimeText.Exact(ticks, Clock) : "Not on disk";
+
+    private string RelativeTime(DocumentRow row) =>
+        row.ModifiedUtcTicks is { } ticks ? DocumentTimeText.Relative(ticks, Clock) : "-";
+}

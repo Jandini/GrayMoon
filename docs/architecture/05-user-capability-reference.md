@@ -1225,6 +1225,57 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 
 ---
 
+## 21A. Documents page
+
+`WorkspaceDocuments` (`/workspaces/{id}/documents`, always available, between Changes and Projects in the navigation) lists every markdown file under the selected context root and renders one of them. It lists files whether Git tracks, ignores or has never seen them, in every repository and outside every repository.
+
+### User sees
+
+- A full-width grid: Status, Name, Location (the folder, relative to the context root; the root itself shows the Workspace or Feature name), Last modified. Newest first by default; every column sorts. Rows are virtualized.
+- The shared filter box. A plain term matches the file name, `path:value` matches the folder. Terms combine as in every grid (`and`, `or`, parentheses). An unknown field such as `status:x` matches nothing. Matches are highlighted in the Name column. The sort order does not change with the query.
+- A **Changed only** switch with the number of changed documents, and **Refresh**.
+- Status uses the letters, texts and colors of the Changes tree (`GitChangeStatusPresentation`, shared by both). A path that is staged and changed is one row with both letters. A clean file shows nothing. A file under no configured repository, or in a repository without a stored Git status, shows a gray `?` (unknown, not clean).
+- A changed markdown file that the catalog does not hold (a deletion, or a file created after the last scan) is a row built from the Git projection, with no time.
+
+### Reading view
+
+Choosing a row replaces the grid by the reading view (the grid is hidden, not removed, so its scroll position is there on return):
+
+- the rendered document (`MarkdownDiffViewer`, the viewer of the Changes preview: same sanitizing, link policy, diagrams, zoom);
+- a breadcrumb, the status letters, word count and reading time;
+- for a changed document the Changes / After / Before modes of the Changes preview, with a Working tree / Staged switch when the path has both, and previous / next change;
+- previous / next document of the list as it is filtered and sorted (Alt+Up, Alt+Down);
+- an **Outline** of the document's headings (on by default; the choice is stored in the browser under `graymoon.documents.view`, apart from the Changes preview's own preference) and an optional folder **tree** built from all rows, not from the filtered list;
+- **Documents** (Esc) returns to the grid with the focus on the row that was read. **Back** in the viewer header (Alt+Left) goes to the document a link was followed from.
+
+A link to another markdown file opens it in place. The boundary is the owning repository (as on Changes), or the context root for a document under no repository; a link into another repository is refused with a message. A link that cannot be opened leaves the document and the way back as they are. There is no source view and no stage, commit, discard or edit control here; those stay on Changes.
+
+Keyboard: `/` focuses the filter box, Enter in the box moves to the first row, Up / Down move between rows, Enter opens.
+
+### When the folder is scanned
+
+The list comes from a catalog the Worker keeps per context root; opening the page does not walk the disk.
+
+| Situation | Behavior |
+|---|---|
+| Page opens, catalog exists | The catalog is shown. No scan. |
+| Page opens, no catalog yet | One scan with a loading state. |
+| A complete, valid query matches nothing and no scan of this session saw the whole folder | One scan, once per session. Then the query in the box is applied again. |
+| Refresh | Always scans, and asks for one Git status refresh of the context. Query, sort, switch and scroll position stay. |
+| A document is opened | The Worker reads the file and stores its current time; a file that is gone loses its row and the message says so. |
+| A scan fails, is cancelled, cannot read some folders or finds more than 200,000 documents | The list stays as it was and the reason is shown above it. Refresh is the retry. |
+
+A session is one activation of the page for one context. The Changed only switch never starts a scan.
+
+### Implementation areas
+
+- Page: `Components/Pages/WorkspaceDocuments.razor`, `.razor.cs` (catalog, grid, session rules), `.Reading.cs` (reading view), `.razor.js` (keyboard, focus, stored preference); components in `Components/Documents/`; styles in `wwwroot/css/documents.css`.
+- Facade: `IWorkspaceDocumentsOperations` (`GrayMoon.Application/Documents`), implemented by `WorkspaceDocumentsOperations`. The page calls nothing else for data.
+- In-memory model: `Services/Documents` (`DocumentCatalogMerger`, `DocumentRowQuery`, `DocumentTree`, `DocumentOutline`) and `DocumentSearchMatcher`.
+- Worker: `Services/Documents` and the three commands in `Commands/DocumentCatalogCommands.cs`; see "Documents catalog" in `04-runtime-communication-and-concurrency.md`.
+
+---
+
 ## 22. Git Changes watcher behavior
 
 Opening relevant Workspace pages activates watcher leases.

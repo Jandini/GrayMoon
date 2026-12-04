@@ -24,6 +24,8 @@ public sealed class WorkerInstallProbe : IWorkerInstallProbe
             // Features is answered by the native library, so reading it loads git2-*.dll. The version alone is not
             // enough: it comes from assembly attributes and never touches the native library.
             _ = LibGit2Sharp.GlobalSettings.Version.Features;
+            // The Documents catalog needs the native SQLite library (e_sqlite3) next to the exe.
+            Documents.DocumentCatalogStore.EnsureProvider();
             return null;
         }
         catch (Exception ex)

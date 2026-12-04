@@ -239,6 +239,13 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             return null;
         }
 
+        // The Documents index lives in the context root and is Git-ignored. A write there is never a change of the
+        // repository, and reporting it would start a git status after every catalog write.
+        if (Documents.DocumentCatalogPaths.IsUnderCacheFolder(fullPath))
+        {
+            return null;
+        }
+
         if (IsUnderNestedRepository(fullPath, nestedRepoRoots))
         {
             return null;

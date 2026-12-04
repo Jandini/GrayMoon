@@ -78,6 +78,8 @@ $noNativeDir = Join-Path $WorkDir 'no-native'
 New-Item -ItemType Directory $installDir, $noNativeDir | Out-Null
 Copy-Item (Join-Path $aotDir $exeName) $installDir
 Copy-Item (Join-Path $aotDir 'git2-*.dll') $installDir
+# The Documents catalog checks of the probe need the native SQLite library, which ships next to the exe as well.
+Copy-Item (Join-Path $aotDir 'e_sqlite3.dll') $installDir
 Copy-Item (Join-Path $aotDir $exeName) $noNativeDir
 
 Write-Host '==> Running the checks' -ForegroundColor Cyan

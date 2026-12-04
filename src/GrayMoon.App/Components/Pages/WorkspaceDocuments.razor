@@ -1,0 +1,289 @@
+@page "/workspaces/{WorkspaceId:int}/documents"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using GrayMoon.App.Components.Documents
+@using GrayMoon.App.Components.Features
+@using GrayMoon.App.Components.GitChanges
+@using GrayMoon.App.Components.Shared
+@using GrayMoon.App.Services.Documents
+@using GrayMoon.App.Services.GitChanges
+
+<PageTitle>Documents - GrayMoon</PageTitle>
+
+<div class="container-fluid page-container grid-page documents-page" @ref="_pageElement">
+    <div class="grid-page-header">
+        <div class="workspace-repos-header">
+            <div class="workspace-repos-title-row">
+                <h2 class="workspace-repos-title">Documents</h2>
+                <p class="text-muted mb-0 workspace-repos-subtitle">
+                    <WorkspaceSubtitleName Name="@_workspaceName" />
+                    <span>@CountText</span>
+                    @if (IndexedText is { } indexed)
+                    {
+                        <span class="documents-page__indexed" title="@IndexedTitle">@indexed</span>
+                    }
+                </p>
+                <span class="workspace-repos-title-spacer"></span>
+            </div>
+            <div class="d-flex gap-2 align-items-center workspace-repos-header-actions">
+                <WorkspaceContextBar WorkspaceId="WorkspaceId"
+                                     WorkspaceName="@_workspaceName"
+                                     SelectedContextId="_selectedContextId"
+                                     SelectedContextIdChanged="OnSelectedContextChangedAsync">
+                    <FilterSearchInput Value="@_query"
+                                       ValueChanged="OnQueryChangedAsync"
+                                       InputId="workspace-documents-search"
+                                       InputAdditionalClass="workspace-grid-search"
+                                       Placeholder="Search file name, or path:folder ..."
+                                       Disabled="@(_phase != CatalogPhase.Ready)"
+                                       AutoFocus="true"
+                                       OnCommandKeyDown="OnSearchKeyDownAsync" />
+                </WorkspaceContextBar>
+                <div class="form-check form-switch mb-0 flex-shrink-0 documents-page__toggle"
+                     title="@(GitStatusUnavailableReason ?? "Show only the documents Git reports as changed")">
+                    <input class="form-check-input"
+                           type="checkbox"
+                           role="switch"
+                           id="documentsChangedOnly"
+                           checked="@_changedOnly"
+                           disabled="@(_phase != CatalogPhase.Ready)"
+                           @onchange="OnChangedOnlyChangedAsync" />
+                    <label class="form-check-label text-nowrap" for="documentsChangedOnly">
+                        Changed only
+                        @if (ChangedCount > 0)
+                        {
+                            <span class="git-changes-tree__count-badge">@ChangedCount</span>
+                        }
+                    </label>
+                </div>
+                <button type="button"
+                        class="btn btn-outline-primary text-nowrap flex-shrink-0"
+                        title="Scan the folder for markdown files again and refresh Git status"
+                        disabled="@(IsRefreshing || _phase == CatalogPhase.Loading)"
+                        @onclick="RefreshAsync">
+                    <i class="bi bi-arrow-clockwise @(IsRefreshing ? "documents-page__spin" : null)" aria-hidden="true"></i>
+                    @(IsRefreshing ? "Refreshing" : "Refresh")
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid-page-body">
+        @if (_notice is { } notice)
+        {
+            <div class="gm-callout gm-callout--warning documents-page__notice" role="status">
+                <span>@notice</span>
+                <button type="button" class="git-diff-expand-btn" title="Dismiss" aria-label="Dismiss" @onclick="() => _notice = null">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </div>
+        }
+
+        <div class="documents-stage">
+            @* The grid stays in the page while a document is read (hidden, not removed), so its scroll position survives. *@
+            <div class="documents-stage__grid @(IsReading ? "documents-stage__grid--hidden" : null)" aria-hidden="@(IsReading ? "true" : "false")">
+                @if (_phase == CatalogPhase.Blocked)
+                {
+                    <div class="documents-empty">
+                        <i class="bi bi-journal-x documents-empty__icon" aria-hidden="true"></i>
+                        <div class="documents-empty__title">Documents are not available</div>
+                        <div class="documents-empty__text">@_blockedMessage</div>
+                        <button type="button" class="btn btn-outline-primary btn-sm text-nowrap" @onclick="ReloadAsync">Try again</button>
+                    </div>
+                }
+                else if (_phase == CatalogPhase.Loading || (_phase == CatalogPhase.Scanning && _rows.Count == 0))
+                {
+                    <div class="documents-empty">
+                        <span class="documents-empty__spinner" aria-hidden="true"></span>
+                        <div class="documents-empty__title">
+                            @(_phase == CatalogPhase.Scanning ? "Finding the markdown files of this folder" : "Loading documents")
+                        </div>
+                        @if (_phase == CatalogPhase.Scanning)
+                        {
+                            <div class="documents-empty__text">The first scan reads every folder once. After that the list opens at once.</div>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <DocumentsGrid Rows="_visible"
+                                   HighlightTerms="_highlightTerms"
+                                   RootLabel="@_rootLabel"
+                                   SelectedPath="@_lastReadPath"
+                                   SortColumn="_sortColumn"
+                                   SortDescending="_sortDescending"
+                                   OnSort="OnSortAsync"
+                                   OnOpen="OpenFromGridAsync">
+                        <EmptyContent>
+                            <div class="documents-empty">
+                                <i class="bi bi-journal-text documents-empty__icon" aria-hidden="true"></i>
+                                <div class="documents-empty__title">@EmptyTitle</div>
+                                <div class="documents-empty__text">@EmptyText</div>
+                            </div>
+                        </EmptyContent>
+                    </DocumentsGrid>
+                }
+            </div>
+
+            <div class="documents-reader" style="display: @(IsReading ? "flex" : "none")">
+                <div class="git-diff-chrome documents-reader__bar">
+                    <div class="git-diff-chrome__tools documents-reader__left">
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0"
+                                title="Return to the documents list (Esc)"
+                                @onclick="ReturnToGridAsync">
+                            <i class="bi bi-list-ul" aria-hidden="true"></i> Documents
+                        </button>
+                        <div class="documents-reader__crumbs" title="@_current?.RelativePath">
+                            <span class="documents-reader__crumb documents-reader__crumb--root">@_rootLabel</span>
+                            @foreach (var crumb in CurrentCrumbs)
+                            {
+                                <i class="bi bi-chevron-right documents-reader__crumb-sep" aria-hidden="true"></i>
+                                <span class="documents-reader__crumb">@crumb</span>
+                            }
+                        </div>
+                        <DocumentStatus Row="CurrentRow" />
+                        @if (_stats is { } stats)
+                        {
+                            <span class="documents-reader__stats text-nowrap">@stats.Words.ToString("N0") words - @stats.Minutes min read</span>
+                        }
+                    </div>
+                    <div class="git-diff-chrome__actions">
+                        @if (_currentDiff is not null)
+                        {
+                            @if (CurrentRow?.Change is { IsStaged: true, IsChanged: true })
+                            {
+                                <div class="btn-group git-diff-chrome__group" role="group" aria-label="Version">
+                                    <button type="button"
+                                            class="btn btn-sm text-nowrap @(_current is { Staged: false } ? "btn-secondary" : "btn-outline-secondary")"
+                                            title="Changes not staged yet (index to working tree)"
+                                            @onclick="() => SwitchSectionAsync(false)">Working tree</button>
+                                    <button type="button"
+                                            class="btn btn-sm text-nowrap @(_current is { Staged: true } ? "btn-secondary" : "btn-outline-secondary")"
+                                            title="Staged changes (HEAD to index)"
+                                            @onclick="() => SwitchSectionAsync(true)">Staged</button>
+                                </div>
+                            }
+                            <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown preview mode">
+                                <button type="button"
+                                        class="btn btn-sm text-nowrap @(EffectiveMode == MarkdownProsePreviewMode.Changes ? "btn-secondary" : "btn-outline-secondary")"
+                                        title="Rendered document with insertions and deletions highlighted"
+                                        disabled="@IsChangesModeDisabled"
+                                        @onclick="() => SetModeAsync(MarkdownProsePreviewMode.Changes)">Changes</button>
+                                <button type="button"
+                                        class="btn btn-sm text-nowrap @(EffectiveMode == MarkdownProsePreviewMode.After ? "btn-secondary" : "btn-outline-secondary")"
+                                        title="Rendered result after changes"
+                                        disabled="@IsAfterModeDisabled"
+                                        @onclick="() => SetModeAsync(MarkdownProsePreviewMode.After)">After</button>
+                                <button type="button"
+                                        class="btn btn-sm text-nowrap @(EffectiveMode == MarkdownProsePreviewMode.Before ? "btn-secondary" : "btn-outline-secondary")"
+                                        title="Rendered document before changes"
+                                        disabled="@IsBeforeModeDisabled"
+                                        @onclick="() => SetModeAsync(MarkdownProsePreviewMode.Before)">Before</button>
+                            </div>
+                            @if (EffectiveMode == MarkdownProsePreviewMode.Changes)
+                            {
+                                <button type="button" class="git-diff-expand-btn" title="Previous change" aria-label="Previous change" @onclick="() => StepChangeAsync(false)">
+                                    <i class="bi bi-arrow-up" aria-hidden="true"></i>
+                                </button>
+                                <button type="button" class="git-diff-expand-btn" title="Next change" aria-label="Next change" @onclick="() => StepChangeAsync(true)">
+                                    <i class="bi bi-arrow-down" aria-hidden="true"></i>
+                                </button>
+                            }
+                            <span class="documents-reader__divider" aria-hidden="true"></span>
+                        }
+                        @if (WalkPosition is { } position)
+                        {
+                            <button type="button" class="git-diff-expand-btn" title="Previous document in the list (Alt+Up)" aria-label="Previous document"
+                                    disabled="@(position.Index <= 0)" @onclick="() => WalkAsync(-1)">
+                                <i class="bi bi-chevron-up" aria-hidden="true"></i>
+                            </button>
+                            <span class="documents-reader__position text-nowrap">@((position.Index + 1).ToString("N0")) of @position.Count.ToString("N0")</span>
+                            <button type="button" class="git-diff-expand-btn" title="Next document in the list (Alt+Down)" aria-label="Next document"
+                                    disabled="@(position.Index >= position.Count - 1)" @onclick="() => WalkAsync(1)">
+                                <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                            </button>
+                            <span class="documents-reader__divider" aria-hidden="true"></span>
+                        }
+                        <button type="button" class="git-diff-expand-btn" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
+                            <i class="bi bi-zoom-in" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="git-diff-expand-btn" title="Zoom out document (Ctrl+wheel)" aria-label="Zoom out document" @onclick="@(() => ZoomAsync("out"))">
+                            <i class="bi bi-zoom-out" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="git-diff-expand-btn" title="Reset document zoom to 100% (Ctrl+0)" aria-label="Reset document zoom" @onclick="@(() => ZoomAsync("reset"))">
+                            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                        </button>
+                        <span class="documents-reader__divider" aria-hidden="true"></span>
+                        <button type="button" class="git-diff-expand-btn" title="Copy the path of this document" aria-label="Copy path" @onclick="CopyPathAsync">
+                            <i class="bi bi-clipboard" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="git-diff-expand-btn @(_showOutline ? "documents-reader__toggle--on" : null)"
+                                title="@(_showOutline ? "Hide outline" : "Show outline")"
+                                aria-label="@(_showOutline ? "Hide outline" : "Show outline")"
+                                aria-pressed="@(_showOutline ? "true" : "false")"
+                                @onclick="ToggleOutlineAsync">
+                            <i class="bi bi-list-nested" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="git-diff-expand-btn @(_showTree ? "documents-reader__toggle--on" : null)"
+                                title="@(_showTree ? "Hide tree" : "Show tree")"
+                                aria-label="@(_showTree ? "Hide tree" : "Show tree")"
+                                aria-pressed="@(_showTree ? "true" : "false")"
+                                @onclick="ToggleTreeAsync">
+                            <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+
+                @if (_statusChangedHint)
+                {
+                    <div class="gm-callout gm-callout--info documents-page__notice" role="status">
+                        <span>The Git status of this document changed.</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ReloadCurrentAsync">Reload</button>
+                    </div>
+                }
+
+                <div class="documents-reader__body">
+                    @if (_showTree)
+                    {
+                        <div class="documents-reader__tree">
+                            <DocumentsTree Rows="_treeRows" SelectedPath="@_current?.RelativePath" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
+                        </div>
+                    }
+                    <div class="git-diff-viewer-container git-diff-markdown-container documents-reader__viewer">
+                        @if (_isDocumentLoading)
+                        {
+                            <div class="git-diff-markdown-loading text-muted">Loading document...</div>
+                        }
+                        <MarkdownDiffViewer @ref="_viewer"
+                                            FileName="@_current?.Name"
+                                            FilePath="@_current?.RelativePath"
+                                            SideLabel="@SideLabel"
+                                            CanGoBack="@(_history.Count > 0)"
+                                            OnGoBack="GoBackAsync"
+                                            OnOpenLink="OpenLinkAsync" />
+                    </div>
+                    @if (_showOutline)
+                    {
+                        <nav class="documents-reader__outline" aria-label="Outline">
+                            <div class="documents-reader__outline-title">Outline</div>
+                            @if (_outline.Count == 0)
+                            {
+                                <div class="documents-reader__outline-empty text-muted">No headings</div>
+                            }
+                            else
+                            {
+                                @foreach (var heading in _outline)
+                                {
+                                    <button type="button"
+                                            class="documents-reader__outline-item documents-reader__outline-item--h@(heading.Level)"
+                                            title="@heading.Text"
+                                            @onclick="() => ScrollToHeadingAsync(heading.Id)">@heading.Text</button>
+                                }
+                            }
+                        </nav>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

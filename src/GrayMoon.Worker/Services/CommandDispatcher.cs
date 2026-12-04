@@ -68,6 +68,9 @@ public sealed class CommandDispatcher(
     ICommandHandler<GetGitChangesMonitoringRequest, GetGitChangesMonitoringResponse> getGitChangesMonitoringCommand,
     ICommandHandler<ListWorkspaceRootFoldersRequest, ListWorkspaceRootFoldersResponse> listWorkspaceRootFoldersCommand,
     ICommandHandler<InspectWorkspaceFolderRequest, InspectWorkspaceFolderResponse> inspectWorkspaceFolderCommand,
+    ICommandHandler<ReadDocumentCatalogRequest, ReadDocumentCatalogResponse> readDocumentCatalogCommand,
+    ICommandHandler<ReconcileDocumentCatalogRequest, ReconcileDocumentCatalogResponse> reconcileDocumentCatalogCommand,
+    ICommandHandler<ReadDocumentFileRequest, ReadDocumentFileResponse> readDocumentFileCommand,
     IWorkspaceCapabilityProvider capabilityProvider) : ICommandDispatcher
     {
     private readonly IReadOnlyDictionary<string, Func<object, CancellationToken, Task<object?>>> _executors = new Dictionary<string, Func<object, CancellationToken, Task<object?>>>(StringComparer.Ordinal)
@@ -134,6 +137,9 @@ public sealed class CommandDispatcher(
         [WorkerHubMethods.GetGitChangesMonitoring] = async (req, ct) => await getGitChangesMonitoringCommand.ExecuteAsync((GetGitChangesMonitoringRequest)req, ct),
         [WorkerHubMethods.ListWorkspaceRootFolders] = async (req, ct) => await listWorkspaceRootFoldersCommand.ExecuteAsync((ListWorkspaceRootFoldersRequest)req, ct),
         [WorkerHubMethods.InspectWorkspaceFolder] = async (req, ct) => await inspectWorkspaceFolderCommand.ExecuteAsync((InspectWorkspaceFolderRequest)req, ct),
+        [WorkerHubMethods.ReadDocumentCatalog] = async (req, ct) => await readDocumentCatalogCommand.ExecuteAsync((ReadDocumentCatalogRequest)req, ct),
+        [WorkerHubMethods.ReconcileDocumentCatalog] = async (req, ct) => await reconcileDocumentCatalogCommand.ExecuteAsync((ReconcileDocumentCatalogRequest)req, ct),
+        [WorkerHubMethods.ReadDocumentFile] = async (req, ct) => await readDocumentFileCommand.ExecuteAsync((ReadDocumentFileRequest)req, ct),
     };
 
     public Task<object?> ExecuteAsync(string commandName, object request, CancellationToken cancellationToken = default)

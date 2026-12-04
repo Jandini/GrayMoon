@@ -1,3 +1,4 @@
+using GrayMoon.Common.Git;
 using System.Text.RegularExpressions;
 
 namespace GrayMoon.App.Services.GitChanges;
@@ -32,30 +33,11 @@ public sealed record MarkdownLinkTarget(MarkdownLinkKind Kind, string? FilePath,
 /// </summary>
 public static partial class MarkdownLinkResolver
 {
-    /// <summary>
-    /// Extensions treated as markdown on Changes. Includes Cursor rules (<c>.mdc</c>) and the
-    /// older aliases recognized by GitHub Linguist, VS Code, Pandoc, and Docusaurus.
-    /// </summary>
-    private static readonly HashSet<string> MarkdownExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".md",
-        ".markdown",
-        ".mdown",
-        ".mkdn",
-        ".mkd",
-        ".mdwn",
-        ".mkdown",
-        ".mdtxt",
-        ".mdtext",
-        ".markdn",
-        ".mdc",
-    };
-
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9+.\-]*:")]
     private static partial Regex Scheme();
 
-    public static bool IsMarkdownPath(string path) =>
-        MarkdownExtensions.Contains(Path.GetExtension(path));
+    /// <summary>The one list of markdown extensions is <see cref="MarkdownFileExtensions"/>; the document catalog of the Worker uses the same.</summary>
+    public static bool IsMarkdownPath(string path) => MarkdownFileExtensions.IsMarkdownPath(path);
 
     /// <summary>
     /// Resolves <paramref name="href"/> as written in <paramref name="currentFilePath"/> (repository-relative).

@@ -7,6 +7,7 @@ public enum WorkspacePage
 {
     Repositories,
     Changes,
+    Documents,
     Projects,
     Packages,
     Files,
@@ -32,6 +33,7 @@ public static class WorkspacePageAccess
     [
         WorkspacePage.Repositories,
         WorkspacePage.Changes,
+        WorkspacePage.Documents,
         WorkspacePage.Projects,
         WorkspacePage.Packages,
         WorkspacePage.Files,
@@ -45,7 +47,7 @@ public static class WorkspacePageAccess
         ArgumentNullException.ThrowIfNull(capabilities);
         return page switch
         {
-            WorkspacePage.Repositories or WorkspacePage.Changes or WorkspacePage.Files => true,
+            WorkspacePage.Repositories or WorkspacePage.Changes or WorkspacePage.Documents or WorkspacePage.Files => true,
             WorkspacePage.Projects => capabilities.DiscoversDotNetProjects,
             WorkspacePage.Packages => capabilities.UsesNuGetPackages,
             WorkspacePage.Dependencies => capabilities.UsesDependencyGraph,
@@ -56,7 +58,7 @@ public static class WorkspacePageAccess
 
     /// <summary>Pages that need no capability. A missing workspace (null capabilities) shows only these; each handles "not found" itself.</summary>
     public static bool IsAlwaysAvailable(WorkspacePage page) =>
-        page is WorkspacePage.Repositories or WorkspacePage.Changes or WorkspacePage.Files;
+        page is WorkspacePage.Repositories or WorkspacePage.Changes or WorkspacePage.Documents or WorkspacePage.Files;
 
     /// <summary>The navigation item set, in order. Null capabilities (missing workspace) yields only the always-available pages.</summary>
     public static IReadOnlyList<WorkspacePage> GetAvailablePages(WorkspaceCapabilities? capabilities) =>

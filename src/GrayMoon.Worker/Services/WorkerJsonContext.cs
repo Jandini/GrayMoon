@@ -160,6 +160,12 @@ namespace GrayMoon.Worker.Services;
 [JsonSerializable(typeof(ListWorkspaceRootFoldersResponse))]
 [JsonSerializable(typeof(InspectWorkspaceFolderRequest))]
 [JsonSerializable(typeof(InspectWorkspaceFolderResponse))]
+[JsonSerializable(typeof(ReadDocumentCatalogRequest))]
+[JsonSerializable(typeof(ReadDocumentCatalogResponse))]
+[JsonSerializable(typeof(ReconcileDocumentCatalogRequest))]
+[JsonSerializable(typeof(ReconcileDocumentCatalogResponse))]
+[JsonSerializable(typeof(ReadDocumentFileRequest))]
+[JsonSerializable(typeof(ReadDocumentFileResponse))]
 internal sealed partial class WorkerJsonContext : JsonSerializerContext;
 
 /// <summary>
