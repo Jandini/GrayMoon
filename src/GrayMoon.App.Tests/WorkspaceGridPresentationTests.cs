@@ -238,6 +238,36 @@ public sealed class WorkspaceGridPresentationTests
         Assert.Equal(expected, WorkspaceRepositoriesLevelHeader.DetermineShowsMerge(levelKey, lowestLevelWithOpenPr, isFeatureContext));
     }
 
+    /// <summary>Issue 615: next to "push updated" the merge badge is gray, and the merge asks first.</summary>
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    public void Level_header_merge_badge_is_gray_only_next_to_push_updated(bool showPushUpdated, bool showMerge, bool expected)
+    {
+        Assert.Equal(expected, WorkspaceRepositoriesLevelHeader.DetermineMergeIsMuted(showPushUpdated, showMerge));
+    }
+
+    [Fact]
+    public void Merging_a_level_that_shows_push_updated_warns_about_out_of_date_dependencies_first()
+    {
+        var pages = Path.Combine(Conventions.ConventionSource.AppDirectory, "Components", "Pages");
+        var header = File.ReadAllText(Path.Combine(pages, "WorkspaceRepositoriesLevelHeader.razor"));
+        Assert.Contains("class=\"btn @(MergeIsMuted ? \"btn-secondary\" : \"btn-warning\") dependency-level-action-badge text-nowrap\"", header);
+
+        var merge = File.ReadAllText(Path.Combine(pages, "WorkspaceRepositories.BulkMerge.cs"));
+        var open = merge[merge.IndexOf("private async Task OpenMergePullRequestsDialogForLevelAsync(int? levelKey)", StringComparison.Ordinal)..];
+        open = open[..open.IndexOf("internal static string MergeWithOutdatedDependenciesMessage", StringComparison.Ordinal)];
+        var gate = open.IndexOf("if (ShowsLevelPushUpdated(levelKey))", StringComparison.Ordinal);
+        var confirm = open.IndexOf("ShowConfirm(", StringComparison.Ordinal);
+        var direct = open.LastIndexOf("await OpenMergePullRequestsDialogForLevelCoreAsync(levelKey);", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && confirm > gate && open.IndexOf("return;", StringComparison.Ordinal) > confirm && direct > confirm,
+            "A level that shows push updated asks before the Merge Pull Requests dialog opens.");
+
+        Assert.Contains("dependencies of Level 2 are out of date", WorkspaceRepositories.MergeWithOutdatedDependenciesMessage(2));
+    }
+
     [Theory]
     [InlineData(false, true, 5, false, 0, false)]
     [InlineData(true, true, 5, false, 0, true)]
