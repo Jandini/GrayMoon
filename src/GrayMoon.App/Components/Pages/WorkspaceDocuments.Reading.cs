@@ -744,7 +744,8 @@ public sealed partial class WorkspaceDocuments
     }
 
     /// <summary>Everything: no tree filter, and the tree no longer follows the list.</summary>
-    private async Task ShowWholeTreeAsync()
+    /// <param name="currentToTop">Where the open document goes: to the top of the panel, or only into view.</param>
+    private async Task ShowWholeTreeAsync(bool currentToTop = false)
     {
         _treeQuery = string.Empty;
         if (_treeFollowsList && HasFilter)
@@ -755,10 +756,13 @@ public sealed partial class WorkspaceDocuments
 
         await RebuildTreeAsync();
         if (_current is { } current)
-            RevealInTree(current.RelativePath);
+            RevealInTree(current.RelativePath, currentToTop);
     }
 
-    /// <summary>Shows the open document in the tree. When a filter hides it, the filter gives way.</summary>
+    /// <summary>
+    /// Shows the open document in the tree, at the top of the panel as far as the tree can scroll: the user asked
+    /// where the document is, so its place is not left at the bottom edge. When a filter hides it, the filter gives way.
+    /// </summary>
     private async Task LocateCurrentInTreeAsync()
     {
         if (_current is not { } current)
@@ -766,11 +770,11 @@ public sealed partial class WorkspaceDocuments
 
         if (!IsInTree(current.RelativePath))
         {
-            await ShowWholeTreeAsync();
+            await ShowWholeTreeAsync(currentToTop: true);
             return;
         }
 
-        RevealInTree(current.RelativePath);
+        RevealInTree(current.RelativePath, toTop: true);
     }
 
     private bool IsInTree(string relativePath)
@@ -789,7 +793,8 @@ public sealed partial class WorkspaceDocuments
         FlattenTree();
     }
 
-    private void RevealInTree(string relativePath)
+    /// <param name="toTop">True when the user asked for the place: it goes to the top of the panel. False: it is only kept in view.</param>
+    private void RevealInTree(string relativePath, bool toTop = false)
     {
         foreach (var folder in DocumentTree.AncestorsOf(relativePath))
         {
@@ -797,7 +802,7 @@ public sealed partial class WorkspaceDocuments
         }
 
         FlattenTree();
-        ScrollTreeTo(DocumentTree.IndexOfDocument(_treeRows, relativePath), toTop: false);
+        ScrollTreeTo(DocumentTree.IndexOfDocument(_treeRows, relativePath), toTop);
     }
 
     /// <summary>

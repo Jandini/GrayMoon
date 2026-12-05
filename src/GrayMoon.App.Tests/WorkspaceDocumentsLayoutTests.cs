@@ -11,6 +11,9 @@ public sealed class WorkspaceDocumentsLayoutTests
     private static readonly string Markup = File.ReadAllText(
         Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceDocuments.razor"));
 
+    private static readonly string Reading = File.ReadAllText(
+        Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceDocuments.Reading.cs"));
+
     private static readonly string Script = File.ReadAllText(
         Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceDocuments.razor.js"));
 
@@ -97,5 +100,21 @@ public sealed class WorkspaceDocumentsLayoutTests
     {
         Assert.Contains("export function revealTreeRow(root, index, rowCount, rowHeight, toTop)", Script);
         Assert.DoesNotContain("data-tree-path=\"${", Script);
+    }
+
+    /// <summary>
+    /// Issue 601: the target button puts the open document at the top of the tree panel; before, the row was only
+    /// brought into view and could stay at the bottom edge. Opening a document still only keeps it in view.
+    /// </summary>
+    [Fact]
+    public void The_target_button_asks_for_the_top_of_the_panel_and_opening_a_document_does_not()
+    {
+        var locate = Reading[Reading.IndexOf("private async Task LocateCurrentInTreeAsync()", StringComparison.Ordinal)..];
+        locate = locate[..locate.IndexOf("private bool IsInTree", StringComparison.Ordinal)];
+
+        Assert.Contains("RevealInTree(current.RelativePath, toTop: true);", locate);
+        Assert.Contains("ShowWholeTreeAsync(currentToTop: true);", locate);
+        Assert.Contains("RevealInTree(loaded.Location.RelativePath);", Reading);
+        Assert.Contains("if (toTop || top < tree.scrollTop)", Script);
     }
 }
