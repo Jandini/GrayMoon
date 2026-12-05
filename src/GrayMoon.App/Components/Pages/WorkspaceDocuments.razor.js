@@ -13,8 +13,7 @@ function isTyping(target) {
 }
 
 function isReading(root) {
-    const reader = root.querySelector('.documents-reader');
-    return !!reader && reader.style.display !== 'none';
+    return root.classList.contains('documents-page--reading');
 }
 
 // Rows are virtualized: the neighbour may not be rendered yet. Scroll by one row and look again on the next frame.
