@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
@@ -277,13 +278,17 @@ public sealed class MarkdownImageEmbedder(
             var bytes = await DownloadBytesAsync(client, url, bearerToken: null, cancellationToken);
             if (bytes is null && !string.IsNullOrWhiteSpace(githubBearerToken) && IsGitHubWebUrl(url))
             {
-                // Private-repo badges (actions/workflows/*.svg) 404 anonymously; retry with connector token.
+                // Files of a private repository (raw.githubusercontent.com) 404 anonymously; retry with the connector token.
                 bytes = await DownloadBytesAsync(client, url, githubBearerToken, cancellationToken);
             }
 
             if (bytes is null || bytes.Length == 0)
             {
-                return null;
+                // A private repository's workflow badge is served to a browser session only, never to a token.
+                // The REST API holds the same state, so the badge is drawn from it.
+                return !string.IsNullOrWhiteSpace(githubBearerToken) && GitHubWorkflowBadge.TryParse(url) is { } badge
+                    ? await TryBuildWorkflowBadgeAsync(client, badge, githubBearerToken, cancellationToken)
+                    : null;
             }
 
             var contentType = GuessContentTypeFromPath(url);
@@ -294,6 +299,77 @@ public sealed class MarkdownImageEmbedder(
             logger.LogDebug(ex, "Failed to download markdown image {Url}", url);
             return null;
         }
+    }
+
+    /// <summary>
+    /// The workflow badge as GitHub would show it, from the REST API: the workflow's name and the conclusion of
+    /// its latest completed run on the badge's branch (the default branch when the URL names none). Null when the
+    /// token cannot read the workflow, and then the caller's text chip stays.
+    /// </summary>
+    private static async Task<string?> TryBuildWorkflowBadgeAsync(
+        HttpClient client,
+        GitHubWorkflowBadgeRequest badge,
+        string bearerToken,
+        CancellationToken cancellationToken)
+    {
+        var repositoryUrl = $"{GitHubWorkflowBadge.ApiBaseUrl}repos/{badge.Owner}/{badge.Repository}";
+        var workflowUrl = $"{repositoryUrl}/actions/workflows/{badge.WorkflowFile}";
+
+        using var workflow = await GetApiJsonAsync(client, workflowUrl, bearerToken, cancellationToken);
+        if (workflow is null || !workflow.RootElement.TryGetProperty("name", out var nameElement))
+        {
+            return null;
+        }
+
+        var branch = badge.Branch;
+        if (branch is null)
+        {
+            using var repository = await GetApiJsonAsync(client, repositoryUrl, bearerToken, cancellationToken);
+            if (repository is null || !repository.RootElement.TryGetProperty("default_branch", out var branchElement))
+            {
+                return null;
+            }
+
+            branch = branchElement.GetString();
+        }
+
+        var runsUrl = $"{workflowUrl}/runs?per_page=1&status=completed&branch={Uri.EscapeDataString(branch ?? string.Empty)}";
+        if (badge.Event is { } eventName)
+        {
+            runsUrl += $"&event={Uri.EscapeDataString(eventName)}";
+        }
+
+        using var runs = await GetApiJsonAsync(client, runsUrl, bearerToken, cancellationToken);
+        if (runs is null || !runs.RootElement.TryGetProperty("workflow_runs", out var runList) || runList.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        string? conclusion = null;
+        if (runList.GetArrayLength() > 0 && runList[0].TryGetProperty("conclusion", out var conclusionElement))
+        {
+            conclusion = conclusionElement.GetString();
+        }
+
+        var svg = GitHubWorkflowBadge.RenderSvg(nameElement.GetString() ?? string.Empty, GitHubWorkflowBadge.StatusOf(conclusion));
+        return $"data:image/svg+xml;base64,{Convert.ToBase64String(Encoding.UTF8.GetBytes(svg))}";
+    }
+
+    private static async Task<JsonDocument?> GetApiJsonAsync(HttpClient client, string url, string bearerToken, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+        request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength is > MaxRemoteBytes)
+        {
+            return null;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
     }
 
     private static async Task<byte[]?> DownloadBytesAsync(
