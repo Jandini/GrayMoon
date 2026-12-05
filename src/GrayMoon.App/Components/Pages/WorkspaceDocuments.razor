@@ -82,39 +82,7 @@
                         <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
                     </button>
                 }
-                @* As on Changes: down is the next one, up the previous one, of the list as it is filtered and sorted. *@
-                <button type="button"
-                        class="btn btn-outline-secondary flex-shrink-0"
-                        title="@WalkTitle("Next document in the list (Alt+Down)")"
-                        aria-label="Next document"
-                        disabled="@(!CanWalk(1))"
-                        @onclick="() => WalkAsync(1)">
-                    <i class="bi bi-chevron-down" aria-hidden="true"></i>
-                </button>
-                <button type="button"
-                        class="btn btn-outline-secondary flex-shrink-0"
-                        title="@WalkTitle("Previous document in the list (Alt+Up)")"
-                        aria-label="Previous document"
-                        disabled="@(!CanWalk(-1))"
-                        @onclick="() => WalkAsync(-1)">
-                    <i class="bi bi-chevron-up" aria-hidden="true"></i>
-                </button>
-                <button type="button"
-                        class="btn btn-outline-secondary flex-shrink-0"
-                        title="Back to the document read before (Alt+Left)"
-                        aria-label="Back"
-                        disabled="@(!CanNavigateBack)"
-                        @onclick="NavigateBackAsync">
-                    <i class="bi bi-arrow-left" aria-hidden="true"></i>
-                </button>
-                <button type="button"
-                        class="btn btn-outline-secondary flex-shrink-0"
-                        title="Forward (Alt+Right)"
-                        aria-label="Forward"
-                        disabled="@(!CanNavigateForward)"
-                        @onclick="NavigateForwardAsync">
-                    <i class="bi bi-arrow-right" aria-hidden="true"></i>
-                </button>
+                @NavigationButtons("btn btn-outline-secondary flex-shrink-0")
                 <button type="button"
                         class="btn btn-outline-secondary flex-shrink-0"
                         title="Refresh - scans the folder for markdown files again and refreshes Git status"
@@ -323,6 +291,12 @@
                             </div>
                             <span class="documents-reader__divider" aria-hidden="true"></span>
                         }
+                        @* The page header, which holds these, is hidden while the document has the whole page. *@
+                        @if (IsExpanded)
+                        {
+                            @NavigationButtons("git-diff-expand-btn")
+                            <span class="documents-reader__divider" aria-hidden="true"></span>
+                        }
                         <button type="button" class="git-diff-expand-btn" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
                             <i class="bi bi-zoom-in" aria-hidden="true"></i>
                         </button>
@@ -405,3 +379,46 @@
         </div>
     </div>
 </div>
+
+@code {
+    /// <summary>
+    /// Previous / next document of the list and Back / Forward along the documents read. In the page header, and
+    /// in the document's bar while the header is hidden; one definition, so both places always agree.
+    /// </summary>
+    private RenderFragment NavigationButtons(string buttonClass) =>
+        @<text>
+            @* As on Changes: down is the next one, up the previous one, of the list as it is filtered and sorted. *@
+            <button type="button"
+                    class="@buttonClass"
+                    title="@WalkTitle("Next document in the list (Alt+Down)")"
+                    aria-label="Next document"
+                    disabled="@(!CanWalk(1))"
+                    @onclick="() => WalkAsync(1)">
+                <i class="bi bi-chevron-down" aria-hidden="true"></i>
+            </button>
+            <button type="button"
+                    class="@buttonClass"
+                    title="@WalkTitle("Previous document in the list (Alt+Up)")"
+                    aria-label="Previous document"
+                    disabled="@(!CanWalk(-1))"
+                    @onclick="() => WalkAsync(-1)">
+                <i class="bi bi-chevron-up" aria-hidden="true"></i>
+            </button>
+            <button type="button"
+                    class="@buttonClass"
+                    title="Back to the document read before (Alt+Left)"
+                    aria-label="Back"
+                    disabled="@(!CanNavigateBack)"
+                    @onclick="NavigateBackAsync">
+                <i class="bi bi-arrow-left" aria-hidden="true"></i>
+            </button>
+            <button type="button"
+                    class="@buttonClass"
+                    title="Forward (Alt+Right)"
+                    aria-label="Forward"
+                    disabled="@(!CanNavigateForward)"
+                    @onclick="NavigateForwardAsync">
+                <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </button>
+        </text>;
+}

@@ -51,4 +51,31 @@ public sealed class WorkspaceDocumentsLayoutTests
         Assert.Contains("IsReading ? \"documents-page--reading\" : null", Markup);
         Assert.Contains("root.classList.contains('documents-page--reading')", Script);
     }
+
+    /// <summary>
+    /// Issue 599: in full screen the page header is hidden, and the previous / next and Back / Forward buttons
+    /// went with it. The document's bar shows them then, in front of the zoom buttons and divided from them.
+    /// </summary>
+    [Fact]
+    public void In_full_screen_the_navigation_buttons_are_in_the_document_bar_before_zoom()
+    {
+        var bar = Markup.IndexOf("class=\"git-diff-chrome__actions\"", StringComparison.Ordinal);
+        var expanded = Markup.IndexOf("@if (IsExpanded)", bar, StringComparison.Ordinal);
+        var buttons = Markup.IndexOf("@NavigationButtons(\"git-diff-expand-btn\")", bar, StringComparison.Ordinal);
+        var divider = Markup.IndexOf("documents-reader__divider", buttons, StringComparison.Ordinal);
+        var zoom = Markup.IndexOf("bi bi-zoom-in", bar, StringComparison.Ordinal);
+
+        Assert.True(bar >= 0 && expanded > bar, "The bar shows the buttons only in full screen.");
+        Assert.True(buttons > expanded && divider > buttons && zoom > divider, "Navigation, a divider, then zoom.");
+    }
+
+    [Fact]
+    public void The_header_and_the_document_bar_render_the_same_navigation_buttons()
+    {
+        Assert.Equal(2, Markup.Split("@NavigationButtons(").Length - 1);
+        foreach (var handler in new[] { "WalkAsync(1)", "WalkAsync(-1)", "NavigateBackAsync", "NavigateForwardAsync" })
+        {
+            Assert.Equal(1, Markup.Split($"@onclick=\"{handler}\"").Length - 1 + Markup.Split($"@onclick=\"() => {handler}\"").Length - 1);
+        }
+    }
 }
