@@ -408,6 +408,42 @@ public sealed class DocumentTreeTests
         Assert.Empty(DocumentTree.AncestorsOf("top.md"));
     }
 
+    /// <summary>Issue 600: a breadcrumb names a folder by its path, and the tree is scrolled to the line that shows it.</summary>
+    [Fact]
+    public void A_breadcrumb_is_every_folder_of_the_path_and_then_the_document()
+    {
+        Assert.Equal(
+            [new DocumentCrumb("src", "src", false), new DocumentCrumb("app", "src/app", false), new DocumentCrumb("a.md", "src/app/a.md", true)],
+            DocumentCrumb.Of("src/app/a.md"));
+        Assert.Equal([new DocumentCrumb("top.md", "top.md", true)], DocumentCrumb.Of("top.md"));
+    }
+
+    [Fact]
+    public void A_folder_is_found_on_its_own_line_or_on_the_line_it_is_joined_into()
+    {
+        var tree = DocumentTree.Build(Rows("src/app/docs/a.md", "src/app/docs/b.md", "src/lib/c.md", "srcx/d.md", "top.md"));
+        var rows = tree.Flatten(new HashSet<string>(["src"], StringComparer.OrdinalIgnoreCase));
+
+        // src/, app/docs/, lib/, srcx/, top.md
+        Assert.Equal(0, DocumentTree.IndexOfFolder(rows, "src"));
+        Assert.Equal(1, DocumentTree.IndexOfFolder(rows, "src/app"));
+        Assert.Equal(1, DocumentTree.IndexOfFolder(rows, "SRC/app/docs"));
+        Assert.Equal(2, DocumentTree.IndexOfFolder(rows, "src/lib"));
+        Assert.Equal(3, DocumentTree.IndexOfFolder(rows, "srcx"));
+        Assert.Equal(-1, DocumentTree.IndexOfFolder(rows, "sr"));
+        Assert.Equal(-1, DocumentTree.IndexOfFolder(rows, "top.md"));
+    }
+
+    [Fact]
+    public void A_document_is_found_only_while_its_folders_are_open()
+    {
+        var tree = DocumentTree.Build(Rows("docs/a.md", "docs/b.md", "top.md"));
+
+        Assert.Equal(-1, DocumentTree.IndexOfDocument(tree.Flatten(new HashSet<string>()), "docs/b.md"));
+        Assert.Equal(2, DocumentTree.IndexOfDocument(tree.Flatten(new HashSet<string>(["docs"])), "docs/b.md"));
+        Assert.Equal(1, DocumentTree.IndexOfDocument(tree.Flatten(new HashSet<string>()), "top.md"));
+    }
+
     [Fact]
     public void Folders_that_differ_only_in_case_are_one_folder()
     {

@@ -26,7 +26,6 @@
             <div class="git-changes-tree__row git-changes-tree__row--file @(row.Path == SelectedPath ? "git-changes-tree__row--selected" : null)"
                  role="treeitem"
                  aria-selected="@(row.Path == SelectedPath ? "true" : "false")"
-                 data-tree-path="@row.Path"
                  style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
                  title="@row.Path"
                  @key="row.Key"
@@ -42,7 +41,7 @@
 
 @code {
     /// <summary>Fixed row height for <see cref="Virtualize{TItem}"/> (the height of <c>.git-changes-tree__row</c>).</summary>
-    private const float RowHeightPx = 28f;
+    internal const float RowHeightPx = 28f;
 
     [Parameter, EditorRequired] public ICollection<DocumentTreeRow> Rows { get; set; } = [];
     [Parameter] public string? SelectedPath { get; set; }

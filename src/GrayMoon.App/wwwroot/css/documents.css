@@ -432,11 +432,24 @@
     color: var(--text-secondary);
 }
 
+/* A button: a click shows that folder (or, for the last one, the document) in the tree. */
 .documents-reader__crumb {
     flex: 0 1 auto;
     min-width: 1.5rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.documents-reader__crumb:hover,
+.documents-reader__crumb:focus-visible {
+    color: var(--text-primary);
+    text-decoration: underline;
 }
 
 .documents-reader__crumb:last-child {
