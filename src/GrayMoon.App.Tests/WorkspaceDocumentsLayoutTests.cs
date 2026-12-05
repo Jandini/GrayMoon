@@ -38,6 +38,32 @@ public sealed class WorkspaceDocumentsLayoutTests
     }
 
     /// <summary>
+    /// Coming back to the page with a document open showed the list for a moment before the document. While the
+    /// document of the last visit is opened again the document's pane is on screen as loading and the list is
+    /// hidden; the state ends with the restore, and when the session is blocked or starts its first scan.
+    /// </summary>
+    [Fact]
+    public void Coming_back_to_an_open_document_lands_on_the_document_and_never_shows_the_list_first()
+    {
+        Assert.Contains("_restoringDocument = view.DocumentPath is not null;", Page);
+        Assert.Contains("private bool ShowsReader => IsReading || _restoringDocument;", Page);
+        Assert.Contains("documents-stage__grid @(ShowsReader ? \"documents-stage__grid--hidden\" : null)", Markup);
+        Assert.Contains("class=\"documents-reader__pane\" style=\"display: @(ShowsReader ? \"flex\" : \"none\")\"", Markup);
+        Assert.Contains("@if (_isDocumentLoading || _restoringDocument)", Markup);
+
+        var restore = Page[Page.IndexOf("private async Task RestoreViewAsync(", StringComparison.Ordinal)..];
+        restore = restore[..restore.IndexOf("private void RememberView()", StringComparison.Ordinal)];
+        var show = restore.IndexOf("await ShowAsync(", StringComparison.Ordinal);
+        var after = restore.IndexOf("finally", StringComparison.Ordinal);
+        Assert.True(
+            show >= 0 && after > show && restore.IndexOf("_restoringDocument = false;", StringComparison.Ordinal) > after,
+            "The list comes back when the document could not be opened again.");
+
+        var block = Page[Page.IndexOf("private void Block(string message)", StringComparison.Ordinal)..];
+        Assert.Contains("_restoringDocument = false;", block[..block.IndexOf("StateHasChanged();", StringComparison.Ordinal)]);
+    }
+
+    /// <summary>
     /// Issue 611: a document opened from the list, the tree, a link or previous / next showed the scroll position
     /// of the document before it. The viewer now starts a document it is given by name at the top, and returns to
     /// where it was left only when it is asked to; the page asks for that for Back and Forward alone.
@@ -147,7 +173,7 @@ public sealed class WorkspaceDocumentsLayoutTests
         var splitterTag = Markup[Markup.LastIndexOf('<', splitter)..Markup.IndexOf('>', splitter)];
         Assert.DoesNotContain("display:", splitterTag);
         var paneTag = Markup[pane..Markup.IndexOf('>', pane)];
-        Assert.Contains("IsReading ? \"flex\" : \"none\"", paneTag);
+        Assert.Contains("ShowsReader ? \"flex\" : \"none\"", paneTag);
     }
 
     [Fact]

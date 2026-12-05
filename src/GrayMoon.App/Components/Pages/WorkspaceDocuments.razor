@@ -155,8 +155,9 @@
                 </div>
                 <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
                 <div class="graymoon-splitter__right documents-reader__main">
-                @* The grid stays in the page while a document is read (hidden, not removed), so its scroll position survives. *@
-                <div class="documents-stage__grid @(IsReading ? "documents-stage__grid--hidden" : null)" aria-hidden="@(IsReading ? "true" : "false")">
+                @* The grid stays in the page while a document is read (hidden, not removed), so its scroll position survives.
+                   It is hidden too while the document of the last visit is opened again: the page lands on the document. *@
+                <div class="documents-stage__grid @(ShowsReader ? "documents-stage__grid--hidden" : null)" aria-hidden="@(ShowsReader ? "true" : "false")">
                     @if (_phase == CatalogPhase.Blocked)
                     {
                         <div class="documents-empty">
@@ -212,7 +213,7 @@
                 </div>
 
                 @* Shown, not rendered, with a document: the viewer inside keeps its state between documents. *@
-                <div class="documents-reader__pane" style="display: @(IsReading ? "flex" : "none")">
+                <div class="documents-reader__pane" style="display: @(ShowsReader ? "flex" : "none")">
                 <div class="git-diff-chrome documents-reader__bar">
                     <div class="git-diff-chrome__tools documents-reader__left">
                         @* Next to the tree column it shows and hides. *@
@@ -345,7 +346,7 @@
 
                 <div class="documents-reader__body">
                     <div class="git-diff-viewer-container git-diff-markdown-container documents-reader__viewer">
-                        @if (_isDocumentLoading)
+                        @if (_isDocumentLoading || _restoringDocument)
                         {
                             <div class="git-diff-markdown-loading text-muted">Loading document...</div>
                         }
