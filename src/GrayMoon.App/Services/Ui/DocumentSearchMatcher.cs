@@ -40,6 +40,37 @@ public static class DocumentSearchMatcher
     private static string NormalizeDirectory(string value) => value.Replace('\\', '/');
 
     /// <summary>
+    /// The search that lists the documents of a folder: the folder as <c>path:</c>, then the phrase that was there.
+    /// The grammar has no quoting, so a folder with a space or a parenthesis becomes several <c>path:</c> terms
+    /// that all have to match. A phrase that is a plain list of terms loses its own <c>path:</c> terms (the
+    /// folder replaces them); one with <c>or</c> or parentheses is kept whole, in parentheses.
+    /// </summary>
+    /// <param name="phrase">What the search holds apart from a folder; may be empty.</param>
+    /// <param name="folder">The folder, relative to the context root, with <c>/</c> or <c>\</c>.</param>
+    public static string InFolder(string? phrase, string folder)
+    {
+        var terms = folder.Split(TermBreaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(part => PathField + ":" + part);
+        var words = (phrase ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+            return string.Join(' ', terms);
+
+        var isPlain = !words.Any(word =>
+            word.Contains('(') || word.Contains(')') || word.Equals("or", StringComparison.OrdinalIgnoreCase));
+        if (!isPlain)
+            return string.Join(' ', terms) + " and (" + string.Join(' ', words) + ")";
+
+        // Between plain terms "and" says what a space says, so it goes with the path: terms it may have joined.
+        var kept = words.Where(word =>
+            !word.Equals("and", StringComparison.OrdinalIgnoreCase)
+            && !word.StartsWith(PathField + ":", StringComparison.OrdinalIgnoreCase));
+        return string.Join(' ', terms.Concat(kept));
+    }
+
+    /// <summary>What ends a term in the filter grammar, besides white space.</summary>
+    private static readonly char[] TermBreaks = [' ', '\t', '\r', '\n', '(', ')'];
+
+    /// <summary>
     /// True for a query worth a scan when it finds nothing: the grammar accepts it and it does not end in an
     /// unfinished <c>field:</c>.
     /// </summary>

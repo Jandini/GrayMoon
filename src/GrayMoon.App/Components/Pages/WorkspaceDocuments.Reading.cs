@@ -232,7 +232,11 @@ public sealed partial class WorkspaceDocuments
             _isDocumentLoading = false;
             StateHasChanged();
             if (_viewer is not null)
-                await _viewer.SetHtmlAsync(html, heading);
+            {
+                // A document starts at its beginning. Back and Forward return to where it was left.
+                await _viewer.SetHtmlAsync(
+                    html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump);
+            }
             return ShowOutcome.Shown;
         }
         catch (OperationCanceledException)
@@ -512,11 +516,12 @@ public sealed partial class WorkspaceDocuments
     {
         _trail.Clear();
         _treeQuery = string.Empty;
-        await CloseReaderAsync();
+        await CloseReaderAsync(forgetPositions: true);
     }
 
     /// <summary>Shows the list again: drops the document on screen and any read that is still running. The trail stays.</summary>
-    private async Task CloseReaderAsync()
+    /// <param name="forgetPositions">True when the session ended: where each document was left is forgotten with the trail.</param>
+    private async Task CloseReaderAsync(bool forgetPositions = false)
     {
         _readVersion++;
         _current = null;
@@ -528,7 +533,7 @@ public sealed partial class WorkspaceDocuments
         _stats = null;
         _walkIndex = -1;
         if (_viewer is not null)
-            await _viewer.ClearAsync();
+            await _viewer.ClearAsync(forgetPositions);
     }
 
     // ---- Reader controls ----
@@ -632,11 +637,19 @@ public sealed partial class WorkspaceDocuments
     private bool HasTreeQuery => !string.IsNullOrWhiteSpace(_treeQuery);
 
     /// <summary>The tree shows fewer documents than there are: by its own filter, or by the list's.</summary>
-    private bool IsTreeNarrowed => HasTreeQuery || (_treeFollowsList && HasFilter);
+    private bool IsTreeNarrowed => HasTreeQuery || TreeFollowsFilter;
+
+    /// <summary>The tree follows the list and the list is filtered by something the tree follows (see <see cref="TreeListQuery"/>).</summary>
+    private bool TreeFollowsFilter => _treeFollowsList && (HasStatusFilter || !string.IsNullOrWhiteSpace(TreeListQuery));
+
+    /// <summary>True for a document the tree shows while it follows the list.</summary>
+    private bool IsInFollowedList(DocumentRow row) =>
+        (!HasStatusFilter || DocumentStatusFilter.Matches(row, _statusFilter))
+        && (string.IsNullOrWhiteSpace(TreeListQuery) || DocumentSearchMatcher.Matches(row, TreeListQuery));
 
     private string TreeFollowsListTitle =>
         _treeFollowsList
-            ? HasFilter
+            ? TreeFollowsFilter
                 ? "The tree shows only the documents of the list. Click to show all documents."
                 : "The tree follows the search of the list (no search is active). Click to always show all documents."
             : "The tree shows all documents. Click to show only the documents of the list.";
@@ -649,7 +662,7 @@ public sealed partial class WorkspaceDocuments
     private string TreeEmptyText =>
         HasTreeQuery
             ? "Nothing in the tree matches."
-            : _treeFollowsList && HasFilter ? "The list is empty, so the tree is too." : "No documents.";
+            : TreeFollowsFilter ? "The list is empty, so the tree is too." : "No documents.";
 
     /// <summary>The list changed (rows, query or switch): the tree shows the same documents.</summary>
     private async Task RebuildTreeAsync()
@@ -670,10 +683,16 @@ public sealed partial class WorkspaceDocuments
 
         var version = ++_treeBuildVersion;
         var source = _treeFollowsList ? _visible : _rows;
+        // After a folder click the list holds one folder; the tree follows the search without that folder.
+        var listQuery = TreeListQuery;
+        var followsPhrase = _treeFollowsList && !string.Equals(listQuery, _query, StringComparison.Ordinal);
+        var (allRows, statusFilter, column, descending) = (_rows, _statusFilter, _sortColumn, _sortDescending);
         var query = _treeQuery;
         var narrowed = IsTreeNarrowed;
         var (tree, matchFolders) = await Task.Run(() =>
         {
+            if (followsPhrase)
+                source = DocumentRowQuery.Apply(allRows, listQuery, statusFilter, column, descending);
             var rows = string.IsNullOrWhiteSpace(query)
                 ? source
                 : source.Where(r => DocumentSearchMatcher.MatchesInTree(r, query)).ToList();
@@ -748,7 +767,7 @@ public sealed partial class WorkspaceDocuments
     private async Task ShowWholeTreeAsync(bool currentToTop = false)
     {
         _treeQuery = string.Empty;
-        if (_treeFollowsList && HasFilter)
+        if (TreeFollowsFilter)
         {
             _treeFollowsList = false;
             await SavePreferencesAsync();
@@ -781,7 +800,7 @@ public sealed partial class WorkspaceDocuments
     {
         if (!_rowByPath.TryGetValue(relativePath, out var row))
             return false;
-        if (_treeFollowsList && HasFilter && !_visible.Contains(row))
+        if (_treeFollowsList && !IsInFollowedList(row))
             return false;
         return !HasTreeQuery || DocumentSearchMatcher.MatchesInTree(row, _treeQuery);
     }
@@ -867,6 +886,17 @@ public sealed partial class WorkspaceDocuments
         }
 
         ScrollTreeTo(index, toTop: true);
+    }
+
+    /// <summary>
+    /// A folder line was clicked: it opens or closes. While the list is shown the search also becomes that folder,
+    /// so the list holds its documents; while a document is read the click changes the tree only.
+    /// </summary>
+    private async Task OnFolderClickAsync(DocumentTreeRow row)
+    {
+        ToggleFolder(row);
+        if (!IsReading)
+            await SearchFolderAsync(row.Path);
     }
 
     private void ToggleFolder(DocumentTreeRow row)

@@ -804,6 +804,31 @@ function openSafeLinks(root) {
     }
 }
 
+// ---- Reading position per document (Documents page) ----
+// A caller that names the document it shows (positionKey) gets the position kept per document: another document
+// starts at the top, or where it was left when the caller asks for that (Back and Forward). The same document
+// again keeps its place. A caller that names none (the Changes preview) is not affected.
+
+const MAX_REMEMBERED_POSITIONS = 200;
+
+/** Stores where the named document on screen is scrolled to. */
+function rememberPosition(entry) {
+    if (entry.positionKey === null) {
+        return;
+    }
+    // Deleted first, so the map stays ordered by last use and the oldest entry is the one dropped.
+    entry.positions.delete(entry.positionKey);
+    entry.positions.set(entry.positionKey, entry.scrollTop);
+    if (entry.positions.size > MAX_REMEMBERED_POSITIONS) {
+        entry.positions.delete(entry.positions.keys().next().value);
+    }
+}
+
+function setScrollTop(entry, top) {
+    entry.el.scrollTop = top;
+    entry.scrollTop = entry.el.scrollTop;
+}
+
 /** Scrolls the document to the heading with this id (already decoded). False when it has none. */
 function scrollToHeadingIn(entry, headingId) {
     if (!headingId) {
@@ -1664,10 +1689,19 @@ export async function init(elementId, dotNetRef) {
         widget: null,
         findInput: null,
         wrap: null,
+        positionKey: null,
+        positions: new Map(),
+        scrollTop: 0,
+        onScroll: null,
     };
     viewers.set(elementId, entry);
     entry.onLinkClick = (e) => onPreviewLinkClick(entry, e);
     el.addEventListener('click', entry.onLinkClick);
+    // Followed as it happens: a hidden element reports 0, so the position can not be read when it is needed.
+    entry.onScroll = () => {
+        entry.scrollTop = el.scrollTop;
+    };
+    el.addEventListener('scroll', entry.onScroll, { passive: true });
     el.addEventListener('wheel', onPreviewWheel, { passive: false });
     applyPreviewZoom(entry);
     ensureFindWidget(entry);
@@ -1683,7 +1717,11 @@ export function zoomPreview(action) {
         : 1);
 }
 
-export async function setHtml(elementId, html, headingId) {
+/**
+ * @param positionKey Names the document (the Documents page passes its path). Null: the scroll position is left alone.
+ * @param restorePosition True: a document that was shown before starts where it was left, not at the top.
+ */
+export async function setHtml(elementId, html, headingId, positionKey, restorePosition) {
     const entry = viewers.get(elementId);
     if (!entry) {
         return;
@@ -1691,7 +1729,17 @@ export async function setHtml(elementId, html, headingId) {
 
     const version = ++entry.contentVersion;
     closeMermaidLightbox();
+    // Another document: where the one on screen was left is stored, and this one starts at the top.
+    let startTop = null;
+    if (typeof positionKey === 'string' && positionKey !== entry.positionKey) {
+        rememberPosition(entry);
+        startTop = restorePosition ? (entry.positions.get(positionKey) ?? 0) : 0;
+        entry.positionKey = positionKey;
+    }
     entry.el.innerHTML = html || '';
+    if (startTop !== null) {
+        setScrollTop(entry, 0);
+    }
     entry.changeIndex = -1;
     openSafeLinks(entry.el);
     attachBrokenImageFallbacks(entry.el);
@@ -1705,9 +1753,13 @@ export async function setHtml(elementId, html, headingId) {
 
     await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);
     refreshFindAfterContent(entry);
-    // After the diagrams: they change the height of everything above the heading.
-    if (headingId && version === entry.contentVersion) {
-        scrollToHeadingIn(entry, headingId);
+    // After the diagrams: they change the height of everything above the heading or the stored place.
+    if (version === entry.contentVersion) {
+        if (headingId) {
+            scrollToHeadingIn(entry, headingId);
+        } else if (startTop) {
+            setScrollTop(entry, startTop);
+        }
     }
 }
 
@@ -1719,12 +1771,18 @@ export function scrollToHeading(elementId, headingId) {
     }
 }
 
-export function clear(elementId) {
+/** @param forgetPositions True when the documents that were read are gone (another Workspace or Feature). */
+export function clear(elementId, forgetPositions) {
     const entry = viewers.get(elementId);
     if (!entry) {
         return;
     }
 
+    rememberPosition(entry);
+    entry.positionKey = null;
+    if (forgetPositions) {
+        entry.positions.clear();
+    }
     entry.contentVersion++;
     closeMermaidLightbox();
     cancelFindDebounce(entry);
@@ -1795,6 +1853,7 @@ export function dispose(elementId) {
     unwrapFindMarks(entry.el);
     entry.widget?.remove();
     entry.el.removeEventListener('click', entry.onLinkClick);
+    entry.el.removeEventListener('scroll', entry.onScroll);
     entry.dotNetRef = null;
     entry.el.removeEventListener('wheel', onPreviewWheel);
     entry.el.innerHTML = '';

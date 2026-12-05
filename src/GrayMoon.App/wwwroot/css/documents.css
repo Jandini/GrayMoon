@@ -143,9 +143,9 @@
     padding: 0 0.75rem;
 }
 
+/* Its height is the height of the tree's bar next to it: see .documents-tree-head. */
 .documents-grid__head {
     flex: 0 0 auto;
-    height: 2rem;
     background: var(--bg-tertiary);
     border-bottom: 1px solid var(--border-color);
 }
@@ -165,6 +165,14 @@
     text-transform: uppercase;
     text-align: left;
     cursor: pointer;
+}
+
+/* The first header cell: the switch for the tree column, over the file icons of the rows, then the Name label. */
+.documents-grid__head-name {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
 }
 
 .documents-grid__sort:hover,
@@ -359,8 +367,10 @@
     background: var(--bg-primary);
 }
 
+/* One line across the page: the tree's bar, and next to it the header of the grid or the bar of the document. */
 .documents-reader__bar,
-.documents-tree-head {
+.documents-tree-head,
+.documents-grid__head {
     box-sizing: border-box;
     height: 2.5rem;
 }

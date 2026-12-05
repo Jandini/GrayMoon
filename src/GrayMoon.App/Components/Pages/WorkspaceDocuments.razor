@@ -69,19 +69,6 @@
                         </span>
                     }
                 </WorkspaceContextBar>
-                @* The reader has this button in its own bar, next to the tree it shows and hides. *@
-                @if (!IsReading)
-                {
-                    <button type="button"
-                            class="btn btn-outline-secondary flex-shrink-0 @(_showTree ? "documents-reader__toggle--on" : null)"
-                            title="@(_showTree ? "Hide tree" : "Show tree")"
-                            aria-label="@(_showTree ? "Hide tree" : "Show tree")"
-                            aria-pressed="@(_showTree ? "true" : "false")"
-                            disabled="@(_phase != CatalogPhase.Ready)"
-                            @onclick="ToggleTreeAsync">
-                        <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
-                    </button>
-                }
                 @NavigationButtons("btn btn-outline-secondary flex-shrink-0")
                 <button type="button"
                         class="btn btn-outline-secondary flex-shrink-0"
@@ -157,7 +144,11 @@
                         }
                         else
                         {
-                            <DocumentsTree Rows="_treeRows" SelectedPath="@(_current?.RelativePath ?? _lastReadPath)" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
+                            <DocumentsTree Rows="_treeRows"
+                                           SelectedPath="@(_current?.RelativePath ?? _lastReadPath)"
+                                           FolderTitle="@(IsReading ? null : "click to list its documents")"
+                                           OnToggle="OnFolderClickAsync"
+                                           OnOpen="OpenFromTreeAsync" />
                             <div class="documents-tree-foot text-muted text-nowrap">@TreeCountText</div>
                         }
                 }
@@ -198,6 +189,17 @@
                                        SortDescending="_sortDescending"
                                        OnSort="OnSortAsync"
                                        OnOpen="OpenFromGridAsync">
+                            <HeadStart>
+                                @* The document's bar has the same button, next to the same tree column. *@
+                                <button type="button"
+                                        class="git-diff-expand-btn @(_showTree ? "documents-reader__toggle--on" : null)"
+                                        title="@(_showTree ? "Hide tree" : "Show tree")"
+                                        aria-label="@(_showTree ? "Hide tree" : "Show tree")"
+                                        aria-pressed="@(_showTree ? "true" : "false")"
+                                        @onclick="ToggleTreeAsync">
+                                    <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
+                                </button>
+                            </HeadStart>
                             <EmptyContent>
                                 <div class="documents-empty">
                                     <i class="bi bi-journal-text documents-empty__icon" aria-hidden="true"></i>

@@ -328,6 +328,40 @@ public sealed class DocumentSearchMatcherTests
         Assert.True(DocumentSearchMatcher.Matches(Row("a.md"), "  "));
     }
 
+    /// <summary>Issue 611: a folder clicked in the tree becomes the search, with the phrase that was there.</summary>
+    [Theory]
+    [InlineData(null, "docs/architecture", "path:docs/architecture")]
+    [InlineData("  ", "docs", "path:docs")]
+    [InlineData("design", "docs/architecture", "path:docs/architecture design")]
+    [InlineData("", "docs\\architecture", "path:docs\\architecture")]
+    // The folder replaces the path: terms of a plain phrase, and the "and" that joined them goes with them.
+    [InlineData("path:old design", "docs", "path:docs design")]
+    [InlineData("design and PATH:old\\x", "docs", "path:docs design")]
+    // A phrase with "or" or parentheses is kept whole.
+    [InlineData("plan or design", "docs", "path:docs and (plan or design)")]
+    [InlineData("(plan or design) path:old", "docs", "path:docs and ((plan or design) path:old)")]
+    // No quoting in the grammar: what would end a term divides the folder into terms that all have to match.
+    [InlineData("", "My Docs/user guide (v2)", "path:My path:Docs/user path:guide path:v2")]
+    public void A_folder_becomes_path_terms_in_front_of_the_phrase(string? phrase, string folder, string expected) =>
+        Assert.Equal(expected, DocumentSearchMatcher.InFolder(phrase, folder));
+
+    [Theory]
+    [InlineData("docs/architecture", "docs/architecture/design.md", true)]
+    [InlineData("docs\\architecture", "docs/architecture/design.md", true)]
+    [InlineData("docs/architecture", "docs/architecture/deep/er.md", true)]
+    [InlineData("docs/architecture", "docs/todo/design.md", false)]
+    [InlineData("My Docs/user guide (v2)", "My Docs/user guide (v2)/intro.md", true)]
+    [InlineData("My Docs/user guide (v2)", "My Docs/admin guide (v2)/intro.md", false)]
+    public void The_search_of_a_folder_is_valid_and_lists_the_documents_of_that_folder(string folder, string path, bool expected)
+    {
+        Assert.True(DocumentSearchMatcher.IsCompleteQuery(DocumentSearchMatcher.InFolder(null, folder)));
+        Assert.Equal(expected, DocumentSearchMatcher.Matches(Row(path), DocumentSearchMatcher.InFolder(null, folder)));
+        // With a phrase that has to be kept whole, the folder still applies to all of it.
+        var withPhrase = DocumentSearchMatcher.InFolder("intro or design or er", folder);
+        Assert.True(DocumentSearchMatcher.IsCompleteQuery(withPhrase));
+        Assert.Equal(expected, DocumentSearchMatcher.Matches(Row(path), withPhrase));
+    }
+
     [Theory]
     [InlineData("design", true)]
     [InlineData("design path:auth", true)]

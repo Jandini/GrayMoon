@@ -123,6 +123,42 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     private bool HasFilter => HasStatusFilter || !string.IsNullOrWhiteSpace(_query);
 
+    /// <summary>A search a folder click produced, and the phrase it was built around.</summary>
+    private sealed record FolderSearch(string Query, string Phrase);
+
+    /// <summary>The last folder click. It counts only while the search is still the one it produced.</summary>
+    private FolderSearch? _folderSearch;
+
+    /// <summary>
+    /// What the tree follows of the search. After a folder click that is the phrase without the folder: the tree
+    /// would otherwise shrink to the clicked folder, and no other folder could be clicked.
+    /// </summary>
+    private string TreeListQuery =>
+        _folderSearch is { } search && string.Equals(search.Query, _query, StringComparison.Ordinal) ? search.Phrase : _query;
+
+    /// <summary>
+    /// A folder of the tree was clicked while the list is shown: the search becomes that folder, as <c>path:</c>,
+    /// and the phrase that was there. The folder of an earlier click is replaced, not added to.
+    /// </summary>
+    private async Task SearchFolderAsync(string folderPath)
+    {
+        var phrase = TreeListQuery;
+        var query = DocumentSearchMatcher.InFolder(phrase, folderPath);
+        if (query.Length > GrayMoon.Common.Search.FilterSearchExpression.MaxQueryLength)
+        {
+            ToastService.Show("The search would be too long with this folder.");
+            return;
+        }
+
+        _folderSearch = new FolderSearch(query, phrase);
+        if (string.Equals(query, _query, StringComparison.Ordinal))
+            return;
+
+        _query = query;
+        RememberView();
+        await RefilterAsync();
+    }
+
     private string CountText
     {
         get
@@ -378,6 +414,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         _statusRefreshInFlight = false;
         _scannedThisSession = false;
         _automaticScanStarted = false;
+        _folderSearch = null;
         await ResetReadingAsync();
     }
 
