@@ -78,4 +78,24 @@ public sealed class WorkspaceDocumentsLayoutTests
             Assert.Equal(1, Markup.Split($"@onclick=\"{handler}\"").Length - 1 + Markup.Split($"@onclick=\"() => {handler}\"").Length - 1);
         }
     }
+
+    /// <summary>Issue 600: every breadcrumb is a button that shows its place in the tree.</summary>
+    [Fact]
+    public void Every_breadcrumb_is_a_button_that_shows_its_place_in_the_tree()
+    {
+        var crumbs = Markup.IndexOf("class=\"documents-reader__crumbs\"", StringComparison.Ordinal);
+        var crumb = Markup.IndexOf("class=\"documents-reader__crumb\"", crumbs, StringComparison.Ordinal);
+        var tag = Markup[Markup.LastIndexOf('<', crumb)..Markup.IndexOf("</button>", crumb, StringComparison.Ordinal)];
+
+        Assert.StartsWith("<button type=\"button\"", tag);
+        Assert.Contains("@onclick=\"() => ShowCrumbInTreeAsync(target)\"", tag);
+    }
+
+    /// <summary>The tree rows are virtualized: the script is given the position of the row, not a path to look up.</summary>
+    [Fact]
+    public void The_tree_is_scrolled_by_row_position()
+    {
+        Assert.Contains("export function revealTreeRow(root, index, rowCount, rowHeight, toTop)", Script);
+        Assert.DoesNotContain("data-tree-path=\"${", Script);
+    }
 }

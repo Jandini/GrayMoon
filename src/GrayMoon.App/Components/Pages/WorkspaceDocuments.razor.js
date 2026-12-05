@@ -267,12 +267,36 @@ export function focusRow(root, path) {
     });
 }
 
-export function revealTreeRow(root, path) {
-    if (!root) return;
-    requestAnimationFrame(() => {
-        const row = root.querySelector(`.documents-tree [data-tree-path="${CSS.escape(path)}"]`);
-        if (row) row.scrollIntoView({ block: 'nearest' });
-    });
+// The tree rows are virtualized, so the row may not be rendered and cannot be looked up: the tree is scrolled to
+// where the row is, from its index and the fixed row height. The call arrives before the tree has rendered its
+// new rows (or, when the tree was just shown, before it exists), so it waits a few frames for the tree to be as
+// high as its rows. toTop puts the row at the top of the panel; the browser stops at the end of the list.
+const TREE_REVEAL_FRAMES = 40;
+const treeReveals = new WeakMap();
+
+export function revealTreeRow(root, index, rowCount, rowHeight, toTop) {
+    if (!root || index < 0) return;
+    const request = {};
+    // A newer request replaces one that is still waiting.
+    treeReveals.set(root, request);
+    let frames = 0;
+    const step = () => {
+        if (treeReveals.get(root) !== request || !root.isConnected) return;
+        const tree = root.querySelector('.documents-tree');
+        if ((!tree || tree.scrollHeight < rowCount * rowHeight) && ++frames < TREE_REVEAL_FRAMES) {
+            requestAnimationFrame(step);
+            return;
+        }
+        treeReveals.delete(root);
+        if (!tree) return;
+        const top = index * rowHeight;
+        if (toTop || top < tree.scrollTop) {
+            tree.scrollTop = top;
+        } else if (top + rowHeight > tree.scrollTop + tree.clientHeight) {
+            tree.scrollTop = top + rowHeight - tree.clientHeight;
+        }
+    };
+    requestAnimationFrame(step);
 }
 
 export async function copyText(text) {

@@ -67,6 +67,39 @@ public sealed class DocumentTree
         return rows;
     }
 
+    /// <summary>The line of the document <paramref name="relativePath"/> in <paramref name="rows"/>, or -1 when it is not visible.</summary>
+    public static int IndexOfDocument(IReadOnlyList<DocumentTreeRow> rows, string relativePath)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (!rows[i].IsFolder && string.Equals(rows[i].Path, relativePath, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The line that shows the folder <paramref name="folderPath"/> in <paramref name="rows"/>, or -1 when it is not
+    /// visible. A folder that is joined with its only sub-folder has no line of its own: its line is the joined one
+    /// (<c>src</c> is shown by <c>src/app/docs</c>).
+    /// </summary>
+    public static int IndexOfFolder(IReadOnlyList<DocumentTreeRow> rows, string folderPath)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.IsFolder
+                && row.Path.StartsWith(folderPath, StringComparison.OrdinalIgnoreCase)
+                && (row.Path.Length == folderPath.Length || row.Path[folderPath.Length] == '/'))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     /// <summary>The folder paths to expand so that <paramref name="relativePath"/> is visible.</summary>
     public static IEnumerable<string> AncestorsOf(string relativePath)
     {

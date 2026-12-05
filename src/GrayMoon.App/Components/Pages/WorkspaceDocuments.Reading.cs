@@ -89,9 +89,6 @@ public sealed partial class WorkspaceDocuments
     private DocumentRow? CurrentRow =>
         _current is { } current && _rowByPath.TryGetValue(current.RelativePath, out var row) ? row : null;
 
-    private IEnumerable<string> CurrentCrumbs =>
-        _current is { } current ? current.RelativePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : [];
-
     /// <summary>True while a document of the list is read and the list has one before (-1) or after (+1) it.</summary>
     private bool CanWalk(int step) =>
         IsReading && _walkIndex >= 0 && _walkIndex + step >= 0 && _walkIndex + step < _visible.Count;
@@ -800,7 +797,71 @@ public sealed partial class WorkspaceDocuments
         }
 
         FlattenTree();
-        _ = InvokeModuleAsync("revealTreeRow", _pageElement, relativePath);
+        ScrollTreeTo(DocumentTree.IndexOfDocument(_treeRows, relativePath), toTop: false);
+    }
+
+    /// <summary>
+    /// Scrolls the tree to one of its lines. The rows are virtualized, so the line may not be rendered: the script
+    /// gets its position in the list, not an element to look for.
+    /// </summary>
+    /// <param name="toTop">True: the line goes to the top of the panel, as far as the tree can scroll. False: it is only brought into view.</param>
+    private void ScrollTreeTo(int index, bool toTop)
+    {
+        if (index >= 0)
+            _ = InvokeModuleAsync("revealTreeRow", _pageElement, index, _treeRows.Count, GrayMoon.App.Components.Documents.DocumentsTree.RowHeightPx, toTop);
+    }
+
+    /// <summary>The breadcrumb of the open document: each folder of its path, then its name.</summary>
+    private IReadOnlyList<DocumentCrumb> CurrentCrumbs =>
+        _current is { } current ? DocumentCrumb.Of(current.RelativePath) : [];
+
+    /// <summary>
+    /// A breadcrumb was clicked: the tree shows that folder (the document's own crumb shows the document). The
+    /// tree is shown when it was hidden, a filter that hides the place gives way, and the document stays open.
+    /// </summary>
+    private async Task ShowCrumbInTreeAsync(DocumentCrumb crumb)
+    {
+        if (_current is not { } current)
+            return;
+
+        if (!_showTree)
+        {
+            _showTree = true;
+            await EnsureTreeAsync();
+        }
+
+        if (crumb.IsDocument)
+        {
+            await LocateCurrentInTreeAsync();
+            return;
+        }
+
+        // The folder holds the open document, so it is in the tree exactly when the document is.
+        if (!IsInTree(current.RelativePath))
+            await ShowWholeTreeAsync();
+
+        RevealFolderInTree(crumb.Path);
+    }
+
+    /// <summary>Opens the tree down to a folder, opens the folder and puts it at the top of the panel.</summary>
+    private void RevealFolderInTree(string folderPath)
+    {
+        foreach (var folder in DocumentTree.AncestorsOf(folderPath + "/"))
+        {
+            _expandedFolders.Add(folder);
+        }
+
+        FlattenTree();
+        var index = DocumentTree.IndexOfFolder(_treeRows, folderPath);
+        // A folder joined with its only sub-folder is shown by the joined line, which has the longer path.
+        if (index >= 0 && !_treeRows[index].IsExpanded)
+        {
+            _expandedFolders.Add(_treeRows[index].Path);
+            FlattenTree();
+            index = DocumentTree.IndexOfFolder(_treeRows, folderPath);
+        }
+
+        ScrollTreeTo(index, toTop: true);
     }
 
     private void ToggleFolder(DocumentTreeRow row)
