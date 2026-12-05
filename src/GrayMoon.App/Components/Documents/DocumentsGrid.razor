@@ -9,7 +9,11 @@
 *@
 <div class="documents-grid" role="grid" aria-rowcount="@Rows.Count" aria-label="Documents">
     <div class="documents-grid__head" role="row">
-        @HeaderCell(DocumentSortColumn.Name, "Name", "documents-grid__col--name")
+        @* The page's switch for the tree column sits here, over the file icons and before the Name label. *@
+        <span class="documents-grid__head-name">
+            @HeadStart
+            @HeaderCell(DocumentSortColumn.Name, "Name", "documents-grid__col--name")
+        </span>
         @HeaderCell(DocumentSortColumn.Location, "Location", "documents-grid__col--location")
         @HeaderCell(DocumentSortColumn.Modified, "Last modified", "documents-grid__col--modified")
     </div>
@@ -83,6 +87,9 @@
     [Parameter] public EventCallback<DocumentSortColumn> OnSort { get; set; }
     [Parameter] public EventCallback<DocumentRow> OnOpen { get; set; }
     [Parameter] public RenderFragment? EmptyContent { get; set; }
+
+    /// <summary>Shown in the header row before the Name label.</summary>
+    [Parameter] public RenderFragment? HeadStart { get; set; }
     [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
 
     private RenderFragment HeaderCell(DocumentSortColumn column, string label, string cssClass) => builder =>

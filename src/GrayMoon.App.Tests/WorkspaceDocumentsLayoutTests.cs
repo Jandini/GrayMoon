@@ -17,6 +17,119 @@ public sealed class WorkspaceDocumentsLayoutTests
     private static readonly string Script = File.ReadAllText(
         Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceDocuments.razor.js"));
 
+    private static readonly string Page = File.ReadAllText(
+        Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceDocuments.razor.cs"));
+
+    private static readonly string Grid = File.ReadAllText(
+        Path.Combine(ConventionSource.AppDirectory, "Components", "Documents", "DocumentsGrid.razor"));
+
+    private static readonly string Viewer = File.ReadAllText(
+        Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "MarkdownDiffViewer.razor.js"));
+
+    private static readonly string Styles = File.ReadAllText(
+        Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "documents.css"));
+
+    /// <summary>The declarations of the first rule whose selector list is exactly this text.</summary>
+    private static string Rule(string selectors)
+    {
+        var start = Styles.IndexOf(selectors.ReplaceLineEndings() + " {", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Expected the rule {selectors} in documents.css.");
+        return Styles[start..Styles.IndexOf('}', start)];
+    }
+
+    /// <summary>
+    /// Issue 611: a document opened from the list, the tree, a link or previous / next showed the scroll position
+    /// of the document before it. The viewer now starts a document it is given by name at the top, and returns to
+    /// where it was left only when it is asked to; the page asks for that for Back and Forward alone.
+    /// </summary>
+    [Fact]
+    public void A_document_starts_at_the_top_and_only_back_and_forward_return_to_where_it_was_left()
+    {
+        Assert.Contains(
+            "html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump);", Reading);
+
+        var setHtml = Viewer[Viewer.IndexOf("export async function setHtml(elementId, html, headingId, positionKey, restorePosition)", StringComparison.Ordinal)..];
+        setHtml = setHtml[..setHtml.IndexOf("\nexport ", 1, StringComparison.Ordinal)];
+        var another = setHtml.IndexOf("if (typeof positionKey === 'string' && positionKey !== entry.positionKey)", StringComparison.Ordinal);
+        var remember = setHtml.IndexOf("rememberPosition(entry);", StringComparison.Ordinal);
+        var start = setHtml.IndexOf("startTop = restorePosition ? (entry.positions.get(positionKey) ?? 0) : 0;", StringComparison.Ordinal);
+        var swap = setHtml.IndexOf("entry.el.innerHTML = html || '';", StringComparison.Ordinal);
+        var top = setHtml.IndexOf("setScrollTop(entry, 0);", StringComparison.Ordinal);
+        var diagrams = setHtml.IndexOf("renderMermaidIn(entry)", StringComparison.Ordinal);
+        var restore = setHtml.IndexOf("setScrollTop(entry, startTop);", StringComparison.Ordinal);
+
+        Assert.True(another >= 0 && remember > another && start > remember, "Another document: the place of the one on screen is stored first.");
+        Assert.True(swap > start && top > swap, "The new document is at the top as soon as it is on screen.");
+        Assert.True(diagrams > top && restore > diagrams, "A stored place is returned to after the diagrams have their height.");
+    }
+
+    /// <summary>
+    /// Issue 611: the pane is hidden when the list returns, and a hidden element reports a scroll position of 0.
+    /// The viewer follows the position as the document scrolls, and stores it when the document is cleared.
+    /// </summary>
+    [Fact]
+    public void The_place_of_a_document_is_followed_while_it_scrolls_and_stored_when_it_is_closed()
+    {
+        Assert.Contains("entry.scrollTop = el.scrollTop;", Viewer);
+        Assert.Contains("el.addEventListener('scroll', entry.onScroll, { passive: true });", Viewer);
+        Assert.Contains("entry.el.removeEventListener('scroll', entry.onScroll);", Viewer);
+        Assert.Contains("entry.positions.set(entry.positionKey, entry.scrollTop);", Viewer);
+
+        var clear = Viewer[Viewer.IndexOf("export function clear(elementId, forgetPositions)", StringComparison.Ordinal)..];
+        clear = clear[..clear.IndexOf("\nexport ", 1, StringComparison.Ordinal)];
+        Assert.True(clear.IndexOf("rememberPosition(entry);", StringComparison.Ordinal) < clear.IndexOf("entry.el.innerHTML = '';", StringComparison.Ordinal));
+        // Another Workspace or Feature has other documents under the same paths.
+        Assert.Contains("await CloseReaderAsync(forgetPositions: true);", Reading);
+    }
+
+    /// <summary>Issue 611: the header of the grid and the bar of the tree next to it are one line.</summary>
+    [Fact]
+    public void The_grid_header_has_the_height_of_the_tree_bar()
+    {
+        var shared = Rule(".documents-reader__bar,\n.documents-tree-head,\n.documents-grid__head");
+
+        Assert.Contains("height: 2.5rem;", shared);
+        Assert.Contains("box-sizing: border-box;", shared);
+        Assert.DoesNotContain("height:", Rule(".documents-grid__head"));
+    }
+
+    /// <summary>Issue 611: the switch for the tree is in the header row of the grid, before the Name label.</summary>
+    [Fact]
+    public void The_tree_switch_of_the_list_is_in_the_grid_header_before_name()
+    {
+        var head = Grid.IndexOf("class=\"documents-grid__head\"", StringComparison.Ordinal);
+        var start = Grid.IndexOf("@HeadStart", head, StringComparison.Ordinal);
+        var name = Grid.IndexOf("@HeaderCell(DocumentSortColumn.Name", head, StringComparison.Ordinal);
+        Assert.True(head >= 0 && start > head && name > start, "The header row shows HeadStart, then Name.");
+
+        var fragment = Markup[Markup.IndexOf("<HeadStart>", StringComparison.Ordinal)..Markup.IndexOf("</HeadStart>", StringComparison.Ordinal)];
+        Assert.Contains("@onclick=\"ToggleTreeAsync\"", fragment);
+        Assert.Contains("bi bi-layout-sidebar", fragment);
+
+        // Not next to the search box any more.
+        var pageHeader = Markup[..Markup.IndexOf("class=\"grid-page-body\"", StringComparison.Ordinal)];
+        Assert.DoesNotContain("ToggleTreeAsync", pageHeader);
+    }
+
+    /// <summary>
+    /// Issue 611: a folder clicked in the tree while the list is shown becomes the search. The tree follows the
+    /// phrase without that folder, or it would shrink to the folder and no other one could be clicked.
+    /// </summary>
+    [Fact]
+    public void A_folder_click_searches_that_folder_only_while_the_list_is_shown_and_the_tree_keeps_the_other_folders()
+    {
+        Assert.Contains("OnToggle=\"OnFolderClickAsync\"", Markup);
+
+        var click = Reading[Reading.IndexOf("private async Task OnFolderClickAsync(DocumentTreeRow row)", StringComparison.Ordinal)..];
+        click = click[..click.IndexOf("private void ToggleFolder", StringComparison.Ordinal)];
+        Assert.Contains("ToggleFolder(row);", click);
+        Assert.Contains("if (!IsReading)\n            await SearchFolderAsync(row.Path);".ReplaceLineEndings(), click.ReplaceLineEndings());
+
+        Assert.Contains("var query = DocumentSearchMatcher.InFolder(phrase, folderPath);", Page);
+        Assert.Contains("search.Query, _query, StringComparison.Ordinal) ? search.Phrase : _query;", Page);
+        Assert.Contains("source = DocumentRowQuery.Apply(allRows, listQuery, statusFilter, column, descending);", Reading);
+    }
+
     /// <summary>Issue 598: the tree is next to the list too, so it must not be inside the part only a document shows.</summary>
     [Fact]
     public void The_tree_column_is_outside_the_part_that_is_shown_only_with_a_document()

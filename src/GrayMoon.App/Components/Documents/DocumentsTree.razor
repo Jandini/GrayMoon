@@ -10,7 +10,7 @@
                  role="treeitem"
                  aria-expanded="@(row.IsExpanded ? "true" : "false")"
                  style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
-                 title="@row.Path"
+                 title="@(FolderTitle is null ? row.Path : $"{row.Path} - {FolderTitle}")"
                  @key="row.Key"
                  @onclick="() => OnToggle.InvokeAsync(row)">
                 <span class="git-changes-tree__toggle">
@@ -46,5 +46,8 @@
     [Parameter, EditorRequired] public ICollection<DocumentTreeRow> Rows { get; set; } = [];
     [Parameter] public string? SelectedPath { get; set; }
     [Parameter] public EventCallback<DocumentTreeRow> OnToggle { get; set; }
+
+    /// <summary>What a click on a folder does besides opening and closing it; added to the folder's tooltip.</summary>
+    [Parameter] public string? FolderTitle { get; set; }
     [Parameter] public EventCallback<DocumentRow> OnOpen { get; set; }
 }

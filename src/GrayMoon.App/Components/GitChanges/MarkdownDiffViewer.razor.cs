@@ -63,8 +63,14 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
         _disposed ? Task.CompletedTask : InvokeAsync(() => OnOpenLink.InvokeAsync(href));
 
     /// <param name="html">The rendered document.</param>
-    /// <param name="headingId">Heading to scroll to once the document and its diagrams are drawn; null for the top.</param>
-    public async Task SetHtmlAsync(string html, string? headingId = null)
+    /// <param name="headingId">Heading to scroll to once the document and its diagrams are drawn; null for none.</param>
+    /// <param name="positionKey">
+    /// Names the document shown (the Documents page passes its path). The viewer then keeps the scroll position per
+    /// document: another document starts at the top, the same one again keeps its place. Null (the Changes
+    /// preview): the scroll position is left as it is.
+    /// </param>
+    /// <param name="restorePosition">True for Back and Forward: a document shown before starts where it was left.</param>
+    public async Task SetHtmlAsync(string html, string? headingId = null, string? positionKey = null, bool restorePosition = false)
     {
         if (!await EnsureReadyAsync())
         {
@@ -73,7 +79,7 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
 
         try
         {
-            await _module!.InvokeVoidAsync("setHtml", _elementId, html ?? string.Empty, headingId);
+            await _module!.InvokeVoidAsync("setHtml", _elementId, html ?? string.Empty, headingId, positionKey, restorePosition);
         }
         catch (JSDisconnectedException)
         {
@@ -103,7 +109,8 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
         }
     }
 
-    public async Task ClearAsync()
+    /// <param name="forgetPositions">True when the stored scroll positions belong to documents that are gone.</param>
+    public async Task ClearAsync(bool forgetPositions = false)
     {
         if (!await EnsureReadyAsync())
         {
@@ -112,7 +119,7 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
 
         try
         {
-            await _module!.InvokeVoidAsync("clear", _elementId);
+            await _module!.InvokeVoidAsync("clear", _elementId, forgetPositions);
         }
         catch (JSDisconnectedException)
         {
