@@ -81,7 +81,7 @@ public sealed class WorkspaceIncomingRepositoriesTests
         Assert.NotNull(link);
         Assert.False(link.IsReference);
         Assert.Equal(
-            [WorkspaceIncomingRepositories.FetchingMessage, "Fetched 4 repositories", "Adding acme/Extra..."],
+            [WorkspaceIncomingRepositories.FetchingMessage, "Fetched 4 repositories", "Adding missing repositories..."],
             progress.Messages);
     }
 

@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.App.Models;
 using GrayMoon.App.Tests.Policy.Characterization;
 using GrayMoon.Application;
@@ -104,6 +105,54 @@ public sealed class SyncIncomingRepositoriesTests
         Assert.Equal([graph.ProducerId], Assert.Single(recorder.Calls).Handled);
         Assert.Equal([ProducerName, ConsumerName], RepositoryNames(ctx, "SyncRepository"));
         Assert.Equal([graph.ProducerId, graph.ConsumerId], infos.Keys.Order());
+    }
+
+    /// <summary>
+    /// Issue 603: while the added repositories are cloned the overlay says "Added x of y repositories...", not the
+    /// sync's own "Synchronized x of y" and never a repository name.
+    /// </summary>
+    [Fact]
+    public async Task The_first_sync_of_the_added_repositories_reports_how_many_were_added()
+    {
+        await using var ctx = await PolicyHarness.CreateAsync();
+        var graph = await SeedGraphAsync(ctx);
+        var recorder = ctx.Resolve<RecordingIncomingRepositories>();
+        recorder.Result = new IncomingRepositoriesResult { AddedRepositoryIds = [graph.ConsumerId], AddedNames = [ConsumerName] };
+        var special = await ctx.GetSpecialContextIdAsync();
+        var progress = new RecordingOperationProgress();
+
+        await using var scope = ctx.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>().SyncAsync(
+            ctx.WorkspaceId, special, [graph.ProducerId], skipDependencyLevelPersistence: true, CancellationToken.None,
+            progress, (_, _) => { }, (_, _) => { });
+
+        Assert.Equal(["Synchronized 1 of 1", "Added 1 of 1 repository..."], progress.Messages);
+        Assert.DoesNotContain(progress.Messages, m => m.Contains(ConsumerName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void The_added_count_is_worded_for_one_and_for_many_and_other_reports_pass_through()
+    {
+        var progress = new RecordingOperationProgress();
+        var added = WorkspaceIncomingRepositories.AddedProgress(progress)!;
+
+        added.Report(new OperationProgress("Synchronized 2 of 5", 2, 5));
+        added.Report(new OperationProgress("Synchronized 1 of 1", 1, 1));
+        added.Report(new OperationProgress("Recomputing"));
+
+        Assert.Equal(["Added 2 of 5 repositories...", "Added 1 of 1 repository...", "Recomputing"], progress.Messages);
+        Assert.Null(WorkspaceIncomingRepositories.AddedProgress(null));
+    }
+
+    private sealed class RecordingOperationProgress : IProgress<OperationProgress>
+    {
+        public List<string> Messages { get; } = [];
+
+        public void Report(OperationProgress value)
+        {
+            lock (Messages)
+                Messages.Add(value.Message);
+        }
     }
 
     private static object Pulled() => new
