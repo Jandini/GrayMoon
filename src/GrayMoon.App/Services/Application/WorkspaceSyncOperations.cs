@@ -50,7 +50,7 @@ public sealed class WorkspaceSyncOperations(
             incoming.AddedRepositoryIds,
             skipDependencyLevelPersistence: false,
             cancellationToken,
-            progress,
+            GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories.AddedProgress(progress),
             updateRepoGitInfo,
             setRepoSyncStatus);
 
@@ -113,7 +113,7 @@ public sealed class WorkspaceSyncOperations(
                     incoming.AddedRepositoryIds,
                     skipDependencyLevelPersistence: false,
                     cancellationToken,
-                    progress,
+                    GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories.AddedProgress(progress),
                     (_, _) => { },
                     (_, _) => { });
                 foreach (var (repositoryId, info) in infos)

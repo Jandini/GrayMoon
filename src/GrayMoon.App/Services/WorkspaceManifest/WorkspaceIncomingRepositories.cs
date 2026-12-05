@@ -26,6 +26,31 @@ public sealed class WorkspaceIncomingRepositories(
     /// <summary>The message the Repositories page shows while it fetches, so the overlay reads the same here.</summary>
     public const string FetchingMessage = "Fetching repositories...";
 
+    /// <summary>
+    /// The overlay text while the repositories of the definition are added. It names no repository (issue 603):
+    /// the names are in the result and on the rows that appear.
+    /// </summary>
+    public const string AddingMessage = "Adding missing repositories...";
+
+    /// <summary>The overlay text while the added repositories are synced (cloned): how many are there, of how many.</summary>
+    public static string AddedMessage(int added, int total) =>
+        $"Added {added} of {total} {(total == 1 ? "repository" : "repositories")}...";
+
+    /// <summary>
+    /// The progress of the first sync of the added repositories, in the words of this step: the sync reports
+    /// "Synchronized x of y", and the overlay shows "Added x of y repositories...". A report without a count is passed on.
+    /// </summary>
+    public static IProgress<OperationProgress>? AddedProgress(IProgress<OperationProgress>? progress) =>
+        progress is null ? null : new AddedRepositoriesProgress(progress);
+
+    private sealed class AddedRepositoriesProgress(IProgress<OperationProgress> inner) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) =>
+            inner.Report(value is { Completed: { } completed, Total: { } total }
+                ? new OperationProgress(AddedMessage(completed, total), completed, total)
+                : value);
+    }
+
     public const string FeatureExistsReason =
         "a Feature exists. The repositories of a Workspace cannot change until its Features are removed.";
 
@@ -131,7 +156,7 @@ public sealed class WorkspaceIncomingRepositories(
 
         var known = candidates.Where(c => c.State == CandidateState.Known).ToList();
         if (known.Count > 0)
-            progress.Report(known.Count == 1 ? $"Adding {known[0].DisplayName}..." : $"Adding {known.Count} repositories...");
+            progress.Report(AddingMessage);
 
         var added = known.Count == 0 ? [] : await LinkAsync(workspaceId, known, cancellationToken);
         var warnings = new List<string>();
