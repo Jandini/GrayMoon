@@ -9,7 +9,7 @@
 
 <PageTitle>Documents - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page documents-page @(IsExpanded ? "documents-page--expanded" : null)" @ref="_pageElement">
+<div class="container-fluid page-container grid-page documents-page @(IsReading ? "documents-page--reading" : null) @(IsExpanded ? "documents-page--expanded" : null)" @ref="_pageElement">
     <div class="grid-page-header">
         <div class="workspace-repos-header">
             <div class="workspace-repos-title-row">
@@ -69,6 +69,19 @@
                         </span>
                     }
                 </WorkspaceContextBar>
+                @* The reader has this button in its own bar, next to the tree it shows and hides. *@
+                @if (!IsReading)
+                {
+                    <button type="button"
+                            class="btn btn-outline-secondary flex-shrink-0 @(_showTree ? "documents-reader__toggle--on" : null)"
+                            title="@(_showTree ? "Hide tree" : "Show tree")"
+                            aria-label="@(_showTree ? "Hide tree" : "Show tree")"
+                            aria-pressed="@(_showTree ? "true" : "false")"
+                            disabled="@(_phase != CatalogPhase.Ready)"
+                            @onclick="ToggleTreeAsync">
+                        <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
+                    </button>
+                }
                 @* As on Changes: down is the next one, up the previous one, of the list as it is filtered and sorted. *@
                 <button type="button"
                         class="btn btn-outline-secondary flex-shrink-0"
@@ -126,56 +139,10 @@
         }
 
         <div class="documents-stage">
-            @* The grid stays in the page while a document is read (hidden, not removed), so its scroll position survives. *@
-            <div class="documents-stage__grid @(IsReading ? "documents-stage__grid--hidden" : null)" aria-hidden="@(IsReading ? "true" : "false")">
-                @if (_phase == CatalogPhase.Blocked)
-                {
-                    <div class="documents-empty">
-                        <i class="bi bi-journal-x documents-empty__icon" aria-hidden="true"></i>
-                        <div class="documents-empty__title">Documents are not available</div>
-                        <div class="documents-empty__text">@_blockedMessage</div>
-                        <button type="button" class="btn btn-outline-primary btn-sm text-nowrap" @onclick="ReloadAsync">Try again</button>
-                    </div>
-                }
-                else if (_phase == CatalogPhase.Loading || (_phase == CatalogPhase.Scanning && _rows.Count == 0))
-                {
-                    <div class="documents-empty">
-                        <span class="documents-empty__spinner" aria-hidden="true"></span>
-                        <div class="documents-empty__title">
-                            @(_phase == CatalogPhase.Scanning ? "Finding the markdown files of this folder" : "Loading documents")
-                        </div>
-                        @if (_phase == CatalogPhase.Scanning)
-                        {
-                            <div class="documents-empty__text">The first scan reads every folder once. After that the list opens at once.</div>
-                        }
-                    </div>
-                }
-                else
-                {
-                    <DocumentsGrid Rows="_visible"
-                                   HighlightTerms="_highlightTerms"
-                                   RootLabel="@_rootLabel"
-                                   SelectedPath="@_lastReadPath"
-                                   SortColumn="_sortColumn"
-                                   SortDescending="_sortDescending"
-                                   OnSort="OnSortAsync"
-                                   OnOpen="OpenFromGridAsync">
-                        <EmptyContent>
-                            <div class="documents-empty">
-                                <i class="bi bi-journal-text documents-empty__icon" aria-hidden="true"></i>
-                                <div class="documents-empty__title">@EmptyTitle</div>
-                                <div class="documents-empty__text">@EmptyText</div>
-                            </div>
-                        </EmptyContent>
-                    </DocumentsGrid>
-                }
-            </div>
-
             @* The tree column and its drag handle are the shared splitter of Changes (git-changes-splitter.js). Both stay
                in the page while the tree is hidden: the script keeps the elements it found, and a class (not the style
-               attribute, which holds the dragged width) hides them. *@
-            <div class="graymoon-splitter documents-reader" id="documents-reader-splitter" data-workspace-id="@WorkspaceId"
-                 style="display: @(IsReading ? "flex" : "none")">
+               attribute, which holds the dragged width) hides them. The tree is next to the list and next to a document. *@
+            <div class="graymoon-splitter documents-reader" id="documents-reader-splitter" data-workspace-id="@WorkspaceId">
                 <div class="graymoon-splitter__left documents-reader__tree @(_showTree ? null : "documents-reader__tree--hidden")">
                 @if (_showTree)
                 {
@@ -198,6 +165,7 @@
                                     class="git-diff-expand-btn"
                                     title="Show this document in the tree"
                                     aria-label="Show this document in the tree"
+                                    disabled="@(!IsReading)"
                                     @onclick="LocateCurrentInTreeAsync">
                                 <i class="bi bi-crosshair" aria-hidden="true"></i>
                             </button>
@@ -221,13 +189,60 @@
                         }
                         else
                         {
-                            <DocumentsTree Rows="_treeRows" SelectedPath="@_current?.RelativePath" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
+                            <DocumentsTree Rows="_treeRows" SelectedPath="@(_current?.RelativePath ?? _lastReadPath)" OnToggle="ToggleFolder" OnOpen="OpenFromTreeAsync" />
                             <div class="documents-tree-foot text-muted text-nowrap">@TreeCountText</div>
                         }
                 }
                 </div>
                 <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
                 <div class="graymoon-splitter__right documents-reader__main">
+                @* The grid stays in the page while a document is read (hidden, not removed), so its scroll position survives. *@
+                <div class="documents-stage__grid @(IsReading ? "documents-stage__grid--hidden" : null)" aria-hidden="@(IsReading ? "true" : "false")">
+                    @if (_phase == CatalogPhase.Blocked)
+                    {
+                        <div class="documents-empty">
+                            <i class="bi bi-journal-x documents-empty__icon" aria-hidden="true"></i>
+                            <div class="documents-empty__title">Documents are not available</div>
+                            <div class="documents-empty__text">@_blockedMessage</div>
+                            <button type="button" class="btn btn-outline-primary btn-sm text-nowrap" @onclick="ReloadAsync">Try again</button>
+                        </div>
+                    }
+                    else if (_phase == CatalogPhase.Loading || (_phase == CatalogPhase.Scanning && _rows.Count == 0))
+                    {
+                        <div class="documents-empty">
+                            <span class="documents-empty__spinner" aria-hidden="true"></span>
+                            <div class="documents-empty__title">
+                                @(_phase == CatalogPhase.Scanning ? "Finding the markdown files of this folder" : "Loading documents")
+                            </div>
+                            @if (_phase == CatalogPhase.Scanning)
+                            {
+                                <div class="documents-empty__text">The first scan reads every folder once. After that the list opens at once.</div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <DocumentsGrid Rows="_visible"
+                                       HighlightTerms="_highlightTerms"
+                                       RootLabel="@_rootLabel"
+                                       SelectedPath="@_lastReadPath"
+                                       SortColumn="_sortColumn"
+                                       SortDescending="_sortDescending"
+                                       OnSort="OnSortAsync"
+                                       OnOpen="OpenFromGridAsync">
+                            <EmptyContent>
+                                <div class="documents-empty">
+                                    <i class="bi bi-journal-text documents-empty__icon" aria-hidden="true"></i>
+                                    <div class="documents-empty__title">@EmptyTitle</div>
+                                    <div class="documents-empty__text">@EmptyText</div>
+                                </div>
+                            </EmptyContent>
+                        </DocumentsGrid>
+                    }
+                </div>
+
+                @* Shown, not rendered, with a document: the viewer inside keeps its state between documents. *@
+                <div class="documents-reader__pane" style="display: @(IsReading ? "flex" : "none")">
                 <div class="git-diff-chrome documents-reader__bar">
                     <div class="git-diff-chrome__tools documents-reader__left">
                         @* Next to the tree column it shows and hides. *@
@@ -383,6 +398,7 @@
                             }
                         </nav>
                     }
+                </div>
                 </div>
                 </div>
             </div>

@@ -91,11 +91,11 @@
     margin: 0 0 0.5rem;
 }
 
-.documents-reader__main > .documents-page__notice {
+.documents-reader__pane > .documents-page__notice {
     margin: 0.4rem 0.5rem 0;
 }
 
-/* ---- Stage: the grid and the reader share one box ---- */
+/* ---- Stage: the tree column, and next to it the grid and the reader in one box ---- */
 
 .documents-stage {
     position: relative;
@@ -108,7 +108,8 @@
 }
 
 .documents-stage__grid,
-.documents-reader {
+.documents-reader,
+.documents-reader__pane {
     position: absolute;
     inset: 0;
     display: flex;
@@ -344,15 +345,18 @@
 /* A row: the tree column (when shown), then the document column. Both start with a bar of the same height. */
 .documents-reader {
     flex-direction: row;
-    background: var(--bg-primary);
 }
 
+/* The box the grid and the open document share: both fill it, and only one is shown. */
 .documents-reader__main {
-    display: flex;
-    flex-direction: column;
+    position: relative;
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
+}
+
+.documents-reader__pane {
+    background: var(--bg-primary);
 }
 
 .documents-reader__bar,
