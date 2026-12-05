@@ -40,6 +40,26 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenMergePullRequestsDialogForLevelAsync(int? levelKey)
     {
+        // The level shows "push updated": its dependencies are out of date, so a merge now merges the old versions.
+        // The user is told and decides (issue 615).
+        if (ShowsLevelPushUpdated(levelKey))
+        {
+            ShowConfirm(
+                MergeWithOutdatedDependenciesMessage(levelKey),
+                () => OpenMergePullRequestsDialogForLevelCoreAsync(levelKey),
+                "Merge Anyway");
+            return;
+        }
+
+        await OpenMergePullRequestsDialogForLevelCoreAsync(levelKey);
+    }
+
+    internal static string MergeWithOutdatedDependenciesMessage(int? levelKey) =>
+        $"The dependencies of Level {levelKey} are out of date. Push Updated will change these repositories and their pull requests, "
+        + "so merging now merges the old dependency versions. Do you want to merge anyway?";
+
+    private async Task OpenMergePullRequestsDialogForLevelCoreAsync(int? levelKey)
+    {
         var ids = (await GetRepositoryIdsAtLevelAsync(levelKey)).ToHashSet();
         await OpenMergePullRequestsDialogAsync(
             ids,

@@ -30,8 +30,8 @@
             @if (ShowMerge)
             {
                 <button type="button"
-                        class="btn btn-warning dependency-level-action-badge text-nowrap"
-                        title="Merge the open pull requests of @Title (the same as Merge PRs... in the level menu)"
+                        class="btn @(MergeIsMuted ? "btn-secondary" : "btn-warning") dependency-level-action-badge text-nowrap"
+                        title="@MergeTitle"
                         disabled="@ActionsDisabled"
                         @onclick="HandleOpenMergePrs"
                         @onclick:stopPropagation>
@@ -165,6 +165,20 @@
         !isFeatureContext
         && levelKey.HasValue
         && levelKey == lowestLevelWithOpenPr;
+
+    /// <summary>
+    /// Pure rule for a gray "merge" badge: the level also shows "push updated", so its dependencies are out of date
+    /// and Update and Push comes first. The badge still opens Merge PRs...; the page warns before it does
+    /// (<c>OpenMergePullRequestsDialogForLevelAsync</c>).
+    /// </summary>
+    internal static bool DetermineMergeIsMuted(bool showPushUpdated, bool showMerge) => showPushUpdated && showMerge;
+
+    private bool MergeIsMuted => DetermineMergeIsMuted(ShowPushUpdated, ShowMerge);
+
+    private string MergeTitle =>
+        MergeIsMuted
+            ? $"The dependencies of {Title} are out of date: push updated comes first. Merge the open pull requests of {Title} anyway (asks first)"
+            : $"Merge the open pull requests of {Title} (the same as Merge PRs... in the level menu)";
 
     private async Task HandlePushUpdated()
     {
