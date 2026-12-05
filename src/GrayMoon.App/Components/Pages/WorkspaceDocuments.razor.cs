@@ -222,12 +222,14 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     protected override async Task OnInitializedAsync()
     {
         // Back on the page in the same tab: the search and the toggles are there from the first render; the
-        // document that was open is opened again once the rows are there (RestoreViewAsync).
+        // document that was open is opened again once the rows are there (RestoreViewAsync). Until then the
+        // page shows the document's pane as loading, never the list.
         _viewToRestore = ViewMemory.Get(WorkspaceId);
         if (_viewToRestore is { } view)
         {
             _query = view.Query;
             _statusFilter = new HashSet<string>(view.StatusLetters, StringComparer.Ordinal);
+            _restoringDocument = view.DocumentPath is not null;
         }
 
         var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
@@ -237,13 +239,36 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     /// <summary>What this page showed before it was left; taken once, by the first session whose rows are loaded.</summary>
     private WorkspaceDocumentsViewMemory.View? _viewToRestore;
 
+    /// <summary>
+    /// The page was left with a document open and that document is not on screen again yet. The document's pane is
+    /// shown as loading in place of the list, so the list is not seen for a moment first. It ends with the restore,
+    /// whatever its outcome, and when the session cannot get to it (blocked, or a first scan).
+    /// </summary>
+    private bool _restoringDocument;
+
+    /// <summary>The document's pane is on screen: with a document, or while the one of the last visit is opened again.</summary>
+    private bool ShowsReader => IsReading || _restoringDocument;
+
     /// <summary>Opens the document that was open when the page was left, when it is still a document of this context.</summary>
     private async Task RestoreViewAsync(WorkspaceFeatureContextId contextId)
     {
         var view = _viewToRestore;
         _viewToRestore = null;
-        if (view is { DocumentPath: { } path } && view.ContextId == contextId && _rowByPath.ContainsKey(path))
-            await ShowAsync(new DocumentLocation(path, view.Staged), heading: null, DocumentTrailStep.Push);
+        try
+        {
+            if (view is { DocumentPath: { } path } && view.ContextId == contextId && _rowByPath.ContainsKey(path))
+                await ShowAsync(new DocumentLocation(path, view.Staged), heading: null, DocumentTrailStep.Push);
+        }
+        finally
+        {
+            // Shown or not: the page is the document or the list from here on.
+            if (_restoringDocument)
+            {
+                _restoringDocument = false;
+                if (!_disposed)
+                    StateHasChanged();
+            }
+        }
     }
 
     /// <summary>Stores what is shown now, for the next visit of the page in this tab.</summary>
@@ -344,6 +369,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
                 // switch is not held up by it.
                 _automaticScanStarted = true;
                 _phase = CatalogPhase.Scanning;
+                _restoringDocument = false;
                 StateHasChanged();
                 _ = RunScanAsync(generation, contextId, ct, userRequested: false);
                 return;
@@ -382,6 +408,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     {
         _phase = CatalogPhase.Blocked;
         _blockedMessage = message;
+        _restoringDocument = false;
         StateHasChanged();
     }
 
