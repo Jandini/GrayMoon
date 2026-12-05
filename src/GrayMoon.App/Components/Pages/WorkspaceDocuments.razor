@@ -151,7 +151,7 @@
                                 <div>@TreeEmptyText</div>
                                 @if (IsTreeNarrowed)
                                 {
-                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowWholeTreeAsync">Show all documents</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => ShowWholeTreeAsync()">Show all documents</button>
                                 }
                             </div>
                         }
