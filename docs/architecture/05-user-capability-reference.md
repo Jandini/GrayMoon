@@ -72,7 +72,7 @@ Dependencies                     .NET Dependency (UsesDependencyGraph)
 Actions                          CI provider set (UsesCiIntegration); follows CI, not the type
 ```
 
-`WorkspacePageAccess` is the single policy for the left navigation and the pages. Direct navigation to an unavailable page renders `WorkspacePageGate` with "Projects/Packages/Dependencies are only available for .NET Dependency workspaces." or "CI is not enabled for this workspace." and a **Back to Repositories** link; it never redirects.
+`WorkspacePageAccess` is the single policy for the left navigation and the pages. Direct navigation to an unavailable page renders `WorkspacePageGate` with "Projects/Packages/Dependencies are only available for .NET Dependency workspaces." or "CI is not enabled for this workspace." and a **Back to Repositories** link; it never redirects. The GrayMoon logo at the top of the expanded navigation is a link to https://graymoon.io that opens outside the App (`target="_blank"`: a new browser tab, and in GrayMoon.Desktop the system browser through its new-window handling); with the navigation collapsed the logo is hidden and takes no clicks.
 
 On the Repositories grid (`WorkspaceGridPresentation`), a Basic Workspace has no Version column when versioning is off, a flat list (no dependency level groups), no dependency badges, no Update / Push Updated / Level Only / Update & Push controls, no Restore in the Sync menu, a standalone **Update Files** button shown only while a version file is out of date, and **Merge PRs...** in the header Branch menu (a flat grid has no level-header menus).
 
