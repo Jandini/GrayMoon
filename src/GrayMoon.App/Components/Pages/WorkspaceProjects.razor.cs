@@ -146,6 +146,12 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
 
     private async Task ResetAndLoadFromTopAsync()
     {
+        if (_disposed)
+        {
+            // Left the page: the loader is disposed and there is no grid to fill.
+            return;
+        }
+
         if (workspace == null && errorMessage == null)
         {
             return;

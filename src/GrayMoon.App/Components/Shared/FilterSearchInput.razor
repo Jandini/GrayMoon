@@ -180,6 +180,11 @@
         {
             // The circuit is gone, and the script's listeners with it.
         }
+        catch (TaskCanceledException)
+        {
+            // The circuit is being torn down: its pending script calls are canceled, and the script's
+            // listeners go with the page.
+        }
     }
 
     /// <summary>The browser's debounce ran out: the text on screen becomes the value.</summary>
