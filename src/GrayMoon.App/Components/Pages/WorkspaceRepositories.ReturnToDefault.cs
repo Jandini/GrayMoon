@@ -39,6 +39,8 @@ public sealed partial class WorkspaceRepositories
     {
         if (workspace == null || repositoryIds == null || repositoryIds.Count == 0 || IsJobRunning)
             return;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var jobContextId = RequireSelectedContextId();
         JobService.StartJob(PageJobKey,
@@ -143,6 +145,9 @@ public sealed partial class WorkspaceRepositories
 
         // Same overlay as a level or Return all: analysis fetches branch state through the Worker,
         // and that output only reaches the loading-overlay terminal inside a page job.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
+
         var jobContextId = RequireSelectedContextId();
         JobService.StartJob(PageJobKey, "Fetching latest branch state...", async (job, ct) =>
         {
@@ -414,6 +419,9 @@ public sealed partial class WorkspaceRepositories
                 "Return to Default is Workspace-only. After merges, refresh versions from default and Update Dependencies, or Remove Feature when done.");
             return;
         }
+
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var allLinks = await GetAllLinksForOperationAsync();
         var eligibleRepos = allLinks

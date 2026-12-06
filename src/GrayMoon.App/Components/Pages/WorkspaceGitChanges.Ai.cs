@@ -1,6 +1,7 @@
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Ai;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Ai;
 using GrayMoon.Common.Ai;
@@ -59,8 +60,11 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private bool IsAiControlDisabled => IsOwnPageJobRunning;
 
+    /// <summary>The AI error under the commit box; one that says the Worker is not connected is left to the Worker card.</summary>
     private string? _aiError =>
-        _aiLocalError ?? (CurrentCommitGenerationKey is { } key ? CommitGeneration.Error(key) : null);
+        WithoutWorkerMessage(_aiLocalError ?? (CurrentCommitGenerationKey is { } key ? CommitGeneration.Error(key) : null));
+
+    private static string? WithoutWorkerMessage(string? error) => MessageText.IsWorkerUnavailable(error) ? null : error;
 
     private AiGenerationWarning? _aiWarning =>
         CurrentCommitGenerationKey is { } key ? CommitGeneration.Warning(key) : null;

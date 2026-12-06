@@ -67,7 +67,7 @@
             </div>
             @if (errorMessage != null)
             {
-                <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+                <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
             }
         </div>
         @if (errorMessage == null)

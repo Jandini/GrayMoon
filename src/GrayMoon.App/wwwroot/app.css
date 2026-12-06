@@ -788,70 +788,7 @@ select:disabled,
     color: #fff !important;
 }
 
-/* Alerts */
-.alert {
-    border-color: var(--border-color);
-}
-
-.alert-danger {
-    background-color: rgba(244, 135, 113, 0.15);
-    border-color: var(--error);
-    color: var(--error);
-}
-
-.alert-warning {
-    background-color: rgba(255, 193, 7, 0.15);
-    border-color: var(--warning);
-    color: var(--warning);
-}
-
-.alert-success {
-    background-color: rgba(78, 201, 176, 0.15);
-    border-color: var(--success);
-    color: var(--success);
-}
-
-.alert-info {
-    background-color: rgba(79, 193, 255, 0.15);
-    border-color: var(--info);
-    color: var(--info);
-}
-
-/* Dialog callouts (GHA log error/warning treatment) */
-.gm-callout {
-    padding: 0.35rem 0.75rem;
-    margin-bottom: 0.75rem;
-    color: #d4d4d4;
-    white-space: normal;
-    overflow-wrap: break-word;
-    word-break: break-word;
-    border: none;
-    border-radius: 0;
-}
-
-.gm-callout--error {
-    background: rgba(248, 113, 113, 0.22);
-    box-shadow: inset 3px 0 0 #f87171;
-    white-space: pre-line;
-}
-
-.gm-callout--warning {
-    background: rgba(251, 191, 36, 0.22);
-    box-shadow: inset 3px 0 0 #fbbf24;
-    color: #fff;
-}
-
-.gm-callout--success {
-    background: rgba(52, 211, 153, 0.18);
-    box-shadow: inset 3px 0 0 #34d399;
-    color: #fff;
-}
-
-.gm-callout--info {
-    background: rgba(79, 193, 255, 0.15);
-    box-shadow: inset 3px 0 0 var(--info);
-    color: #fff;
-}
+/* Callouts, page strips, the bottom-right message corner and the unavailable-page moon: css/messages.css */
 
 /* Bootstrap's unchecked checkbox/radio is white on the dark theme. Put .form-check-input-gray
    next to .form-check-input on every new checkbox or radio so it is gray until checked. */

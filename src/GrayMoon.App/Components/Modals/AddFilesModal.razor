@@ -5,6 +5,7 @@
 @using GrayMoon.Application.Features
 @inject IWorkspaceFileSearchService FileSearchService
 @inject ILogger<AddFilesModal> Logger
+@inject WorkerNoticeService WorkerNotice
 @implements IDisposable
 
 @if (IsVisible)
@@ -94,7 +95,7 @@
                                         {
                                             <tr>
                                                 <td colspan="3" class="p-2">
-                                                    <div class="gm-callout gm-callout--error mb-0" role="alert">@searchError</div>
+                                                    <Callout Severity="MessageSeverity.Error" Text="@searchError" Class="mb-0" />
                                                 </td>
                                             </tr>
                                         }
@@ -270,6 +271,14 @@
             return;
         }
 
+        // Searching reads the folders through the Worker: without it the search is refused and the Worker card says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+        {
+            _search.Invalidate();
+            isSearching = false;
+            return;
+        }
+
         // A search that is still running is superseded, not kept: the newest pattern and repository win.
         var (generation, ct) = _search.Begin();
         searchError = null;
@@ -287,7 +296,8 @@
             }
             else
             {
-                searchError = "Search failed. Is the worker running?";
+                // No answer: the Worker went away during the search (the Worker card says so) or the search failed.
+                searchError = WorkerNotice.RefuseIfUnavailable() ? null : "Search failed. Check the logs for details.";
                 searchResults = new WorkerSearchFilesResponse { Files = new List<WorkerSearchFileItemDto>() };
             }
         }

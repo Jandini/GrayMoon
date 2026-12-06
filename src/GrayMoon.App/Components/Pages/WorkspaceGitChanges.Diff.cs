@@ -196,6 +196,14 @@ public sealed partial class WorkspaceGitChanges
         _diffError = null;
         _markdownPreviewError = null;
 
+        // Without the Worker nothing is read: the pane shows DiffNeedsWorkerText and the diff loads when it is back.
+        if (!WorkerBridge.IsWorkerConnected)
+        {
+            _isDiffLoading = false;
+            StateHasChanged();
+            return;
+        }
+
         // Load before the loading paint so a persisted wider-review preference does not flash the
         // file tree while the Worker fetches the diff (including on navigate-back restore).
         await EnsureDiffReviewExpandedLoadedAsync();

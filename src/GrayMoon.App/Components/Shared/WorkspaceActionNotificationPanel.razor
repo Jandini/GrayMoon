@@ -11,6 +11,8 @@
 @inject NavigationManager NavigationManager
 @inject IBackgroundJobService JobService
 @inject IToastService ToastService
+@inject WorkerNoticeService WorkerNotice
+@inject MessageCornerService Corner
 @inject ILogger<WorkspaceActionNotificationPanel> Logger
 
 @{
@@ -20,11 +22,12 @@
         .Where(n => n.WorkspaceId != suppressedId)
         .Where(n => !IsWorkspaceJobRunning(n.WorkspaceId))
         .ToList();
+    _visibleCount = visible.Count;
 }
 
 @if (visible.Count > 0)
 {
-    <div class="workspace-action-panel">
+    <div class="gm-corner__part">
         @foreach (var n in visible)
         {
             <div class="workspace-action-card">
@@ -276,6 +279,8 @@
                            OnCancel="ClosePushWithDependenciesModal" />
 
 @code {
+    private int _visibleCount;
+
     private sealed record DefaultBranchWarningModalState
     {
         public bool IsVisible { get; init; }
@@ -413,6 +418,8 @@
 
     private async Task RunUndoPushAsync(WorkspaceNotification n)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
@@ -489,6 +496,9 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // The cards are part of the bottom-right corner and never fold; the corner counts them.
+        Corner.SetFixedCount("workspace-actions", _visibleCount);
+
         if (!firstRender) return;
 
         _hubConnection = WorkspaceSyncHubConnectionHelper.Create(NavigationManager);
@@ -596,6 +606,8 @@
 
     private async Task RunUpdateAsync(WorkspaceNotification n)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
@@ -673,6 +685,8 @@
     /// </summary>
     private async Task PrepareUpdateAndPushAsync(WorkspaceNotification n, int? maxLevel)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
@@ -798,6 +812,8 @@
 
     private Task RunUpdateFilesAsync(int workspaceId)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
         PendingActionsService.Dismiss(workspaceId);
         JobService.StartJob(WorkspaceJobKey(workspaceId), "Updating file versions...", async (job, ct) =>
@@ -835,6 +851,8 @@
 
     private async Task RunPushAsync(WorkspaceNotification n)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
@@ -942,6 +960,8 @@
 
     private Task OnPullBadgeClickAsync(WorkspaceNotification n, NotificationRepo repo)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
         return RunPullSingleRepoAsync(workspaceId, repo.RepositoryId);
@@ -949,6 +969,8 @@
 
     private Task OnPushBadgeClickAsync(WorkspaceNotification n, NotificationRepo repo)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
 
@@ -1115,6 +1137,8 @@
 
     private Task RunPullSingleRepoAsync(int workspaceId, int repositoryId)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
         PendingActionsService.Dismiss(workspaceId);
         JobService.StartJob(WorkspaceJobKey(workspaceId), "Synchronizing commits...", async (job, ct) =>
@@ -1141,6 +1165,8 @@
 
     private async Task RunPullAsync(int workspaceId)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
         // The context is fixed when the button is pressed, not when the job gets to run.

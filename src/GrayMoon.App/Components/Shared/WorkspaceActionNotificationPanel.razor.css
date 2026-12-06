@@ -1,23 +1,11 @@
-.workspace-action-panel {
-    position: fixed;
-    bottom: 1.25rem;
-    right: 1.25rem;
-    z-index: 9990;
-    display: flex;
-    flex-direction: column;
-    gap: 0.625rem;
-    width: 400px;
-    max-width: calc(100vw - 2.5rem);
-    pointer-events: none;
-}
-
+/* A card of the bottom-right message corner (css/messages.css): the flat neutral card of the corner, with its shadow. */
 .workspace-action-card {
-    background-color: var(--bg-card, #252526);
-    border: 1px solid var(--border-color, #3e3e42);
-    border-radius: 0.375rem;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-    padding: 0.75rem 0.875rem;
-    pointer-events: all;
+    background-color: var(--gm-msg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    padding: 0.7rem 0.95rem;
+    pointer-events: auto;
     animation: notif-slide-in 0.28s ease-out both;
     position: relative;
 }
@@ -30,9 +18,9 @@
 }
 
 .workspace-action-card__title {
-    font-size: 0.875rem;
+    font-size: 0.85rem;
     font-weight: 600;
-    color: var(--text-primary, #cccccc);
+    color: var(--gm-msg-title);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

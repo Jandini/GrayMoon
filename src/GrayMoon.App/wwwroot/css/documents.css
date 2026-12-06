@@ -82,16 +82,13 @@
     border-color: var(--border-light);
 }
 
-.documents-page__notice {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
+/* A message card (css/messages.css, loaded later): :root so the spacing wins over .gm-callout's. */
+:root .documents-page__notice {
     flex: 0 0 auto;
     margin: 0 0 0.5rem;
 }
 
-.documents-reader__pane > .documents-page__notice {
+:root .documents-reader__pane > .documents-page__notice {
     margin: 0.4rem 0.5rem 0;
 }
 

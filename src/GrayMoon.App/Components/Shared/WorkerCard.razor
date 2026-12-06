@@ -1,0 +1,80 @@
+@implements IDisposable
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inject WorkerNoticeService WorkerNotice
+@inject MessageCornerService Corner
+@inject NavigationManager NavigationManager
+
+@* The Worker card: the lowest item of the bottom-right corner (css/messages.css). Rules in WorkerNoticeService. *@
+@{
+    var visible = WorkerNotice.IsVisible && !IsOnWorkerPage;
+}
+<div class="gm-corner__part">
+    @if (visible)
+    {
+        <div @key="@($"worker-{WorkerNotice.Attention}")"
+             class="gm-callout gm-callout--error gm-callout--actions-below@(WorkerNotice.Attention > 0 ? " gm-callout--attention" : "")"
+             role="alert">
+            <div class="gm-callout__body">
+                @if (WorkerNotice.NeedsUpdate)
+                {
+                    <div class="gm-callout__title">Worker needs an update</div>
+                    <div class="gm-callout__text">Its version does not match GrayMoon. Git, file and Feature actions are paused until it is updated.</div>
+                }
+                else
+                {
+                    <div class="gm-callout__title">Worker not connected</div>
+                    <div class="gm-callout__text">Git, file and Feature actions are paused until it is back.</div>
+                }
+            </div>
+            <button type="button" class="gm-callout__close" aria-label="Close" title="Close" @onclick="WorkerNotice.Close">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+            <div class="gm-callout__actions">
+                <a class="gm-callout__btn gm-callout__btn--primary" href="worker">@(WorkerNotice.NeedsUpdate ? "Update Worker" : "Open Worker")</a>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>The Worker usually connects within seconds of the App starting; the card waits this long first.</summary>
+    private const int StartupGraceMs = 4_000;
+
+    private Timer? _armTimer;
+    private bool _disposed;
+
+    private bool IsOnWorkerPage =>
+        string.Equals(new Uri(NavigationManager.Uri).AbsolutePath.TrimEnd('/'), "/worker", StringComparison.OrdinalIgnoreCase);
+
+    protected override void OnInitialized()
+    {
+        WorkerNotice.Changed += NotifyStateChanged;
+        NavigationManager.LocationChanged += OnLocationChanged;
+        _armTimer = new Timer(_ => WorkerNotice.Arm(), null, StartupGraceMs, Timeout.Infinite);
+    }
+
+    protected override void OnAfterRender(bool firstRender) =>
+        Corner.SetFixedCount("worker", WorkerNotice.IsVisible && !IsOnWorkerPage ? 1 : 0);
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => NotifyStateChanged();
+
+    private void NotifyStateChanged()
+    {
+        if (_disposed)
+            return;
+
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed)
+                StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _armTimer?.Dispose();
+        WorkerNotice.Changed -= NotifyStateChanged;
+        NavigationManager.LocationChanged -= OnLocationChanged;
+    }
+}

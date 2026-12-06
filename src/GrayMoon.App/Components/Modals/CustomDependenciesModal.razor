@@ -100,7 +100,7 @@
                     </div>
                     @if (ErrorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error mt-3 mb-0" role="alert">@ErrorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" Class="mt-3 mb-0" />
                     }
                 </div>
                 <div class="modal-footer">

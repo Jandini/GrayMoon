@@ -19,14 +19,11 @@
                         <p class="mb-2 fw-semibold">@_panel.Headline</p>
                         @if (_panel.SyncError is not null)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                <div>@ImportResultPanel.SyncRetryHint</div>
-                                <div class="small text-muted mt-1">@_panel.SyncError</div>
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Title="@ImportResultPanel.SyncRetryHint" Text="@_panel.SyncError" Class="mb-3" />
                         }
                         @foreach (var warning in _panel.Warnings)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">@warning</div>
+                            <Callout Severity="MessageSeverity.Warning" Text="@warning" Class="mb-3" />
                         }
                         @if (_panel.HasUnresolved)
                         {
@@ -56,19 +53,8 @@
                     <div class="modal-body">
                         <p class="text-muted mb-3">Import a folder that is already on this computer as a GrayMoon Workspace. Nothing in the folder is deleted or reset.</p>
 
-                        @if (IsWorkerVersionMismatch)
-                        {
-                            <div class="@RestoreWorkspaceModal.ValidationCalloutClass" role="alert">
-                                <div class="mb-1">Update the GrayMoon Worker before importing a Workspace.</div>
-                                <div class="small font-monospace">App:&nbsp;&nbsp;&nbsp; @(WorkerConnectionTracker.AppSemVer ?? "unknown")</div>
-                                <div class="small font-monospace mb-2">Worker: @(WorkerConnectionTracker.WorkerSemVer ?? "unknown")</div>
-                                <button type="button" class="btn btn-sm btn-outline-dark text-nowrap" @onclick="OpenWorkerPage">Update Worker</button>
-                            </div>
-                        }
-                        else if (WorkerUnavailable is not null)
-                        {
-                            <div class="@RestoreWorkspaceModal.ValidationCalloutClass" role="alert">Worker is not available. Start the GrayMoon Worker to import a Workspace.</div>
-                        }
+                        @* An unavailable or outdated Worker is not shown here: Import is refused and the Worker card in
+                           the bottom-right corner says so (WorkerNoticeService). *@
 
                         <div class="mb-3">
                             <label class="form-label text-nowrap" for="import-workspace-folder">Folder</label>
@@ -83,11 +69,11 @@
                                               ShowFetch="false" />
                             @if (_foldersError is not null)
                             {
-                                <div class="@RestoreWorkspaceModal.ValidationCalloutClass mt-2" role="alert">@_foldersError</div>
+                                <Callout Severity="MessageSeverity.Error" Text="@_foldersError" Class="mt-2" />
                             }
                             else if (!_foldersLoading && _folders.Count == 0)
                             {
-                                <div class="gm-callout gm-callout--info mt-2" role="status">@ImportWorkspaceFlow.NoFoldersMessage</div>
+                                <Callout Severity="MessageSeverity.Info" Text="@ImportWorkspaceFlow.NoFoldersMessage" Class="mt-2" />
                             }
                             @if (FolderPath.Length > 0)
                             {
@@ -103,11 +89,10 @@
                         }
                         else if (_preflight is { Success: false } failed)
                         {
-                            <div class="@RestoreWorkspaceModal.ValidationCalloutClass" role="alert">
-                                <div>@failed.Error</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@failed.Error">
                                 @if (failed.NotLinked.Count > 0)
                                 {
-                                    <ul class="restore-missing-list small mb-0 mt-1">
+                                    <ul class="gm-callout__list">
                                         @foreach (var line in failed.NotLinked)
                                         {
                                             <li>@line</li>
@@ -116,9 +101,11 @@
                                 }
                                 @if (failed.NeedsConnectors)
                                 {
-                                    <button type="button" class="btn btn-sm btn-outline-dark text-nowrap mt-2" @onclick="OpenConnectors">Open Connectors</button>
+                                    <div class="mt-2">
+                                        <button type="button" class="gm-callout__btn gm-callout__btn--primary" @onclick="OpenConnectors">Open Connectors</button>
+                                    </div>
                                 }
-                            </div>
+                            </Callout>
                         }
                         else if (_preflight is { Success: true } preview)
                         {
@@ -157,27 +144,31 @@
 
                             @if (preview.Note is not null)
                             {
-                                <div class="gm-callout gm-callout--info mb-3" role="status">@preview.Note</div>
+                                <Callout Severity="MessageSeverity.Info" Text="@preview.Note" Class="mb-3" />
                             }
 
                             @if (preview.NotLinked.Count > 0)
                             {
-                                <div class="gm-callout gm-callout--warning mb-3" role="status">
-                                    <div>@(preview.NotLinked.Count == 1 ? "1 repository in the folder is not linked and stays as it is:" : $"{preview.NotLinked.Count} repositories in the folder are not linked and stay as they are:")</div>
-                                    <ul class="restore-missing-list small mb-0 mt-1">
+                                <Callout Severity="MessageSeverity.Warning"
+                                         Title="@(preview.NotLinked.Count == 1 ? "1 repository in the folder is not linked." : $"{preview.NotLinked.Count} repositories in the folder are not linked.")"
+                                         Text="@(preview.NotLinked.Count == 1 ? "It stays as it is:" : "They stay as they are:")"
+                                         Class="mb-3" Role="status">
+                                    <ul class="gm-callout__list">
                                         @foreach (var line in preview.NotLinked)
                                         {
                                             <li>@line</li>
                                         }
                                     </ul>
-                                </div>
+                                </Callout>
                             }
 
                             @if (preview.MissingRepositories.Count > 0 || preview.MissingConnectors.Count > 0)
                             {
-                                <div class="gm-callout gm-callout--warning mb-3" role="status">
-                                    <div>The definition lists repositories or connectors that are not available on this computer. The workspace can still be imported.</div>
-                                    <ul class="restore-missing-list small mb-0 mt-1">
+                                <Callout Severity="MessageSeverity.Warning"
+                                         Title="Some repositories or connectors are not on this computer."
+                                         Text="The definition lists them, but they are not available here. The workspace can still be imported."
+                                         Class="mb-3" Role="status">
+                                    <ul class="gm-callout__list">
                                         @foreach (var repository in preview.MissingRepositories)
                                         {
                                             <li>@repository</li>
@@ -187,7 +178,7 @@
                                             <li>Connector: @connector</li>
                                         }
                                     </ul>
-                                </div>
+                                </Callout>
                             }
 
                             @if (!preview.ProfileFromDefinition)
@@ -222,13 +213,12 @@
 
                         @if (_error is not null)
                         {
-                            <div class="@RestoreWorkspaceModal.ValidationCalloutClass" role="alert">
-                                <div>@_error</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@_error">
                                 @if (_errorResidue is not null)
                                 {
-                                    <div class="small mt-1">@_errorResidue</div>
+                                    <div class="gm-callout__text mt-1">@_errorResidue</div>
                                 }
-                            </div>
+                            </Callout>
                         }
                     </div>
                     <div class="modal-footer">

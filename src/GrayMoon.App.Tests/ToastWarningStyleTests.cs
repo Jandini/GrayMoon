@@ -50,15 +50,17 @@ public sealed class ToastWarningStyleTests
     }
 
     [Fact]
-    public void The_component_gives_a_warning_its_own_style_and_the_long_display_time()
+    public void The_corner_gives_a_warning_its_own_style_and_the_long_display_time()
     {
-        var app = Path.Combine(Conventions.ConventionSource.AppDirectory, "Components", "Shared");
-        var razor = File.ReadAllText(Path.Combine(app, "Toast.razor"));
-        var css = File.ReadAllText(Path.Combine(app, "Toast.razor.css"));
+        var shared = Path.Combine(Conventions.ConventionSource.AppDirectory, "Components", "Shared");
+        var razor = File.ReadAllText(Path.Combine(shared, "MessageCorner.razor"));
+        var css = File.ReadAllText(Path.Combine(Conventions.ConventionSource.AppDirectory, "wwwroot", "css", "messages.css"));
 
-        Assert.Contains("isWarning ? \"toast-bubble--warning\"", razor);
-        Assert.Contains("ToastService.IsError || ToastService.IsWarning ? 6_000 : 2_500", razor);
-        Assert.Contains(".toast-bubble--warning {", css);
+        Assert.Contains("MessageText.CalloutClass(toast.Severity)", razor);
+        Assert.Contains("--gm-toast-ms: @(toast.DurationMs)ms", razor);
+        Assert.Equal("gm-callout gm-callout--warning", MessageText.CalloutClass(MessageSeverity.Warning));
+        Assert.Equal(ToastService.LongDurationMs, ToastService.DurationFor(MessageSeverity.Warning));
+        Assert.Contains(".gm-callout--warning {", css);
     }
 
     [Fact]

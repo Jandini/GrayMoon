@@ -3,6 +3,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Queries;
+using GrayMoon.App.Services.Ui;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
@@ -16,10 +17,10 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
     private ElementReference _tbodyRef;
 
     [Inject] private IJSRuntime JSRuntime { get; set; } = default!;
+    [Inject] private MessageCornerService Corner { get; set; } = default!;
 
-    private IReadOnlyList<ConnectorFetchError>? connectorErrors;
-    private IReadOnlyList<RenamedRepositoryInfo>? renamedRepositories;
-    private IReadOnlyList<KeptRepositoryInfo>? keptMissingFromProvider;
+    /// <summary>Keys of the fetch results in the bottom-right corner; a new fetch replaces them.</summary>
+    internal static readonly string[] FetchResultKeys = ["repositories:connector-errors", "repositories:renamed", "repositories:missing"];
     private string? errorMessage;
     private string searchTerm = string.Empty;
     private string _effectiveSearch = string.Empty;
@@ -63,9 +64,44 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
         }
     }
 
-    private void DismissConnectorErrors()
+    /// <summary>
+    /// What a repository fetch reports beside the list, as results for the bottom-right corner: connector errors,
+    /// repositories renamed on the provider, and repositories the provider no longer returns that Workspaces keep.
+    /// </summary>
+    internal static IReadOnlyList<CornerResult> BuildFetchResults(
+        IReadOnlyList<ConnectorFetchError> connectorErrors,
+        IReadOnlyList<RenamedRepositoryInfo> renamed,
+        IReadOnlyList<KeptRepositoryInfo> keptMissing,
+        DateTime atUtc)
     {
-        connectorErrors = null;
+        static string? Owner(string? org) => string.IsNullOrWhiteSpace(org) ? null : org;
+
+        var results = new List<CornerResult>();
+        if (connectorErrors.Count > 0)
+            results.Add(new CornerResult(
+                FetchResultKeys[0],
+                MessageSeverity.Error,
+                connectorErrors.Count == 1 ? "A connector could not be read" : "Connectors could not be read",
+                "The repositories of the connectors below were not fetched.",
+                connectorErrors.Select(error => new CornerLine(error.ConnectorName, error.Message)).ToList(),
+                atUtc));
+        if (renamed.Count > 0)
+            results.Add(new CornerResult(
+                FetchResultKeys[1],
+                MessageSeverity.Warning,
+                renamed.Count == 1 ? "A repository was renamed" : "Repositories were renamed",
+                "They were renamed on the provider and updated here automatically.",
+                renamed.Select(rename => new CornerLine(rename.OldName, Owner: Owner(rename.OrgName), RenamedTo: rename.NewName)).ToList(),
+                atUtc));
+        if (keptMissing.Count > 0)
+            results.Add(new CornerResult(
+                FetchResultKeys[2],
+                MessageSeverity.Warning,
+                "Not found on the provider",
+                "Their connector no longer returns them. They are kept because Workspaces use them.",
+                keptMissing.Select(kept => new CornerLine(kept.RepositoryName, "Used by " + string.Join(", ", kept.WorkspaceNames), Owner(kept.OrgName))).ToList(),
+                atUtc));
+        return results;
     }
 
     public void Dispose()
@@ -232,7 +268,8 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
             fetchedRepositoryCount = null;
             await InvokeAsync(StateHasChanged);
             errorMessage = null;
-            connectorErrors = null;
+            foreach (var key in FetchResultKeys)
+                Corner.Remove(key);
 
             var progress = new Progress<int>(count =>
             {
@@ -241,9 +278,8 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
             });
             using var terminal = TerminalSinkContext.Use(_fetchTerminal);
             var result = await RepositoryService.RefreshRepositoriesAsync(progress, _fetchRepositoriesCts.Token);
-            connectorErrors = result.ConnectorErrors.Count > 0 ? result.ConnectorErrors : null;
-            renamedRepositories = result.RenamedRepositories.Count > 0 ? result.RenamedRepositories : null;
-            keptMissingFromProvider = result.KeptMissingFromProvider.Count > 0 ? result.KeptMissingFromProvider : null;
+            foreach (var fetchResult in BuildFetchResults(result.ConnectorErrors, result.RenamedRepositories, result.KeptMissingFromProvider, DateTime.UtcNow))
+                Corner.Post(fetchResult);
             catalogHasAny = await RepositoryListQueryService.AnyAsync();
             await ResetAndLoadFromTopAsync();
         }

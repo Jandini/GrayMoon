@@ -82,41 +82,36 @@
                             OnContinueRemoval="OnRequestRemoveFeatureFromSelectorAsync"
                             OnRequestRemove="OnRequestRemoveFeatureFromSelectorAsync"
                             OnChanged="OnFeatureStatusChangedAsync" />
-        @if (_isReadOnlyContext)
+        @* Page states: one-line strips above the grid (css/messages.css). Blocking ones (Repair) have no Dismiss; only
+           the informational drift strip can be dismissed. Update / Push results are in the bottom-right corner. *@
+        @if (_isReadOnlyContext || ShowManifestDriftBanner || errorMessage != null || UngroupedLevelErrorMessage != null)
         {
-            <div class="page-warning-callout page-callout-with-actions page-callout" role="status">
-                <span title="This Feature needs attention. Use Repair to continue.">This Feature needs attention. Use Repair to continue.</span>
-                <button type="button" class="page-callout-action page-callout-action--primary"
-                        disabled="@IsJobRunning"
-                        @onclick="() => OpenFeatureStatusPanel()">Repair</button>
-            </div>
-        }
-        @if (ShowManifestDriftBanner)
-        {
-            <div class="page-warning-callout page-callout-with-actions page-callout" role="alert">
-                <span title="@ManifestDriftBannerText">@ManifestDriftBannerText</span>
-                <button type="button" class="page-callout-action page-callout-action--primary"
-                        disabled="@_isResolvingManifestDrift"
-                        @onclick="WriteWorkspaceDefinitionToDiskAsync">Write Workspace definition to disk</button>
-                <button type="button" class="page-callout-action page-callout-action--secondary"
-                        disabled="@_isResolvingManifestDrift"
-                        @onclick="DismissManifestDriftAsync">Dismiss</button>
-            </div>
-        }
-        @if (errorMessage != null)
-        {
-            <div class="page-error-callout page-callout repo-error-line" role="alert" title="@errorMessage">@errorMessage</div>
-        }
-        @if (UngroupedLevelErrorMessage != null)
-        {
-            <div class="page-error-callout page-callout repo-error-line" role="alert" title="@UngroupedLevelErrorMessage">@UngroupedLevelErrorMessage</div>
-        }
-        @if (OperationOutcomeBanner is { } outcomeBanner)
-        {
-            <div class="page-error-callout page-callout-with-actions page-callout" role="alert">
-                <span title="@outcomeBanner">@outcomeBanner</span>
-                <button type="button" class="page-callout-action page-callout-action--secondary"
-                        @onclick="DismissOperationOutcome">Dismiss</button>
+            <div class="gm-strips">
+                @if (_isReadOnlyContext)
+                {
+                    <Callout Severity="MessageSeverity.Warning" Strip="true" Title="This Feature needs attention." Text="Use Repair to continue." Role="status">
+                        <Actions>
+                            <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@IsJobRunning" @onclick="() => OpenFeatureStatusPanel()">Repair</button>
+                        </Actions>
+                    </Callout>
+                }
+                @if (ShowManifestDriftBanner)
+                {
+                    <Callout Severity="MessageSeverity.Warning" Strip="true" Title="@ManifestDriftBannerBaseText" Text="@_manifestDriftDetailText">
+                        <Actions>
+                            <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@_isResolvingManifestDrift" @onclick="WriteWorkspaceDefinitionToDiskAsync">Write Workspace definition to disk</button>
+                            <button type="button" class="gm-callout__btn" disabled="@_isResolvingManifestDrift" @onclick="DismissManifestDriftAsync">Dismiss</button>
+                        </Actions>
+                    </Callout>
+                }
+                @if (errorMessage != null)
+                {
+                    <Callout Severity="MessageSeverity.Error" Strip="true" Text="@errorMessage" />
+                }
+                @if (UngroupedLevelErrorMessage != null)
+                {
+                    <Callout Severity="MessageSeverity.Error" Strip="true" Text="@UngroupedLevelErrorMessage" />
+                }
             </div>
         }
     </div>

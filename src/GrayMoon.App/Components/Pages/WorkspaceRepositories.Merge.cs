@@ -570,6 +570,7 @@ public sealed partial class WorkspaceRepositories
             }
         }, new PageJobOptions
         {
+            NeedsWorker = false,
             RefreshOnSuccess = false,
             CancelToast = "Merge cancelled.",
             OnError = ex => Logger.LogError(ex, "Merge pull request job failed for repo {RepositoryId}, PR #{PrNumber}", repositoryId, prNumber)

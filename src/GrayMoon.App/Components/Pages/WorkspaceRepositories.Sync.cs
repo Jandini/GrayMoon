@@ -78,6 +78,9 @@ public sealed partial class WorkspaceRepositories
     private Task QuickFetchAsync()
     {
         if (workspace == null || !HasRepositories || IsJobRunning) return Task.CompletedTask;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
+
         var jobContextGeneration = _contextGeneration;
         var jobContextId = RequireSelectedContextId();
         JobService.StartJob(PageJobKey, "Fetching commits...", async (job, ct) =>
@@ -144,6 +147,9 @@ public sealed partial class WorkspaceRepositories
 
     private Task RunSyncJobAsync(IReadOnlyList<int>? repositoryIds, string jobLabel, bool skipDependencyLevelPersistence)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
+
         var jobContextGeneration = _contextGeneration;
         var jobContextId = RequireSelectedContextId();
         JobService.StartJob(PageJobKey, jobLabel, async (job, ct) =>
@@ -203,9 +209,9 @@ public sealed partial class WorkspaceRepositories
             }
             catch (WorkerNotConnectedException ex)
             {
+                // The Worker went away during the sync: the Worker card says so, not a page strip.
                 Logger.LogError(ex, "Sync failed for workspace {WorkspaceId}", WorkspaceId);
-                if (jobContextGeneration == _contextGeneration)
-                    SafeInvoke(() => SetPageError($"Sync failed. {ex.Message}"));
+                SafeInvoke(() => WorkerNotice.RefuseIfUnavailable());
                 throw;
             }
             catch (ConnectorHealthException ex)

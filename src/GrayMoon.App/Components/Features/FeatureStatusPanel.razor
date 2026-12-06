@@ -1,6 +1,7 @@
 @using GrayMoon.Application.Features
 @inject IWorkspaceFeatureOperations FeatureOperations
 @inject ILogger<FeatureStatusPanel> Logger
+@inject WorkerNoticeService WorkerNotice
 
 @if (IsVisible && FeatureContextId is { } contextId)
 {
@@ -26,7 +27,7 @@
                     }
                     @if (!string.IsNullOrWhiteSpace(_actionError))
                     {
-                        <div class="gm-callout gm-callout--error mb-3" role="alert">@_actionError</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_actionError" Class="mb-3" />
                     }
                     @if (_actionResults is { Count: > 0 } actionResults)
                     {
@@ -82,7 +83,7 @@
                         </ul>
                         @if (commonRowError is not null)
                         {
-                            <div class="gm-callout gm-callout--error mt-2 mb-0" role="alert">@commonRowError</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@commonRowError" Class="mt-2 mb-0" />
                         }
                     }
                 </div>
@@ -170,6 +171,9 @@
     {
         if (FeatureContextId is not { } contextId)
             return;
+        // Repairing works on the worktrees through the Worker: without it the click is refused and the Worker card says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         _busy = true;
         _actionError = null;
         try
@@ -196,6 +200,8 @@
     private async Task RollbackAsync()
     {
         if (FeatureContextId is not { } contextId)
+            return;
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
         _busy = true;
         _actionError = null;

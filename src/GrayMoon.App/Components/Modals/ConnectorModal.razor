@@ -263,7 +263,7 @@
 
                             @if (ErrorMessage != null)
                             {
-                                <div class="gm-callout gm-callout--error" role="alert">@ErrorMessage</div>
+                                <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" />
                             }
                             <div class="modal-footer">
                                 <button type="button" class="btn btn-secondary" @onclick="OnCancel">Cancel</button>
@@ -286,7 +286,7 @@
                         }
                         @if (ErrorMessage != null)
                         {
-                            <div class="gm-callout gm-callout--error" role="alert">@ErrorMessage</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" />
                         }
                         <div class="modal-footer">
                             <button type="button" class="btn btn-secondary" @onclick="OnCancel">Cancel</button>

@@ -24,14 +24,6 @@
     color: var(--text-primary);
 }
 
-:root .restore-validation-error {
-    background: rgba(244, 135, 113, 0.12);
-    color: var(--text-primary);
-    border: 1px solid rgba(244, 135, 113, 0.35);
-    box-shadow: none;
-    border-radius: 0.25rem;
-}
-
 :root .restore-missing-list {
     max-height: 9rem;
     overflow-y: auto;

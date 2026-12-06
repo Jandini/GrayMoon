@@ -89,4 +89,12 @@ public static class WorkspacePageAccess
             _ => $"{page} is not available for this workspace."
         }
     };
+
+    /// <summary>The one sentence under the title of the unavailable page.</summary>
+    public static string GetUnavailableDetail(WorkspacePageAccessOutcome outcome) => outcome switch
+    {
+        WorkspacePageAccessOutcome.Available => string.Empty,
+        WorkspacePageAccessOutcome.WorkspaceNotFound => "It may have been removed. Open another Workspace from the list.",
+        _ => "The Workspace profile decides which pages a Workspace has. Edit the Workspace to change it."
+    };
 }

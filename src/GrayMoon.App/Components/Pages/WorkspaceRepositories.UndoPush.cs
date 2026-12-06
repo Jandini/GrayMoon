@@ -13,6 +13,8 @@ public sealed partial class WorkspaceRepositories
     {
         if (workspace == null || IsJobRunning)
             return;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var allLinks = await GetAllLinksForOperationAsync();
         var reposWithOutgoing = allLinks
@@ -39,6 +41,9 @@ public sealed partial class WorkspaceRepositories
     private Task OnUndoPushProceedAsync(bool keepChanges)
     {
         if (workspace == null || IsJobRunning || _undoPushModal.RepositoryLinks.Count == 0)
+            return Task.CompletedTask;
+
+        if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
 
         CloseUndoPushModal();

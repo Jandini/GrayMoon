@@ -27,7 +27,7 @@
                 <div class="modal-body">
                     @if (!string.IsNullOrEmpty(_error))
                     {
-                        <div class="gm-callout gm-callout--error mb-3" role="alert">@_error</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_error" Class="mb-3" />
                     }
                     @if (_plan is null)
                     {
@@ -94,9 +94,7 @@
                         }
                         else
                         {
-                            <div class="gm-callout @CalloutClass mb-3" role="alert">
-                                @StatusHeadline
-                            </div>
+                            <Callout Severity="@HeadlineSeverity" Text="@StatusHeadline" Class="mb-3" />
                         }
                         <p class="mb-2 fw-semibold">This will remove the following from your computer:</p>
                         @if (AllRepositoriesNothingPending)
@@ -152,22 +150,15 @@
                         }
                         @if (AnyRepoStatusUnknown)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                Could not check this repository. Make sure the Worker is running, then try again.
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Text="Could not check this repository. Make sure the Worker is running, then try again." Class="mb-3" />
                         }
                         @if (_plan.PullRequestStatusUnknown)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                Could not check pull requests. GitHub may be offline or rate limited.
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Text="Could not check pull requests. GitHub may be offline or rate limited." Class="mb-3" />
                         }
                         @if (!AnyRepoStatusUnknown && (ShowDiscardCheckbox || ShowForceCheckbox))
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                Some work in this Feature hasn't been safely saved yet (see above). Removing it now
-                                will permanently delete that work. Confirm below to continue anyway.
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Title="Some work in this Feature hasn't been safely saved yet." Text="Removing it now permanently deletes that work (see above). Confirm below to continue anyway." Class="mb-3" />
                             @if (ShowDiscardCheckbox)
                             {
                                 <div class="form-check mb-1">
@@ -645,12 +636,12 @@
         }
     }
 
-    private string CalloutClass => _plan?.Classification switch
+    private MessageSeverity HeadlineSeverity => _plan?.Classification switch
     {
-        RemoveFeatureClassification.Abandoned => "gm-callout--warning",
-        RemoveFeatureClassification.NeedsRepair => "gm-callout--warning",
-        RemoveFeatureClassification.Completed when HasUnsavedWork => "gm-callout--warning",
-        _ => "gm-callout--info"
+        RemoveFeatureClassification.Abandoned => MessageSeverity.Warning,
+        RemoveFeatureClassification.NeedsRepair => MessageSeverity.Warning,
+        RemoveFeatureClassification.Completed when HasUnsavedWork => MessageSeverity.Warning,
+        _ => MessageSeverity.Info
     };
 
     /// <summary>Plain-language, per-repository summary replacing raw field dumps like "worktree present; 3 outgoing".</summary>

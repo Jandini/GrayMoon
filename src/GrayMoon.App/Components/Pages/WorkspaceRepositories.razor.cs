@@ -23,6 +23,8 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
     [Inject] private ILogger<WorkspaceRepositories> Logger { get; set; } = default!;
     [Inject] private IJSRuntime JSRuntime { get; set; } = default!;
     [Inject] private IToastService ToastService { get; set; } = default!;
+    [Inject] private MessageCornerService Corner { get; set; } = default!;
+    [Inject] private WorkerNoticeService WorkerNotice { get; set; } = default!;
     [Inject] private IOptions<GrayMoon.App.Models.WorkspaceOptions> WorkspaceOptions { get; set; } = default!;
     [Inject] private WorkspaceFileVersionService FileVersionService { get; set; } = default!;
     [Inject] private IWorkspacePushOperations PushOperations { get; set; } = default!;
@@ -271,6 +273,10 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
     {
         if (IsJobRunning)
             return;
+        // Removing a Feature works on its worktrees through the Worker: without it the dialog does not open and the
+        // Worker card says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         _removeFeatureContextId = contextId;
         _removeFeaturePlan = null;
@@ -458,6 +464,7 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        PostStoredOperationOutcome();
         await OnAfterRenderRealtimeAsync(firstRender);
 
         if (!_prPollingStarted && hasLoadedOnce && !_disposed)

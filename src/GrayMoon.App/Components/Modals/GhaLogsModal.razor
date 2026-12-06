@@ -35,11 +35,11 @@
                     }
                     else if (_errorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error m-3" role="alert">@_errorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-3" />
                     }
                     else if (_jobs.Count == 0)
                     {
-                        <div class="alert alert-secondary m-3">No job logs available for this run.</div>
+                        <Callout Severity="MessageSeverity.Info" Title="No job logs are available for this run." Class="m-3" />
                     }
                     else
                     {

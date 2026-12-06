@@ -1,5 +1,6 @@
 using GrayMoon.App.Services.Ai;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Ai;
 using GrayMoon.Common.Ai;
@@ -32,7 +33,9 @@ public partial class NewPullRequestModal
 
     private bool _aiGenerating => Generation.IsRunning(GenerationKey);
 
-    private string? _aiError => _aiLocalError ?? Generation.Error(GenerationKey);
+    /// <summary>The AI error in the dialog; one that says the Worker is not connected is left to the Worker card.</summary>
+    private string? _aiError =>
+        _aiLocalError ?? (Generation.Error(GenerationKey) is { } error && !MessageText.IsWorkerUnavailable(error) ? error : null);
 
     private AiGenerationWarning? _aiWarning => Generation.Warning(GenerationKey);
 

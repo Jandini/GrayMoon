@@ -127,11 +127,8 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         if (IsJobRunning || _defaultBranchWarningModal.IsVisible)
         {
@@ -438,11 +435,8 @@ public sealed partial class WorkspaceGitChanges
     /// the page's LoadingOverlay/terminal job since it spans every repository in the section.</summary>
     private void BulkSectionActionAsync(bool unstageStagedSection)
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         var inSection = (_view?.Repositories ?? [])
             .Where(r => unstageStagedSection ? r.StagedCount > 0 : r.ChangedCount > 0)

@@ -3,6 +3,7 @@
 @using GrayMoon.App.Services
 @using GrayMoon.App.Api.Endpoints
 @inject IWorkerBridge WorkerBridge
+@inject WorkerNoticeService WorkerNotice
 @inject IJSRuntime JS
 
 @if (IsVisible)
@@ -30,7 +31,7 @@
                     }
                     else if (_errorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error m-3" role="alert">@_errorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-3" />
                     }
                     else
                     {
@@ -127,11 +128,11 @@
     {
         try
         {
-            if (!WorkerBridge.IsWorkerConnected)
+            // The Worker went away after the dialog opened: the Worker card says so and the dialog closes.
+            if (WorkerNotice.RefuseIfUnavailable())
             {
-                _errorMessage = "Worker is not connected.";
                 _isLoading = false;
-                await InvokeAsync(StateHasChanged);
+                await CloseAsync();
                 return;
             }
             if (string.IsNullOrWhiteSpace(WorkspaceRoot))

@@ -15,7 +15,7 @@
                     <p class="mb-2">@Message</p>
                     @if (AnyCommitsWillBeLost)
                     {
-                        <div class="gm-callout gm-callout--error" role="alert">One or more repositories have local commits that are not on the default branch. These commits will be permanently lost when the branch is deleted. This cannot be undone.</div>
+                        <Callout Severity="MessageSeverity.Error" Title="Local commits will be lost." Text="One or more repositories have commits that are not on the default branch. They are permanently lost when the branch is deleted. This cannot be undone." />
                     }
                     @if (RepoItems.Count > 0)
                     {

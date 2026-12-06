@@ -25,6 +25,7 @@
 @inject IWorkspaceCapabilitiesResolver CapabilitiesResolver
 @inject WorkspaceContextNavigationService ContextNavigation
 @inject IToastService ToastService
+@inject WorkerNoticeService WorkerNotice
 @inject ILogger<WorkspaceFiles> Logger
 @using WorkspaceModel = GrayMoon.App.Models.Workspace
 
@@ -79,7 +80,7 @@
         </div>
         @if (errorMessage != null)
         {
-            <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+            <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
         }
     </div>
     @if (errorMessage == null)
@@ -381,6 +382,10 @@
 
     private void OpenViewFileModal(WorkspaceFileDto f)
     {
+        // The file is read through the Worker: without it the dialog does not open and the Worker card says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         viewingFile = f;
         showViewFileModal = true;
     }
@@ -452,6 +457,9 @@
 
     private async Task UpdateVersionsAsync()
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         _updateCts?.Cancel();
         _updateCts?.Dispose();
         _updateCts = new CancellationTokenSource();

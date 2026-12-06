@@ -40,7 +40,11 @@ public sealed class WorkspaceAiGenerationOperations(
         WorkspaceManifestAiRead ai;
         try
         {
-            ai = await ReadAiAsync(workspaceId, cancellationToken);
+            // graymoon.json is read through the Worker. Without it there is nothing to read and no notice to show:
+            // the provider button is refused on click and the Worker card says why.
+            ai = workerBridge.GetUnavailableReason() is null
+                ? await ReadAiAsync(workspaceId, cancellationToken)
+                : new WorkspaceManifestAiRead(null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
