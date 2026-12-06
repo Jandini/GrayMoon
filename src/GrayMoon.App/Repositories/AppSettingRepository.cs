@@ -16,8 +16,14 @@ public sealed class AppSettingRepository(AppDbContext db)
     public const string FeatureStorageRootPathKey = "FeatureStorageRootPath";
 
     public const string TerminalShowByDefaultKey = "Terminal.ShowByDefault";
+    public const bool TerminalShowByDefaultDefault = true;
     public const string TerminalTransparentBackdropKey = "Terminal.TransparentBackdrop";
-    public const string TerminalColorSchemeKey = "Terminal.ColorScheme";
+
+    /// <summary>
+    /// Removed setting (green or yellow log colour); yellow is the only colour now. Strict step 25 deletes the row,
+    /// nothing reads or writes it.
+    /// </summary>
+    internal const string RemovedTerminalColorSchemeKey = "Terminal.ColorScheme";
     public const string SidebarCollapsedKey = "Sidebar.Collapsed";
     public const string TopBarShowKey = "TopBar.Show";
 
@@ -100,18 +106,7 @@ public sealed class AppSettingRepository(AppDbContext db)
         return bool.TryParse(value, out var b) ? b : defaultValue;
     }
 
-    public static TerminalColorScheme ParseTerminalColorScheme(string? value, TerminalColorScheme defaultValue = TerminalColorScheme.Yellow)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return defaultValue;
-        return Enum.TryParse<TerminalColorScheme>(value, ignoreCase: true, out var s) ? s : defaultValue;
-    }
-
-    public async Task<TerminalColorScheme> GetTerminalColorSchemeAsync(TerminalColorScheme defaultValue = TerminalColorScheme.Yellow)
-    {
-        var raw = await GetValueAsync(TerminalColorSchemeKey);
-        return ParseTerminalColorScheme(raw, defaultValue);
-    }
-
-    public async Task SetTerminalColorSchemeAsync(TerminalColorScheme scheme) =>
-        await SetValueAsync(TerminalColorSchemeKey, scheme.ToString());
+    /// <summary>Whether the loading overlay opens with the command log showing. One default for every reader.</summary>
+    public Task<bool> GetTerminalShowByDefaultAsync() =>
+        GetBoolAsync(TerminalShowByDefaultKey, TerminalShowByDefaultDefault);
 }

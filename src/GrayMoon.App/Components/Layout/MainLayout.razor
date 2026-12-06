@@ -105,12 +105,10 @@
         // would be added on every request and could never update anything. Live parts are the interactive
         // components mounted below (WorkerStatusBadge, Toast, AppActivityTracker, ...).
 
-        var showTerminal = await AppSettingRepository.GetBoolAsync(AppSettingRepository.TerminalShowByDefaultKey, defaultValue: true);
-        CommandTerminalOverlayPreference.IsVisible = showTerminal;
+        CommandTerminalOverlayPreference.IsVisible = await AppSettingRepository.GetTerminalShowByDefaultAsync();
 
         var transparent = await AppSettingRepository.GetBoolAsync(AppSettingRepository.TerminalTransparentBackdropKey, defaultValue: true);
-        var scheme = await AppSettingRepository.GetTerminalColorSchemeAsync();
-        LoadingOverlayUiSettings.LoadSilently(transparent, scheme);
+        LoadingOverlayUiSettings.LoadSilently(transparent);
 
         var sidebarCollapsed = await AppSettingRepository.GetBoolAsync(AppSettingRepository.SidebarCollapsedKey, defaultValue: false);
         NavbarCollapse.LoadSilently(sidebarCollapsed);

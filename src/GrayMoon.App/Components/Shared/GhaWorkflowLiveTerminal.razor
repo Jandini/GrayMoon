@@ -1,18 +1,14 @@
 @using GrayMoon.App.Services
 @using GrayMoon.App.Models
 @inject GhaWorkflowLiveFeedService GhaWorkflowLiveFeedService
-@inject LoadingOverlayUiSettingsService OverlayUiSettings
 @inject ILogger<GhaWorkflowLiveTerminal> Logger
 @implements IAsyncDisposable
 
 @if (RunId > 0 && !string.IsNullOrWhiteSpace(ConnectorName) && !string.IsNullOrWhiteSpace(Owner) && !string.IsNullOrWhiteSpace(RepositoryName))
 {
-    var schemeClass = OverlayUiSettings.TerminalColorScheme == TerminalColorScheme.Yellow
-        ? "loading-overlay-terminal--scheme-yellow"
-        : "";
     <div class="actions-gha-terminal">
         <div class="actions-gha-terminal__wrap">
-            <div class="loading-overlay-terminal @schemeClass actions-gha-terminal__terminal">
+            <div class="loading-overlay-terminal actions-gha-terminal__terminal">
                 <div class="actions-gha-terminal__caption" title="@_boardCaption">
                     <span class="actions-gha-terminal__caption-main">
                         <span class="actions-gha-terminal__caption-prefix">▶</span><span class="actions-gha-terminal__caption-text">@_boardCaption</span>
@@ -93,14 +89,6 @@
     private const int ProgressTickMs = 150;
     private const double ProgressSpeedPctPerSec = 1.5;   // slow crawl floor
     private const double ProgressCatchUpFraction = 0.12; // fraction of remaining gap closed per tick when catching up
-
-    protected override void OnInitialized()
-    {
-        OverlayUiSettings.Changed += OnOverlayUiSettingsChanged;
-    }
-
-    private void OnOverlayUiSettingsChanged(object? sender, EventArgs e) =>
-        _ = InvokeAsync(StateHasChanged);
 
     protected override Task OnParametersSetAsync()
     {
@@ -388,7 +376,6 @@
 
     public async ValueTask DisposeAsync()
     {
-        OverlayUiSettings.Changed -= OnOverlayUiSettingsChanged;
         var tasks = new[] { _pollTask, _spinnerTask, _progressTask }.Where(t => t != null).Cast<Task>().ToList();
         var cts = _cts;
         _cts = null;

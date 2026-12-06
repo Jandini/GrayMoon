@@ -17,7 +17,7 @@
     }
     @if (IsVisible && ShouldShowCommandTerminal)
     {
-        <div class="loading-overlay-terminal @(OverlayUiSettings.TerminalColorScheme == TerminalColorScheme.Yellow ? "loading-overlay-terminal--scheme-yellow" : "")" aria-hidden="true">
+        <div class="loading-overlay-terminal" aria-hidden="true">
             <div @ref="_terminalScroll" class="loading-overlay-terminal__inner">
                 @foreach (var line in _terminalLines)
                 {

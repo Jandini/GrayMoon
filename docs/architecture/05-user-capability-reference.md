@@ -1470,7 +1470,7 @@ The popup lists at most 100 repositories, but its actions (Update, Push, Pull, U
 
 Long-running jobs display progress through the GrayMoon loading overlay.
 
-Worker command output can be streamed into a terminal-style area.
+Worker command output can be streamed into a terminal-style area. Commands are gray, output is yellow and errors are red; there is one color scheme (the green one and its setting were removed, strict step 25). The Settings page sets whether the log shows when an overlay opens (`Terminal.ShowByDefault`, default on) and whether the backdrop is transparent.
 
 Operations remain process-wide even if the initiating page is disposed.
 
@@ -1682,6 +1682,10 @@ Inside a Feature, merge the deepest PRs first, then Sync: for repositories whose
 Switch Branch marks branches that are checked out by a Feature, the Workspace or another worktree, and refuses to delete a Feature-owned branch (use Remove Feature instead). Branch rules inside a Feature are in section 7.
 
 ### Settings
+
+The Settings page (`/settings`) keeps its title fixed; the sections below it scroll. Sections, in order: **Desktop** (only inside GrayMoon Desktop, detected by the WebView bridge), **Workspace** (workspace root and Feature storage root; each path saves with Save or Enter) and **Loading overlay** (Show command log, Transparent background, and a sample of the log colors). Switches save as they change.
+
+**Start GrayMoon when I sign in** (Desktop section) asks Desktop over the bridge (`DesktopSignInStartupClient`, commands `GetSignInStartup` / `SetSignInStartup`, 15 second answer limit). Desktop starts hidden in the tray at sign-in. The switch is disabled while a request runs and in a copy Desktop did not install ("Available in the installed GrayMoon Desktop."). When Task Manager turned GrayMoon off, the switch shows off and says so; turning it on here turns it back on in Windows. A refused change shows the reason under the section and the switch shows the state Windows kept. The registry handling is in `GrayMoon.Desktop/docs/architecture/01-product-and-host-behavior.md`, section 5a.
 
 **Feature storage root** on the Settings page (`FeatureStorageRootPath`). When empty, GrayMoon uses `{userprofile}\.graymoon` (or `{userprofile}/.graymoon` on a Linux Worker) as reported by the Worker and saves it on first Feature creation. The managed root of a Workspace is `{FeatureStorageRootPath}\{WorkspaceName}\features`; existing Features keep the root recorded when the Workspace's first Feature was created.
 
