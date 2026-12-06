@@ -2,6 +2,8 @@ using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Orchestration;
+using GrayMoon.App.Services.Ui;
+using GrayMoon.Application.Features;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
 using Microsoft.AspNetCore.Components;
@@ -47,10 +49,6 @@ public sealed partial class WorkspaceRepositories
     /// </summary>
     private string? _manifestDriftDetailText;
     private bool _manifestDriftDetailsRequested;
-
-    private string ManifestDriftBannerText => _manifestDriftDetailText is null
-        ? ManifestDriftBannerBaseText
-        : $"{ManifestDriftBannerBaseText} {_manifestDriftDetailText}";
 
     /// <summary>
     /// After a job that can change the definition or the Workspace's repositories (Sync, Pull): the banner compares
@@ -223,11 +221,35 @@ public sealed partial class WorkspaceRepositories
     private WorkspaceOperationOutcome? StoredOperationOutcome =>
         _selectedContextId is { } contextId ? OperationOutcomes.Get(WorkspaceId, contextId) : null;
 
-    /// <summary>Banner text for a grouped grid; a flat grid already shows its level errors in one callout.</summary>
-    private string? OperationOutcomeBanner =>
-        _presentation.GroupByDependencyLevel
-            ? StoredOperationOutcome?.Describe(repositoryId => TryGetLink(repositoryId)?.Repository?.RepositoryName)
-            : null;
+    internal static string OperationOutcomeCornerKey(int workspaceId, WorkspaceFeatureContextId contextId) => $"outcome:{workspaceId}:{contextId.Value}";
+
+    /// <summary>
+    /// Shows the stored failure of the selected context as a result in the bottom-right corner ("Push stopped" and
+    /// a line per level or repository), and takes it away when the store no longer has one. Runs after every render;
+    /// the corner ignores a result that did not change. Closing it clears the store and the row and level errors.
+    /// </summary>
+    private void PostStoredOperationOutcome()
+    {
+        if (_disposed || _selectedContextId is not { } contextId)
+            return;
+
+        var key = OperationOutcomeCornerKey(WorkspaceId, contextId);
+        if (StoredOperationOutcome is not { } outcome)
+        {
+            Corner.Remove(key);
+            return;
+        }
+
+        var workspaceId = WorkspaceId;
+        Corner.Post(new CornerResult(
+            key,
+            MessageSeverity.Error,
+            outcome.Title,
+            Text: null,
+            outcome.DescribeLines(repositoryId => TryGetLink(repositoryId)?.Repository?.RepositoryName).Select(CornerLine.Parse).ToList(),
+            outcome.StartedUtc,
+            OnClose: () => DismissOperationOutcome(workspaceId, contextId)));
+    }
 
     /// <summary>Shows the stored failure in the row and level callouts, as if the page had been present when it happened.</summary>
     private void ApplyStoredOperationOutcome()
@@ -241,11 +263,15 @@ public sealed partial class WorkspaceRepositories
             SetLevelError(level, message);
     }
 
-    private void DismissOperationOutcome()
+    /// <summary>The user closed the result card. It may be closed from another page, after this one was disposed.</summary>
+    private void DismissOperationOutcome(int workspaceId, WorkspaceFeatureContextId contextId)
     {
-        if (_selectedContextId is { } contextId)
-            OperationOutcomes.Clear(WorkspaceId, contextId);
-        ClearRepositoryErrors();
+        OperationOutcomes.Clear(workspaceId, contextId);
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed && WorkspaceId == workspaceId && _selectedContextId == contextId)
+                ClearRepositoryErrors();
+        });
     }
 
     private void ClearRepositoryErrors()
@@ -296,6 +322,9 @@ public sealed partial class WorkspaceRepositories
     {
         if (string.IsNullOrWhiteSpace(message))
             return;
+        // "Worker not connected" is not a level error: the Worker card in the corner says it.
+        if (WorkerNotice.TakeOver(message, MessageSeverity.Error))
+            return;
         levelErrors.TryGetValue(level, out var existing);
         var next = AppendErrorText(existing, message);
         if (next is null || string.Equals(existing, next, StringComparison.Ordinal))
@@ -313,6 +342,9 @@ public sealed partial class WorkspaceRepositories
 
     private void SetPageError(string? message)
     {
+        // "Worker not connected" is not a page error: the Worker card in the corner says it.
+        if (WorkerNotice.TakeOver(message, MessageSeverity.Error))
+            return;
         var next = AppendErrorText(errorMessage, message);
         if (next is null || string.Equals(errorMessage, next, StringComparison.Ordinal))
             return;

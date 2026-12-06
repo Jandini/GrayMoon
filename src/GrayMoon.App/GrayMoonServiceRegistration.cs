@@ -90,6 +90,8 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<WorkerCommandCancelSender>();
         services.AddSingleton<OverlayCommandTerminalService>();
         services.AddScoped<IToastService, ToastService>();
+        services.AddScoped<MessageCornerService>();
+        services.AddScoped<WorkerNoticeService>();
         services.AddSingleton<MatrixOverlayPreferenceService>();
         services.AddSingleton<CommandTerminalOverlayPreferenceService>();
         services.AddSingleton<MergePullRequestReturnToDefaultPreferenceService>();

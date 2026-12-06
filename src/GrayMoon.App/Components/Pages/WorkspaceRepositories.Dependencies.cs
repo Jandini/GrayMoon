@@ -118,6 +118,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenUpdateSingleRepoModalAsync(SyncDependenciesRepoPayload repoPayload, int repositoryId, string? repoName)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         _updateSingleRepoModal = _updateSingleRepoModal with
         {
             IsVisible = true,

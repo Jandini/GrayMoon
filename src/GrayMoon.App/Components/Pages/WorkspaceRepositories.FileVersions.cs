@@ -149,6 +149,9 @@ public sealed partial class WorkspaceRepositories
 
     private Task ShowVersionFilesCommitModalAsync(int repositoryId, string? repoName)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
+
         var lines = GetMismatchedFileVersionLines(repositoryId);
         var distinctFiles = lines
             .Select(l => l.FileName)

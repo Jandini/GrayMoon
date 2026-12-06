@@ -1,0 +1,82 @@
+@* A message card: bold summary, gray detail, an optional list and up to two actions (css/messages.css).
+   Give Title and Text, or only Text: a Text without a Title is split into its first sentence (the summary) and the
+   rest (MessageText.Split). Strip makes it the one-line page strip above a grid.
+   A message that says the Worker is not connected renders nothing: the Worker card in the corner says it. *@
+@inject WorkerNoticeService WorkerNotice
+@if (_takenOver)
+{
+    return;
+}
+@{
+    var (summary, detail) = Title is null ? MessageText.Split(Text) : (Title, Text);
+}
+<div class="@CssClass"
+     role="@(Role ?? (Severity is MessageSeverity.Error or MessageSeverity.Warning ? "alert" : "status"))"
+     title="@(Strip ? JoinForTooltip(summary, detail) : null)">
+    <div class="gm-callout__body">
+        @if (!string.IsNullOrEmpty(summary))
+        {
+            <div class="gm-callout__title">@summary</div>
+        }
+        @if (!string.IsNullOrEmpty(detail))
+        {
+            <div class="gm-callout__text">@detail</div>
+        }
+        @ChildContent
+    </div>
+    @if (Actions is not null)
+    {
+        <div class="gm-callout__actions">@Actions</div>
+    }
+</div>
+
+@code {
+    [Parameter] public MessageSeverity Severity { get; set; } = MessageSeverity.Info;
+
+    /// <summary>The bold summary. Null: the summary is the first sentence of <see cref="Text"/>.</summary>
+    [Parameter] public string? Title { get; set; }
+
+    /// <summary>The gray detail, or the whole message when there is no <see cref="Title"/>.</summary>
+    [Parameter] public string? Text { get; set; }
+
+    /// <summary>Extra content under the text, such as a list of repositories.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Buttons (<c>gm-callout__btn</c>, <c>gm-callout__btn--primary</c>): at most one primary.</summary>
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    /// <summary>One line above a grid, inside <c>.gm-strips</c>; a long detail ends with an ellipsis and shows whole on hover.</summary>
+    [Parameter] public bool Strip { get; set; }
+
+    /// <summary>Actions under the text instead of beside it.</summary>
+    [Parameter] public bool ActionsBelow { get; set; }
+
+    /// <summary>Spacing utilities (<c>mb-0</c>, <c>mt-2</c>, ...).</summary>
+    [Parameter] public string? Class { get; set; }
+
+    /// <summary>Overrides the ARIA role (alert for errors and warnings, status otherwise).</summary>
+    [Parameter] public string? Role { get; set; }
+
+    private bool _takenOver;
+    private string? _checkedMessage;
+
+    protected override void OnParametersSet()
+    {
+        // Checked once per message: every parent render sets the parameters again, and each check that takes the
+        // message over replays the Worker card's outline.
+        var message = $"{Title} {Text}";
+        if (string.Equals(message, _checkedMessage, StringComparison.Ordinal))
+            return;
+        _checkedMessage = message;
+        _takenOver = WorkerNotice.TakeOver(message, Severity);
+    }
+
+    private string CssClass =>
+        MessageText.CalloutClass(Severity)
+        + (Strip ? " gm-callout--strip" : "")
+        + (ActionsBelow ? " gm-callout--actions-below" : "")
+        + (string.IsNullOrEmpty(Class) ? "" : " " + Class);
+
+    private static string JoinForTooltip(string summary, string? detail) =>
+        string.IsNullOrEmpty(detail) ? summary : summary + " " + detail;
+}

@@ -10,6 +10,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task ShowPrepareWorkspaceModalAsync()
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         if (workspace == null || !HasRepositories)
             return;
         try

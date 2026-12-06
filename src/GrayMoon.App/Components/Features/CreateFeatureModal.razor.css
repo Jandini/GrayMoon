@@ -1,7 +1,7 @@
 .create-feature-collision-list {
     max-height: min(40vh, 70%);
     overflow-y: auto;
-    margin-bottom: 0.5rem;
+    margin-bottom: 0;
     padding-right: 0.25rem;
 }
 

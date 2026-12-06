@@ -204,6 +204,8 @@ public sealed class WorkspaceGitChangesActivationTests
         public bool IsError => false;
         public bool IsWarning => false;
         public long ShownId => 0;
+        public IReadOnlyList<ToastItem> Toasts => [];
+        public void Dismiss(long id) { }
         public void Show(string message) { }
         public void ShowError(string message) { }
         public void ShowWarning(string message) { }

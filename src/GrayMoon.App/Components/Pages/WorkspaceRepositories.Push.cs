@@ -20,6 +20,8 @@ public sealed partial class WorkspaceRepositories
     {
         if (workspace == null || !HasRepositories || IsJobRunning)
             return;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var jobContextId = RequireSelectedContextId();
         var dependencyAware = PushClickRouter.ForCapabilities(_capabilities) != PushClickRoute.StartDirect;
@@ -161,6 +163,8 @@ public sealed partial class WorkspaceRepositories
     {
         if (workspace == null || IsJobRunning)
             return;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
         if (!IsRepoAllowed(repositoryId, RepositoryOperation.Push))
         {
             ToastService.Show(TryGetLink(repositoryId) is { IsOnTag: false, Repository.Archived: true }
@@ -278,6 +282,9 @@ public sealed partial class WorkspaceRepositories
     /// <summary>Starts the page push job. Shared by the dependency modal flow and the Basic (non-dependency-aware) Push click, which has no modal state.</summary>
     private void StartPushJob(IReadOnlySet<int> repoIds, bool synchronizedPush, IReadOnlySet<string> requiredPackageIds)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         var jobContextId = RequireSelectedContextId();
         JobService.StartJob(PageJobKey, "Preparing push...", (job, ct) =>
             RunPushInJobAsync(jobContextId, job, ct, repoIds, synchronizedPush, requiredPackageIds));
@@ -303,6 +310,8 @@ public sealed partial class WorkspaceRepositories
                 $"Synchronized push could not be completed because {ex.MissingPackagesCount} required package mappings are missing. Check NuGet connector configuration and token, then retry. Continue with normal push?",
                 () =>
                 {
+                    if (WorkerNotice.RefuseIfUnavailable())
+                        return Task.CompletedTask;
                     JobService.StartJob(PageJobKey, "Preparing push...", (j, c) =>
                         ExecutePushCoreAsync(jobContextId, j, c, repoIds, synchronizedPush: false, requiredPackageIds));
                     return Task.CompletedTask;

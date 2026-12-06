@@ -542,6 +542,19 @@ public sealed class AiGenerationTests
         Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GetAiProviders);
     }
 
+    [Fact]
+    public async Task Without_the_worker_the_provider_menu_reads_no_definition_and_has_no_notice()
+    {
+        await using var h = await CreateHarnessAsync(new WorkspaceManifestAi([new("claude", "opus")]));
+        h.Fixture.Bridge.IsWorkerConnected = false;
+
+        var menu = await h.Operations.GetProvidersAsync(h.Workspace.WorkspaceId, CancellationToken.None);
+
+        // Was "Could not read graymoon.json: Worker not connected..." in the menu; the Worker card says it now.
+        Assert.Null(menu.Notice);
+        Assert.DoesNotContain(h.Sent, s => s.Command == "GetFileContents");
+    }
+
     // ---- Environment variables: sent with the run; a known failure adds one and runs once more ----
 
     private const string CommitAnswer = """{"subject":"Add the feature","body":"Details."}""";

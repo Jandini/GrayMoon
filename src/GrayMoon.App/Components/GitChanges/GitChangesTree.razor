@@ -4,11 +4,6 @@
 @using GrayMoon.Common.Git
 
 <div class="git-changes-tree">
-    @if (!string.IsNullOrEmpty(OfflineNotice))
-    {
-        <div class="gm-callout gm-callout--warning" role="alert">@OfflineNotice</div>
-    }
-
     @if (!string.IsNullOrEmpty(SearchSummary))
     {
         <div class="git-changes-tree__search-summary text-muted small px-2 py-1">@SearchSummary</div>
@@ -164,7 +159,6 @@
     private const float RowHeightPx = 28f;
 
     [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
-    [Parameter] public string? OfflineNotice { get; set; }
     [Parameter] public bool IsFilterActive { get; set; }
     [Parameter] public bool HasChanges { get; set; }
     /// <summary>Total match count line shown above the rows while a server-side search is showing results (large inventories).</summary>

@@ -72,7 +72,7 @@ Dependencies                     .NET Dependency (UsesDependencyGraph)
 Actions                          CI provider set (UsesCiIntegration); follows CI, not the type
 ```
 
-`WorkspacePageAccess` is the single policy for the left navigation and the pages. Direct navigation to an unavailable page renders `WorkspacePageGate` with "Projects/Packages/Dependencies are only available for .NET Dependency workspaces." or "CI is not enabled for this workspace." and a **Back to Repositories** link; it never redirects. The GrayMoon logo at the top of the expanded navigation is a link to https://graymoon.io that opens outside the App (`target="_blank"`: a new browser tab, and in GrayMoon.Desktop the system browser through its new-window handling); with the navigation collapsed the logo is hidden and takes no clicks.
+`WorkspacePageAccess` is the single policy for the left navigation and the pages. Direct navigation to an unavailable page renders `WorkspacePageGate`, the crescent moon empty state: the title "Projects/Packages/Dependencies are only available for .NET Dependency workspaces." or "CI is not enabled for this workspace.", one sentence (`WorkspacePageAccess.GetUnavailableDetail`) and a **Back to Repositories** button (**Back to Workspaces** when the Workspace does not exist); it never redirects. The GrayMoon logo at the top of the expanded navigation is a link to https://graymoon.io that opens outside the App (`target="_blank"`: a new browser tab, and in GrayMoon.Desktop the system browser through its new-window handling); with the navigation collapsed the logo is hidden and takes no clicks.
 
 On the Repositories grid (`WorkspaceGridPresentation`), a Basic Workspace has no Version column when versioning is off, a flat list (no dependency level groups), no dependency badges, no Update / Push Updated / Level Only / Update & Push controls, no Restore in the Sync menu, a standalone **Update Files** button shown only while a version file is out of date, and **Merge PRs...** in the header Branch menu (a flat grid has no level-header menus).
 
@@ -108,7 +108,8 @@ Add Workspace only adds. While the name is typed the modal asks the Worker for t
 Remove Workspace removes the GrayMoon Workspace and the Git hooks GrayMoon installed in its repositories. Repositories, folders, branches and everything else on disk stay. It goes through `IWorkspaceRepositoryOperations.RemoveWorkspaceAsync`:
 
 ```text
-1  Worker connected and version-matched?   no  -> refused, nothing changed (the dialog disables Remove and says why)
+1  Worker connected and version-matched?   no  -> refused, nothing changed (the dialog shows no Worker message;
+                                                  Remove stays enabled, a click is refused and brings back the Worker card)
 2  Workspace structural lock               held -> refused "Another operation is running in this workspace..."
 3  Workspace has Features?                 yes -> refused "This workspace has N Features: a, b. Remove the Features first..."
 4  DetachRepositories for every link (04, section 7): the Worker releases its file watchers on the folders,

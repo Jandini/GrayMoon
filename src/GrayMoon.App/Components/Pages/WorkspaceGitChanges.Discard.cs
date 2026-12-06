@@ -74,11 +74,8 @@ public sealed partial class WorkspaceGitChanges
     /// active filter.</summary>
     private async Task ConfirmDiscardFileOrFolderAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         if (IsMutating(workspaceRepositoryId))
         {
@@ -221,11 +218,8 @@ public sealed partial class WorkspaceGitChanges
     /// in the repository (via `git clean`/`git restore`).</summary>
     private Task RunRepositoryScopedDiscardJobAsync(int workspaceRepositoryId)
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
-        }
 
         if (IsJobRunning)
         {
@@ -259,11 +253,8 @@ public sealed partial class WorkspaceGitChanges
     /// <see cref="GitChangesOptions"/> concurrency limit, LoadingOverlay job) as <see cref="BulkSectionActionAsync"/>.</summary>
     private void ConfirmDiscardAllChanged()
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         // Undo across all repositories never touches one that is read only or on a tag; its own Undo action still does.
         var plan = WorkspaceDiscardTargetPlanner.PlanAll(_view?.Repositories ?? []);
@@ -359,11 +350,8 @@ public sealed partial class WorkspaceGitChanges
     /// discard since the undo icon does not exist on Staged rows, so no section filter is needed here.</summary>
     private void ConfirmDiscardSelected()
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         if (IsJobRunning)
         {

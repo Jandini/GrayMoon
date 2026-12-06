@@ -37,28 +37,21 @@
                 <div class="modal-body">
                     @if (errorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
                     }
                     else
                     {
                         @if (IsReference && UncommittedChangedFileCount > 0)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                This read only repository has uncommitted changes. A switch keeps them, and fails when they conflict with the target.
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Text="This read only repository has uncommitted changes. A switch keeps them, and fails when they conflict with the target." Class="mb-3" />
                         }
                         @if (IsFeatureContext && FeatureBranchPolicy.IsOffFeatureBranch(FeatureBranchName, CurrentBranch))
                         {
-                            <div class="gm-callout gm-callout--warning d-flex align-items-center justify-content-between gap-2 mb-3" role="alert">
-                                <span>This repository is not on its Feature branch <code>@FeatureBranchName</code>.</span>
-                                <button type="button"
-                                        class="btn btn-warning btn-sm flex-shrink-0"
-                                        @onclick="ReturnToFeatureBranchAsync"
-                                        disabled="@isRefreshing">
-                                    <i class="bi bi-rewind me-1" aria-hidden="true"></i>
-                                    Return to Feature branch
-                                </button>
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Title="Not on the Feature branch." Text="@($"This repository is not on its Feature branch {FeatureBranchName}.")" Class="mb-3">
+                                <Actions>
+                                    <button type="button" class="gm-callout__btn gm-callout__btn--primary" @onclick="ReturnToFeatureBranchAsync" disabled="@isRefreshing">Return to Feature branch</button>
+                                </Actions>
+                            </Callout>
                         }
                         <div class="mb-3 switch-branch-tabs-wrapper">
                             <div class="d-flex align-items-center justify-content-between">
@@ -462,7 +455,7 @@
                             @* New Branch tab UI (single-repo creation) *@
                             @if (errorMessage != null)
                             {
-                                <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+                                <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
                             }
                             <div class="mb-3 switch-branch-field-block">
                                 <label class="form-label" for="new-branch-name">Branch name</label>
@@ -539,35 +532,32 @@
                     }
                     @if (ShowReferenceToggle && GrayMoon.Application.Workspaces.WorkspaceReferenceSuggestions.SuggestForArchived(IsArchived, _reference))
                     {
-                        <div class="gm-callout gm-callout--warning mt-3" role="status">
-                            @GrayMoon.Application.Workspaces.WorkspaceReferenceSuggestions.ArchivedSingle Use "@ReferenceButtonText(false)" below.
-                        </div>
+                        <Callout Severity="MessageSeverity.Warning" Text="@($"{GrayMoon.Application.Workspaces.WorkspaceReferenceSuggestions.ArchivedSingle} Use \"{ReferenceButtonText(false)}\" below.")" Class="mt-3" Role="status" />
                     }
                     @if (_referenceError is not null)
                     {
-                        <div class="gm-callout gm-callout--error mt-3" role="alert">
-                            <div>@_referenceError</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_referenceError" Class="mt-3">
                             @if (_referenceBlocks.Count > 0)
                             {
-                                <ul class="mb-0 mt-1 ps-3">
+                                <ul class="gm-callout__list">
                                     @foreach (var block in _referenceBlocks)
                                     {
                                         <li>@block.Message</li>
                                     }
                                 </ul>
                             }
-                        </div>
+                        </Callout>
                     }
                     @if (_referenceWarnings.Count > 0)
                     {
-                        <div class="gm-callout gm-callout--warning mt-3" role="alert">
-                            <ul class="mb-0 ps-3">
+                        <Callout Severity="MessageSeverity.Warning" Class="mt-3">
+                            <ul class="gm-callout__list mt-0">
                                 @foreach (var warning in _referenceWarnings)
                                 {
                                     <li>@warning</li>
                                 }
                             </ul>
-                        </div>
+                        </Callout>
                     }
                 </div>
                 <div class="modal-footer d-flex justify-content-between flex-row">

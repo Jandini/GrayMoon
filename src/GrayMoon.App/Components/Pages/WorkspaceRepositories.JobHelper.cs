@@ -16,6 +16,11 @@ public sealed partial class WorkspaceRepositories
         public string? FailureLogMessage { get; init; }
         /// <summary>Called with the exception on a general Exception catch (after optional FailureLogMessage logging). Null means no callback.</summary>
         public Action<Exception>? OnError { get; init; }
+        /// <summary>
+        /// When true (default), the job is refused while the Worker is unavailable and the Worker card in the corner
+        /// says why. False only for work that talks to GitHub alone (merging pull requests).
+        /// </summary>
+        public bool NeedsWorker { get; init; } = true;
     }
 
     /// <summary>
@@ -29,6 +34,9 @@ public sealed partial class WorkspaceRepositories
         PageJobOptions? options = null)
     {
         options ??= new PageJobOptions();
+        if (options.NeedsWorker && WorkerNotice.RefuseIfUnavailable())
+            return;
+
         JobService.StartJob(PageJobKey, label, async (job, ct) =>
         {
             try

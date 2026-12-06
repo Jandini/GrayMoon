@@ -16,7 +16,7 @@
 
                     @if (ErrorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error mb-3" role="alert">@ErrorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" Class="mb-3" />
                     }
 
                     @* Enter on a tab presses that tab. The key must not also reach the dialog, where Enter saves. *@
@@ -147,7 +147,7 @@
                                 }
                                 @if (SelectedIsSourceRepository)
                                 {
-                                    <div class="gm-callout gm-callout--warning mt-2 mb-0" role="note">@SourceRepositoryHint</div>
+                                    <Callout Severity="MessageSeverity.Warning" Text="@SourceRepositoryHint" Class="mt-2 mb-0" Role="note" />
                                 }
                             </div>
                             @if (ShowSetupBranch)

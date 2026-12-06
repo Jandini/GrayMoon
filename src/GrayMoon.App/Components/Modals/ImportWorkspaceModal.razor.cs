@@ -28,8 +28,7 @@ public sealed partial class ImportWorkspaceModal : ComponentBase, IDisposable
     [Parameter] public EventCallback OnImported { get; set; }
 
     [Inject] private WorkspaceService WorkspaceService { get; set; } = default!;
-    [Inject] private IWorkerBridge WorkerBridge { get; set; } = default!;
-    [Inject] private WorkerConnectionTracker WorkerConnectionTracker { get; set; } = default!;
+    [Inject] private WorkerNoticeService WorkerNotice { get; set; } = default!;
     [Inject] private IBackgroundJobService JobService { get; set; } = default!;
     [Inject] private IScopedServiceExecutor ScopedExecutor { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
@@ -57,15 +56,11 @@ public sealed partial class ImportWorkspaceModal : ComponentBase, IDisposable
     private ImportResultPanel? _panel;
     private int? _importedWorkspaceId;
 
-    private string? WorkerUnavailable => WorkerBridge.GetUnavailableReason();
-
-    private bool IsWorkerVersionMismatch => WorkerConnectionTracker.State == WorkerConnectionState.VersionMismatch;
-
     private int? SelectedFolderIndex => _folder is null ? null : IndexOf(_folders, _folder);
 
     private string FolderPath => _folder is null ? string.Empty : WorkspaceService.GetWorkspacePath(_folder, null);
 
-    private bool CanImport => ImportWorkspaceFlow.CanImport(_busy, WorkerUnavailable, _folder, _preflight, _preflightPending);
+    private bool CanImport => ImportWorkspaceFlow.CanImport(_busy, _folder, _preflight, _preflightPending);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -224,6 +219,9 @@ public sealed partial class ImportWorkspaceModal : ComponentBase, IDisposable
     {
         if (!CanImport)
             return;
+        // The button stays enabled without a Worker: the click is refused and the Worker card in the corner says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var folder = _folder!;
         var options = new ImportWorkspaceOptions(
@@ -336,7 +334,6 @@ public sealed partial class ImportWorkspaceModal : ComponentBase, IDisposable
 
     private void OpenConnectors() => NavigationManager.NavigateTo("connectors");
 
-    private void OpenWorkerPage() => NavigationManager.NavigateTo("worker");
 
     private async Task CloseAsync()
     {
@@ -426,9 +423,8 @@ public static class ImportWorkspaceFlow
     public const string NoFoldersMessage = "There is no folder under the workspace root that is not a workspace already.";
 
     /// <summary>Import is possible only for a folder whose check succeeded and is still current, with a usable Worker.</summary>
-    public static bool CanImport(bool busy, string? workerUnavailable, string? folder, ImportWorkspacePreflight? preflight, bool preflightPending) =>
+    public static bool CanImport(bool busy, string? folder, ImportWorkspacePreflight? preflight, bool preflightPending) =>
         !busy
-        && workerUnavailable is null
         && !string.IsNullOrWhiteSpace(folder)
         && !preflightPending
         && preflight is { Success: true };

@@ -1,6 +1,7 @@
 @using GrayMoon.Application.Ai
 @implements IDisposable
 @inject IJSRuntime JS
+@inject WorkerNoticeService WorkerNotice
 @*
     The AI part of a joined control: [ pinned provider ][ chevron ]. It renders no wrapper of its own, so the host places
     it inside a .gm-split-control next to its own button (Changes: the Commit button) and the segments join into one
@@ -11,7 +12,7 @@
 {
     <button type="button"
             class="btn btn-sm @ButtonClass gm-ai-segment gm-ai-segment--main text-nowrap"
-            disabled="@(IsDisabled || !pinned.IsAvailable)"
+            disabled="@(IsDisabled || (!pinned.IsAvailable && WorkerNotice.UnavailableReason is null))"
             title="@MainTitle(pinned)"
             aria-label="@MainTitle(pinned)"
             aria-busy="@IsGenerating"
@@ -140,6 +141,8 @@
     private string MainTitle(AiProviderOption option) =>
         IsGenerating
             ? $"Writing {Subject} with {option.Label}... Click to cancel."
+            : WorkerNotice.UnavailableReason is not null
+                ? $"{option.Label} runs through the Worker, which is not connected"
             : !option.IsAvailable
                 ? $"{option.Label} is not available: {option.Problem}"
                 : $"Write {Subject} with {option.Label}{(option.Model is null ? "" : $" ({option.Model})")}";
@@ -199,12 +202,16 @@
 
     public void Dispose() => _self?.Dispose();
 
+    /// <summary>
+    /// The AI CLIs run on the Worker's machine. Without the Worker the provider button stays enabled: a click is
+    /// refused and the Worker card in the corner says why.
+    /// </summary>
     private async Task OnMainClickAsync()
     {
         _open = false;
         if (IsGenerating)
             await OnCancel.InvokeAsync();
-        else
+        else if (!WorkerNotice.RefuseIfUnavailable())
             await OnGenerate.InvokeAsync();
     }
 

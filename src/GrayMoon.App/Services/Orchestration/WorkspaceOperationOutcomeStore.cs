@@ -15,12 +15,19 @@ public sealed record WorkspaceOperationOutcome(
     /// <summary>How many failed repositories the banner names with their error before it only counts the rest.</summary>
     public const int NamedRepositoryLimit = 3;
 
+    /// <summary>The title of the result card in the message corner, for example "Push stopped".</summary>
+    public string Title => $"{Operation} stopped";
+
+    /// <summary>The title and the lines of <see cref="DescribeLines"/> as one text.</summary>
+    public string Describe(Func<int, string?>? repositoryName = null) =>
+        $"{Title}. " + string.Join("\n", DescribeLines(repositoryName));
+
     /// <summary>
-    /// Text for the page-level banner: the level errors lowest level first, then the failed repositories. A repository
-    /// whose name <paramref name="repositoryName"/> knows is named with the first line of its error, so the banner
-    /// says why the run stopped; the others are counted.
+    /// The lines of the result card: the level errors lowest level first, then the failed repositories. A repository
+    /// whose name <paramref name="repositoryName"/> knows is named with the first line of its error, so the card says
+    /// why the run stopped; the others are counted.
     /// </summary>
-    public string Describe(Func<int, string?>? repositoryName = null)
+    public IReadOnlyList<string> DescribeLines(Func<int, string?>? repositoryName = null)
     {
         var lines = new List<string>();
         foreach (var (level, message) in LevelErrors.OrderBy(kv => kv.Key))
@@ -42,7 +49,7 @@ public sealed record WorkspaceOperationOutcome(
             lines.Add(counted == 1 ? $"1 {more}repository reported an error." : $"{counted} {more}repositories reported errors.");
         }
 
-        return $"{Operation} stopped. " + string.Join("\n", lines);
+        return lines;
     }
 
     private static string FirstLine(string message) =>

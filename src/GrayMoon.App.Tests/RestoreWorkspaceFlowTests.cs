@@ -250,7 +250,6 @@ public sealed class RestoreWorkspaceFlowTests
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { Preflight = null }));
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { PreflightPending = true }));
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { Preflight = RestoreWorkspacePreflight.Failed("invalid") }));
-        Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { WorkerUnavailable = "Update the Worker." }));
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { RepositoryId = null }));
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { Name = "  " }));
         Assert.False(RestoreWorkspaceFlow.CanRestore(valid with { Name = "Taken" }));
@@ -370,11 +369,9 @@ public sealed class RestoreWorkspaceFlowTests
     }
 
     [Fact]
-    public void Restore_dialog_uses_the_large_modal_and_a_soft_validation_callout()
+    public void Restore_dialog_uses_the_large_modal()
     {
         Assert.Equal("modal-dialog modal-lg modal-dialog-centered gm-workspace-dialog", RestoreWorkspaceModal.DialogCssClass);
-        Assert.Contains("restore-validation-error", RestoreWorkspaceModal.ValidationCalloutClass, StringComparison.Ordinal);
-        Assert.Contains("gm-callout--error", RestoreWorkspaceModal.ValidationCalloutClass, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -416,7 +413,6 @@ public sealed class RestoreWorkspaceFlowTests
         public RestoreReadiness Build() => new(
             Busy: false,
             CheckingFolder: false,
-            WorkerUnavailable: null,
             RepositoryId: 7,
             Preflight: Preview(),
             Name: "ws",

@@ -85,12 +85,11 @@
     <div class="grid-page-body">
         @if (_notice is { } notice)
         {
-            <div class="gm-callout gm-callout--warning documents-page__notice" role="status">
-                <span>@notice</span>
-                <button type="button" class="git-diff-expand-btn" title="Dismiss" aria-label="Dismiss" @onclick="() => _notice = null">
-                    <i class="bi bi-x-lg" aria-hidden="true"></i>
-                </button>
-            </div>
+            <Callout Severity="MessageSeverity.Warning" Text="@notice" Class="documents-page__notice" Role="status">
+                <Actions>
+                    <button type="button" class="gm-callout__btn" @onclick="() => _notice = null">Dismiss</button>
+                </Actions>
+            </Callout>
         }
 
         <div class="documents-stage">
@@ -338,10 +337,11 @@
 
                 @if (_statusChangedHint)
                 {
-                    <div class="gm-callout gm-callout--info documents-page__notice" role="status">
-                        <span>The Git status of this document changed.</span>
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ReloadCurrentAsync">Reload</button>
-                    </div>
+                    <Callout Severity="MessageSeverity.Info" Title="The Git status of this document changed." Class="documents-page__notice">
+                        <Actions>
+                            <button type="button" class="gm-callout__btn gm-callout__btn--primary" @onclick="ReloadCurrentAsync">Reload</button>
+                        </Actions>
+                    </Callout>
                 }
 
                 <div class="documents-reader__body">

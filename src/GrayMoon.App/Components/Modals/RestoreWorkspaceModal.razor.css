@@ -29,12 +29,16 @@
     animation: restore-preview-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
-.restore-preview-skeleton .gm-callout {
-    color: transparent;
+/* The missing-items callout is rendered by the Callout component, so it is reached with ::deep. */
+.restore-preview-skeleton ::deep .gm-callout {
     background: rgba(255, 255, 255, 0.18);
-    box-shadow: none;
+    border-color: transparent;
     border-radius: 0.25rem;
     animation: restore-preview-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.restore-preview-skeleton ::deep .gm-callout * {
+    color: transparent;
 }
 
 .restore-preview-skeleton .restore-missing-list {

@@ -1,6 +1,7 @@
 @* Renders a gated workspace page's content only once its WorkspacePageAccess outcome is Available.
    The page itself decides the outcome (IWorkspacePageAccessResolver.LoadIfAvailableAsync) before it loads
-   any data; this component only renders the result, so every gated page shows the same unavailable state. *@
+   any data; this component only renders the result, so every gated page shows the same unavailable state:
+   the crescent moon empty state (css/messages.css) with a title, one sentence and a way back. *@
 
 @if (Outcome == WorkspacePageAccessOutcome.Available)
 {
@@ -9,22 +10,17 @@
 else if (Outcome is { } outcome)
 {
     <div class="container-fluid page-container grid-page">
-        <div class="grid-page-header">
-            <div class="workspace-repos-header">
-                <div class="workspace-repos-title-row">
-                    <h2 class="workspace-repos-title">@Page</h2>
-                </div>
-            </div>
-            @if (outcome == WorkspacePageAccessOutcome.NotAvailable)
+        <div class="gm-moon" role="status">
+            <i class="bi bi-moon gm-moon__bg" aria-hidden="true"></i>
+            <h2 class="gm-moon__title">@WorkspacePageAccess.GetUnavailableMessage(Page, outcome)</h2>
+            <p class="gm-moon__text">@WorkspacePageAccess.GetUnavailableDetail(outcome)</p>
+            @if (outcome == WorkspacePageAccessOutcome.WorkspaceNotFound)
             {
-                <div class="page-warning-callout page-callout-with-actions page-callout" role="status">
-                    <span>@WorkspacePageAccess.GetUnavailableMessage(Page, outcome)</span>
-                    <a class="page-callout-action page-callout-action--primary" href="@RepositoriesHref">Back to Repositories</a>
-                </div>
+                <a class="btn btn-outline-secondary text-nowrap" href="workspaces">Back to Workspaces</a>
             }
             else
             {
-                <div class="page-error-callout page-callout" role="alert">@WorkspacePageAccess.GetUnavailableMessage(Page, outcome)</div>
+                <a class="btn btn-outline-secondary text-nowrap" href="@RepositoriesHref">Back to Repositories</a>
             }
         </div>
     </div>

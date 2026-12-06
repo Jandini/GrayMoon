@@ -1,0 +1,455 @@
+/* GrayMoon messages: one family in three places.
+   - Callout (.gm-callout): a card inside a dialog or a page body. Bold summary, gray detail.
+   - Page strip (.gm-callout--strip in .gm-strips): one line above a grid, for states that last until fixed.
+   - Corner (.gm-corner): the bottom-right stack of toasts, operation results, Workspace action cards and the
+     Worker card. At most three items show; older results fold into an "N more" line.
+   Flat cards without icons: an even tint of the severity colour and its border carry the severity.
+   The unavailable-page state (.gm-moon) is the crescent moon empty state. */
+
+:root {
+    --gm-msg-surface: #262628;
+    --gm-msg-title: #f1f1f1;
+    --gm-msg-text: #b4b4b4;
+
+    --gm-msg-error: #f87171;
+    --gm-msg-error-rgb: 248, 113, 113;
+    --gm-msg-warning: #fbbf24;
+    --gm-msg-warning-rgb: 251, 191, 36;
+    --gm-msg-success: #89d185;
+    --gm-msg-success-rgb: 137, 209, 133;
+
+    /* Info colour. Decided: Night - no colour, a near-black card that steps back so only warnings and errors
+       carry colour. Alternatives (swap the three --gm-msg-info lines, and drop the two surface lines to get the
+       tinted card):
+         Blue      --gm-msg-info: #4fc1ff; --gm-msg-info-rgb: 79, 193, 255;
+         Moonlight --gm-msg-info: #c3cbd5; --gm-msg-info-rgb: 195, 203, 213;
+         Steel     --gm-msg-info: #82a3c9; --gm-msg-info-rgb: 130, 163, 201;
+         Twilight  --gm-msg-info: #ab9fe0; --gm-msg-info-rgb: 171, 159, 224; */
+    --gm-msg-info: #d4d4d4;
+    --gm-msg-info-rgb: 140, 140, 144;
+    --gm-msg-info-surface: #18181a;
+    --gm-msg-info-border: #3a3a3e;
+
+    /* Secondary button: flat VS Code Dark+ secondary gray, never transparent. */
+    --gm-msg-secondary: #3a3d41;
+    --gm-msg-secondary-hover: #45494e;
+}
+
+/* ---------- Callout card ---------- */
+
+.gm-callout {
+    --gm-c: var(--gm-msg-info);
+    --gm-rgb: var(--gm-msg-info-rgb);
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    padding: 0.7rem 0.95rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    color: var(--gm-msg-text);
+    background: linear-gradient(rgba(var(--gm-rgb), 0.07), rgba(var(--gm-rgb), 0.07)), var(--gm-msg-surface);
+    border: 1px solid rgba(var(--gm-rgb), 0.3);
+    border-radius: 0.5rem;
+    overflow-wrap: break-word;
+    word-break: break-word;
+}
+
+.gm-callout--error {
+    --gm-c: var(--gm-msg-error);
+    --gm-rgb: var(--gm-msg-error-rgb);
+}
+
+.gm-callout--warning {
+    --gm-c: var(--gm-msg-warning);
+    --gm-rgb: var(--gm-msg-warning-rgb);
+}
+
+.gm-callout--success {
+    --gm-c: var(--gm-msg-success);
+    --gm-rgb: var(--gm-msg-success-rgb);
+}
+
+.gm-callout--info {
+    background: var(--gm-msg-info-surface);
+    border-color: var(--gm-msg-info-border);
+}
+
+.gm-callout__body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.gm-callout__title {
+    font-weight: 600;
+    color: var(--gm-msg-title);
+    white-space: pre-line;
+}
+
+.gm-callout__meta {
+    margin-left: 0.4rem;
+    font-weight: 400;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.gm-callout__text {
+    white-space: pre-line;
+}
+
+.gm-callout__title + .gm-callout__text {
+    margin-top: 0.1rem;
+}
+
+.gm-callout__body > ul,
+.gm-callout__list {
+    margin: 0.35rem 0 0;
+    padding-left: 1.1rem;
+}
+
+/* The lines of a corner result: one row each, no bullets. The name is in the title colour, the rest in gray; the
+   owner is small text in front, and a rename reads "old -> new" with an arrow icon. */
+.gm-corner-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    margin-top: 0.45rem;
+}
+
+.gm-corner-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 0.4rem;
+    min-width: 0;
+    font-size: 0.85rem;
+    line-height: 1.35;
+}
+
+.gm-corner-line__owner {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.gm-corner-line__name {
+    font-weight: 600;
+    color: var(--gm-msg-title);
+    overflow-wrap: anywhere;
+}
+
+.gm-corner-line__old {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.gm-corner-line__arrow {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.gm-corner-line__detail {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.gm-callout__list--plain {
+    padding-left: 0;
+    list-style: none;
+}
+
+.gm-callout code {
+    color: var(--gm-msg-title);
+}
+
+.gm-callout strong {
+    color: var(--gm-msg-title);
+}
+
+.gm-callout__actions {
+    display: flex;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+/* Actions under the text instead of beside it (corner cards, long dialog cards). */
+.gm-callout--actions-below {
+    flex-wrap: wrap;
+}
+
+.gm-callout--actions-below > .gm-callout__actions {
+    flex-basis: 100%;
+}
+
+.gm-callout__btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.65rem;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--gm-msg-title);
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+    background: var(--gm-msg-secondary);
+    border: 1px solid var(--gm-msg-secondary);
+    border-radius: 0.3rem;
+}
+
+.gm-callout__btn:hover:not(:disabled),
+.gm-callout__btn:focus-visible {
+    color: #fff;
+    background: var(--gm-msg-secondary-hover);
+    border-color: var(--gm-msg-secondary-hover);
+}
+
+.gm-callout__btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 1px var(--focus-ring-outer);
+}
+
+.gm-callout__btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.gm-callout__btn--primary,
+.gm-callout__btn--primary:hover:not(:disabled),
+.gm-callout__btn--primary:focus-visible {
+    font-weight: 600;
+    color: #161616;
+    background: var(--gm-c);
+    border-color: var(--gm-c);
+}
+
+.gm-callout__btn--primary:hover:not(:disabled),
+.gm-callout__btn--primary:focus-visible {
+    filter: brightness(1.1);
+}
+
+/* Red with dark text is hard to read; an error's primary button is a deeper red with white text. */
+.gm-callout--error .gm-callout__btn--primary,
+.gm-callout--error .gm-callout__btn--primary:hover:not(:disabled),
+.gm-callout--error .gm-callout__btn--primary:focus-visible {
+    color: #fff;
+    background: #e05a5a;
+    border-color: #e05a5a;
+}
+
+.gm-callout__close {
+    flex-shrink: 0;
+    margin: -0.2rem -0.35rem 0 0;
+    padding: 0.1rem 0.3rem;
+    font-size: 0.85rem;
+    line-height: 1;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 0;
+    border-radius: 0.25rem;
+    cursor: pointer;
+}
+
+.gm-callout__close:hover,
+.gm-callout__close:focus-visible {
+    color: var(--gm-msg-title);
+    outline: none;
+}
+
+/* ---------- Page strips: one line above a grid ---------- */
+
+.gm-strips {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin: 0.5rem 0 0.75rem;
+}
+
+.gm-callout--strip {
+    align-items: center;
+    margin: 0;
+    padding: 0.4rem 0.5rem 0.4rem 0.95rem;
+}
+
+.gm-callout--strip > .gm-callout__body {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 1.65rem;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.gm-callout--strip .gm-callout__title {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.gm-callout--strip .gm-callout__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gm-callout--strip .gm-callout__title + .gm-callout__text {
+    margin-top: 0;
+}
+
+/* ---------- Corner stack ---------- */
+
+.gm-corner {
+    position: fixed;
+    right: 1.25rem;
+    bottom: 1.25rem;
+    z-index: 9990;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: 28rem;
+    max-width: calc(100vw - 2.5rem);
+    pointer-events: none;
+}
+
+/* The corner's parts are separate interactive components; each renders its items into this column. */
+.gm-corner__part {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.gm-corner__part:empty {
+    display: none;
+}
+
+.gm-corner .gm-callout {
+    margin: 0;
+    pointer-events: auto;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    animation: gm-corner-in 0.2s ease-out both;
+}
+
+.gm-corner__more {
+    align-self: flex-end;
+    padding: 0.15rem 0.6rem;
+    font-size: 0.78rem;
+    color: var(--text-primary);
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+    background: var(--gm-msg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 1rem;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.gm-corner__more:hover,
+.gm-corner__more:focus-visible {
+    color: #fff;
+    border-color: var(--border-light);
+    outline: none;
+}
+
+/* A toast closes by itself; the line at its bottom runs out with its time. */
+.gm-callout--toast {
+    overflow: hidden;
+}
+
+.gm-toast-timer {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: 100%;
+    background: rgba(var(--gm-rgb), 0.65);
+    transform-origin: left center;
+    animation: gm-toast-timer var(--gm-toast-ms, 2500ms) linear both;
+}
+
+/* A refused action brings the Worker card back with a short outline. Anchored on .gm-corner to replace the
+   entrance animation of ".gm-corner .gm-callout" (same element, equal specificity, later wins). */
+.gm-corner .gm-callout--attention {
+    animation: gm-corner-in 0.2s ease-out both, gm-attention 1.6s ease-out both;
+}
+
+@keyframes gm-corner-in {
+    from {
+        opacity: 0;
+        transform: translateY(0.4rem);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes gm-toast-timer {
+    from {
+        transform: scaleX(1);
+    }
+
+    to {
+        transform: scaleX(0);
+    }
+}
+
+@keyframes gm-attention {
+    0%,
+    60% {
+        box-shadow: 0 0 0 2px rgba(var(--gm-rgb), 0.6), 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+
+    100% {
+        box-shadow: 0 0 0 0 rgba(var(--gm-rgb), 0), 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+}
+
+/* ---------- Unavailable page: the crescent moon ---------- */
+
+.gm-moon {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    /* The whole page below the top bar (less the article's 2rem top padding and room for its bottom padding), so the
+       moon and its text sit in the vertical middle of the page, not in the upper part of it. */
+    min-height: calc(100vh - var(--topbar-height) - 4rem);
+    padding: 2rem 1rem;
+    text-align: center;
+    overflow: hidden;
+}
+
+.gm-moon__bg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    font-size: min(30rem, 60vh);
+    line-height: 1;
+    color: rgba(255, 255, 255, 0.035);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+.gm-moon__title {
+    position: relative;
+    margin: 0 0 0.4rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--gm-msg-title);
+}
+
+.gm-moon__text {
+    position: relative;
+    max-width: 32rem;
+    margin: 0 0 1rem;
+    color: var(--text-secondary);
+}
+
+.gm-moon .btn {
+    position: relative;
+}

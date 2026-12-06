@@ -35,6 +35,7 @@
 @inject HostInfoCache HostInfo
 @inject NavigationManager Navigation
 @inject IToastService ToastService
+@inject WorkerNoticeService WorkerNotice
 @using GrayMoon.App.Data
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<AppDbContext> DbContextFactory
@@ -109,7 +110,7 @@
         </div>
         @if (errorMessage != null)
         {
-            <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+            <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
         }
     </div>
     @if (errorMessage == null)
@@ -294,33 +295,21 @@
                     <p class="mb-0 text-muted">Only the GrayMoon workspace is removed. Repositories and folders on disk stay. GrayMoon removes the Git hooks it installed in them.</p>
                     @if (deleteFeaturesMessage is not null)
                     {
-                        <div class="gm-callout gm-callout--warning mt-3 mb-0" role="alert">@deleteFeaturesMessage</div>
-                    }
-                    else if (IsWorkerVersionMismatch)
-                    {
-                        <div class="gm-callout gm-callout--error mt-3 mb-0" role="alert">
-                            <div class="mb-2">Update the GrayMoon Worker before removing this workspace.</div>
-                            <button type="button" class="btn btn-sm btn-outline-dark text-nowrap" @onclick="OpenWorkerPage">Update Worker</button>
-                        </div>
-                    }
-                    else if (DeleteWorkerUnavailable is not null)
-                    {
-                        <div class="gm-callout gm-callout--error mt-3 mb-0" role="alert">The GrayMoon Worker is not running. Start it to remove this workspace: it has to remove the Git hooks from the repositories.</div>
+                        <Callout Severity="MessageSeverity.Warning" Text="@deleteFeaturesMessage" Class="mt-3 mb-0" />
                     }
                     @if (deleteErrorMessage is not null)
                     {
-                        <div class="gm-callout gm-callout--error mt-3 mb-0" role="alert">
-                            <div>@deleteErrorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@deleteErrorMessage" Class="mt-3 mb-0">
                             @if (deleteRepositoryErrors.Count > 0)
                             {
-                                <ul class="small mb-0 mt-2 ps-3 text-break">
+                                <ul class="gm-callout__list text-break">
                                     @foreach (var line in deleteRepositoryErrors)
                                     {
                                         <li>@line</li>
                                     }
                                 </ul>
                             }
-                        </div>
+                        </Callout>
                     }
                 </div>
                 <div class="modal-footer">
@@ -438,16 +427,10 @@
     private string? deleteErrorMessage;
     private IReadOnlyList<string> deleteRepositoryErrors = [];
 
-    /// <summary>Removing a Workspace removes Git hooks on the Worker's disk, so it needs the Worker.</summary>
-    private string? DeleteWorkerUnavailable => WorkerBridge.GetUnavailableReason();
-
-    private bool IsWorkerVersionMismatch => WorkerConnectionTracker.State == WorkerConnectionState.VersionMismatch;
-
     private bool DeleteConfirmDisabled =>
         isDeleting
         || deleteFeatureCheckPending
-        || deleteFeaturesMessage is not null
-        || DeleteWorkerUnavailable is not null;
+        || deleteFeaturesMessage is not null;
 
     private bool _addMenuOpen;
     private bool showImportFromDiskModal;
@@ -503,8 +486,7 @@
 
     private bool EditorSaveDisabled =>
         editingWorkspaceId == null
-        && (!WorkerBridge.IsWorkerConnected
-            || string.IsNullOrWhiteSpace(workspaceName)
+        && (string.IsNullOrWhiteSpace(workspaceName)
             || isDirectoryInfoDirty
             || isLoadingDirectoryInfo);
 
@@ -582,11 +564,9 @@
         isDirectoryInfoDirty = false;
         isLoadingDirectoryInfo = false;
 
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            editorErrorMessage = "Worker is not available. Please start the GrayMoon Worker to add workspaces.";
-        }
-        else
+        // Without a Worker the dialog shows no message: Save is refused and the Worker card says why.
+        editorErrorMessage = null;
+        if (WorkerBridge.IsWorkerConnected)
         {
             var rootPath = await WorkspaceService.GetRootPathAsync();
             editorErrorMessage = string.IsNullOrWhiteSpace(rootPath)
@@ -682,7 +662,6 @@
 
     private void CloseImportFromDiskModal() => showImportFromDiskModal = false;
 
-    private void OpenWorkerPage() => Navigation.NavigateTo("worker");
 
     private async Task OnWorkspaceRestoredAsync()
     {
@@ -743,11 +722,8 @@
             return;
         }
 
-        if (editingWorkspaceId == null && !WorkerBridge.IsWorkerConnected)
-        {
-            editorErrorMessage = "Worker is not available. Please start the GrayMoon Worker to add workspaces.";
+        if (editingWorkspaceId == null && WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         // Before anything is created: a ticked Use CodeGraph with no Workspace repository cannot be stored.
         if (editingWorkspaceId == null
@@ -1014,6 +990,8 @@
     {
         var workspace = workspaceToDelete;
         if (workspace == null || DeleteConfirmDisabled)
+            return;
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
 
         try

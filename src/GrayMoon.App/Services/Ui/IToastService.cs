@@ -1,6 +1,9 @@
 namespace GrayMoon.App.Services.Ui;
 
-/// <summary>Service for showing brief toast notifications that match the app theme.</summary>
+/// <summary>One toast in the bottom-right corner. It closes by itself after <see cref="DurationMs"/>.</summary>
+public sealed record ToastItem(long Id, string Message, MessageSeverity Severity, int DurationMs);
+
+/// <summary>Service for showing brief toast notifications in the bottom-right message corner.</summary>
 public interface IToastService
 {
     /// <summary>Show a toast message. Subscribers are notified so the UI can update.</summary>
@@ -12,19 +15,22 @@ public interface IToastService
     /// <summary>Show a warning toast: the work finished, but something needs attention. Amber styling, shown as long as an error.</summary>
     void ShowWarning(string message);
 
-    /// <summary>Fired when a new toast should be shown so the UI can re-render.</summary>
+    /// <summary>Fired when a toast is shown or closed so the UI can re-render.</summary>
     event Action? OnShow;
 
-    /// <summary>Current message to display, or null if no toast is visible.</summary>
+    /// <summary>The toasts still showing, oldest first.</summary>
+    IReadOnlyList<ToastItem> Toasts { get; }
+
+    /// <summary>Current (newest) message, or null if no toast is visible.</summary>
     string? Message { get; }
 
     /// <summary>Whether a toast is currently visible.</summary>
     bool IsVisible { get; }
 
-    /// <summary>Whether the current toast represents an error.</summary>
+    /// <summary>Whether the newest toast represents an error.</summary>
     bool IsError { get; }
 
-    /// <summary>Whether the current toast is a warning.</summary>
+    /// <summary>Whether the newest toast is a warning.</summary>
     bool IsWarning { get; }
 
     /// <summary>
@@ -34,6 +40,9 @@ public interface IToastService
     /// </summary>
     long ShownId { get; }
 
-    /// <summary>Hide the current toast.</summary>
+    /// <summary>Close one toast (its time ran out, or the user closed it).</summary>
+    void Dismiss(long id);
+
+    /// <summary>Hide every toast.</summary>
     void Hide();
 }

@@ -45,7 +45,7 @@
                         }
                         else
                         {
-                            <div class="gm-callout gm-callout--error mb-0" role="alert">Could not load pull request details from GitHub.</div>
+                            <Callout Severity="MessageSeverity.Error" Text="Could not load pull request details from GitHub." Class="mb-0" />
                         }
                     }
                     else
@@ -291,11 +291,11 @@
 
                         @if (!string.IsNullOrWhiteSpace(MergeBlockedReason))
                         {
-                            <div class="gm-callout gm-callout--warning @(ErrorMessage != null ? "mb-2" : "mb-0")" role="note">@GetMergeBlockedText(MergeBlockedReason)</div>
+                            <Callout Severity="MessageSeverity.Warning" Title="This pull request cannot be merged from GrayMoon." Text="@MergeBlockedReason.Trim()" Class="@(ErrorMessage != null ? "mb-2" : "mb-0")" Role="note" />
                         }
                         @if (ErrorMessage != null)
                         {
-                            <div class="gm-callout gm-callout--error mb-0" role="alert">@ErrorMessage</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" Class="mb-0" />
                         }
                     }
                 </div>

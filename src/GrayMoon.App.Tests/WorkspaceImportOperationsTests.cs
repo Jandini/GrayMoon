@@ -295,17 +295,17 @@ public sealed class WorkspaceImportOperationsTests
     // ---- The dialog's rules -------------------------------------------------------------------------------------
 
     [Fact]
-    public void Import_is_offered_only_for_a_checked_folder_with_a_usable_worker()
+    public void Import_is_offered_only_for_a_checked_folder()
     {
+        // The Worker is not part of this rule: without it the click is refused and the Worker card shows (WorkerNoticeService).
         var ok = new ImportWorkspacePreflight { Success = true };
 
-        Assert.True(ImportWorkspaceFlow.CanImport(false, null, "f", ok, false));
-        Assert.False(ImportWorkspaceFlow.CanImport(true, null, "f", ok, false));
-        Assert.False(ImportWorkspaceFlow.CanImport(false, "Worker not connected.", "f", ok, false));
-        Assert.False(ImportWorkspaceFlow.CanImport(false, null, null, ok, false));
-        Assert.False(ImportWorkspaceFlow.CanImport(false, null, "f", ok, true));
-        Assert.False(ImportWorkspaceFlow.CanImport(false, null, "f", ImportWorkspacePreflight.Failed("no"), false));
-        Assert.False(ImportWorkspaceFlow.CanImport(false, null, "f", null, false));
+        Assert.True(ImportWorkspaceFlow.CanImport(false, "f", ok, false));
+        Assert.False(ImportWorkspaceFlow.CanImport(true, "f", ok, false));
+        Assert.False(ImportWorkspaceFlow.CanImport(false, null, ok, false));
+        Assert.False(ImportWorkspaceFlow.CanImport(false, "f", ok, true));
+        Assert.False(ImportWorkspaceFlow.CanImport(false, "f", ImportWorkspacePreflight.Failed("no"), false));
+        Assert.False(ImportWorkspaceFlow.CanImport(false, "f", null, false));
     }
 
     [Fact]

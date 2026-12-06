@@ -57,6 +57,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenUpdateModalAsync()
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         try
         {
             _updateModal = _updateModal with
@@ -178,6 +181,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenUpdateAndPushModalAsync()
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         _updateAndPushModal = _updateAndPushModal with { IsVisible = true };
         await InvokeAsync(StateHasChanged);
     }
@@ -256,6 +262,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenLevelOnlyUpdateAndPushModalAsync(int level)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         _levelOnlyUpdateAndPushModal = _levelOnlyUpdateAndPushModal with { IsVisible = true, Level = level };
         await InvokeAsync(StateHasChanged);
     }
@@ -292,6 +301,8 @@ public sealed partial class WorkspaceRepositories
     {
         if (workspace == null || !HasRepositories || IsJobRunning)
             return Task.CompletedTask;
+        if (WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
 
         // Taken when the user was warned (or found nothing to warn about); used once so a stale set never carries over.
         var reviewedDefaultBranchRepoIds = _reviewedDefaultBranchRepoIds;
@@ -325,6 +336,8 @@ public sealed partial class WorkspaceRepositories
             ToastService.ShowError("Another operation is still running. Run Update and Push again when it has finished.");
             return;
         }
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         JobService.StartJob(PageJobKey, "Preparing push...", (j, c) => RunUpdateAndPushCommandAsync(j, c, approval));
     }

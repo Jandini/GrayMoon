@@ -26,8 +26,6 @@ public sealed partial class RestoreWorkspaceModal : ComponentBase, IDisposable
 
     public const string DialogCssClass = "modal-dialog modal-lg modal-dialog-centered gm-workspace-dialog";
 
-    public const string ValidationCalloutClass = "gm-callout gm-callout--error restore-validation-error";
-
     [Parameter] public bool IsVisible { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback OnFetchRepositories { get; set; }
@@ -38,8 +36,7 @@ public sealed partial class RestoreWorkspaceModal : ComponentBase, IDisposable
 
     [Inject] private IDbContextFactory<AppDbContext> DbContextFactory { get; set; } = default!;
     [Inject] private WorkspaceService WorkspaceService { get; set; } = default!;
-    [Inject] private IWorkerBridge WorkerBridge { get; set; } = default!;
-    [Inject] private WorkerConnectionTracker WorkerConnectionTracker { get; set; } = default!;
+    [Inject] private WorkerNoticeService WorkerNotice { get; set; } = default!;
     [Inject] private IBackgroundJobService JobService { get; set; } = default!;
     [Inject] private IScopedServiceExecutor ScopedExecutor { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
@@ -89,16 +86,11 @@ public sealed partial class RestoreWorkspaceModal : ComponentBase, IDisposable
 
     private FolderCheck FolderState => RestoreWorkspaceFlow.EvaluateFolder(_folder);
 
-    private string? WorkerUnavailable => WorkerBridge.GetUnavailableReason();
-
-    private bool IsWorkerVersionMismatch => WorkerConnectionTracker.State == WorkerConnectionState.VersionMismatch;
-
     private bool PreflightPending => _preflightGate.IsPending;
 
     private bool CanRestore => _branch is not null && RestoreWorkspaceFlow.CanRestore(new RestoreReadiness(
         _busy,
         _checking,
-        WorkerUnavailable,
         _repositoryId,
         _preflight,
         _name,
@@ -504,6 +496,9 @@ public sealed partial class RestoreWorkspaceModal : ComponentBase, IDisposable
     {
         if (!CanRestore)
             return;
+        // The button stays enabled without a Worker: the click is refused and the Worker card in the corner says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
 
         var repositoryId = _repositoryId!.Value;
         var branchName = _branch!;
@@ -630,7 +625,6 @@ public sealed partial class RestoreWorkspaceModal : ComponentBase, IDisposable
 
     private void OpenConnectors() => NavigationManager.NavigateTo("connectors");
 
-    private void OpenWorkerPage() => NavigationManager.NavigateTo("worker");
 
     private async Task CloseAsync()
     {
@@ -694,7 +688,6 @@ public sealed record RestoreRepositoryChoice(int RepositoryId, string Repository
     public sealed record RestoreReadiness(
         bool Busy,
         bool CheckingFolder,
-        string? WorkerUnavailable,
         int? RepositoryId,
         RestoreWorkspacePreflight? Preflight,
         string Name,
@@ -950,7 +943,6 @@ public static class RestoreWorkspaceFlow
         !r.Busy
         && !r.CheckingFolder
         && !r.PreflightPending
-        && r.WorkerUnavailable is null
         && r.RepositoryId is not null
         && r.Preflight is { Success: true }
         && !string.IsNullOrWhiteSpace(r.Name)

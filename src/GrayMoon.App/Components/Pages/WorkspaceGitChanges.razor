@@ -34,7 +34,7 @@
     <div class="grid-page-body">
     @if (_errorMessage != null)
     {
-        <div class="gm-callout gm-callout--error m-2" role="alert">@_errorMessage</div>
+        <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
     }
     @if (_view == null)
     {
@@ -198,7 +198,6 @@
                 }
 
                 <GitChangesTree Rows="_rows"
-                                 OfflineNotice="@OfflineNotice"
                                  IsFilterActive="@(!string.IsNullOrWhiteSpace(_filterQuery))"
                                  HasChanges="@(ChangedRepositoryCount > 0)"
                                  SearchSummary="@SearchSummaryText"
@@ -226,7 +225,13 @@
             <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
 
             <div class="graymoon-splitter__right git-changes-splitter__right">
-                @if (_selectedRow is not { Kind: GitChangesTreeRowKind.File })
+                @if (DiffNeedsWorker && !_hideTreePendingRestore)
+                {
+                    <div class="git-changes-diff-placeholder text-muted">
+                        <div>@DiffNeedsWorkerText</div>
+                    </div>
+                }
+                else if (_selectedRow is not { Kind: GitChangesTreeRowKind.File })
                 {
                     <div class="git-changes-diff-placeholder text-muted">
                         @if (_hideTreePendingRestore)
@@ -247,7 +252,7 @@
                     }
                     else if (_diffError != null)
                     {
-                        <div class="gm-callout gm-callout--error m-2" role="alert">@_diffError</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_diffError" Class="m-2" />
                     }
                     else if (_selectedDiff != null && !RendersInMonaco(_selectedDiff.State))
                     {
@@ -368,7 +373,7 @@
 
                     @if (!string.IsNullOrEmpty(_markdownPreviewError) && ShowMarkdownPreview)
                     {
-                        <div class="gm-callout gm-callout--error m-2" role="alert">@_markdownPreviewError</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@_markdownPreviewError" Class="m-2" />
                     }
 
                     <div class="git-diff-viewer-container" style="display:@(ShowMonacoDiff ? "flex" : "none")">

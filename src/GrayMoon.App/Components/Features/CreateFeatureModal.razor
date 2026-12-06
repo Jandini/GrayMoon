@@ -26,23 +26,21 @@
                     <div class="modal-body">
                         @if (HasBranchCollisions)
                         {
-                            <div class="gm-callout gm-callout--error mb-3" role="alert">
-                                <div class="fw-semibold">@BranchExistsSummary</div>
-                            </div>
-                            <ul class="list-unstyled mb-2 create-feature-collision-list">
-                                @foreach (var collision in _branchCollisions!)
-                                {
-                                    <li class="create-feature-collision-item">
-                                        <strong>@collision.RepositoryName</strong>
-                                        <span class="text-muted small ms-2">@string.Join(", ", collision.Refs)</span>
-                                    </li>
-                                }
-                            </ul>
-                            <p class="text-muted small mb-3">Choose a different Feature name, or delete those branches first.</p>
+                            <Callout Severity="MessageSeverity.Error" Title="@BranchExistsSummary" Text="Choose a different Feature name, or delete those branches first." Class="mb-3">
+                                <ul class="gm-callout__list gm-callout__list--plain create-feature-collision-list">
+                                    @foreach (var collision in _branchCollisions!)
+                                    {
+                                        <li class="create-feature-collision-item">
+                                            <strong>@collision.RepositoryName</strong>
+                                            <span class="text-muted small ms-2">@string.Join(", ", collision.Refs)</span>
+                                        </li>
+                                    }
+                                </ul>
+                            </Callout>
                         }
                         else if (!string.IsNullOrEmpty(_error))
                         {
-                            <div class="gm-callout gm-callout--error mb-3" role="alert">@_error</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@_error" Class="mb-3" />
                         }
                         <div class="mb-3">
                             <label class="form-label" for="create-feature-name">Feature name <small class="text-muted fw-normal">branch</small></label>

@@ -37,6 +37,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     [Inject] private IWorkspaceContextPathResolver PathResolver { get; set; } = default!;
     [Inject] private IWorkerBridge WorkerBridge { get; set; } = default!;
     [Inject] private IToastService ToastService { get; set; } = default!;
+    [Inject] private WorkerNoticeService WorkerNotice { get; set; } = default!;
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
     [Inject] private ILogger<WorkspaceGitChanges> Logger { get; set; } = default!;
     [Inject] private IBackgroundJobService JobService { get; set; } = default!;
@@ -86,6 +87,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         {
             // No route value yet: OnParametersSetAsync reports it and the next parameter set loads the page.
             WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
+            WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
             return Task.CompletedTask;
         }
 
@@ -93,6 +95,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         EnsureActivitySubscription();
         _ = LoadAiMenuAsync();
         WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
+        WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
         return ResolveContextAndStartLoadAsync();
     }
 
@@ -339,11 +342,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// </summary>
     private void ManualRefreshAsync()
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         // Own overlay job or an in-flight scan - not workspace-wide IsBusy (Push Updated elsewhere).
         if (IsLocalGitChangesWorkRunning)
@@ -355,27 +355,37 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         StartScanJob("Refreshing repositories...");
     }
 
-    private string? OfflineNotice
+    /// <summary>
+    /// Diffs are read through the Worker. Without it the diff pane says so in one quiet line instead of a diff; the tree
+    /// keeps the state stored at the last scan.
+    /// </summary>
+    internal const string DiffNeedsWorkerText = "Worker not connected. Start the GrayMoon Worker to view diffs.";
+
+    private bool DiffNeedsWorker => !WorkerBridge.IsWorkerConnected && _selectedDiff == null && !_isDiffLoading;
+
+    /// <summary>
+    /// The diff pane follows the Worker: a drop shows the Worker line in it, and when the Worker is back the selected
+    /// file's diff loads. Runs on the tracker's thread; the first call is the current state and only records it.
+    /// </summary>
+    private void OnDiffWorkerStateChanged(WorkerConnectionState state)
     {
-        get
+        var previous = _diffWorkerState;
+        _diffWorkerState = state;
+        if (_disposed || previous is null || previous == state)
+            return;
+
+        _ = InvokeAsync(async () =>
         {
-            if (WorkerBridge.IsWorkerConnected)
-            {
-                return null;
-            }
-
-            var latest = _view?.Repositories
-                .Select(r => r.PersistedAt)
-                .Where(t => t.HasValue)
-                .Select(t => t!.Value)
-                .OrderDescending()
-                .FirstOrDefault();
-
-            return latest is { } value
-                ? $"Worker is offline, showing state from {value.ToLocalTime():HH:mm}"
-                : "Worker is offline";
-        }
+            if (_disposed)
+                return;
+            if (state == WorkerConnectionState.Online && _selectedRow is { Kind: GitChangesTreeRowKind.File } row && _selectedDiff == null)
+                await LoadDiffAsync(row);
+            else
+                StateHasChanged();
+        });
     }
+
+    private WorkerConnectionState? _diffWorkerState;
 
     private void RebuildRows()
     {
@@ -776,6 +786,14 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         _selectedRow = row;
         RememberSelection(row);
+        // The row is selected either way; without the Worker its diff is not read and the Worker card says why.
+        if (WorkerNotice.RefuseIfUnavailable())
+        {
+            _selectedDiff = null;
+            _diffError = null;
+            return;
+        }
+
         _ = LoadDiffAsync(row);
     }
 
@@ -885,11 +903,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private Task RunRepositoryScopedMutationJobAsync(int workspaceRepositoryId, bool isStage)
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
-        }
 
         if (IsJobRunning)
         {
@@ -923,11 +938,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private async Task RunMutationAsync(int workspaceRepositoryId, string rowKey, bool isDiscard, Func<string, string, string, int, string?, Task> action)
     {
-        if (!WorkerBridge.IsWorkerConnected)
-        {
-            ToastService.ShowError("Worker not connected. Start the GrayMoon Worker and try again.");
+        if (WorkerNotice.RefuseIfUnavailable())
             return;
-        }
 
         if (!_mutatingRepositoryIds.Add(workspaceRepositoryId))
         {
@@ -1043,6 +1055,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         CancelFilterReload();
         CommitGeneration.Changed -= OnCommitGenerationChanged;
         WorkerConnectionTracker.RemoveStateChanged(OnAiWorkerStateChanged);
+        WorkerConnectionTracker.RemoveStateChanged(OnDiffWorkerStateChanged);
         JobService.Changed -= OnJobServiceChanged;
         ReleaseActivitySubscription();
         await UnbindDiffReviewEscListenerAsync();

@@ -237,6 +237,9 @@ public sealed partial class WorkspaceRepositories
     {
         if (requests.Count == 0 || IsJobRunning)
             return Task.CompletedTask;
+        // Creating a pull request talks to GitHub only; pushing the branches first needs the Worker.
+        if (repoIdsToPush.Count > 0 && WorkerNotice.RefuseIfUnavailable())
+            return Task.CompletedTask;
 
         var total = requests.Count;
         var requestedTotal = total;

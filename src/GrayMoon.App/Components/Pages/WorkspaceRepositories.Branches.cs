@@ -12,6 +12,9 @@ public sealed partial class WorkspaceRepositories
 
     private void ShowSwitchBranchModal(int repositoryId, string? currentBranch, string? cloneUrl)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         var wr = TryGetLink(repositoryId);
         var repo = wr?.Repository;
 
@@ -45,6 +48,9 @@ public sealed partial class WorkspaceRepositories
 
     private void ShowSwitchBranchModalOnTagsTab(WorkspaceRepositoryLink link)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         var wr = TryGetLink(link.RepositoryId);
         var repo = wr?.Repository;
         if (repo == null)
@@ -84,6 +90,9 @@ public sealed partial class WorkspaceRepositories
 
     private async Task ShowBranchModalAsync(string initialTab = "newbranch")
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         if (workspace == null || !HasRepositories)
             return;
         try
@@ -463,6 +472,9 @@ public sealed partial class WorkspaceRepositories
 
     private void ShowUpdateBranchModal(int repositoryId)
     {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+
         var wr = TryGetLink(repositoryId);
         var repo = wr?.Repository;
         if (wr == null || repo == null || string.IsNullOrWhiteSpace(wr.BranchName) || !Allows(wr, RepositoryOperation.UpdateBranchFromDefault))

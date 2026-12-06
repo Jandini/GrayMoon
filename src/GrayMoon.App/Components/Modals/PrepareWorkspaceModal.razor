@@ -19,25 +19,19 @@
 
                     @if (errorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error" role="alert">@errorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
                     }
                     @if (showBranchExistsConfirmation)
                     {
-                        <div class="gm-callout gm-callout--warning d-flex flex-column align-items-start" role="alert">
-                            <div class="d-flex align-items-start w-100">
-                                <i class="bi bi-exclamation-triangle-fill me-2 flex-shrink-0"></i>
-                                <div class="flex-grow-1">
-                                    <p class="mb-1">@branchExistsConfirmMessage</p>
-                                    <p class="mb-0">Those repositories will have the existing branch checked out.</p>
-                                </div>
-                            </div>
-                            <div class="d-flex gap-2 mt-2">
-                                <button type="button" class="btn btn-warning" data-default-action @onclick="ProceedWithCreateAsync" disabled="@isCreating">
-                                    Proceed
-                                </button>
-                                <button type="button" class="btn btn-outline-secondary" @onclick="DismissBranchExistsConfirmation" disabled="@isCreating">Cancel</button>
-                            </div>
-                        </div>
+                        <Callout Severity="MessageSeverity.Warning" Text="@branchExistsConfirmMessage" ActionsBelow="true">
+                            <ChildContent>
+                                <div class="gm-callout__text">Those repositories will have the existing branch checked out.</div>
+                            </ChildContent>
+                            <Actions>
+                                <button type="button" class="gm-callout__btn gm-callout__btn--primary" data-default-action @onclick="ProceedWithCreateAsync" disabled="@isCreating">Proceed</button>
+                                <button type="button" class="gm-callout__btn" @onclick="DismissBranchExistsConfirmation" disabled="@isCreating">Cancel</button>
+                            </Actions>
+                        </Callout>
                     }
 
                     <div class="mb-3">

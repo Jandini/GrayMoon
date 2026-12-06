@@ -12,8 +12,13 @@
 @inject NavbarCollapseService NavbarCollapse
 @inject DesktopTopBarState DesktopTopBar
 
-<Toast />
-<WorkspaceActionNotificationPanel />
+@* The bottom-right message corner (css/messages.css): toasts and operation results, the Workspace action cards,
+   and the Worker card lowest. Each part is its own interactive component inside one static column. *@
+<div class="gm-corner">
+    <MessageCorner />
+    <WorkspaceActionNotificationPanel />
+    <WorkerCard />
+</div>
 <DesktopTopBarSync />
 @* Interactive on purpose: the tracker wires idleActivity.js in OnAfterRenderAsync, which never runs for a
    statically rendered component. Without the render mode AppActivityStateService stays Active forever and the

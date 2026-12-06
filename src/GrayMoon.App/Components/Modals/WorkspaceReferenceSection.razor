@@ -32,15 +32,12 @@
 
         @if (_pending is { } pending)
         {
-            <div class="gm-callout workspace-reference-confirm" role="alert">
-                <div class="mb-2">@(pending ? "Lock all repositories?" : "Unlock all repositories?")</div>
-                <div class="d-flex flex-nowrap gap-2">
-                    <button type="button" class="btn btn-primary btn-sm text-nowrap flex-shrink-0" disabled="@Disabled" @onclick="ApplyAsync">
-                        @(pending ? "Lock all" : "Unlock all")
-                    </button>
-                    <button type="button" class="btn btn-secondary btn-sm text-nowrap flex-shrink-0" @onclick="CancelConfirmationAsync">Cancel</button>
-                </div>
-            </div>
+            <Callout Severity="MessageSeverity.Info" Title="@(pending ? "Lock all repositories?" : "Unlock all repositories?")" ActionsBelow="true" Class="workspace-reference-confirm" Role="alert">
+                <Actions>
+                    <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@Disabled" @onclick="ApplyAsync">@(pending ? "Lock all" : "Unlock all")</button>
+                    <button type="button" class="gm-callout__btn" @onclick="CancelConfirmationAsync">Cancel</button>
+                </Actions>
+            </Callout>
         }
 
         <div class="form-check form-switch mb-0" @key="_attempt">
@@ -54,20 +51,19 @@
         var suggested = _state.Repositories.Where(repository => repository.SuggestReference).ToList();
         @if (suggested.Count > 0)
         {
-            <div class="gm-callout gm-callout--warning mt-2" role="status">
-                <div>@WorkspaceReferenceSuggestions.ArchivedList</div>
-                <ul class="list-unstyled mb-0 mt-1">
+            <Callout Severity="MessageSeverity.Warning" Text="@WorkspaceReferenceSuggestions.ArchivedList" Class="mt-2" Role="status">
+                <ul class="gm-callout__list gm-callout__list--plain">
                     @foreach (var repository in suggested)
                     {
                         <li class="d-flex flex-nowrap align-items-center gap-2 mb-1" @key="repository.RepositoryId">
                             <span class="text-truncate" title="@repository.RepositoryName">@repository.RepositoryName</span>
-                            <button type="button" class="btn btn-secondary btn-sm text-nowrap flex-shrink-0 ms-auto"
+                            <button type="button" class="gm-callout__btn ms-auto"
                                     disabled="@Disabled"
                                     @onclick="() => MakeReferenceAsync(repository)">Make read only</button>
                         </li>
                     }
                 </ul>
-            </div>
+            </Callout>
         }
 
         @if (IsBusy && !_running)
@@ -77,30 +73,29 @@
 
         @if (_error is not null)
         {
-            <div class="gm-callout gm-callout--error mt-2" role="alert">
-                <div>@_error</div>
+            <Callout Severity="MessageSeverity.Error" Text="@_error" Class="mt-2">
                 @if (_blocks.Count > 0)
                 {
-                    <ul class="mb-0 mt-1 ps-3">
+                    <ul class="gm-callout__list">
                         @foreach (var block in _blocks)
                         {
                             <li>@block.Message</li>
                         }
                     </ul>
                 }
-            </div>
+            </Callout>
         }
 
         @if (_warnings.Count > 0)
         {
-            <div class="gm-callout gm-callout--warning mt-2" role="alert">
-                <ul class="mb-0 ps-3">
+            <Callout Severity="MessageSeverity.Warning" Class="mt-2">
+                <ul class="gm-callout__list mt-0">
                     @foreach (var warning in _warnings)
                     {
                         <li>@warning</li>
                     }
                 </ul>
-            </div>
+            </Callout>
         }
 
         @if (_notice is not null)

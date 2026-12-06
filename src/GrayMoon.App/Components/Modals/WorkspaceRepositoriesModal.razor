@@ -157,10 +157,8 @@
 
                     @if (RenameWarnings is { Count: > 0 })
                     {
-                        <div class="gm-callout gm-callout--warning" role="alert">
-                            <i class="bi bi-exclamation-triangle me-1"></i>
-                            <strong>Repository rename detected.</strong> The following repositories were renamed in GitHub and have been updated automatically. Workspace links are preserved.
-                            <ul class="mb-0 mt-1">
+                        <Callout Severity="MessageSeverity.Warning" Title="Repositories were renamed in GitHub." Text="They were updated automatically. Workspace links are kept.">
+                            <ul class="gm-callout__list">
                                 @foreach (var rename in RenameWarnings)
                                 {
                                     <li>
@@ -172,11 +170,11 @@
                                     </li>
                                 }
                             </ul>
-                        </div>
+                        </Callout>
                     }
                     @if (ErrorMessage != null)
                     {
-                        <div class="gm-callout gm-callout--error" role="alert">@ErrorMessage</div>
+                        <Callout Severity="MessageSeverity.Error" Text="@ErrorMessage" />
                     }
                 </div>
                 <div class="modal-footer">

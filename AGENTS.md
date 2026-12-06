@@ -352,7 +352,7 @@ runs on the thread pool while the dispatcher may be rendering the page.
    notification state (toasts, banners, selection) belongs in a scoped
    service. `IToastService` is scoped (one per tab); a singleton that has
    something to tell the user raises an event and a per-circuit component
-   shows it (`FeatureRemovalQueue.Completed` to `Toast.razor`). [15]
+   shows it (`FeatureRemovalQueue.Completed` to `MessageCorner.razor`). [15]
 2. **Every subscription to a longer-lived object is removed in `Dispose`.**
    A component or scoped service that calls `OnStateChanged(...)` or `+=` on a
    singleton (`WorkerConnectionTracker`, queue state, hub helpers) must call

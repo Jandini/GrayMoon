@@ -15,14 +15,11 @@
                         <p class="mb-2 fw-semibold">@_panel.Headline</p>
                         @if (_panel.SyncError is not null)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">
-                                <div>@RestoreResultPanel.SyncRetryHint</div>
-                                <div class="small text-muted mt-1">@_panel.SyncError</div>
-                            </div>
+                            <Callout Severity="MessageSeverity.Warning" Title="@RestoreResultPanel.SyncRetryHint" Text="@_panel.SyncError" Class="mb-3" />
                         }
                         @if (_panel.Warning is not null)
                         {
-                            <div class="gm-callout gm-callout--warning mb-3" role="alert">@_panel.Warning</div>
+                            <Callout Severity="MessageSeverity.Warning" Text="@_panel.Warning" Class="mb-3" />
                         }
                         @foreach (var line in _panel.SummaryLines)
                         {
@@ -56,19 +53,8 @@
                     <div class="modal-body">
                         <p class="text-muted mb-3">Restore a GrayMoon Workspace from a repository containing <code>graymoon.json</code>.</p>
 
-                        @if (IsWorkerVersionMismatch)
-                        {
-                            <div class="@ValidationCalloutClass" role="alert">
-                                <div class="mb-1">Update the GrayMoon Worker before restoring this Workspace.</div>
-                                <div class="small font-monospace">App:&nbsp;&nbsp;&nbsp; @(WorkerConnectionTracker.AppSemVer ?? "unknown")</div>
-                                <div class="small font-monospace mb-2">Worker: @(WorkerConnectionTracker.WorkerSemVer ?? "unknown")</div>
-                                <button type="button" class="btn btn-sm btn-outline-dark text-nowrap" @onclick="OpenWorkerPage">Update Worker</button>
-                            </div>
-                        }
-                        else if (WorkerUnavailable is not null)
-                        {
-                            <div class="@ValidationCalloutClass" role="alert">Worker is not available. Start the GrayMoon Worker to restore a Workspace.</div>
-                        }
+                        @* An unavailable or outdated Worker is not shown here: Restore is refused and the Worker card in
+                           the bottom-right corner says so (WorkerNoticeService). *@
 
                         <div class="mb-3">
                             <label class="form-label text-nowrap" for="restore-workspace-repository">Workspace repository</label>
@@ -82,11 +68,11 @@
                                               FetchDisabled="@FetchDisabled" />
                             @if (_choices.Count == 0)
                             {
-                                <div class="gm-callout gm-callout--warning mt-2" role="alert">
-                                    <div>No GitHub repositories are available.</div>
-                                    <div class="small mt-1">Import the Workspace repository through Connectors first, then return here.</div>
-                                    <button type="button" class="btn btn-sm btn-outline-dark text-nowrap mt-2" @onclick="OpenConnectors">Open Connectors</button>
-                                </div>
+                                <Callout Severity="MessageSeverity.Warning" Title="No GitHub repositories are available." Text="Import the Workspace repository through Connectors first, then return here." ActionsBelow="true" Class="mt-2">
+                                    <Actions>
+                                        <button type="button" class="gm-callout__btn gm-callout__btn--primary" @onclick="OpenConnectors">Open Connectors</button>
+                                    </Actions>
+                                </Callout>
                             }
                         </div>
 
@@ -96,7 +82,7 @@
                                 <label class="form-label text-nowrap" for="restore-workspace-branch">Branch</label>
                                 @if (_branchList is { Error: not null } branchFailed)
                                 {
-                                    <div class="@ValidationCalloutClass" role="alert">@branchFailed.Error</div>
+                                    <Callout Severity="MessageSeverity.Error" Text="@branchFailed.Error" />
                                 }
                                 else
                                 {
@@ -152,7 +138,7 @@
                             }
                             else if (_preflight is { Success: false } failed)
                             {
-                                <div class="@ValidationCalloutClass" role="alert">@failed.Error</div>
+                                <Callout Severity="MessageSeverity.Error" Text="@failed.Error" />
                             }
                             else if (_preflight is { Success: true } shown)
                             {
@@ -186,22 +172,21 @@
 
                         @if (FolderState.Error is not null)
                         {
-                            <div class="@ValidationCalloutClass" role="alert">@FolderState.Error</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@FolderState.Error" />
                         }
                         else if (FolderState.Note is not null)
                         {
-                            <div class="gm-callout gm-callout--info mb-3" role="status">@FolderState.Note</div>
+                            <Callout Severity="MessageSeverity.Info" Text="@FolderState.Note" Class="mb-3" />
                         }
 
                         @if (_error is not null)
                         {
-                            <div class="@ValidationCalloutClass" role="alert">
-                                <div>@_error</div>
+                            <Callout Severity="MessageSeverity.Error" Text="@_error">
                                 @if (_errorResidue is not null)
                                 {
-                                    <div class="small mt-1">@_errorResidue</div>
+                                    <div class="gm-callout__text mt-1">@_errorResidue</div>
                                 }
-                            </div>
+                            </Callout>
                         }
                     </div>
                     <div class="modal-footer">
@@ -245,9 +230,8 @@
                                 </div>
                                 @if (RestoreWorkspaceFlow.MissingSummary(preview) is { } missingSummary)
                                 {
-                                    <div class="gm-callout gm-callout--warning mb-3" role="status">
-                                        <div>@missingSummary</div>
-                                        <ul class="restore-missing-list small mb-0 mt-1">
+                                    <Callout Severity="MessageSeverity.Warning" Text="@missingSummary" Class="mb-3" Role="status">
+                                        <ul class="gm-callout__list restore-missing-list">
                                             @foreach (var repository in preview.MissingRepositories)
                                             {
                                                 <li>@repository</li>
@@ -257,7 +241,7 @@
                                                 <li>Connector: @connector</li>
                                             }
                                         </ul>
-                                    </div>
+                                    </Callout>
                                 }
         </text>;
 }

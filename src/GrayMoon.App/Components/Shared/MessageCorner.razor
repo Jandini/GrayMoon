@@ -1,0 +1,190 @@
+@implements IDisposable
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using GrayMoon.App.Services.Features
+@using GrayMoon.Application.Features
+@inject IToastService ToastService
+@inject MessageCornerService Corner
+@inject IFeatureRemovalQueue RemovalQueue
+
+@* The top part of the bottom-right corner (css/messages.css): the "N more" line, toasts (newest first) and
+   operation results (newest first). The Workspace action cards and the Worker card render below it, in MainLayout's
+   .gm-corner column. Older toasts and results fold when the corner would show more than three items. *@
+@{
+    var toasts = ToastService.Toasts.Reverse().ToList();
+    var results = Corner.Results.Reverse().ToList();
+    var foldable = toasts.Count + results.Count;
+    var visible = MessageCornerService.VisibleFoldable(foldable, Corner.FixedCount, Corner.IsExpanded);
+    var hidden = foldable - visible;
+    var shownToasts = toasts.Take(visible).ToList();
+    var shownResults = results.Take(Math.Max(0, visible - shownToasts.Count)).ToList();
+    _hasFolded = hidden > 0;
+}
+<div class="gm-corner__part" aria-live="polite">
+    @if (hidden > 0)
+    {
+        <button type="button" class="gm-corner__more" @onclick="Corner.Expand">@hidden more</button>
+    }
+    @foreach (var toast in shownToasts)
+    {
+        var (summary, detail) = MessageText.Split(toast.Message);
+        <div @key="@($"toast-{toast.Id}")"
+             class="@MessageText.CalloutClass(toast.Severity) gm-callout--toast"
+             role="@(toast.Severity is MessageSeverity.Error or MessageSeverity.Warning ? "alert" : "status")">
+            <div class="gm-callout__body">
+                <div class="gm-callout__title">@summary</div>
+                @if (!string.IsNullOrEmpty(detail))
+                {
+                    <div class="gm-callout__text">@detail</div>
+                }
+            </div>
+            <button type="button" class="gm-callout__close" aria-label="Close" title="Close" @onclick="() => ToastService.Dismiss(toast.Id)">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+            <span class="gm-toast-timer" style="--gm-toast-ms: @(toast.DurationMs)ms" aria-hidden="true"></span>
+        </div>
+    }
+    @foreach (var result in shownResults)
+    {
+        <div @key="@($"result-{result.Key}")" class="@MessageText.CalloutClass(result.Severity)" role="alert">
+            <div class="gm-callout__body">
+                <div class="gm-callout__title">@result.Title<span class="gm-callout__meta">@Ago(result.AtUtc)</span></div>
+                @if (!string.IsNullOrEmpty(result.Text))
+                {
+                    <div class="gm-callout__text">@result.Text</div>
+                }
+                @if (result.Lines.Count > 0)
+                {
+                    <div class="gm-corner-lines">
+                        @foreach (var line in result.Lines)
+                        {
+                            <div class="gm-corner-line" title="@line">
+                                @if (line.Owner is not null)
+                                {
+                                    <span class="gm-corner-line__owner">@line.Owner /</span>
+                                }
+                                @if (line.RenamedTo is not null)
+                                {
+                                    <span class="gm-corner-line__old">@line.Name</span>
+                                    <i class="bi bi-arrow-right gm-corner-line__arrow" aria-label="renamed to"></i>
+                                    <span class="gm-corner-line__name">@line.RenamedTo</span>
+                                }
+                                else
+                                {
+                                    <span class="gm-corner-line__name">@line.Name</span>
+                                }
+                                @if (line.Detail is not null)
+                                {
+                                    <span class="gm-corner-line__detail">@line.Detail</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+            <button type="button" class="gm-callout__close" aria-label="Close" title="Close" @onclick="() => Corner.Close(result.Key)">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    // IToastService and MessageCornerService are scoped: one instance per circuit (browser tab), so what this tab's
+    // pages raise shows in this tab only. This component is the single subscriber to them in the circuit.
+    private readonly object _timerGate = new();
+    private readonly Dictionary<long, Timer> _toastTimers = new();
+    private Timer? _agoTimer;
+    private bool _hasFolded;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        ToastService.OnShow += NotifyStateChanged;
+        Corner.Changed += NotifyStateChanged;
+
+        // The removal queue is a process-wide singleton and cannot hold the per-circuit toast service.
+        // Each open tab shows the outcome of a finished Feature removal through its own toast.
+        RemovalQueue.Completed += OnFeatureRemovalCompleted;
+
+        // "2 min ago" next to a result stays current.
+        _agoTimer = new Timer(_ => { if (Corner.Results.Count > 0) NotifyStateChanged(); }, null, 30_000, 30_000);
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // One timer per toast; it closes that toast when its time is up, whether it shows or is folded.
+        lock (_timerGate)
+        {
+            if (_disposed)
+                return;
+
+            var live = ToastService.Toasts;
+            foreach (var toast in live)
+            {
+                if (_toastTimers.ContainsKey(toast.Id))
+                    continue;
+                var id = toast.Id;
+                _toastTimers[id] = new Timer(_ => ToastService.Dismiss(id), null, toast.DurationMs, Timeout.Infinite);
+            }
+
+            foreach (var id in _toastTimers.Keys.Where(id => live.All(t => t.Id != id)).ToList())
+            {
+                _toastTimers[id].Dispose();
+                _toastTimers.Remove(id);
+            }
+        }
+
+        // Nothing is folded any more: the next overflow folds again.
+        if (!_hasFolded && Corner.IsExpanded && ToastService.Toasts.Count + Corner.Results.Count <= MessageCornerService.MaxVisible)
+            Corner.Collapse();
+    }
+
+    private static string Ago(DateTime atUtc)
+    {
+        var elapsed = DateTime.UtcNow - atUtc;
+        if (elapsed < TimeSpan.FromMinutes(1))
+            return "just now";
+        if (elapsed < TimeSpan.FromHours(1))
+            return $"{(int)elapsed.TotalMinutes} min ago";
+        if (elapsed < TimeSpan.FromDays(1))
+            return $"{(int)elapsed.TotalHours} h ago";
+        return atUtc.ToLocalTime().ToString("d MMM HH:mm");
+    }
+
+    private void OnFeatureRemovalCompleted(FeatureRemovalCompleted completed)
+    {
+        var message = FeatureRemovalQueue.BuildToast(completed.FeatureName, completed.Result, out var isError);
+        if (isError)
+            ToastService.ShowError(message);
+        else
+            ToastService.Show(message);
+    }
+
+    private void NotifyStateChanged()
+    {
+        if (_disposed)
+            return;
+
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed)
+                StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        lock (_timerGate)
+        {
+            _disposed = true;
+            foreach (var timer in _toastTimers.Values)
+                timer.Dispose();
+            _toastTimers.Clear();
+        }
+
+        _agoTimer?.Dispose();
+        ToastService.OnShow -= NotifyStateChanged;
+        Corner.Changed -= NotifyStateChanged;
+        RemovalQueue.Completed -= OnFeatureRemovalCompleted;
+    }
+}
