@@ -155,6 +155,12 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
 
     private async Task ResetAndLoadFromTopAsync()
     {
+        if (_disposed)
+        {
+            // Left the page: the loader is disposed and there is no grid to fill.
+            return;
+        }
+
         var token = _queryLoader.BeginQueryCycle(out var generation);
         await _virtual.DetachAsync(JSRuntime);
         _virtual.Clear();
@@ -285,6 +291,12 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
         }
         catch (OperationCanceledException)
         {
+            if (_disposed)
+            {
+                // Leaving the page cancels the fetch; there is no grid left to reload.
+                return;
+            }
+
             catalogHasAny = await RepositoryListQueryService.AnyAsync();
             await ResetAndLoadFromTopAsync();
         }

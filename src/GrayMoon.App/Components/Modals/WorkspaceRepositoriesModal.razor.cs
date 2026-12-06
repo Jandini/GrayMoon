@@ -178,7 +178,7 @@ public sealed partial class WorkspaceRepositoriesModal : IAsyncDisposable
 
     private async Task ResetAndLoadFromTopAsync()
     {
-        if (!IsVisible)
+        if (!IsVisible || _disposed)
         {
             return;
         }

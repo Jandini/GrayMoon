@@ -442,7 +442,7 @@ Lock scopes (`IWorkspaceOperationLock`, implemented by `WorkspaceOperationRunner
 - `TryStartContext` locks one context (job key `WorkspaceJobKeys.ContextOverlayKey`) and is refused while the Workspace is structurally busy.
 - Remove Feature takes no lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
 
-Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/CLAUDE.md` "Background job system").
+Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/CLAUDE.md` "Background job system"). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
 
 Service lifetime rules:
 
