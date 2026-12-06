@@ -219,7 +219,7 @@ On Repositories (`/repositories`), the name in the Repository column opens that 
 Inside a Workspace the main navigation is (with Home above it):
 
 ```text
-Repositories   (/workspaces/{id})                         always
+Repositories   (/workspaces/{id}; yellow dot while an operation runs)  always
 Changes        (red dot when the selected context has uncommitted work)  always
 Projects                                                 .NET Dependency only
 Packages                                                 .NET Dependency only
@@ -227,6 +227,8 @@ Files                                                    always
 Deps                                                     .NET Dependency only
 Actions                                                  only when CI is enabled (follows CiProvider, not type)
 ```
+
+The yellow dot on Repositories (`RepositoriesNotificationDot`) is shown while the Workspace has a running operation whose overlay is the Repositories page (`WorkspaceOperation.OverlayKey` is `WorkspaceJobKeys.RepositoriesOverlayKey`): every job started on that page (Update, Push, Sync, Return to Default, pull requests, branches, ...) and the structural operations that report there (Create / Repair / Roll back Feature, enable the Workspace repository, remove an external worktree, the read only switches). Its tooltip is the operation's progress text. It follows the Workspace, not the Feature context, because those operations hold the Workspace-wide lock and their overlay shows on Repositories in every context. It goes away when the operation completes, fails or is aborted; a Changes commit or a Git Changes scan does not show it. The catalog Repositories item has no dot.
 
 Page availability has a single policy, `WorkspacePageAccess` (resolved by Workspace id, so a Feature context gets its Workspace's answer). The navigation hides unavailable pages. Navigating directly to one does not redirect: the page renders `WorkspacePageGate` with "Projects are only available for .NET Dependency workspaces." (same for Packages, Dependencies) or "CI is not enabled for this workspace." and a "Back to Repositories" link, and never runs its data queries.
 

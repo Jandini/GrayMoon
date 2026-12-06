@@ -118,6 +118,11 @@
         pointer-events: none;
     }
 
+    /* Repositories: an operation is running (RepositoriesNotificationDot). Changes and Home stay red. */
+    .nav-item ::deep .nav-notification-dot--running {
+        background-color: var(--warning);
+    }
+
     .nav-item ::deep .nav-link .nav-link-text {
         min-width: 0;
         overflow: hidden;

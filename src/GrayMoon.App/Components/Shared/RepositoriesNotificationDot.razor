@@ -1,0 +1,86 @@
+@using GrayMoon.App.Services.Jobs
+@inject IWorkspaceOperationRunner Runner
+@rendermode @(new InteractiveServerRenderMode(prerender: true))
+@implements IDisposable
+
+@*
+    Yellow dot on the Workspace "Repositories" nav icon while an operation whose overlay belongs to the
+    Repositories page runs for this Workspace. The overlay is only on that page, so after leaving it (or sending
+    the work to the background) this dot is what still says the work is running.
+*@
+@if (_title is not null)
+{
+    <span class="nav-notification-dot nav-notification-dot--running"
+          title="@_title"
+          aria-label="@_title"
+          role="status"></span>
+}
+
+@code {
+    internal const string FallbackTitle = "An operation is running";
+
+    [Parameter] public int WorkspaceId { get; set; }
+
+    private string? _title;
+    private bool _subscribed;
+    private bool _disposed;
+
+    /// <summary>
+    /// The tooltip of the dot, or null for no dot: the Workspace's running operation shows its overlay on the
+    /// Repositories page (the same match <see cref="BackgroundJobService"/> uses to attach the overlay there).
+    /// </summary>
+    internal static string? DetermineTitle(WorkspaceOperation? running, int workspaceId)
+    {
+        if (running is null
+            || running.State != BackgroundJobState.Running
+            || !WorkspaceJobKeys.OverlayMatches(WorkspaceJobKeys.RepositoriesOverlayKey(workspaceId), running))
+            return null;
+
+        var message = running.DisplayMessage;
+        return string.IsNullOrWhiteSpace(message) ? FallbackTitle : message;
+    }
+
+    protected override void OnInitialized()
+    {
+        if (RendererInfo.IsInteractive)
+        {
+            Runner.Changed += OnRunnerChanged;
+            _subscribed = true;
+        }
+    }
+
+    protected override void OnParametersSet() => _title = DetermineTitle(Runner.GetRunning(WorkspaceId), WorkspaceId);
+
+    // Raised on a background thread for every start, progress report and end of any Workspace's operation.
+    private void OnRunnerChanged()
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                    return;
+
+                var title = DetermineTitle(Runner.GetRunning(WorkspaceId), WorkspaceId);
+                if (title == _title)
+                    return;
+
+                _title = title;
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_subscribed)
+            Runner.Changed -= OnRunnerChanged;
+    }
+}
