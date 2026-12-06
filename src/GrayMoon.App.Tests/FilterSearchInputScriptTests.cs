@@ -217,6 +217,30 @@ public sealed class FilterSearchInputScriptTests
         }
     }
 
+    /// <summary>
+    /// Leaving a page right after it rendered: the attach call arrives when the box is gone, so Blazor
+    /// passes null for its elements. Throwing there reached the component as a JSException and ended the
+    /// circuit; the script returns no client instead.
+    /// </summary>
+    [Theory]
+    [InlineData("null, null, null")]
+    [InlineData("null, gmBackdrop, gmButton")]
+    [InlineData("{ isConnected: false, parentElement: null }, gmBackdrop, gmButton")]
+    public void Attach_returns_no_client_when_the_box_is_no_longer_in_the_document(string elements)
+    {
+        lock (ScriptGate)
+        {
+            var result = Script.Evaluate($$"""
+                (function () {
+                    var gmBackdrop = { querySelector: function () { return {}; } };
+                    var gmButton = { addEventListener: function () { } };
+                    return window.grayMoonFilterSearch.attach({{elements}}, null, "", 150);
+                })()
+                """);
+            Assert.True(result.IsNull());
+        }
+    }
+
     private static IEnumerable<string> GenerateQueries(int seed, int count)
     {
         string[] pieces =

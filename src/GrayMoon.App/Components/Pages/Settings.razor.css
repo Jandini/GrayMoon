@@ -1,163 +1,113 @@
-/* Whole page scrolls as one unit - title included, not just the card stack below it.
-   Settings is (for now) the only page where the header scrolls away with the content, so this
-   overrides the shared .page-container.grid-page flex-column/clip behavior (app.css) rather than
-   changing it globally. A fixed height (not max-height) is used so the box always reaches the
-   bottom of the page like every other grid page, even when the settings content itself is short
-   - height is derived from --topbar-height plus article.content's own padding-top (MainLayout.razor.css:
-   1rem at >= 641px, 0 below that breakpoint, mirrored in the media query below), with a small
-   rounding buffer.
-   The width/margin-right/padding-right trio reaches past article.content's own right padding
-   (MainLayout.razor.css: px-4 = 1.5rem below 641px, overridden to 0.55rem !important at >= 641px)
-   so the scrollbar sits flush against the true right edge of the page, while padding-right grows
-   by the same amount so the card content keeps the exact same right-hand position it always had
-   (container-fluid's default 0.75rem gap from the scrollbar). */
-.settings-page.settings-page__scroll {
-    display: block;
+/* The title stays put; the sections below it scroll down to the page's normal bottom padding. The page fills the
+   viewport like Dependencies (100vh - top bar - article padding-top 2rem), and the body drops the shared
+   .grid-page-body max-height (app.css, 100vh - top bar - 120px), which left a large empty band under the sections.
+   overflow-y beats .grid-page-body { overflow: hidden }, which clips a page whose body is one filling card. */
+.settings-page.page-container.grid-page {
+    height: calc(100vh - var(--topbar-height) - 2rem);
+    min-height: 240px;
+}
+
+.settings-page__body {
+    max-height: none;
     overflow-y: auto;
-    overflow-x: hidden;
-    height: calc(100vh - var(--topbar-height) - 8px);
-    scrollbar-width: thin;
-    scrollbar-color: rgba(95, 95, 105, 0.95) rgba(22, 22, 28, 0.92);
-    width: calc(100% + 1.5rem);
-    margin-right: -1.5rem;
-    padding-right: 2.25rem;
 }
 
-@media (min-width: 641px) {
-    .settings-page.settings-page__scroll {
-        height: calc(100vh - var(--topbar-height) - 24px);
-        width: calc(100% + 0.55rem);
-        margin-right: -0.55rem;
-        padding-right: 1.3rem;
-    }
+.settings-page__sections {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 1.75rem;
+    max-width: 54rem;
 }
 
-.settings-page.settings-page__scroll::-webkit-scrollbar {
-    width: 10px;
+.settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
 }
 
-.settings-page.settings-page__scroll::-webkit-scrollbar-track {
-    background: rgba(20, 20, 26, 0.95);
-    border-radius: 5px;
+.settings-section__heading {
+    display: flex;
+    align-items: baseline;
+    gap: 0.625rem;
 }
 
-.settings-page.settings-page__scroll::-webkit-scrollbar-thumb {
-    background: linear-gradient(180deg, rgba(88, 88, 98, 0.95), rgba(62, 62, 72, 0.98));
-    border-radius: 5px;
-    border: 2px solid rgba(20, 20, 26, 0.95);
+.settings-section__title {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
 }
 
-.settings-page.settings-page__scroll::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(180deg, rgba(108, 108, 118, 1), rgba(78, 78, 88, 1));
+.settings-section__note {
+    font-size: 0.75rem;
+    color: var(--text-muted);
 }
 
-/* Header no longer needs flex-shrink guarding since the whole container scrolls as normal
-   block flow, but the shared .grid-page-body flex/clip rules (app.css) must be neutralized so
-   the card stack contributes its full natural height to the page scrollbar. */
-.settings-page.settings-page__scroll .grid-page-header,
-.settings-page.settings-page__scroll .grid-page-body {
-    flex: none !important;
-    min-height: 0 !important;
-    max-height: none !important;
-    overflow: visible !important;
-    display: block !important;
+.settings-section__box {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 0.375rem;
 }
 
-.settings-page .settings-page__card {
-    flex: none !important;
-    min-height: 0 !important;
-    display: block !important;
+.settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding: 0.875rem 1rem;
 }
 
-/* The settings page stacks multiple cards vertically (unlike other grid pages, which show a
-   single card filling the body), so unlike app.css's `.grid-page-body .page-card.mb-4` rule
-   (which zeroes out mb-4 to match left/right padding for single-card pages), we need to restore
-   a visible gap between the Workspace and Terminal Color cards here. Extra class specificity is
-   required to win over app.css's `!important` margin-bottom: 0 rule. */
-.settings-page.settings-page__scroll .grid-page-body .page-card.mb-4.settings-page__card {
-    margin-bottom: 1.5rem !important;
+.settings-row + .settings-row {
+    border-top: 1px solid var(--border-color);
 }
 
-.settings-page .settings-page__card .card-body {
-    flex: none !important;
-    display: block !important;
+.settings-row--stacked {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
 }
 
-.settings-terminal-card__icon {
-    width: 2.75rem;
-    height: 2.75rem;
-    background: linear-gradient(145deg, rgba(48, 48, 56, 0.95), rgba(32, 32, 40, 0.9));
-    border: 1px solid rgba(72, 72, 82, 0.85);
-    color: rgba(175, 178, 188, 0.92);
-    font-size: 1.2rem;
+.settings-row__text {
+    min-width: 0;
 }
 
-.settings-terminal-card__row {
-    background: rgba(255, 255, 255, 0.035);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.settings-terminal-card__row--clickable {
-    cursor: pointer;
-    transition: background 0.12s ease, border-color 0.12s ease;
-}
-
-.settings-terminal-card__row--clickable:hover {
-    background: rgba(255, 255, 255, 0.048);
-    border-color: rgba(255, 255, 255, 0.11);
-}
-
-.settings-terminal-card__row--clickable:focus-within {
-    border-color: rgba(130, 165, 200, 0.35);
-    outline: none;
-}
-
-.settings-terminal-card__radio {
-    background: rgba(255, 255, 255, 0.035);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    transition: border-color 0.15s ease, background 0.15s ease;
-    margin-bottom: 0;
-    cursor: pointer;
-}
-
-.settings-terminal-card__radio:hover {
-    background: rgba(255, 255, 255, 0.048);
-    border-color: rgba(255, 255, 255, 0.11);
-}
-
-.settings-terminal-card__radio:focus-within {
-    outline: none;
-    border-color: rgba(130, 165, 200, 0.35);
-}
-
-.settings-terminal-card__radio--green:has(.form-check-input:checked) {
-    border-color: rgba(90, 165, 120, 0.45);
-    background: rgba(40, 75, 55, 0.18);
-}
-
-.settings-terminal-card__radio--yellow:has(.form-check-input:checked) {
-    border-color: rgba(220, 175, 65, 0.55);
-    background: rgba(75, 60, 22, 0.28);
-}
-
-.settings-terminal-card__swatch {
+.settings-row__name {
     display: block;
-    width: 100%;
-    max-width: 12rem;
-    height: 0.55rem;
-    border-radius: 4px;
+    font-weight: 600;
+    color: var(--text-primary);
 }
 
-.settings-terminal-card__swatch--green {
-    background: linear-gradient(90deg, rgba(140, 165, 155, 0.75), rgba(120, 210, 150, 0.9));
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25) inset;
+.settings-row__help {
+    margin-top: 0.125rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
 }
 
-.settings-terminal-card__swatch--yellow {
-    background: linear-gradient(90deg, rgba(215, 175, 55, 0.88), rgba(255, 228, 95, 0.95));
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2) inset;
+.settings-row__field {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
 }
 
-.settings-terminal-card .letter-spacing-tight {
-    letter-spacing: 0.05em;
+.settings-row__field .form-control {
+    flex: 1 1 20rem;
+    min-width: 0;
+}
+
+.settings-row__result {
+    font-size: 0.8125rem;
+}
+
+/* Sample of the loading overlay log. Takes the overlay's font and line colors from loading-overlay.css
+   (.loading-overlay-terminal__inner and __line--*); beats its flex / scroll / transparent background. */
+.settings-terminal-sample {
+    flex: none;
+    overflow: hidden;
+    margin: 0 1rem 0.875rem;
+    padding: 0.625rem 0.75rem;
+    background: #0c0c0c;
+    border-radius: 0.25rem;
 }

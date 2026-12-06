@@ -24,6 +24,20 @@
     if (!entry) return;
     delete pending[data.id];
 
+    if (entry.method === 'OnSignInStartupResult') {
+      try {
+        entry.dotNetRef.invokeMethodAsync(
+          'OnSignInStartupResult',
+          data.id,
+          !!data.success,
+          data.message || null,
+          data.signInStartup || null);
+      } catch (e) {
+        // Circuit-scoped callback target may already be disposed (tab closed).
+      }
+      return;
+    }
+
     try {
       entry.dotNetRef.invokeMethodAsync(
         'OnNativeCommandResult',
@@ -49,10 +63,12 @@
     return true;
   }
 
-  function registerPending(id, dotNetRef) {
+  // method: the [JSInvokable] that receives the reply. Omitted: OnNativeCommandResult (install and restart).
+  // 'OnSignInStartupResult' receives (id, success, message, signInStartup).
+  function registerPending(id, dotNetRef, method) {
     if (!id || !dotNetRef) return;
     ensureListener();
-    pending[id] = { dotNetRef: dotNetRef };
+    pending[id] = { dotNetRef: dotNetRef, method: method || null };
   }
 
   function unregisterPending(id) {

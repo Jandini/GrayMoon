@@ -6,219 +6,182 @@
 @inject WorkspaceService WorkspaceService
 @inject CommandTerminalOverlayPreferenceService CommandTerminalOverlayPreference
 @inject LoadingOverlayUiSettingsService LoadingOverlayUiSettings
+@inject DesktopSignInStartupClient SignInStartup
+@inject WorkspaceOpenInRecentTools DesktopClient
+@inject IJSRuntime JSRuntime
 
 <PageTitle>Settings - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page settings-page settings-page__scroll">
+<div class="container-fluid page-container grid-page settings-page">
     <div class="grid-page-header">
         <h2 class="mb-0">Settings</h2>
+        <p class="text-muted">Switches save as you change them. Paths save with Save or Enter.</p>
     </div>
 
-    <div class="grid-page-body">
-        <div class="card page-card mb-4 settings-page__card">
-            <div class="card-header">
-                <h5 class="mb-0">Workspace</h5>
-            </div>
-            <div class="card-body">
-                <div class="mb-3">
-                    <label class="form-label fw-semibold" for="workspaceRootPath">Root Path</label>
-                    <p class="text-muted small mb-2">
-                        The root directory where workspace folders are created and repositories are cloned.
-                    </p>
-                    <div class="input-group">
-                        <input type="text"
-                               class="form-control font-monospace @(pathValidation == false ? "is-invalid" : pathValidation == true ? "is-valid" : "")"
-                               id="workspaceRootPath"
-                               placeholder="e.g. C:\Workspaces or /home/user/workspaces"
-                               @bind="workspaceRootPath"
-                               @bind:event="oninput"
-                               @onkeydown="OnWorkspaceRootKeyDownAsync" />
-                        <button class="btn btn-primary" type="button" @onclick="SaveWorkspaceRootPathAsync" disabled="@isSaving">
-                            @if (isSaving)
-                            {
-                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                            }
-                            Save
-                        </button>
+    <div class="grid-page-body settings-page__body">
+        <div class="settings-page__sections">
+            @if (isDesktopHost)
+            {
+                <section class="settings-section" aria-labelledby="settingsDesktop">
+                    <div class="settings-section__heading">
+                        <h3 class="settings-section__title" id="settingsDesktop">Desktop</h3>
+                        <span class="settings-section__note">Shown only in GrayMoon Desktop</span>
                     </div>
-
-                    @if (saveSuccess.HasValue || pathValidation == false)
-                    {
-                        <div class="mt-2 small @(pathValidation == false ? "text-danger" : saveSuccess == true ? "text-success" : "text-danger")">
-                            @if (pathValidation == false)
-                            {
-                                <i class="bi bi-exclamation-circle me-1"></i>
-                                <span>@pathValidationMessage</span>
-                            }
-                            else if (saveSuccess == true)
-                            {
-                                <i class="bi bi-check-circle me-1"></i>
-                                <span>Workspace root path saved.</span>
-                            }
-                            else if (saveSuccess == false)
-                            {
-                                <i class="bi bi-exclamation-circle me-1"></i>
-                                <span>Failed to save. Please try again.</span>
-                            }
-                        </div>
-                    }
-                </div>
-
-                <div class="mb-0">
-                    <label class="form-label fw-semibold" for="featureStorageRootPath">Feature storage root</label>
-                    <p class="text-muted small mb-2">
-                        Where GrayMoon creates Feature worktrees on the Worker host
-                        (under this folder as workspace\features\feature).
-                        Defaults to the Worker machine's user profile <span class="font-monospace">\.graymoon</span>
-                        so the App can run in a container. Changing this does not move existing Features.
-                    </p>
-                    <div class="input-group">
-                        <input type="text"
-                               class="form-control font-monospace @(featurePathValidation == false ? "is-invalid" : featurePathValidation == true ? "is-valid" : "")"
-                               id="featureStorageRootPath"
-                               placeholder="e.g. C:\Users\you\.graymoon"
-                               @bind="featureStorageRootPath"
-                               @bind:event="oninput"
-                               @onkeydown="OnFeatureStorageRootKeyDownAsync" />
-                        <button class="btn btn-outline-secondary" type="button"
-                                @onclick="UseWorkerFeatureStorageDefaultAsync"
-                                disabled="@(isSavingFeature || isResolvingWorkerDefault)"
-                                title="Ask the connected Worker for the host user profile and append \.graymoon">
-                            @if (isResolvingWorkerDefault)
-                            {
-                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                            }
-                            Use Worker default
-                        </button>
-                        <button class="btn btn-primary" type="button" @onclick="SaveFeatureStorageRootPathAsync" disabled="@isSavingFeature">
-                            @if (isSavingFeature)
-                            {
-                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                            }
-                            Save
-                        </button>
-                    </div>
-
-                    @if (featureSaveSuccess.HasValue || featurePathValidation == false || !string.IsNullOrEmpty(featureWorkerDefaultMessage))
-                    {
-                        <div class="mt-2 small @(featurePathValidation == false ? "text-danger" : featureSaveSuccess == true || !string.IsNullOrEmpty(featureWorkerDefaultMessage) ? "text-success" : "text-danger")">
-                            @if (featurePathValidation == false)
-                            {
-                                <i class="bi bi-exclamation-circle me-1"></i>
-                                <span>@featurePathValidationMessage</span>
-                            }
-                            else if (featureSaveSuccess == true)
-                            {
-                                <i class="bi bi-check-circle me-1"></i>
-                                <span>Feature storage root saved. Existing Features keep their previous paths.</span>
-                            }
-                            else if (featureSaveSuccess == false)
-                            {
-                                <i class="bi bi-exclamation-circle me-1"></i>
-                                <span>Failed to save. Please try again.</span>
-                            }
-                            else if (!string.IsNullOrEmpty(featureWorkerDefaultMessage))
-                            {
-                                <i class="bi bi-info-circle me-1"></i>
-                                <span>@featureWorkerDefaultMessage</span>
-                            }
-                        </div>
-                    }
-                </div>
-            </div>
-        </div>
-
-        <div class="card page-card mb-4 settings-terminal-card settings-page__card">
-            <div class="card-header py-3">
-                <div class="d-flex align-items-start gap-3">
-                    <div class="settings-terminal-card__icon rounded-2 d-flex align-items-center justify-content-center flex-shrink-0">
-                        <i class="bi bi-terminal" aria-hidden="true"></i>
-                    </div>
-                    <div>
-                        <h5 class="mb-1">Terminal color</h5>
-                        <p class="text-muted small mb-0">
-                            Changes save immediately. Applies to the loading-overlay command log and the live GitHub Actions terminal on workspace Actions. Only command lines and standard output tint switch between green and yellow; errors stay red.
-                        </p>
-                    </div>
-                </div>
-            </div>
-            <div class="card-body p-4">
-                <div class="row g-4">
-                    <div class="col-12">
-                        <fieldset class="border-0 m-0 p-0">
-                            <legend class="form-label fw-semibold text-uppercase small text-muted mb-3 letter-spacing-tight">Overlay behaviour</legend>
-                            <div class="row g-3">
-                                <div class="col-12 col-lg-6">
-                                    <label class="d-flex justify-content-between align-items-start gap-3 p-3 rounded-3 settings-terminal-card__row settings-terminal-card__row--clickable h-100 mb-0" for="terminalShowByDefault">
-                                        <div class="min-w-0">
-                                            <span class="fw-medium d-block mb-1">Show command terminal by default</span>
-                                            <p class="text-muted small mb-0">
-                                                When on, the log is visible as soon as the overlay opens. You can still hide it with the icon next to GrayMoon.
-                                            </p>
-                                        </div>
-                                        <div class="form-check form-switch m-0 flex-shrink-0">
-                                            <input class="form-check-input" type="checkbox" role="switch" id="terminalShowByDefault"
-                                                   checked="@terminalShowByDefault"
-                                                   @onchange="OnTerminalShowByDefaultChanged" />
-                                        </div>
-                                    </label>
-                                </div>
-                                <div class="col-12 col-lg-6">
-                                    <label class="d-flex justify-content-between align-items-start gap-3 p-3 rounded-3 settings-terminal-card__row settings-terminal-card__row--clickable h-100 mb-0" for="terminalTransparentBackdrop">
-                                        <div class="min-w-0">
-                                            <span class="fw-medium d-block mb-1">Transparent loading overlay</span>
-                                            <p class="text-muted small mb-0">
-                                                When off, the overlay is solid black with no transparency.
-                                            </p>
-                                        </div>
-                                        <div class="form-check form-switch m-0 flex-shrink-0">
-                                            <input class="form-check-input" type="checkbox" role="switch" id="terminalTransparentBackdrop"
-                                                   checked="@terminalTransparentBackdrop"
-                                                   @onchange="OnTerminalTransparentBackdropChanged" />
-                                        </div>
-                                    </label>
-                                </div>
+                    <div class="settings-section__box">
+                        <div class="settings-row">
+                            <div class="settings-row__text">
+                                <label class="settings-row__name" for="signInStartup">Start GrayMoon when I sign in</label>
+                                <div class="settings-row__help">@SignInStartupHelp</div>
                             </div>
-                        </fieldset>
-                    </div>
-                    <div class="col-12">
-                        <fieldset class="border-0 m-0 p-0">
-                            <legend class="form-label fw-semibold text-uppercase small text-muted mb-3 letter-spacing-tight">Command &amp; output colors</legend>
-                            <p class="text-muted small mb-3">stderr and error styling are unchanged in both themes.</p>
-                            <div class="row g-3">
-                                <div class="col-md-6">
-                                    <div class="form-check settings-terminal-card__radio settings-terminal-card__radio--green p-3 rounded-3 h-100">
-                                        <input class="form-check-input form-check-input-gray" type="radio" name="terminalColorScheme" id="terminalScheme_Green"
-                                               checked="@(terminalColorScheme == TerminalColorScheme.Green)"
-                                               @onchange="@(() => OnTerminalColorSchemeChanged(TerminalColorScheme.Green))" />
-                                        <label class="form-check-label w-100" for="terminalScheme_Green">
-                                            <span class="fw-medium d-block">Green</span>
-                                            <span class="settings-terminal-card__swatch settings-terminal-card__swatch--green mt-2" aria-hidden="true"></span>
-                                            <span class="d-block small text-muted mt-2">Cool green for commands and stdout.</span>
-                                        </label>
-                                    </div>
-                                </div>
-                                <div class="col-md-6">
-                                    <div class="form-check settings-terminal-card__radio settings-terminal-card__radio--yellow p-3 rounded-3 h-100">
-                                        <input class="form-check-input form-check-input-gray" type="radio" name="terminalColorScheme" id="terminalScheme_Yellow"
-                                               checked="@(terminalColorScheme == TerminalColorScheme.Yellow)"
-                                               @onchange="@(() => OnTerminalColorSchemeChanged(TerminalColorScheme.Yellow))" />
-                                        <label class="form-check-label w-100" for="terminalScheme_Yellow">
-                                            <span class="fw-medium d-block">Yellow</span>
-                                            <span class="settings-terminal-card__swatch settings-terminal-card__swatch--yellow mt-2" aria-hidden="true"></span>
-                                            <span class="d-block small text-muted mt-2">Gold and amber for commands and stdout.</span>
-                                        </label>
-                                    </div>
-                                </div>
+                            @* A new element per attempt, so a refused change does not leave the switch flipped. *@
+                            <div class="form-check form-switch m-0" @key="signInStartupAttempt">
+                                <input class="form-check-input" type="checkbox" role="switch" id="signInStartup"
+                                       checked="@(signInStartup?.Status == DesktopSignInStartupStatus.On)"
+                                       disabled="@(!CanChangeSignInStartup)"
+                                       @onchange="OnSignInStartupChanged" />
                             </div>
-                        </fieldset>
+                        </div>
+                    </div>
+                    @if (!string.IsNullOrEmpty(signInStartupError))
+                    {
+                        <Callout Severity="MessageSeverity.Error" Text="@signInStartupError" Class="mb-0" />
+                    }
+                </section>
+            }
+
+            <section class="settings-section" aria-labelledby="settingsWorkspace">
+                <div class="settings-section__heading">
+                    <h3 class="settings-section__title" id="settingsWorkspace">Workspace</h3>
+                </div>
+                <div class="settings-section__box">
+                    <div class="settings-row settings-row--stacked">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="workspaceRootPath">Workspace root</label>
+                            <div class="settings-row__help">Where workspace folders are created and repositories are cloned.</div>
+                        </div>
+                        <div class="settings-row__field">
+                            <input type="text"
+                                   class="form-control font-monospace @(pathValidation == false ? "is-invalid" : pathValidation == true ? "is-valid" : "")"
+                                   id="workspaceRootPath"
+                                   placeholder="e.g. C:\Workspaces or /home/user/workspaces"
+                                   @bind="workspaceRootPath"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnWorkspaceRootKeyDownAsync" />
+                            <button class="btn btn-primary text-nowrap" type="button" @onclick="SaveWorkspaceRootPathAsync" disabled="@isSaving">
+                                @if (isSaving)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                }
+                                Save
+                            </button>
+                        </div>
+                        @if (pathValidation == false)
+                        {
+                            <div class="settings-row__result text-danger">@pathValidationMessage</div>
+                        }
+                        else if (saveSuccess == true)
+                        {
+                            <div class="settings-row__result text-success">Workspace root saved.</div>
+                        }
+                        else if (saveSuccess == false)
+                        {
+                            <div class="settings-row__result text-danger">Could not save. Try again.</div>
+                        }
+                    </div>
+
+                    <div class="settings-row settings-row--stacked">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="featureStorageRootPath">Feature storage root</label>
+                            <div class="settings-row__help">
+                                Where Feature worktrees are created on the Worker host, as
+                                <span class="font-monospace">&lt;root&gt;\workspace\features\feature</span>.
+                                Changing it does not move existing Features.
+                            </div>
+                        </div>
+                        <div class="settings-row__field">
+                            <input type="text"
+                                   class="form-control font-monospace @(featurePathValidation == false ? "is-invalid" : featurePathValidation == true ? "is-valid" : "")"
+                                   id="featureStorageRootPath"
+                                   placeholder="e.g. C:\Users\you\.graymoon"
+                                   @bind="featureStorageRootPath"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnFeatureStorageRootKeyDownAsync" />
+                            <button class="btn btn-secondary text-nowrap" type="button"
+                                    @onclick="UseWorkerFeatureStorageDefaultAsync"
+                                    disabled="@(isSavingFeature || isResolvingWorkerDefault)"
+                                    title="Ask the connected Worker for the host user profile and append \.graymoon">
+                                @if (isResolvingWorkerDefault)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                }
+                                Use Worker default
+                            </button>
+                            <button class="btn btn-primary text-nowrap" type="button" @onclick="SaveFeatureStorageRootPathAsync" disabled="@isSavingFeature">
+                                @if (isSavingFeature)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                }
+                                Save
+                            </button>
+                        </div>
+                        @if (featurePathValidation == false)
+                        {
+                            <div class="settings-row__result text-danger">@featurePathValidationMessage</div>
+                        }
+                        else if (featureSaveSuccess == true)
+                        {
+                            <div class="settings-row__result text-success">Feature storage root saved. Existing Features keep their paths.</div>
+                        }
+                        else if (featureSaveSuccess == false)
+                        {
+                            <div class="settings-row__result text-danger">Could not save. Try again.</div>
+                        }
+                        else if (!string.IsNullOrEmpty(featureWorkerDefaultMessage))
+                        {
+                            <div class="settings-row__result text-muted">@featureWorkerDefaultMessage</div>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            <section class="settings-section" aria-labelledby="settingsOverlay">
+                <div class="settings-section__heading">
+                    <h3 class="settings-section__title" id="settingsOverlay">Loading overlay</h3>
+                </div>
+                <div class="settings-section__box">
+                    <div class="settings-row">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="terminalShowByDefault">Show command log</label>
+                            <div class="settings-row__help">Show git commands as they run. You can still hide the log from the overlay.</div>
+                        </div>
+                        <div class="form-check form-switch m-0">
+                            <input class="form-check-input" type="checkbox" role="switch" id="terminalShowByDefault"
+                                   checked="@terminalShowByDefault"
+                                   @onchange="OnTerminalShowByDefaultChanged" />
+                        </div>
+                    </div>
+                    <div class="settings-row">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="terminalTransparentBackdrop">Transparent background</label>
+                            <div class="settings-row__help">See the page behind the overlay. Off makes it solid black.</div>
+                        </div>
+                        <div class="form-check form-switch m-0">
+                            <input class="form-check-input" type="checkbox" role="switch" id="terminalTransparentBackdrop"
+                                   checked="@terminalTransparentBackdrop"
+                                   @onchange="OnTerminalTransparentBackdropChanged" />
+                        </div>
+                    </div>
+                    <div class="loading-overlay-terminal__inner settings-terminal-sample" aria-hidden="true">
+                        <p class="loading-overlay-terminal__line loading-overlay-terminal__line--cmd"><span class="loading-overlay-terminal__prefix">[app]</span><span class="loading-overlay-terminal__text">git fetch --prune origin</span></p>
+                        <p class="loading-overlay-terminal__line loading-overlay-terminal__line--out"><span class="loading-overlay-terminal__prefix">[app]</span><span class="loading-overlay-terminal__text">Already up to date.</span></p>
+                        <p class="loading-overlay-terminal__line loading-overlay-terminal__line--err"><span class="loading-overlay-terminal__prefix">[app]</span><span class="loading-overlay-terminal__text">error: could not lock ref 'refs/heads/main'</span></p>
                     </div>
                 </div>
                 @if (!string.IsNullOrEmpty(terminalPersistError))
                 {
-                    <Callout Severity="MessageSeverity.Error" Text="@terminalPersistError" Class="mt-3 mb-0" />
+                    <Callout Severity="MessageSeverity.Error" Text="@terminalPersistError" Class="mb-0" />
                 }
-            </div>
+            </section>
         </div>
     </div>
 </div>
@@ -238,10 +201,32 @@
     private string? featurePathValidationMessage;
     private string? featureWorkerDefaultMessage;
 
-    private bool terminalShowByDefault;
+    private bool terminalShowByDefault = AppSettingRepository.TerminalShowByDefaultDefault;
     private bool terminalTransparentBackdrop = true;
-    private TerminalColorScheme terminalColorScheme = TerminalColorScheme.Yellow;
     private string? terminalPersistError;
+
+    private bool isDesktopHost;
+    private bool isChangingSignInStartup;
+    private int signInStartupAttempt;
+    private DesktopSignInStartupReply? signInStartup;
+    private string? signInStartupError;
+
+    private bool CanChangeSignInStartup =>
+        !isChangingSignInStartup
+        && signInStartup?.Status is DesktopSignInStartupStatus.On or DesktopSignInStartupStatus.Off or DesktopSignInStartupStatus.TurnedOffInWindows;
+
+    private string SignInStartupHelp => signInStartup switch
+    {
+        null => "Reading the Windows startup settings...",
+        { Status: DesktopSignInStartupStatus.NotInstalled } =>
+            "Available in the installed GrayMoon Desktop.",
+        { Status: DesktopSignInStartupStatus.TurnedOffInWindows } =>
+            "Turned off in Task Manager. Turning it on here turns it back on in Windows.",
+        { Status: DesktopSignInStartupStatus.On, StartsAnotherCopy: true } =>
+            "Windows starts another GrayMoon Desktop at sign-in. Turn this off and on to start this one.",
+        { Status: null } => "The Windows startup settings could not be read.",
+        _ => "Starts hidden in the tray when you sign in to Windows, so GrayMoon is ready when you open it.",
+    };
 
     protected override async Task OnInitializedAsync()
     {
@@ -257,14 +242,57 @@
             }
         }
 
-        await LoadTerminalPreferencesAsync();
+        terminalShowByDefault = await AppSettingRepository.GetTerminalShowByDefaultAsync();
+        terminalTransparentBackdrop = await AppSettingRepository.GetBoolAsync(AppSettingRepository.TerminalTransparentBackdropKey, defaultValue: true);
     }
 
-    private async Task LoadTerminalPreferencesAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        terminalShowByDefault = await AppSettingRepository.GetBoolAsync(AppSettingRepository.TerminalShowByDefaultKey, defaultValue: false);
-        terminalTransparentBackdrop = await AppSettingRepository.GetBoolAsync(AppSettingRepository.TerminalTransparentBackdropKey, defaultValue: true);
-        terminalColorScheme = await AppSettingRepository.GetTerminalColorSchemeAsync();
+        if (!firstRender)
+            return;
+
+        try
+        {
+            isDesktopHost = DesktopClient.InDesktopWebView
+                ?? await JSRuntime.InvokeAsync<bool>("graymoonDesktopBridge.isAvailable");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException)
+        {
+            isDesktopHost = false;
+        }
+
+        if (!isDesktopHost)
+            return;
+
+        StateHasChanged();
+        ApplySignInStartupReply(await SignInStartup.GetAsync());
+        StateHasChanged();
+    }
+
+    private async Task OnSignInStartupChanged(ChangeEventArgs e)
+    {
+        var enabled = e.Value is bool b && b;
+        isChangingSignInStartup = true;
+        signInStartupError = null;
+        try
+        {
+            ApplySignInStartupReply(await SignInStartup.SetAsync(enabled));
+        }
+        finally
+        {
+            isChangingSignInStartup = false;
+            signInStartupAttempt++;
+        }
+    }
+
+    /// <summary>A failed reply keeps the last known state unless Desktop sent the state it was left in.</summary>
+    private void ApplySignInStartupReply(DesktopSignInStartupReply reply)
+    {
+        if (reply.Status is not null || signInStartup is null)
+            signInStartup = reply;
+        signInStartupError = reply.Success
+            ? null
+            : reply.Message ?? "Could not change the startup setting.";
     }
 
     private async Task OnTerminalShowByDefaultChanged(ChangeEventArgs e)
@@ -279,12 +307,6 @@
         await PersistTerminalOverlaySettingsAsync();
     }
 
-    private async Task OnTerminalColorSchemeChanged(TerminalColorScheme scheme)
-    {
-        terminalColorScheme = scheme;
-        await PersistTerminalOverlaySettingsAsync();
-    }
-
     private async Task PersistTerminalOverlaySettingsAsync()
     {
         terminalPersistError = null;
@@ -292,15 +314,13 @@
         {
             await AppSettingRepository.SetBoolAsync(AppSettingRepository.TerminalShowByDefaultKey, terminalShowByDefault);
             await AppSettingRepository.SetBoolAsync(AppSettingRepository.TerminalTransparentBackdropKey, terminalTransparentBackdrop);
-            await AppSettingRepository.SetTerminalColorSchemeAsync(terminalColorScheme);
 
             CommandTerminalOverlayPreference.IsVisible = terminalShowByDefault;
             LoadingOverlayUiSettings.TransparentBackdrop = terminalTransparentBackdrop;
-            LoadingOverlayUiSettings.TerminalColorScheme = terminalColorScheme;
         }
         catch
         {
-            terminalPersistError = "Could not save terminal preferences. Check the database and try again.";
+            terminalPersistError = "Could not save the loading overlay settings. Check the database and try again.";
         }
     }
 

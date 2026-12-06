@@ -84,6 +84,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<HostPrerequisiteRequirementsProvider>();
         services.AddScoped<WorkerInstallService>();
         services.AddScoped<WorkerRestartService>();
+        services.AddScoped<DesktopSignInStartupClient>();
         services.AddHostedService<WorkerUpdateDesktopNotifier>();
         services.AddSingleton<WorkerQueueStateService>();
         services.AddSingleton<AppBackgroundWorkStateService>();

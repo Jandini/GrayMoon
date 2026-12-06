@@ -366,6 +366,11 @@ window.grayMoonFilterSearch = (function () {
     return {
         scan: scan,
         attach: function (input, backdrop, clearButton, dotNet, serverValue, debounceMs) {
+            // The page can be left before this call arrives: the box is then no longer in the document and
+            // Blazor passes null for its elements. Nothing to attach to; the component gets no client.
+            if (!input || !backdrop || !clearButton || !input.isConnected) {
+                return null;
+            }
             return new FilterSearch(input, backdrop, clearButton, dotNet, serverValue, debounceMs);
         }
     };

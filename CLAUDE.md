@@ -266,7 +266,7 @@ A Source repository can be read only in a Workspace (`IsReference` on the link; 
 
 ### CSS conventions for the loading overlay terminal
 
-Global terminal styles live in `wwwroot/css/loading-overlay.css`. The embedded GHA terminal in `WorkspaceActions` is a fixed 8-line board with a caption/progress header (`actions-gha-terminal__caption`, `actions-gha-terminal__scroll`, `actions-gha-terminal__progress`) in `GhaWorkflowLiveTerminal.razor.css`, not a split-pane layout. Line color variants: `--out` (green/yellow by scheme), `--err` (red), `--cmd` (gray). Scheme toggling uses `.loading-overlay-terminal--scheme-yellow`. High-specificity overrides needed to beat the running-row `td { color }` inheritance use `!important` in `loading-overlay.css`.
+Global terminal styles live in `wwwroot/css/loading-overlay.css`. The embedded GHA terminal in `WorkspaceActions` is a fixed 8-line board with a caption/progress header (`actions-gha-terminal__caption`, `actions-gha-terminal__scroll`, `actions-gha-terminal__progress`) in `GhaWorkflowLiveTerminal.razor.css`, not a split-pane layout. Line color variants: `--out` (yellow), `--err` (red), `--cmd` (gray). There is one color scheme; the green one and its setting were removed. High-specificity overrides needed to beat the running-row `td { color }` inheritance use `!important` in `loading-overlay.css`.
 
 ### Scrollbars are gray
 

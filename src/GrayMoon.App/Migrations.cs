@@ -56,6 +56,7 @@ public static partial class Migrations
         (22, "Version file token not-checked reason", dbContext => MigrateFileVersionNotCheckedReasonAsync(dbContext)),
         (23, "Feature repository removal outcome", dbContext => MigrateFeatureRepositoryRemovalOutcomeAsync(dbContext)),
         (24, "Effective version evidence key", dbContext => MigrateEffectiveVersionEvidenceKeyAsync(dbContext)),
+        (25, "Remove the terminal colour setting", dbContext => MigrateRemovedTerminalColorSchemeAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

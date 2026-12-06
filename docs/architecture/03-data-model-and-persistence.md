@@ -128,6 +128,9 @@ Current strict steps:
                                                            with its unique (context, repository, branch) index, section 22. The runner adds the four columns
                                                            before older steps too: step 16 inserts context state rows through EF)
 22  Version file token not-checked reason                  (WorkspaceFileLineStatuses.NotCheckedReason, section 10)
+23  Feature repository removal outcome                     (WorkspaceFeatureRepositories.RemovalOutcomeJson)
+24  Effective version evidence key                         (WorkspaceRepositoryContextStates.EffectiveVersionEvidenceKey, section 22)
+25  Remove the terminal colour setting                     (deletes the Settings row Terminal.ColorScheme; the green log colour was removed)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -825,9 +828,8 @@ Keys are defined in `AppSettingRepository`:
 ```text
 WorkspaceRootPath
 FeatureStorageRootPath   (Feature worktree root; empty means {userprofile}\.graymoon from the Worker)
-Terminal.ShowByDefault
+Terminal.ShowByDefault     (default true: GetTerminalShowByDefaultAsync, read by the layout and Settings)
 Terminal.TransparentBackdrop
-Terminal.ColorScheme
 Sidebar.Collapsed
 TopBar.Show
 Security:WorkerSecretSeen   (true once a Worker presented the correct Worker secret; from then on a Worker without one is rejected)
