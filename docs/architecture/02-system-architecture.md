@@ -225,6 +225,10 @@ They should not synchronously execute Git just to paint a cell.
 
 Workspace pages are gated by the Workspace profile (`WorkspacePageAccess`): Repositories, Changes, Documents and Files are always available; Projects, Packages and Dependencies only for a .NET Dependency Workspace; Actions only when a CI provider is set. Direct navigation to an unavailable page renders `WorkspacePageGate` instead of redirecting.
 
+### Scrollbars
+
+Every scrollbar is the browser's own, gray (`html { scrollbar-color: #5a5a5a transparent; }` in `wwwroot/app.css`, inherited) and at the system width. The panes beside or around a document use the slim width (`scrollbar-width: thin`): the left nav (`.nav-scrollable`), the markdown Preview of Documents and Changes (`.markdown-diff-viewer.markdown-body`), the Changes tree (`.git-changes-tree`), the Documents grid (`.documents-grid__body`), the Documents tree and the document outline. The collapsed nav hides its scrollbar. `GrayScrollbarConventionTests` holds these rules.
+
 ### Messages
 
 Every message uses one design, styled once in `wwwroot/css/messages.css`: a flat card with no icon, a bold summary and a gray detail. The severity colours are error, warning and success, each as a 7% tint over `#262628` with a 30% border; info is the dark "Night" card (`#18181a`, border `#3a3a3e`, no tint; the blue, Moonlight, Steel and Twilight alternatives are kept in a comment there). A card has at most one primary button (solid severity colour) and gray secondary buttons (`#3a3d41`).
