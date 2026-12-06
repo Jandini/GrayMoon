@@ -549,7 +549,7 @@
     min-height: 0;
     padding: 0.25rem 0;
     font-size: 0.85rem;
-    scrollbar-width: auto;
+    scrollbar-width: thin;
     scrollbar-color: #5a5a5a var(--bg-card, #252526);
     /* Tree rows are click/select targets - disable browser text selection so Shift/Ctrl
        multi-select does not highlight labels between clicks. */
@@ -1003,8 +1003,8 @@
     width: 100%;
     max-width: none;
     margin: 0;
-    /* Auto-width gray scrollbars (match tree / Firefox + Chromium/WebView2) */
-    scrollbar-width: auto;
+    /* Slim gray scrollbars, like the Changes and Documents trees */
+    scrollbar-width: thin;
     scrollbar-color: #5a5a5a #2a2a2a;
 }
 

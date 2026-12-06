@@ -49,6 +49,27 @@ public sealed class GrayScrollbarConventionTests
         Assert.DoesNotMatch(@"scrollbar-width\s*:\s*(thin|none)", RuleBody(css, "html")!);
     }
 
+    /// <summary>
+    /// Issue 618: the left nav, the markdown Preview pane, the Changes tree and the Documents grid use the same slim
+    /// gray scrollbar as the Documents tree and outline. The width comes from <c>scrollbar-width</c>; the
+    /// <c>::-webkit-scrollbar</c> width rules are ignored because <c>scrollbar-color</c> is set.
+    /// </summary>
+    [Theory]
+    [InlineData("Components/Layout/NavMenu.razor.css", ".nav-scrollable")]
+    [InlineData("wwwroot/css/git-changes.css", ".markdown-diff-viewer.markdown-body")]
+    [InlineData("wwwroot/css/git-changes.css", ".git-changes-tree")]
+    [InlineData("wwwroot/css/documents.css", ".documents-grid__body")]
+    [InlineData("wwwroot/css/documents.css", ".documents-reader__tree .documents-tree")]
+    [InlineData("wwwroot/css/documents.css", ".documents-reader__outline")]
+    public void The_nav_preview_trees_outline_and_documents_grid_have_slim_scrollbars(string stylesheet, string selector)
+    {
+        var css = WithoutComments(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, stylesheet)));
+        var body = RuleBody(css, selector);
+
+        Assert.NotNull(body);
+        Assert.Matches(@"scrollbar-width\s*:\s*thin\s*;", body);
+    }
+
     [Fact]
     public void No_stylesheet_gives_a_scrollbar_a_light_color()
     {
