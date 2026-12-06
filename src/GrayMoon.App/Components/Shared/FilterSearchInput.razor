@@ -131,6 +131,12 @@
                     await ReleaseClientAsync();
                     return;
                 }
+
+                if (_client is null)
+                {
+                    // The box left the document before the script ran (the page was left at once).
+                    return;
+                }
             }
 
             if (_client is not null && _valueToPush is { } value)
@@ -155,6 +161,11 @@
         catch (JSDisconnectedException)
         {
             // The circuit is gone; there is no browser to update.
+        }
+        catch (JSException) when (_disposed)
+        {
+            // The box was removed while a call to it was on its way. An unhandled exception here would
+            // end the whole circuit.
         }
         catch (InvalidOperationException)
         {
