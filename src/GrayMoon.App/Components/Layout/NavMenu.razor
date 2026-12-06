@@ -41,7 +41,10 @@
 
                 <div class="nav-item px-3" data-nav-label="Repositories">
                     <NavLink class="nav-link" href="@WorkspaceHref("")" Match="NavLinkMatch.All" aria-label="Repositories">
-                        <i class="bi bi-grid" aria-hidden="true"></i>
+                        <span class="nav-link-icon">
+                            <i class="bi bi-grid" aria-hidden="true"></i>
+                            <RepositoriesNotificationDot WorkspaceId="workspaceId.Value" />
+                        </span>
                         <span class="nav-link-text">Repositories</span>
                     </NavLink>
                 </div>
