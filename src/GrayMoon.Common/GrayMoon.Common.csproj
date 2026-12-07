@@ -12,8 +12,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GrayMoon.Abstractions\GrayMoon.Abstractions.csproj" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.*" />
-    <PackageReference Include="Microsoft.Extensions.Options" Version="11.0.*" />
   </ItemGroup>
 
   <ItemGroup>
