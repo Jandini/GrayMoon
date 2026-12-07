@@ -2,7 +2,7 @@
 
 **State documented:** GrayMoon with worktree-backed Features, Workspace profiles (Basic and .NET Dependency), the Workspace repository (`graymoon.json`) and a local-only workspace name, CodeGraph on New Feature, central package versions, AI-generated commit/PR text, the Documents page (markdown catalog and reader), Worker auto-update, and the Git Changes projection/tree pipeline  
 **Code baseline reviewed through:** `94f308c0bbd335e2590e0f2854cf91f1c8f4b953`  
-**Runtime:** .NET 10, ASP.NET Core / Blazor Server, EF Core 10, SQLite, GrayMoon.Worker .NET 10
+**Runtime:** .NET 11, ASP.NET Core / Blazor Server, EF Core 11, SQLite, GrayMoon.Worker .NET 11
 
 This folder is the current-state architecture reference for GrayMoon. Proposals and design notes for work not yet built live in `docs/todo/`; once shipped, their behavior is folded into these documents.
 
