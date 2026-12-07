@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build-worker
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build-worker
 WORKDIR /src
 
 # SemVer injected by build script or CI (disables GitVersion.MsBuild inside container)
@@ -19,7 +19,7 @@ RUN cd /worker/publish-linux && zip -q -r /worker/graymoon-worker-linux.zip .
 # build stops here.
 COPY worker-dist/graymoon-worker-windows.zip /worker/graymoon-worker-windows.zip
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build-app
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build-app
 WORKDIR /src
 
 ARG VERSION=1.0.0
@@ -30,7 +30,7 @@ RUN dotnet publish "src/GrayMoon.App/GrayMoon.App.csproj" -c Release -o /app/pub
   /p:Version=$VERSION /p:DisableGitVersionTask=true \
   /p:DebugType=None /p:DebugSymbols=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 
 COPY --from=build-app /app/publish .
