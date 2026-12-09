@@ -104,6 +104,17 @@
                         </Actions>
                     </Callout>
                 }
+                @foreach (var ssoGroup in RepositorySsoGroups.Build(repositorySso))
+                {
+                    <Callout Severity="MessageSeverity.Warning" Strip="true" Title="@ssoGroup.Title" Text="@ssoGroup.Explanation">
+                        <Actions>
+                            @if (ssoGroup.AuthorizationUrl != null)
+                            {
+                                <a class="gm-callout__btn gm-callout__btn--primary" href="@ssoGroup.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Authorize SSO</a>
+                            }
+                        </Actions>
+                    </Callout>
+                }
                 @if (errorMessage != null)
                 {
                     <Callout Severity="MessageSeverity.Error" Strip="true" Text="@errorMessage" />

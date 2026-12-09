@@ -531,26 +531,9 @@
     {
         <tr class="repo-error-row">
             <td colspan="@ColSpan" class="p-0">
-                <div class="repo-error-line" role="alert">
-                    <strong>@Sso.Heading</strong>
-                    <div>
-                        @if (Sso.OAuthApplication != null && Sso.Organization != null)
-                        {
-                            <span>Reauthorize <strong>@Sso.OAuthApplication</strong> to access <strong>@Sso.Organization</strong>. Complete authorization in your browser, then retry cloning.</span>
-                        }
-                        else if (Sso.Organization != null)
-                        {
-                            <span>Reauthorize access to <strong>@Sso.Organization</strong>. Complete authorization in your browser, then retry cloning.</span>
-                        }
-                        else if (Sso.OAuthApplication != null)
-                        {
-                            <span>Reauthorize <strong>@Sso.OAuthApplication</strong>. Complete authorization in your browser, then retry cloning.</span>
-                        }
-                        else
-                        {
-                            <span>@Sso.Explanation</span>
-                        }
-                    </div>
+                @* One line per repository: what to do is explained once for the organization, above the grid. *@
+                <div class="repo-error-line" role="alert" title="@Sso.Explanation">
+                    <strong>@Sso.RowText</strong>
                     <div class="repo-sso-actions">
                         @if (Sso.ShowsAuthorize)
                         {
