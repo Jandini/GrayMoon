@@ -1,5 +1,6 @@
 @using GrayMoon.App.Models
 @using GrayMoon.App.Services.Connectors
+@using GrayMoon.App.Services.GitHub
 @implements IDisposable
 @inject IJSRuntime JSRuntime
 @inject ConnectorEndpointTester EndpointTester
@@ -255,6 +256,23 @@
                                             {
                                                 <div class="connector-field-error" role="alert">@_tokenMessage</div>
                                             }
+                                            @if (_ssoMessage != null)
+                                            {
+                                                <div class="connector-field-warning" role="status">
+                                                    <div>@_ssoMessage</div>
+                                                    <div class="connector-sso-actions">
+                                                        @foreach (var organization in _ssoOrganizations.Where(o => o.AuthorizationUrl != null))
+                                                        {
+                                                            <a href="@organization.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"
+                                                               class="connector-sso-action text-nowrap">Authorize SSO for @organization.DisplayName</a>
+                                                        }
+                                                    </div>
+                                                    @if (_ssoOrganizations.Any(o => o.AuthorizationUrl == null))
+                                                    {
+                                                        <div>For the others, use Configure SSO next to the token in GitHub's token settings.</div>
+                                                    }
+                                                </div>
+                                            }
                                             <ValidationMessage For="@(() => Model.UserToken)" />
                                         </div>
                                     }
@@ -348,6 +366,10 @@
     private string? _urlMessage;
     /// <summary>Why the token failed, under the token box.</summary>
     private string? _tokenMessage;
+    /// <summary>GitHub: the token works but organizations need it authorized for SSO; shown under the token box.</summary>
+    private string? _ssoMessage;
+    /// <summary>The organizations of <see cref="_ssoMessage"/>, each with its authorize page when GitHub gave one.</summary>
+    private IReadOnlyList<GitHubSsoOrganization> _ssoOrganizations = [];
     /// <summary>ProGet: tick or X at the end of the Feed box.</summary>
     private bool? _feedMark;
     /// <summary>ProGet: what is wrong with the feed (not named yet, or not on the server), under the Feed box.</summary>
@@ -459,6 +481,8 @@
     {
         _tokenMark = null;
         _tokenMessage = null;
+        _ssoMessage = null;
+        _ssoOrganizations = [];
         ResetFeedList(); // another key may list other feeds
     }
 
@@ -650,6 +674,8 @@
         _urlMessage = null;
         _tokenMessage = null;
         _feedMessage = null;
+        _ssoMessage = null;
+        _ssoOrganizations = [];
     }
 
     /// <summary>ProGet: the server is fine but the feed is not named or not there: X at the Feed box and the reason under it.</summary>
@@ -701,6 +727,12 @@
         else if (result.Outcome == ConnectorEndpointTestOutcome.Ok && tokenEntered)
         {
             _tokenMark = true;
+            if (result.SsoOrganizations.Count > 0)
+            {
+                // The token works; it still cannot reach these organizations until it is authorized for their SSO.
+                _ssoMessage = result.Message;
+                _ssoOrganizations = result.SsoOrganizations;
+            }
         }
     }
 

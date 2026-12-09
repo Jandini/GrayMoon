@@ -65,6 +65,7 @@ public sealed class GitHubRepositoryService(
 
         // Apply the results in connector order. The status writes share this service's scoped DbContext, so they stay sequential.
         HashSet<int>? connectorIdsWithStoredRepositories = null;
+        var incompleteConnectorIds = new HashSet<int>();
         for (var i = 0; i < activeConnectors.Count; i++)
         {
             var connector = activeConnectors[i];
@@ -72,6 +73,24 @@ public sealed class GitHubRepositoryService(
             if (fetch.ErrorMessage == null)
             {
                 allFetched.AddRange(fetch.Repositories);
+                if (fetch.SsoOmittedOrganizations != null)
+                {
+                    // GitHub left organizations out (X-GitHub-SSO: partial-results). What came back is merged, but
+                    // nothing the list did not return is evidence of anything: none of the connector's stored
+                    // repositories is deleted or marked missing from the provider.
+                    incompleteConnectorIds.Add(connector.ConnectorId);
+                    logger.LogWarning(
+                        "Connector {ConnectorName} returned an incomplete repository list: {OrganizationCount} organization(s) need the token authorized for SSO. Its repositories that were not returned were left unchanged.",
+                        connector.ConnectorName, fetch.SsoOmittedOrganizationCount);
+                    connectorErrors.Add(new ConnectorFetchError
+                    {
+                        ConnectorName = connector.ConnectorName,
+                        Message = $"GitHub left out the repositories of {fetch.SsoOmittedOrganizations}: the token must be authorized for their single sign-on. "
+                            + "Repositories of this connector that were not returned were left unchanged. Test the connector in Edit for the Authorize SSO link."
+                    });
+                    continue;
+                }
+
                 if (fetch.Repositories.Count > 0)
                     continue;
 
@@ -112,7 +131,7 @@ public sealed class GitHubRepositoryService(
         IReadOnlyList<KeptRepositoryInfo> keptMissingFromProvider = [];
         if (allFetched.Count > 0)
         {
-            var mergeResult = await repositoryRepository.MergeRepositoriesAsync(allFetched);
+            var mergeResult = await repositoryRepository.MergeRepositoriesAsync(allFetched, incompleteConnectorIds);
             renamedRepositories = mergeResult.Renames;
             mergedIdMap = mergeResult.MergedRepositoryIdMap;
             keptMissingFromProvider = mergeResult.KeptMissingFromProvider;
@@ -188,8 +207,15 @@ public sealed class GitHubRepositoryService(
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var repositories = await gitHubService.GetRepositoriesAsync(connector, progress: null, batchProgress, cancellationToken);
-            var persisted = repositories.Select(repo => new Repository
+            var listing = await gitHubService.GetRepositoriesAsync(connector, progress: null, batchProgress, cancellationToken);
+            string? ssoOmitted = null;
+            if (listing.IsIncomplete)
+            {
+                var organizations = await gitHubService.GetSsoOrganizationsAsync(connector, listing.SsoOmittedOrganizationIds, cancellationToken);
+                ssoOmitted = GitHubSsoHeader.DescribeOrganizations(organizations, listing.SsoOmittedOrganizationIds.Count);
+            }
+
+            var persisted = listing.Repositories.Select(repo => new Repository
             {
                 ConnectorId = connector.ConnectorId,
                 OrgName = repo.Owner?.Login,
@@ -217,7 +243,11 @@ public sealed class GitHubRepositoryService(
                 progress?.Report(uniqueCloneUrls.Count);
             }
 
-            return new ConnectorFetch(persisted, null);
+            return new ConnectorFetch(persisted, null)
+            {
+                SsoOmittedOrganizations = ssoOmitted,
+                SsoOmittedOrganizationCount = listing.SsoOmittedOrganizationIds.Count
+            };
         }
         catch (OperationCanceledException)
         {
@@ -235,5 +265,11 @@ public sealed class GitHubRepositoryService(
         }
     }
 
-    private sealed record ConnectorFetch(List<Repository> Repositories, string? ErrorMessage);
+    private sealed record ConnectorFetch(List<Repository> Repositories, string? ErrorMessage)
+    {
+        /// <summary>The organizations GitHub left out for SSO, as display text; null when the list was complete.</summary>
+        public string? SsoOmittedOrganizations { get; init; }
+
+        public int SsoOmittedOrganizationCount { get; init; }
+    }
 }

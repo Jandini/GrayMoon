@@ -558,7 +558,8 @@
 
             if (result.Success)
             {
-                await ConnectorRepository.UpdateStatusAsync(connector.ConnectorId, "Ok", null);
+                // A warning (organizations the token still needs SSO authorization for) is kept with the OK status.
+                await ConnectorRepository.UpdateStatusAsync(connector.ConnectorId, "Ok", result.Warning);
             }
             else
             {
@@ -628,6 +629,7 @@
         return connector.Status switch
         {
             "Testing" => "Testing",
+            "Ok" when !string.IsNullOrWhiteSpace(connector.LastError) => "SSO",
             "Ok" => "OK",
             "Error" => "Error",
             _ => "Unknown"
@@ -639,6 +641,7 @@
         return connector.Status switch
         {
             "Testing" => "status-badge-testing",
+            "Ok" when !string.IsNullOrWhiteSpace(connector.LastError) => "status-badge-warning",
             "Ok" => "status-badge-ok",
             "Error" => "status-badge-error",
             _ => "status-badge-unknown"
@@ -651,7 +654,7 @@
         {
             "Testing" => "Testing connection...",
             "Error" => string.IsNullOrWhiteSpace(connector.LastError) ? "Connection failed." : connector.LastError,
-            "Ok" => "Connection OK.",
+            "Ok" => string.IsNullOrWhiteSpace(connector.LastError) ? "Connection OK." : connector.LastError,
             _ => "Not tested yet."
         };
     }

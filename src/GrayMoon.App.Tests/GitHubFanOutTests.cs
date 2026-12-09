@@ -275,6 +275,37 @@ public sealed partial class GitHubFanOutTests
     }
 
     [Fact]
+    public async Task Refresh_keeps_every_repository_of_a_connector_whose_list_github_marked_incomplete_for_sso()
+    {
+        // Issue 632: GitHub answers 200 with the repositories the token may see and leaves out the organizations it is
+        // not authorized for (X-GitHub-SSO: partial-results). Before the fix the merge took the list as complete: it
+        // deleted the unlinked repository and marked the linked one as missing from the provider.
+        var handler = new FanOutProbeHandler(FanOutProbeHandler.IsUserReposRequest, gateTarget: 0) { SsoPartialConnectorIndex = 0 };
+        await using var rig = await FanOutRig.CreateAsync(handler, 3, repoCount: 0, connectorCount: 1);
+        var linked = await SeedStoredRepositoryAsync(rig, "c0", "linked-in-sso-org", 6400, linked: true);
+        var unlinked = await SeedStoredRepositoryAsync(rig, "c0", "unlinked-in-sso-org", 6401, linked: false);
+
+        RefreshRepositoriesResult result;
+        await using (var scope = rig.Provider.CreateAsyncScope())
+            result = await scope.ServiceProvider.GetRequiredService<GitHubRepositoryService>().RefreshRepositoriesAsync();
+
+        var error = Assert.Single(result.ConnectorErrors);
+        Assert.Equal("c0", error.ConnectorName);
+        Assert.Contains("GitHub left out the repositories of stored", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET123", error.Message, StringComparison.Ordinal);
+        Assert.Empty(result.KeptMissingFromProvider);
+
+        await AssertStoredRepositorySurvivedAsync(rig, linked);
+        await AssertStoredRepositorySurvivedAsync(rig, unlinked);
+        await using var verifyScope = rig.Provider.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Null((await verifyDb.Repositories.AsNoTracking().SingleAsync(r => r.RepositoryId == linked.RepositoryId)).MissingFromProviderSinceUtc);
+        // What the list did return is still merged.
+        Assert.True(await verifyDb.Repositories.AnyAsync(r => r.RepositoryName == "repo0"));
+        Assert.NotEqual("Error", (await rig.ReadConnectorStatusesAsync())["c0"]);
+    }
+
+    [Fact]
     public async Task Refresh_keeps_every_repository_of_an_inactive_connector()
     {
         // An inactive connector is never asked, so its repositories are not "no longer returned".
@@ -434,6 +465,9 @@ public sealed partial class GitHubFanOutTests
         /// <summary>This connector answers 200 with an empty list (a token that lost its organization grant answers like this).</summary>
         public int EmptyConnectorIndex { get; init; } = -1;
         public bool AllConnectorsEmpty { get; init; }
+
+        /// <summary>This connector's list is marked <c>X-GitHub-SSO: partial-results</c>: GitHub left organization 111 out.</summary>
+        public int SsoPartialConnectorIndex { get; init; } = -1;
         public int PeakInFlight => Volatile.Read(ref _peak);
         public int TrackedCount => Volatile.Read(ref _tracked);
 
@@ -503,7 +537,17 @@ public sealed partial class GitHubFanOutTests
                 if (index == EmptyConnectorIndex || AllConnectorsEmpty)
                     return Json("[]");
 
-                return Json($$"""[{"id":{{1000 + index}},"node_id":"n{{index}}","name":"repo{{index}}","full_name":"org/repo{{index}}","private":false,"archived":false,"clone_url":"https://c{{index}}.example/org/repo{{index}}.git","owner":{"login":"org"},"topics":[]}]""");
+                var list = Json($$"""[{"id":{{1000 + index}},"node_id":"n{{index}}","name":"repo{{index}}","full_name":"org/repo{{index}}","private":false,"archived":false,"clone_url":"https://c{{index}}.example/org/repo{{index}}.git","owner":{"login":"org"},"topics":[]}]""");
+                if (index == SsoPartialConnectorIndex)
+                    list.Headers.TryAddWithoutValidation("X-GitHub-SSO", "partial-results; organizations=111");
+                return list;
+            }
+
+            if (path == "/organizations/111")
+            {
+                var refused = Plain(HttpStatusCode.Forbidden);
+                refused.Headers.TryAddWithoutValidation("X-GitHub-SSO", "required; url=https://github.com/orgs/stored/sso?authorization_request=SECRET123");
+                return refused;
             }
 
             if (path.EndsWith("/actions/workflows", StringComparison.Ordinal))

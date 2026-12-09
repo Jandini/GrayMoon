@@ -67,7 +67,7 @@
     box-sizing: content-box;
 }
 
-/* Status badge colors from Bootstrap RGB (blue=testing, green=ok, red=error) */
+/* Status badge colors from Bootstrap RGB (blue=testing, green=ok, yellow=ok but SSO authorization needed, red=error) */
 .status-badge-testing,
 .status-badge-unknown {
     background-color: var(--accent-blue);
@@ -77,6 +77,11 @@
 .status-badge-ok {
     background-color: rgb(var(--bs-success-rgb));
     color: #fff;
+}
+
+.status-badge-warning {
+    background-color: var(--warning);
+    color: #000;
 }
 
 .status-badge-error {

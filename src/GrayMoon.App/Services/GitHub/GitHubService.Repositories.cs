@@ -18,7 +18,11 @@ public sealed partial class GitHubService
         return await GetRepositoriesPagedAsync("user/repos?visibility=all");
     }
 
-    public async Task<List<GitHubRepositoryDto>> GetRepositoriesAsync(Connector connector, IProgress<int>? progress = null, IProgress<IReadOnlyList<GitHubRepositoryDto>>? batchProgress = null, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Every repository the token can list. <see cref="GitHubRepositoryListing.SsoOmittedOrganizationIds"/> names the
+    /// organizations GitHub left out because the token is not authorized for their SSO; the list is then incomplete.
+    /// </summary>
+    public async Task<GitHubRepositoryListing> GetRepositoriesAsync(Connector connector, IProgress<int>? progress = null, IProgress<IReadOnlyList<GitHubRepositoryDto>>? batchProgress = null, CancellationToken cancellationToken = default)
     {
         EnsureConnectorConfigured(connector);
         return await GetRepositoriesPagedAsync(connector, "user/repos?visibility=all", progress, batchProgress, cancellationToken);
@@ -68,9 +72,10 @@ public sealed partial class GitHubService
         return results;
     }
 
-    private async Task<List<GitHubRepositoryDto>> GetRepositoriesPagedAsync(Connector connector, string requestUri, IProgress<int>? progress = null, IProgress<IReadOnlyList<GitHubRepositoryDto>>? batchProgress = null, CancellationToken cancellationToken = default)
+    private async Task<GitHubRepositoryListing> GetRepositoriesPagedAsync(Connector connector, string requestUri, IProgress<int>? progress = null, IProgress<IReadOnlyList<GitHubRepositoryDto>>? batchProgress = null, CancellationToken cancellationToken = default)
     {
         var results = new List<GitHubRepositoryDto>();
+        var ssoOmitted = new List<long>();
         const int pageSize = 100;
         var page = 1;
 
@@ -78,7 +83,28 @@ public sealed partial class GitHubService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var pageUri = $"{requestUri}&per_page={pageSize}&page={page}";
-            var pageItems = await GetAsync<List<GitHubRepositoryDto>>(connector, pageUri, cancellationToken) ?? new List<GitHubRepositoryDto>();
+            List<GitHubRepositoryDto> pageItems;
+            using (var response = await GetResponseAsync(connector, pageUri, cancellationToken))
+            {
+                if (!response.IsSuccessStatusCode)
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
+                    _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
+                        response.StatusCode,
+                        response.RequestMessage?.RequestUri,
+                        errorContent);
+                    ThrowGitHubApiFailure(response, errorContent);
+                }
+
+                // Every page carries the header; an organization left out of one page is left out of the list.
+                foreach (var id in GitHubSsoHeader.ReadPartialResultOrganizationIds(response.Headers))
+                {
+                    if (!ssoOmitted.Contains(id))
+                        ssoOmitted.Add(id);
+                }
+
+                pageItems = await response.Content.ReadFromJsonAsync<List<GitHubRepositoryDto>>(_jsonOptions, cancellationToken) ?? new List<GitHubRepositoryDto>();
+            }
 
             results.AddRange(pageItems);
             progress?.Report(results.Count);
@@ -93,6 +119,12 @@ public sealed partial class GitHubService
             page++;
         }
 
-        return results;
+        return new GitHubRepositoryListing(results, ssoOmitted);
     }
+}
+
+/// <summary>A connector's repository list. Non-empty <see cref="SsoOmittedOrganizationIds"/> means GitHub left organizations out.</summary>
+public sealed record GitHubRepositoryListing(List<GitHubRepositoryDto> Repositories, IReadOnlyList<long> SsoOmittedOrganizationIds)
+{
+    public bool IsIncomplete => SsoOmittedOrganizationIds.Count > 0;
 }
