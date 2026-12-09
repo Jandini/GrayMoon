@@ -132,17 +132,28 @@ public static partial class GitHubSsoAuthorization
         return new GitRemoteFailure(exitCode, GitRemoteFailureKind.Unknown, unknown, null, null, null);
     }
 
+    /// <summary>
+    /// What the user has to do. GrayMoon sends the connector's token to git, so that token is what GitHub refuses:
+    /// a personal access token is authorized per organization (Configure SSO next to the token in GitHub's token
+    /// settings); when git names an OAuth application, the connector's token was issued by that application, which
+    /// is reauthorized instead. The only home of this text: rows, strips and clone messages all use it.
+    /// </summary>
     public static string BuildSsoExplanation(string? application, string? organization)
     {
         var app = CleanLabel(application);
         var org = CleanLabel(organization);
-        if (app != null && org != null)
-            return $"Reauthorize {app} to access {org}. Complete authorization in your browser, then retry cloning.";
-        if (org != null)
-            return $"Reauthorize access to {org}. Complete authorization in your browser, then retry cloning.";
+        var target = org != null ? $"the {org} organization" : "the organization";
         if (app != null)
-            return $"Reauthorize {app}. Complete authorization in your browser, then retry cloning.";
-        return "Complete authorization in your browser, then retry cloning.";
+            return $"The connector's token was issued by the OAuth application {app}. Reauthorize {app} for {target}'s single sign-on in GitHub, then retry.";
+        return $"The connector's personal access token must be authorized for {target}'s single sign-on in GitHub: "
+            + $"in your GitHub token settings, click Configure SSO next to the token and authorize {org ?? "the organization"}. Then retry.";
+    }
+
+    /// <summary>The one-line form for a repository row; the explanation is shown once for its organization.</summary>
+    public static string BuildSsoRowText(string? organization)
+    {
+        var org = CleanLabel(organization);
+        return org != null ? $"{Heading} for {org}." : Heading + ".";
     }
 
     public static string? CleanLabel(string? value)

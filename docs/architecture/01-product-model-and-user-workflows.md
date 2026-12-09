@@ -414,7 +414,7 @@ persist resulting state
 
 The UI is persistence-first: pages normally render SQLite state instead of running Git synchronously during rendering.
 
-A failed clone stays failed: the row shows "not cloned" (or "error" for a failed fetch of an existing clone) with a short sanitized reason, never in sync. When GitHub requires SAML SSO authorization for the token, the row explains it and offers an "Authorize SSO" link to the validated GitHub organization or enterprise SSO page; the user retries with the per-repository Sync.
+A failed clone stays failed: the row shows "not cloned" (or "error" for a failed fetch of an existing clone) with a short sanitized reason, never in sync. When GitHub requires SAML SSO authorization for the token, the row says so in one line ("GitHub SSO authorization required for ORG.", `GitHubSsoAuthorization.BuildSsoRowText`) with an "Authorize SSO" link to the validated GitHub organization or enterprise SSO page and Retry (the per-repository Sync). What to do is explained once per organization (and OAuth application) in a warning strip above the grid (`RepositorySsoGroups`, with the number of repositories and "Authorize SSO" when one of them has a validated URL): the connector's personal access token must be authorized for that organization's single sign-on in GitHub (Configure SSO next to the token), or, when git names an OAuth application, that application reauthorized (`GitHubSsoAuthorization.BuildSsoExplanation`, the only home of that text).
 
 ---
 

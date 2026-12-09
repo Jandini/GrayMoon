@@ -34,6 +34,40 @@ public class GitHubSsoAuthorizationTests
     }
 
     [Fact]
+    public void Sso_explanation_says_the_connector_personal_access_token_must_be_authorized_for_the_organization()
+    {
+        // Issue 631: the message said "Reauthorize access to acme-labs. Complete authorization in your browser" and
+        // never named the token, although GrayMoon sends the connector's token and that is what GitHub refuses.
+        const string stderr =
+            "remote: The 'acme-labs' organization has enabled or enforced SAML SSO. To access this repository, you must use the HTTPS remote with a personal access token or SSH key and password that has been authorized for this organization.\n" +
+            "fatal: unable to access 'https://github.com/acme-labs/cifx.git/': The requested URL returned error: 403";
+
+        var failure = GitHubSsoAuthorization.Describe(128, null, stderr);
+
+        Assert.Equal(GitRemoteFailureKind.SsoAuthorizationRequired, failure.Kind);
+        Assert.Null(failure.OAuthApplication);
+        Assert.Equal(
+            "GitHub SSO authorization required. The connector's personal access token must be authorized for the acme-labs organization's single sign-on in GitHub: "
+                + "in your GitHub token settings, click Configure SSO next to the token and authorize acme-labs. Then retry.",
+            failure.DisplayMessage);
+    }
+
+    [Fact]
+    public void Sso_explanation_for_an_oauth_token_names_the_application_that_issued_it()
+    {
+        Assert.Equal(
+            "The connector's token was issued by the OAuth application Visual Studio. Reauthorize Visual Studio for the acme-labs organization's single sign-on in GitHub, then retry.",
+            GitHubSsoAuthorization.BuildSsoExplanation("Visual Studio", "acme-labs"));
+    }
+
+    [Fact]
+    public void Sso_row_text_is_one_short_line()
+    {
+        Assert.Equal("GitHub SSO authorization required for acme-labs.", GitHubSsoAuthorization.BuildSsoRowText("acme-labs"));
+        Assert.Equal("GitHub SSO authorization required.", GitHubSsoAuthorization.BuildSsoRowText(null));
+    }
+
+    [Fact]
     public void Sso_without_a_url_has_no_authorization_action()
     {
         const string stderr =

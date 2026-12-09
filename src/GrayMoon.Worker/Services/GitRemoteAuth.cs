@@ -87,7 +87,8 @@ internal static partial class GitRemoteAuth
     /// <summary>
     /// Prefixes <paramref name="output"/> with <see cref="AuthFailureHint"/> when it looks like an authentication
     /// failure, so the UI shows an actionable message above the raw git output. A GitHub SSO refusal replaces that
-    /// hint: the connector token is not the cause, and the authorization URL is not included.
+    /// hint with the SSO message: the connector token is valid but not authorized for the organization's single
+    /// sign-on (<see cref="GitHubSsoAuthorization.BuildSsoExplanation"/>), and the authorization URL is not included.
     /// </summary>
     internal static string? WithAuthHint(string? output)
     {
