@@ -67,8 +67,9 @@ public sealed partial class GitHubService : IConnectorService
     }
 
     /// <summary>
-    /// Verifies the token is valid with a single, cheap call instead of listing every visible org and repo
-    /// (which could be hundreds of API calls for a large account/organization).
+    /// Verifies the token is valid with one cheap call instead of listing every visible org and repo (which could be
+    /// hundreds of API calls for a large account/organization), then reads one page of its repository list: when GitHub
+    /// leaves organizations out for SAML SSO, the result is a success with a <see cref="ConnectorTestResult.Warning"/>.
     /// </summary>
     public async Task<ConnectorTestResult> TestConnectionAsync(Connector connector)
     {
@@ -77,7 +78,7 @@ public sealed partial class GitHubService : IConnectorService
         try
         {
             await GetAsync<GitHubUserDto>(connector, "user");
-            return ConnectorTestResult.Ok();
+            return ConnectorTestResult.Ok(await GetSsoWarningAsync(connector));
         }
         catch (HttpRequestException ex)
         {

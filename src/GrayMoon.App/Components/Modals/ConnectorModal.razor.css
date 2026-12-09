@@ -93,3 +93,21 @@
     font-size: 0.875em;
     color: var(--error);
 }
+
+/* The token works, but organizations still need it authorized for SSO: under the token box, with one link per organization. */
+.connector-field-warning {
+    margin-top: 0.25rem;
+    font-size: 0.875em;
+    color: var(--warning);
+}
+
+.connector-sso-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.connector-sso-action {
+    color: var(--warning);
+    text-decoration: underline;
+}

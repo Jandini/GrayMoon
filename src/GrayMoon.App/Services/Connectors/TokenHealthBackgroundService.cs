@@ -120,7 +120,7 @@ public sealed class TokenHealthBackgroundService(
             return new ConnectorHealthResult(
                 connectorId,
                 result.Success,
-                result.Success ? null : (result.ErrorMessage ?? "Remote service rejected the token. Update the connector token."));
+                result.Success ? result.Warning : (result.ErrorMessage ?? "Remote service rejected the token. Update the connector token."));
         }
         catch (OperationCanceledException)
         {

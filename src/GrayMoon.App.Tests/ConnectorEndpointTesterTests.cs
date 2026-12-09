@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Connectors;
+using GrayMoon.App.Services.GitHub;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
@@ -15,18 +16,61 @@ public sealed class ConnectorEndpointTesterTests
     // ---- GitHub ------------------------------------------------------------------------------
 
     [Fact]
+    public async Task A_token_github_leaves_out_of_organizations_for_sso_is_ok_and_names_them_with_the_authorize_link()
+    {
+        // Issue 632: GET user answers 200 for a token that still needs SSO authorization, so the test said
+        // "connection OK". The list answers 200 too, but marks the organizations it left out (by ID); a lookup of
+        // one of them answers 403 with the authorize page, which also names it.
+        const string authorizeUrl = "https://github.com/orgs/Example/sso?authorization_request=SECRET123";
+        var handler = new ScriptedHandler();
+        handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
+        handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]",
+            ("X-GitHub-SSO", "partial-results; organizations=111,222"));
+        handler.Respond("https://api.github.com/organizations/111", HttpStatusCode.Forbidden,
+            """{"message":"Resource protected by organization SAML enforcement."}""",
+            ("X-GitHub-SSO", "required; url=" + authorizeUrl));
+
+        var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://api.github.com/", null, Token);
+
+        Assert.Equal(ConnectorEndpointTestOutcome.Ok, result.Outcome);
+        Assert.Equal(
+            "GitHub API found - the token works, but it must be authorized for the single sign-on of Example, organization 222 before their repositories can be fetched or cloned.",
+            result.Message);
+        Assert.Collection(result.SsoOrganizations,
+            o => Assert.Equal(new GitHubSsoOrganization(111, "Example", authorizeUrl), o),
+            o => Assert.Equal(new GitHubSsoOrganization(222, null, null), o));
+        Assert.DoesNotContain("SECRET123", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_token_whose_repository_list_cannot_be_read_is_not_reported_as_ok()
+    {
+        var handler = new ScriptedHandler();
+        handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
+        handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.Forbidden, """{"message":"no"}""");
+
+        var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://api.github.com/", null, Token);
+
+        Assert.Equal(ConnectorEndpointTestOutcome.Failed, result.Outcome);
+        Assert.Contains("listing its repositories failed (HTTP 403)", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_repository_address_is_replaced_by_the_api_and_the_token_is_checked_there()
     {
         var handler = new ScriptedHandler();
         handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://github.com/acme/repo", null, Token);
 
         Assert.Equal(ConnectorEndpointTestOutcome.Ok, result.Outcome);
         Assert.Equal("https://api.github.com/", result.ResolvedUrl);
         Assert.Equal("GitHub API found - connection OK.", result.Message);
-        Assert.Equal(["https://api.github.com/", "https://api.github.com/user"], handler.Urls);
+        Assert.Equal(["https://api.github.com/", "https://api.github.com/user", "https://api.github.com/user/repos?visibility=all&per_page=1"], handler.Urls);
     }
 
     [Fact]
@@ -53,6 +97,7 @@ public sealed class ConnectorEndpointTesterTests
             """{"message":"Must authenticate to access this API.","documentation_url":"https://docs.github.com/enterprise-server@3.17/rest"}""",
             ("X-GitHub-Enterprise-Version", "3.17.2"));
         handler.Respond("https://git.company.com/api/v3/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://git.company.com/api/v3/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://git.company.com/team/repo", null, Token);
 
@@ -69,12 +114,13 @@ public sealed class ConnectorEndpointTesterTests
         handler.Respond("https://git.company.com/api/v3/", HttpStatusCode.OK, "<html>Sign in</html>");
         handler.Respond("https://api.git.company.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.git.company.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.git.company.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://git.company.com/team/repo", null, Token);
 
         Assert.Equal("https://api.git.company.com/", result.ResolvedUrl);
         var withToken = handler.Requests.Where(r => r.Authorization != null).Select(r => r.Url).ToList();
-        Assert.Equal(["https://api.git.company.com/user"], withToken);
+        Assert.Equal(["https://api.git.company.com/user", "https://api.git.company.com/user/repos?visibility=all&per_page=1"], withToken);
     }
 
     [Fact]
@@ -113,6 +159,7 @@ public sealed class ConnectorEndpointTesterTests
         var handler = new ScriptedHandler();
         handler.Respond("https://ghe.example.com/api/v3/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://ghe.example.com/api/v3/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://ghe.example.com/api/v3/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://ghe.example.com/api/v3", null, Token);
 

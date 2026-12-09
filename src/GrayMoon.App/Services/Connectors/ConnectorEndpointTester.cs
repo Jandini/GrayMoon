@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.GitHub;
 
 namespace GrayMoon.App.Services.Connectors;
 
@@ -41,6 +42,12 @@ public sealed record ConnectorEndpointTestResult(
 
     /// <summary>ProGet only: the server's NuGet feeds, when the API key may list them. Empty otherwise.</summary>
     public IReadOnlyList<string> Feeds { get; init; } = [];
+
+    /// <summary>
+    /// GitHub only: organizations GitHub left out of the token's repositories because the token is not authorized for
+    /// their SAML single sign-on (<c>X-GitHub-SSO: partial-results</c>). The token works; clone fails there until then.
+    /// </summary>
+    public IReadOnlyList<GitHubSsoOrganization> SsoOrganizations { get; init; } = [];
 }
 
 /// <summary>The feeds for the Feed dropdown; <see cref="Message"/> says why the list is empty.</summary>
@@ -102,10 +109,13 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
             if (token == null)
                 return new(ConnectorEndpointTestOutcome.NeedsToken, $"{label} API found - enter a token to check sign-in.", address);
 
-            var signIn = await SendAsync(candidate + "user", new AuthenticationHeaderValue("Bearer", token), cancellationToken);
+            var authorization = new AuthenticationHeaderValue("Bearer", token);
+            var signIn = await SendAsync(candidate + "user", authorization, cancellationToken);
+            if (signIn.Status == HttpStatusCode.OK)
+                return await CheckGitHubSsoAsync(candidate, authorization, label, address, cancellationToken);
+
             return signIn.Status switch
             {
-                HttpStatusCode.OK => new(ConnectorEndpointTestOutcome.Ok, $"{label} API found - connection OK.", address),
                 HttpStatusCode.Unauthorized => new(ConnectorEndpointTestOutcome.Failed, $"{label} API found, but the token was rejected.", address),
                 HttpStatusCode.Forbidden => new(ConnectorEndpointTestOutcome.Failed, $"{label} API found, but the token was refused (403). It may lack scopes or single sign-on authorization.", address),
                 _ => new(ConnectorEndpointTestOutcome.Failed, $"{label} API found, but the sign-in check failed ({signIn.Describe()}).", address)
@@ -113,6 +123,37 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
         }
 
         return new(ConnectorEndpointTestOutcome.Failed, WithLastError("Could not reach a GitHub API at this address", lastError));
+    }
+
+    /// <summary>
+    /// The token signed in. One page of the list the repository fetch reads tells whether GitHub leaves organizations out
+    /// for SSO (<c>X-GitHub-SSO: partial-results</c>, organization IDs); each one is then asked for by ID, and its 403
+    /// names it and gives the authorize page. A list without the header is a plain success.
+    /// </summary>
+    private async Task<ConnectorEndpointTestResult> CheckGitHubSsoAsync(
+        string candidate, AuthenticationHeaderValue authorization, string label, string address, CancellationToken cancellationToken)
+    {
+        var list = await SendAsync(candidate + "user/repos?visibility=all&per_page=1", authorization, cancellationToken);
+        if (list.Status != HttpStatusCode.OK)
+            return new(ConnectorEndpointTestOutcome.Failed, $"{label} API found and the token signed in, but listing its repositories failed ({list.Describe()}).", address);
+
+        if (list.SsoOrganizationIds.Count == 0)
+            return new(ConnectorEndpointTestOutcome.Ok, $"{label} API found - connection OK.", address);
+
+        var organizations = new List<GitHubSsoOrganization>();
+        foreach (var id in list.SsoOrganizationIds.Take(GitHubSsoHeader.MaxOrganizationLookups))
+        {
+            var lookup = await SendAsync(candidate + "organizations/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture), authorization, cancellationToken);
+            organizations.Add(new GitHubSsoOrganization(id, GitHubSsoHeader.OrganizationLogin(lookup.SsoAuthorizationUrl), lookup.SsoAuthorizationUrl));
+        }
+
+        var names = GitHubSsoHeader.DescribeOrganizations(organizations, list.SsoOrganizationIds.Count);
+        return new(ConnectorEndpointTestOutcome.Ok,
+            $"{label} API found - the token works, but it must be authorized for the single sign-on of {names} before their repositories can be fetched or cloned.",
+            address)
+        {
+            SsoOrganizations = organizations
+        };
     }
 
     private async Task<ConnectorEndpointTestResult> TestGitHubPackagesAsync(
@@ -423,7 +464,11 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
             var hasGitHubHeaders = response.Headers.Contains("X-GitHub-Request-Id") || response.Headers.Contains("X-GitHub-Media-Type");
             var enterpriseVersion = response.Headers.TryGetValues("X-GitHub-Enterprise-Version", out var versions) ? versions.FirstOrDefault() : null;
             logger.LogDebug("Connector endpoint probe {Url} -> {StatusCode}.", url, (int)response.StatusCode);
-            return new ProbeResponse(response.StatusCode, body, hasGitHubHeaders, enterpriseVersion, null);
+            return new ProbeResponse(response.StatusCode, body, hasGitHubHeaders, enterpriseVersion, null)
+            {
+                SsoOrganizationIds = GitHubSsoHeader.ReadPartialResultOrganizationIds(response.Headers),
+                SsoAuthorizationUrl = GitHubSsoHeader.ReadAuthorizationUrl(response.Headers)
+            };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -461,6 +506,12 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
         string? Error)
     {
         public static ProbeResponse Unreachable(string error) => new(null, null, false, null, error);
+
+        /// <summary>Organization IDs of an <c>X-GitHub-SSO: partial-results</c> header; empty without one.</summary>
+        public IReadOnlyList<long> SsoOrganizationIds { get; init; } = [];
+
+        /// <summary>The validated authorize page of an <c>X-GitHub-SSO: required</c> header. A credential: never logged.</summary>
+        public string? SsoAuthorizationUrl { get; init; }
 
         public string Describe() => Status is { } status ? $"HTTP {(int)status}" : Error ?? "no answer";
     }

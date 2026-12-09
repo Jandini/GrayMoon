@@ -108,10 +108,12 @@ public sealed class GitHubRepositoryRepository(
     /// A row no longer returned is deleted only when its connector returned at least one repository in
     /// <paramref name="repositories"/> and no Workspace links it. A connector with nothing in the set (failed,
     /// inactive, or an empty answer) keeps every stored row, and a Workspace-linked repository is kept, marked
-    /// with <see cref="Repository.MissingFromProviderSinceUtc"/> and reported in the result.
+    /// with <see cref="Repository.MissingFromProviderSinceUtc"/> and reported in the result. A connector in
+    /// <paramref name="incompleteConnectorIds"/> answered with a list the provider marked as incomplete (GitHub
+    /// left organizations out for SSO): its returned rows are merged, and none of its other rows is touched.
     /// </para>
     /// </summary>
-    public async Task<MergeRepositoriesResult> MergeRepositoriesAsync(IReadOnlyCollection<Repository> repositories)
+    public async Task<MergeRepositoriesResult> MergeRepositoriesAsync(IReadOnlyCollection<Repository> repositories, IReadOnlySet<int>? incompleteConnectorIds = null)
     {
         // Clear any stale Repository tracker state from previous operations in this circuit-scope DbContext.
         foreach (var entry in _dbContext.ChangeTracker.Entries<Repository>().ToList())
@@ -338,7 +340,10 @@ public sealed class GitHubRepositoryRepository(
         //           kept, marked with MissingFromProviderSinceUtc and reported.
         //           Only catalog rows no Workspace links are deleted.
         // ---------------------------------------------------------------------------
+        //           A connector whose list was incomplete has not answered for the rows it did not return.
         var answeredConnectorIds = normalized.Select(r => r.ConnectorId).ToHashSet();
+        if (incompleteConnectorIds != null)
+            answeredConnectorIds.ExceptWith(incompleteConnectorIds);
         var candidates = existing
             .Where(r => !matchedExistingIds.Contains(r.RepositoryId))
             .Where(r => answeredConnectorIds.Contains(r.ConnectorId))
