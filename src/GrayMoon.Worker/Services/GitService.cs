@@ -310,6 +310,10 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
             return (true, null);
 
+        if ((!string.IsNullOrWhiteSpace(branchName) && !GitRefArgument.IsSafe(branchName))
+            || (!string.IsNullOrWhiteSpace(defaultBranchOriginRef) && !GitRefArgument.IsSafe(defaultBranchOriginRef)))
+            return (false, GitRefArgument.NotValidMessage(GitRefArgument.IsSafe(branchName) ? defaultBranchOriginRef : branchName));
+
         logger.LogDebug("Git minimal fetch starting for {RepoPath}. InputBranch={Branch}, DefaultBranchOriginRef={DefaultRef}, HasBearer={HasBearer}",
             repoPath, branchName, defaultBranchOriginRef, !string.IsNullOrWhiteSpace(bearerToken));
 
@@ -460,6 +464,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
         var hooksPrefix = GetHooksConfigPrefix(skipHooks);
 
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, false, GitRefArgument.NotValidMessage(branchName));
+
         var args = $"{hooksPrefix}pull origin {branchName}";
         var logArgs = args;
 
@@ -488,6 +495,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName) || branchName.StartsWith('-'))
             return (false, false, "Invalid repository path or branch name");
+
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, false, GitRefArgument.NotValidMessage(branchName));
 
         var args = $"{GetHooksConfigPrefix(skipHooks)}pull --ff-only origin {branchName}";
 
@@ -519,6 +529,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
             return (false, "Invalid repository path or branch name");
+
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, GitRefArgument.NotValidMessage(branchName));
 
         var pushOpts = setTracking ? "-u " : "";
         var args = $"push {pushOpts}origin {branchName}";
@@ -556,6 +569,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             return (false, false, Array.Empty<string>(), "Invalid repository path");
 
         var sw = Stopwatch.StartNew();
+        if (!GitRefArgument.IsSafe(remoteBranch))
+            return (false, false, Array.Empty<string>(), GitRefArgument.NotValidMessage(remoteBranch));
+
         var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"merge --no-edit {remoteBranch}", repoPath, ct);
         sw.Stop();
 
@@ -643,6 +659,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
             return (false, "Invalid repository path or branch name");
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, GitRefArgument.NotValidMessage(branchName));
 
         var hooksPrefix = GetHooksConfigPrefix(skipHooks);
 
@@ -700,6 +718,10 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(newBranchName) || string.IsNullOrWhiteSpace(baseBranchName))
             return new CreateBranchResult(false, "Invalid repository path or branch name", false);
+        if (!GitRefArgument.IsSafe(newBranchName))
+            return new CreateBranchResult(false, GitRefArgument.NotValidMessage(newBranchName), false);
+        if (!GitRefArgument.IsSafe(baseBranchName))
+            return new CreateBranchResult(false, GitRefArgument.NotValidMessage(baseBranchName), false);
 
         var hooksArgs = GetHooksConfigArgs(skipHooks);
 
@@ -799,6 +821,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
             return (false, "Invalid repository path or branch name");
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, GitRefArgument.NotValidMessage(branchName));
 
         if (isRemote)
         {
@@ -1037,6 +1061,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             return (false, "Invalid repository path or tag name");
 
         var name = tagName.Trim();
+        if (!GitRefArgument.IsSafe(name))
+            return (false, $"'{name}' is not a valid tag name.");
         if (!await reader.RefExistsAsync(repoPath, $"refs/tags/{name}", ct))
             return (false, $"Tag '{name}' does not exist.");
 
@@ -1238,6 +1264,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
             return (false, "Invalid repository path or branch name");
 
+        if (!GitRefArgument.IsSafe(branchName))
+            return (false, GitRefArgument.NotValidMessage(branchName));
+
         // git reset moves whatever is checked out. The branch name comes from the caller's stored state, which is
         // behind when the branch was switched outside GrayMoon: resetting then would move the other branch to this
         // branch's remote ref and, without keepChanges, discard its commits and files. So the checkout is read
@@ -1427,6 +1456,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
     public async Task<(bool Success, string? Error)> CheckoutTrackingAsync(string repoPath, string branch, CancellationToken ct)
     {
+        if (!GitRefArgument.IsSafe(branch))
+            return (false, GitRefArgument.NotValidMessage(branch));
+
         var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"checkout -b \"{branch}\" --track \"origin/{branch}\"", repoPath, ct);
         if (exitCode != 0)
         {
@@ -1481,6 +1513,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
     public async Task<(bool Success, string? Error)> SetUnbornHeadAsync(string repoPath, string branch, CancellationToken ct)
     {
+        if (!GitRefArgument.IsSafe(branch))
+            return (false, GitRefArgument.NotValidMessage(branch));
+
         var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"symbolic-ref HEAD \"refs/heads/{branch}\"", repoPath, ct);
         if (exitCode != 0)
         {
