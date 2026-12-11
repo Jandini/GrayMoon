@@ -679,7 +679,7 @@ async function openMermaidLightbox(entry, source, title) {
     }
 }
 
-/** Map HtmlDiff wrappers onto Mermaid frames so Old/New keep red/green after pre→panzoom swap. */
+/** Map the diff wrappers onto Mermaid frames so Old/New keep red/green after pre→panzoom swap. */
 function resolveMermaidDiffKind(node) {
     if (node.closest('ins.diffins, ins.diffmod, .markdown-diff-all-ins')) {
         return 'added';

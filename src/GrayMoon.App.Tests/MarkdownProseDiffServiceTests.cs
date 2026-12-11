@@ -262,4 +262,50 @@ public sealed class MarkdownProseDiffServiceTests
         Assert.Contains("<ins", result.Html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("new line", result.Html);
     }
+
+    private const string ReplacedListBefore =
+        "## Phase 0 outcome (11 December 2026)\n\n"
+        + "Phase 0 is done at the baseline commit. Artifacts: `phase-0/README.md` (index and exit gate), five inventories, `adr-mcp-boundary.md`, `threat-model.md`, `proposed-tools.md`, `compatibility-matrix.md`, the spike source, and `McpBaselineCharacterizationTests` in `GrayMoon.App.Tests`. Baseline: solution builds; Common 487, Worker 1,327 (2 skipped) and App 6,254 tests pass.\n\n"
+        + "Changes to the phases below, each traced to a finding (ADR decision in brackets):\n\n"
+        + "- **Phase 1 grows.** The per-context lock has no production caller, so making it real for the UI comes first [D2]. Add: facades that lock inside must accept an operation the coordinator holds [D1]; mutations with no lock today (branch routes, path-scope stage and unstage, delete branch, PR title and close, version files, CI actions, Remove Feature admission) come under admission; cancel gets an owner check and a refused start stops returning an abortable handle [D4]; operation origin becomes an explicit property [D5]; results are published process-wide instead of from the starting circuit [D6].\n"
+        + "- **Phase 2.3:** the Update-and-Push fallback approval is an in-memory id (one per context, 30 minutes, lost on restart); move it onto the shared approval record.\n"
+        + "- **Phase 3.1:** GrayMoon validates Origin for `/mcp` itself (the SDK does not); `/mcp` is mapped in Desktop mode only in the first version (owner decision); protocol floor is 2025-06-18.\n\n"
+        + "## Next section\n\nThe closing paragraph stays as it was.\n";
+
+    private const string ReplacedListAfter =
+        "## Scope and build order\n\n"
+        + "Phase 0 is done at the baseline commit and is not repeated. Its sections above are kept as the record of what was asked; the results are in `phase-0/` (start at `README.md`): five inventories, `adr-mcp-boundary.md` (decisions D1 to D18), `threat-model.md`, `proposed-tools.md`, `compatibility-matrix.md`, the spike source, and `McpBaselineCharacterizationTests` in `GrayMoon.App.Tests`. Each of those tests names the phase that replaces the behaviour it pins and is inverted there, not deleted. Baseline after the Worker ref-name fix: Common 487, Worker 1,351 (2 skipped), App 6,254 tests pass.\n\n"
+        + "This version is local only: Desktop mode, loopback, paired bearer token. Design section 13 lists what is not built (Docker and LAN access, OAuth, the Tasks extension, guarding existing REST routes).\n\n"
+        + "## Next section\n\nThe closing paragraph stays as it was.\n";
+
+    [Fact]
+    public void Changes_keeps_bold_inside_the_deleted_list_items_it_came_from()
+    {
+        var result = _sut.Render(ReplacedListBefore, ReplacedListAfter, MarkdownProsePreviewMode.Changes);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var body = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(result.Html!).Body!;
+
+        // A bold element that was left open is reopened by the parser around every block that follows it.
+        foreach (var strong in body.QuerySelectorAll("strong"))
+            Assert.Empty(strong.QuerySelectorAll("li, p, ul, h2, strong"));
+        var closing = body.QuerySelectorAll("p").Last();
+        Assert.Contains("closing paragraph", closing.TextContent);
+        Assert.Null(closing.Closest("strong"));
+
+        // The three labels are the only bold text of either document.
+        Assert.Equal(
+            ["Phase 1 grows.", "Phase 2.3:", "Phase 3.1:"],
+            body.QuerySelectorAll("strong").Select(s => s.TextContent.Trim()).ToArray());
+    }
+
+    [Fact]
+    public void Changes_does_not_mix_an_inserted_paragraph_into_a_deleted_list_item()
+    {
+        var result = _sut.Render(ReplacedListBefore, ReplacedListAfter, MarkdownProsePreviewMode.Changes);
+
+        var body = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(result.Html!).Body!;
+        foreach (var item in body.QuerySelectorAll("li"))
+            Assert.Empty(item.QuerySelectorAll("ins"));
+    }
 }

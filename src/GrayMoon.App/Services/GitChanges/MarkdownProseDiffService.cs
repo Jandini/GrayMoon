@@ -26,28 +26,21 @@ public sealed class MarkdownProseDiffResult
 }
 
 /// <summary>
-/// Renders markdown (GFM-ish) to sanitized HTML for Git Changes Preview, including HtmlDiff for Changes mode.
+/// Renders markdown (GFM-ish) to sanitized HTML for Git Changes Preview; Changes mode marks the differences with
+/// <see cref="MarkdownHtmlDiff"/>.
 /// HTML written in the markdown is rendered when its tag is one of <see cref="RawHtmlTags"/> (a table, an anchor,
 /// details); any other tag stays visible text. The sanitizer then removes every attribute, URL scheme and style
 /// that is not allowed, whatever wrote it.
-/// Mermaid fences are rewritten to <c>pre.mermaid</c> so client JS can render them; they are treated as atomic
-/// blocks during HtmlDiff so diagram source is never word-diffed inside the fence.
+/// Mermaid fences are rewritten to <c>pre.mermaid</c> so client JS can render them.
 /// </summary>
 public sealed class MarkdownProseDiffService
 {
-    /// <summary>Soft cap per side (~512 KiB of UTF-16 chars) - HtmlDiff is heavier than Monaco paint.</summary>
+    /// <summary>Soft cap per side (~512 KiB of UTF-16 chars) - the prose diff is heavier than Monaco paint.</summary>
     public const int SoftCharLimitPerSide = 512 * 1024;
 
     private static readonly MarkdownPipeline Pipeline = CreatePipeline();
 
     private static readonly HtmlSanitizer Sanitizer = CreateSanitizer();
-
-    // Keep entire fenced code blocks atomic (including rewritten <pre class="mermaid">) so tree
-    // diagrams and Mermaid source are not word-diffed. HtmlDiff allows only non-overlapping
-    // block expressions - do not register a second mermaid-only pattern.
-    private static readonly Regex AnyPreBlock = new(
-        @"<pre\b[\s\S]*?</pre>",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // Markdig GFM emits either pre>code.language-mermaid or (with some renderers) pre.language-mermaid.
     private static readonly Regex MermaidCodeFence = new(
@@ -120,14 +113,7 @@ public sealed class MarkdownProseDiffService
             return string.Empty;
         }
 
-        var oldHtml = ToHtml(originalMarkdown);
-        var newHtml = ToHtml(modifiedMarkdown);
-        var differ = new HtmlDiff.HtmlDiff(oldHtml, newHtml);
-        // One block expression only - HtmlDiff rejects overlapping patterns. Mermaid fences are
-        // already rewritten to <pre class="mermaid">, so AnyPreBlock covers those too.
-        differ.AddBlockExpression(AnyPreBlock);
-        var diffHtml = differ.Build();
-        return Sanitize(diffHtml);
+        return Sanitize(MarkdownHtmlDiff.Diff(ToHtml(originalMarkdown), ToHtml(modifiedMarkdown)));
     }
 
     private static string ToHtml(string markdown)
