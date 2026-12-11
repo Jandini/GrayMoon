@@ -98,6 +98,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<MergePullRequestReturnToDefaultPreferenceService>();
         services.AddSingleton<LoadingOverlayUiSettingsService>();
         services.AddSingleton<IGitHubRateLimitTracker, GitHubRateLimitTracker>();
+        services.AddSingleton<GrayMoon.App.Services.GitHub.GitHubSsoRequirementStore>();
         services.AddSingleton<IGitHubETagCache, GitHubETagCache>();
         services.AddSingleton<IGhaLiveFeedJobsCache, GhaLiveFeedJobsCache>();
         services.AddSingleton<IGitHubApiUsageRecorder, GitHubApiUsageRecorder>();

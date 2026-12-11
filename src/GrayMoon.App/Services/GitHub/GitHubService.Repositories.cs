@@ -92,7 +92,7 @@ public sealed partial class GitHubService
                     _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                         response.StatusCode,
                         response.RequestMessage?.RequestUri,
-                        errorContent);
+                        GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
                     ThrowGitHubApiFailure(response, errorContent);
                 }
 

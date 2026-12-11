@@ -120,7 +120,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API POST failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 new Uri(new Uri(baseUrl), requestUri),
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             throw GitHubApiErrorHelper.CreateHttpRequestException(response.StatusCode, errorContent, response);
         }
 
@@ -146,7 +146,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API PUT failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 new Uri(new Uri(baseUrl), requestUri),
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             throw GitHubApiErrorHelper.CreateHttpRequestException(response.StatusCode, errorContent, response);
         }
 
@@ -199,7 +199,29 @@ public sealed partial class GitHubService
             return result;
         }, cancellationToken);
 
+        await ObserveSsoAsync(connector, requestUri, response, cancellationToken);
         return response;
+    }
+
+    /// <summary>Remembers an SSO refusal for the pages that show it, and forgets it once the same request succeeds.</summary>
+    private async Task ObserveSsoAsync(Connector connector, string requestUri, HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (_ssoRequirements == null)
+            return;
+
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotModified)
+        {
+            _ssoRequirements.Succeeded(connector.ConnectorId, requestUri);
+            return;
+        }
+
+        if (response.StatusCode != HttpStatusCode.Forbidden)
+            return;
+
+        // The content is buffered, so the caller can still read it.
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (GitHubSsoRefusal.Read(response.StatusCode, response.Headers, body) is { } refusal)
+            _ssoRequirements.Report(connector.ConnectorId, connector.ConnectorName, refusal, requestUri);
     }
 
     /// <summary>Records rate-limit headers from every response, not only failures, so remaining quota is visible before a call ever fails.</summary>
@@ -219,7 +241,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 new Uri(_httpClient.BaseAddress ?? new Uri("https://api.github.com/"), requestUri),
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -235,7 +257,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 response.RequestMessage?.RequestUri,
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -270,6 +292,8 @@ public sealed partial class GitHubService
             return result;
         }, cancellationToken);
 
+        await ObserveSsoAsync(connector, requestUri, response, cancellationToken);
+
         if (response.StatusCode == HttpStatusCode.NotModified && cached is { } cachedEntry)
         {
             _logger.LogTrace("GitHub ETag cache hit (304) for {Url}", requestUri);
@@ -282,7 +306,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 response.RequestMessage?.RequestUri,
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -345,7 +369,7 @@ public sealed partial class GitHubService
         _logger.LogError("GitHub API PATCH failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
             response.StatusCode,
             new Uri(new Uri(baseUrl), requestUri),
-            errorContent);
+            GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
 
         throw GitHubApiErrorHelper.CreateHttpRequestException(response.StatusCode, errorContent, response);
     }
@@ -369,7 +393,7 @@ public sealed partial class GitHubService
         _logger.LogError("GitHub API POST failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
             response.StatusCode,
             new Uri(new Uri(baseUrl), requestUri),
-            errorContent);
+            GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
 
         throw GitHubApiErrorHelper.CreateHttpRequestException(response.StatusCode, errorContent, response);
     }

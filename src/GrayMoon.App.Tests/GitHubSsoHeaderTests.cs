@@ -61,7 +61,7 @@ public sealed class GitHubSsoHeaderTests
     {
         var handler = new RouteHandler();
         handler.Routes["/user"] = () => Json(HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Routes["/user/repos?visibility=all&per_page=1"] = () => Json(HttpStatusCode.OK, "[]", "partial-results; organizations=111");
+        handler.Routes["/user/repos?visibility=all&per_page=100"] = () => Json(HttpStatusCode.OK, "[]", "partial-results; organizations=111");
         handler.Routes["/organizations/111"] = () => Json(HttpStatusCode.Forbidden, """{"message":"SAML"}""", "required; url=" + AuthorizeUrl);
 
         var result = await CreateService(handler).TestConnectionAsync(CreateConnector());
@@ -78,13 +78,86 @@ public sealed class GitHubSsoHeaderTests
     {
         var handler = new RouteHandler();
         handler.Routes["/user"] = () => Json(HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Routes["/user/repos?visibility=all&per_page=1"] = () => Json(HttpStatusCode.OK, "[]");
+        handler.Routes["/user/repos?visibility=all&per_page=100"] = () => Json(HttpStatusCode.OK, "[]");
 
         var result = await CreateService(handler).TestConnectionAsync(CreateConnector());
 
         Assert.True(result.Success);
         Assert.Null(result.Warning);
         Assert.DoesNotContain(handler.Paths, p => p.StartsWith("/organizations/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_refused_request_gives_a_short_error_without_the_url_and_is_remembered_until_it_succeeds()
+    {
+        // Issue 632, reopened: the error shown in Restore From Repository was GitHub's whole text with the authorize
+        // URL, followed by advice about rate limits.
+        const string url = "https://github.com/enterprises/acme-inc/sso?authorization_request=SECRET123";
+        const string body = "{\"message\":\"Resource protected by organization SAML enforcement. The 'Acme-Org' organization has enabled or enforced SAML SSO.\\nTo access this repository, visit " + url + " and try your request again.\"}";
+        var authorized = false;
+        var handler = new RouteHandler();
+        handler.Routes["/repos/Acme-Org/api/branches?per_page=1"] = () => authorized
+            ? Json(HttpStatusCode.OK, "[]")
+            : Json(HttpStatusCode.Forbidden, body, "required; url=" + url);
+        var store = new GitHubSsoRequirementStore();
+        var service = CreateService(handler, store);
+        var connector = CreateConnector();
+        store.Report(connector.ConnectorId, connector.ConnectorName, new GitHubSsoRefusal("Acme-Org", null), "repos/Acme-Org/api/branches?per_page=1");
+
+        await service.RepeatSsoRefusedRequestsAsync(connector);
+
+        var refused = Assert.Single(store.GetAll());
+        Assert.Equal(new GitHubSsoRequirement(1, "github", "Acme-Org", url), refused);
+
+        var error = GitHubApiErrorHelper.CreateHttpRequestException(HttpStatusCode.Forbidden, body);
+        var shown = GitHubApiErrorHelper.FormatFriendlyGitHubHttpError(error);
+        Assert.StartsWith("GitHub SSO authorization required.", shown, StringComparison.Ordinal);
+        Assert.Contains("Acme-Org", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET123", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("rate limit", shown, StringComparison.OrdinalIgnoreCase);
+        var typed = Assert.IsType<GitHubHttpRequestException>(error);
+        Assert.Equal(url, typed.Sso!.AuthorizationUrl);
+        Assert.DoesNotContain("SECRET123", typed.RawErrorContent, StringComparison.Ordinal);
+
+        authorized = true;
+        await service.RepeatSsoRefusedRequestsAsync(connector);
+
+        Assert.Empty(store.GetAll());
+    }
+
+    [Fact]
+    public void A_403_that_is_not_about_sso_stays_an_ordinary_error()
+    {
+        var error = GitHubApiErrorHelper.CreateHttpRequestException(HttpStatusCode.Forbidden, """{"message":"Resource not accessible by personal access token"}""");
+
+        Assert.Null(Assert.IsType<GitHubHttpRequestException>(error).Sso);
+    }
+
+    [Fact]
+    public void One_banner_per_connector_and_authorize_page()
+    {
+        const string enterprise = "https://github.com/enterprises/acme-inc/sso?authorization_request=";
+        var banners = GitHubSsoBanner.Build(
+        [
+            new GitHubSsoRequirement(1, "work", "Acme-Org", enterprise + "ONE"),
+            new GitHubSsoRequirement(1, "work", "Acme-Labs", enterprise + "TWO"),
+            new GitHubSsoRequirement(1, "work", "acme-org", null),
+            new GitHubSsoRequirement(2, "other", "Else", null),
+        ]);
+
+        Assert.Collection(banners,
+            other =>
+            {
+                Assert.Equal("Connector \"other\" uses a token that needs to be authorized.", other.Title);
+                Assert.Null(other.AuthorizationUrl);
+                Assert.Contains("Configure SSO", other.Detail, StringComparison.Ordinal);
+            },
+            work =>
+            {
+                Assert.Equal(["Acme-Labs", "Acme-Org"], work.Organizations);
+                Assert.Equal(enterprise + "ONE", work.AuthorizationUrl);
+                Assert.DoesNotContain("authorization_request", work.Title + work.Detail, StringComparison.Ordinal);
+            });
     }
 
     private static HttpResponseMessage Json(HttpStatusCode status, string body, string? ssoHeader = null)
@@ -95,13 +168,14 @@ public sealed class GitHubSsoHeaderTests
         return response;
     }
 
-    private static GitHubService CreateService(HttpMessageHandler handler) => new(
+    private static GitHubService CreateService(HttpMessageHandler handler, GitHubSsoRequirementStore? store = null) => new(
         new HttpClient(handler),
         new ConfigurationBuilder().Build(),
         new GitHubRateLimitTracker(),
         new GitHubETagCache(),
         new FakeGitHubApiUsageRecorder(),
-        NullLogger<GitHubService>.Instance);
+        NullLogger<GitHubService>.Instance,
+        store);
 
     private static Connector CreateConnector() => new()
     {

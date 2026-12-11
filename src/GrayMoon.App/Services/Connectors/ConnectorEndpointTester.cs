@@ -64,6 +64,9 @@ public sealed record ProGetFeedListResult(IReadOnlyList<string> Feeds, string? M
 public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<ConnectorEndpointTester> logger)
 {
     private const int MaxBodyBytes = 256 * 1024;
+
+    /// <summary>A page of 100 repositories is larger than any other answer read here.</summary>
+    private const int MaxListBodyBytes = 2 * 1024 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
     public async Task<ConnectorEndpointTestResult> TestAsync(
@@ -126,33 +129,32 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
     }
 
     /// <summary>
-    /// The token signed in. One page of the list the repository fetch reads tells whether GitHub leaves organizations out
-    /// for SSO (<c>X-GitHub-SSO: partial-results</c>, organization IDs); each one is then asked for by ID, and its 403
-    /// names it and gives the authorize page. A list without the header is a plain success.
+    /// The token signed in; <see cref="GitHubSsoDetector"/> says which organizations it is still not authorized for.
     /// </summary>
     private async Task<ConnectorEndpointTestResult> CheckGitHubSsoAsync(
         string candidate, AuthenticationHeaderValue authorization, string label, string address, CancellationToken cancellationToken)
     {
-        var list = await SendAsync(candidate + "user/repos?visibility=all&per_page=1", authorization, cancellationToken);
-        if (list.Status != HttpStatusCode.OK)
-            return new(ConnectorEndpointTestOutcome.Failed, $"{label} API found and the token signed in, but listing its repositories failed ({list.Describe()}).", address);
+        string? listError = null;
+        var detection = await GitHubSsoDetector.DetectAsync(async (request, token) =>
+        {
+            var response = await SendAsync(candidate + request, authorization, token, maxBodyBytes: MaxListBodyBytes);
+            if (request == GitHubSsoDetector.RepositoryListRequest)
+                listError = response.Describe();
+            return new GitHubSsoProbeResponse(response.Status, response.Headers, response.Body);
+        }, cancellationToken);
 
-        if (list.SsoOrganizationIds.Count == 0)
+        if (detection.ListFailure != null)
+            return new(ConnectorEndpointTestOutcome.Failed, $"{label} API found and the token signed in, but listing its repositories failed ({listError}).", address);
+
+        if (detection.TotalCount == 0)
             return new(ConnectorEndpointTestOutcome.Ok, $"{label} API found - connection OK.", address);
 
-        var organizations = new List<GitHubSsoOrganization>();
-        foreach (var id in list.SsoOrganizationIds.Take(GitHubSsoHeader.MaxOrganizationLookups))
-        {
-            var lookup = await SendAsync(candidate + "organizations/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture), authorization, cancellationToken);
-            organizations.Add(new GitHubSsoOrganization(id, GitHubSsoHeader.OrganizationLogin(lookup.SsoAuthorizationUrl), lookup.SsoAuthorizationUrl));
-        }
-
-        var names = GitHubSsoHeader.DescribeOrganizations(organizations, list.SsoOrganizationIds.Count);
+        var names = GitHubSsoHeader.DescribeOrganizations(detection.Organizations, detection.TotalCount);
         return new(ConnectorEndpointTestOutcome.Ok,
             $"{label} API found - the token works, but it must be authorized for the single sign-on of {names} before their repositories can be fetched or cloned.",
             address)
         {
-            SsoOrganizations = organizations
+            SsoOrganizations = detection.Organizations
         };
     }
 
@@ -446,7 +448,8 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
         string url,
         AuthenticationHeaderValue? authorization,
         CancellationToken cancellationToken,
-        (string Name, string Value)? header = null)
+        (string Name, string Value)? header = null,
+        int maxBodyBytes = MaxBodyBytes)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(RequestTimeout);
@@ -460,14 +463,13 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
                 request.Headers.TryAddWithoutValidation(extra.Name, extra.Value);
 
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            var body = await ReadCappedAsync(response.Content, timeout.Token);
+            var body = await ReadCappedAsync(response.Content, maxBodyBytes, timeout.Token);
             var hasGitHubHeaders = response.Headers.Contains("X-GitHub-Request-Id") || response.Headers.Contains("X-GitHub-Media-Type");
             var enterpriseVersion = response.Headers.TryGetValues("X-GitHub-Enterprise-Version", out var versions) ? versions.FirstOrDefault() : null;
             logger.LogDebug("Connector endpoint probe {Url} -> {StatusCode}.", url, (int)response.StatusCode);
             return new ProbeResponse(response.StatusCode, body, hasGitHubHeaders, enterpriseVersion, null)
             {
-                SsoOrganizationIds = GitHubSsoHeader.ReadPartialResultOrganizationIds(response.Headers),
-                SsoAuthorizationUrl = GitHubSsoHeader.ReadAuthorizationUrl(response.Headers)
+                Headers = response.Headers
             };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -482,10 +484,10 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
         }
     }
 
-    private static async Task<string> ReadCappedAsync(HttpContent content, CancellationToken cancellationToken)
+    private static async Task<string> ReadCappedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
     {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken);
-        var buffer = new byte[MaxBodyBytes];
+        var buffer = new byte[maxBytes];
         var total = 0;
         while (total < buffer.Length)
         {
@@ -507,11 +509,8 @@ public sealed class ConnectorEndpointTester(HttpClient httpClient, ILogger<Conne
     {
         public static ProbeResponse Unreachable(string error) => new(null, null, false, null, error);
 
-        /// <summary>Organization IDs of an <c>X-GitHub-SSO: partial-results</c> header; empty without one.</summary>
-        public IReadOnlyList<long> SsoOrganizationIds { get; init; } = [];
-
-        /// <summary>The validated authorize page of an <c>X-GitHub-SSO: required</c> header. A credential: never logged.</summary>
-        public string? SsoAuthorizationUrl { get; init; }
+        /// <summary>The response headers; <c>X-GitHub-SSO</c> can hold a credential, so they are never logged.</summary>
+        public HttpResponseHeaders? Headers { get; init; }
 
         public string Describe() => Status is { } status ? $"HTTP {(int)status}" : Error ?? "no answer";
     }

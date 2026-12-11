@@ -1,0 +1,145 @@
+@* The red page strips that say which connector's token must be authorized for single sign-on. With a WorkspaceId it
+   shows what concerns that Workspace's repositories (refused GitHub API calls and refused git operations); without
+   one, every refused GitHub API call. *@
+@using GrayMoon.App.Components.Pages
+@using GrayMoon.App.Data
+@using GrayMoon.App.Services.GitHub
+@using Microsoft.EntityFrameworkCore
+@implements IDisposable
+@inject GitHubSsoRequirementStore Requirements
+@inject IDbContextFactory<AppDbContext> DbContextFactory
+@inject IServiceScopeFactory ScopeFactory
+@inject IToastService Toasts
+@inject ILogger<GitHubSsoBanners> Logger
+
+@{
+    var banners = GitHubSsoBanner.Build(Shown());
+}
+@if (banners.Count > 0)
+{
+    <div class="gm-strips">
+        @foreach (var banner in banners)
+        {
+            <Callout Severity="MessageSeverity.Error" Strip="true" Title="@banner.Title" Text="@banner.Detail">
+                <Actions>
+                    @if (Requirements.RequestsToRepeat(banner.ConnectorId).Count > 0)
+                    {
+                        <button type="button" class="gm-callout__btn" disabled="@_checking" @onclick="() => CheckAgainAsync(banner.ConnectorId)">Check again</button>
+                    }
+                    @if (banner.AuthorizationUrl != null)
+                    {
+                        <a class="gm-callout__btn gm-callout__btn--primary" href="@banner.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Authorize</a>
+                    }
+                </Actions>
+            </Callout>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int? WorkspaceId { get; set; }
+
+    /// <summary>The repositories whose last git operation GitHub refused for SSO, by repository id.</summary>
+    [Parameter] public IReadOnlyDictionary<int, RepositorySsoPresentation>? GitFailures { get; set; }
+
+    private sealed record Owner(int RepositoryId, int ConnectorId, string ConnectorName, string? Organization);
+
+    private IReadOnlyList<Owner> _owners = [];
+    private int? _loadedWorkspaceId;
+    private bool _checking;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Requirements.Changed += OnRequirementsChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (WorkspaceId is not { } workspaceId)
+            return;
+
+        var unknownFailure = GitFailures?.Keys.Any(id => _owners.All(o => o.RepositoryId != id)) == true;
+        if (_loadedWorkspaceId == workspaceId && !unknownFailure)
+            return;
+
+        _loadedWorkspaceId = workspaceId;
+        await LoadOwnersAsync(workspaceId);
+    }
+
+    private async Task LoadOwnersAsync(int workspaceId)
+    {
+        await using var db = await DbContextFactory.CreateDbContextAsync();
+        var owners = await db.WorkspaceRepositories.AsNoTracking()
+            .Where(link => link.WorkspaceId == workspaceId && link.Repository!.Connector != null)
+            .Select(link => new Owner(
+                link.RepositoryId,
+                link.Repository!.ConnectorId,
+                link.Repository.Connector!.ConnectorName,
+                link.Repository.OrgName))
+            .ToListAsync();
+        if (!_disposed && WorkspaceId == workspaceId)
+            _owners = owners;
+    }
+
+    private IEnumerable<GitHubSsoRequirement> Shown()
+    {
+        var reported = Requirements.GetAll();
+        if (WorkspaceId == null)
+            return reported;
+
+        var fromApi = reported.Where(r => _owners.Any(o => o.ConnectorId == r.ConnectorId
+            && (r.Organization == null || string.Equals(o.Organization, r.Organization, StringComparison.OrdinalIgnoreCase))));
+
+        var fromGit = (GitFailures ?? new Dictionary<int, RepositorySsoPresentation>())
+            .OrderBy(f => f.Key)
+            .Select(f => (Failure: f.Value, Owner: _owners.FirstOrDefault(o => o.RepositoryId == f.Key)))
+            .Where(f => f.Owner != null)
+            .Select(f => new GitHubSsoRequirement(
+                f.Owner!.ConnectorId,
+                f.Owner.ConnectorName,
+                f.Failure.Organization ?? f.Owner.Organization,
+                f.Failure.AuthorizationUrl,
+                f.Failure.OAuthApplication));
+
+        return fromApi.Concat(fromGit);
+    }
+
+    private async Task CheckAgainAsync(int connectorId)
+    {
+        _checking = true;
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            await using var db = await DbContextFactory.CreateDbContextAsync();
+            var connector = await db.Connectors.AsNoTracking().FirstOrDefaultAsync(c => c.ConnectorId == connectorId);
+            if (connector == null)
+            {
+                Requirements.ClearConnector(connectorId);
+                return;
+            }
+
+            await scope.ServiceProvider.GetRequiredService<GitHubService>().RepeatSsoRefusedRequestsAsync(connector);
+            if (Requirements.RequestsToRepeat(connectorId).Count > 0)
+                Toasts.ShowWarning($"GitHub still refuses the token of connector \"{connector.ConnectorName}\".");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not check the SSO authorization of connector {ConnectorId}", connectorId);
+            Toasts.ShowError($"Could not check with GitHub: {ex.Message}");
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private void OnRequirementsChanged() => _ = InvokeAsync(() =>
+    {
+        if (!_disposed)
+            StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Requirements.Changed -= OnRequirementsChanged;
+    }
+}

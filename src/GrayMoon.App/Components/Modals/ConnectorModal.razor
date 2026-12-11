@@ -258,20 +258,24 @@
                                             }
                                             @if (_ssoMessage != null)
                                             {
-                                                <div class="connector-field-warning" role="status">
-                                                    <div>@_ssoMessage</div>
-                                                    <div class="connector-sso-actions">
-                                                        @foreach (var organization in _ssoOrganizations.Where(o => o.AuthorizationUrl != null))
+                                                // Organizations of one enterprise share the authorize page: one button for them.
+                                                var pages = _ssoOrganizations.Where(o => o.AuthorizationUrl != null)
+                                                    .GroupBy(o => o.AuthorizationUrl!.Split('?')[0], StringComparer.OrdinalIgnoreCase)
+                                                    .ToList();
+                                                <Callout Severity="MessageSeverity.Error" Title="This token needs to be authorized." Text="@_ssoMessage" ActionsBelow="true" Class="mt-2">
+                                                    <ChildContent>
+                                                        @if (_ssoOrganizations.Any(o => o.AuthorizationUrl == null))
                                                         {
-                                                            <a href="@organization.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"
-                                                               class="connector-sso-action text-nowrap">Authorize SSO for @organization.DisplayName</a>
+                                                            <div class="gm-callout__text">Where there is no button, use Configure SSO next to the token in GitHub's token settings.</div>
                                                         }
-                                                    </div>
-                                                    @if (_ssoOrganizations.Any(o => o.AuthorizationUrl == null))
-                                                    {
-                                                        <div>For the others, use Configure SSO next to the token in GitHub's token settings.</div>
-                                                    }
-                                                </div>
+                                                    </ChildContent>
+                                                    <Actions>
+                                                        @foreach (var authorizePage in pages)
+                                                        {
+                                                            <a class="gm-callout__btn gm-callout__btn--primary" href="@authorizePage.First().AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">@(pages.Count == 1 ? "Authorize" : "Authorize " + authorizePage.First().DisplayName)</a>
+                                                        }
+                                                    </Actions>
+                                                </Callout>
                                             }
                                             <ValidationMessage For="@(() => Model.UserToken)" />
                                         </div>

@@ -82,6 +82,7 @@
                             OnContinueRemoval="OnRequestRemoveFeatureFromSelectorAsync"
                             OnRequestRemove="OnRequestRemoveFeatureFromSelectorAsync"
                             OnChanged="OnFeatureStatusChangedAsync" />
+        <GitHubSsoBanners WorkspaceId="WorkspaceId" GitFailures="repositorySso" />
         @* Page states: one-line strips above the grid (css/messages.css). Blocking ones (Repair) have no Dismiss; only
            the informational drift strip can be dismissed. Update / Push results are in the bottom-right corner. *@
         @if (_isReadOnlyContext || ShowManifestDriftBanner || errorMessage != null || UngroupedLevelErrorMessage != null)
@@ -101,17 +102,6 @@
                         <Actions>
                             <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@_isResolvingManifestDrift" @onclick="WriteWorkspaceDefinitionToDiskAsync">Write Workspace definition to disk</button>
                             <button type="button" class="gm-callout__btn" disabled="@_isResolvingManifestDrift" @onclick="DismissManifestDriftAsync">Dismiss</button>
-                        </Actions>
-                    </Callout>
-                }
-                @foreach (var ssoGroup in RepositorySsoGroups.Build(repositorySso))
-                {
-                    <Callout Severity="MessageSeverity.Warning" Strip="true" Title="@ssoGroup.Title" Text="@ssoGroup.Explanation">
-                        <Actions>
-                            @if (ssoGroup.AuthorizationUrl != null)
-                            {
-                                <a class="gm-callout__btn gm-callout__btn--primary" href="@ssoGroup.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Authorize SSO</a>
-                            }
                         </Actions>
                     </Callout>
                 }

@@ -26,29 +26,42 @@ public sealed partial class GitHubService
     }
 
     /// <summary>
-    /// The warning for a token that works but is left out of organizations for SSO, or null when GitHub marks no
-    /// organization. Reads the first page of the list the repository fetch reads. Holds no URL, so it may be stored.
+    /// The warning for a token that works but is not authorized for some organizations' SSO, or null when there is
+    /// none (<see cref="GitHubSsoDetector"/>). Holds no URL, so it may be stored.
     /// </summary>
     private async Task<string?> GetSsoWarningAsync(Connector connector, CancellationToken cancellationToken = default)
     {
-        using var response = await GetResponseAsync(connector, "user/repos?visibility=all&per_page=1", cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        var detection = await GitHubSsoDetector.DetectAsync(async (request, token) =>
         {
-            var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
-            ThrowGitHubApiFailure(response, errorContent);
+            using var response = await GetResponseAsync(connector, request, token);
+            return new GitHubSsoProbeResponse(response.StatusCode, response.Headers, await response.Content.ReadAsStringAsync(token));
+        }, cancellationToken);
+
+        if (detection.ListFailure is { Status: { } status } failure)
+            throw GitHubApiErrorHelper.CreateHttpRequestException(status, failure.Body);
+
+        if (detection.TotalCount == 0)
+        {
+            _ssoRequirements?.ClearConnector(connector.ConnectorId);
+            return null;
         }
 
-        var ids = GitHubSsoHeader.ReadPartialResultOrganizationIds(response.Headers);
-        if (ids.Count == 0)
-            return null;
+        return SsoWarning(detection.Organizations, detection.TotalCount);
+    }
 
-        var organizations = await GetSsoOrganizationsAsync(connector, ids, cancellationToken);
-        return SsoWarning(organizations, ids.Count);
+    /// <summary>Asks again for what GitHub refused for SSO; a request that now succeeds removes its refusal.</summary>
+    public async Task RepeatSsoRefusedRequestsAsync(Connector connector, CancellationToken cancellationToken = default)
+    {
+        EnsureConnectorConfigured(connector);
+        foreach (var request in _ssoRequirements?.RequestsToRepeat(connector.ConnectorId) ?? [])
+        {
+            using var response = await GetResponseAsync(connector, request, cancellationToken);
+        }
     }
 
     /// <summary>The stored text for the Connectors page. The authorize link itself is shown only by the connector dialog's Test.</summary>
     public static string SsoWarning(IReadOnlyList<GitHubSsoOrganization> organizations, int totalCount)
         => $"The token works, but it must be authorized for the single sign-on of {GitHubSsoHeader.DescribeOrganizations(organizations, totalCount)} "
-            + "before their repositories can be fetched or cloned. Open Edit and click Test for the Authorize SSO link, "
+            + "before their repositories can be fetched or cloned. Open Edit and click Test for the Authorize button, "
             + "or use Configure SSO next to the token in GitHub's token settings.";
 }
