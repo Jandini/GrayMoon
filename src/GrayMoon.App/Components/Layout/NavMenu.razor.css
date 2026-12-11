@@ -118,9 +118,14 @@
         pointer-events: none;
     }
 
-    /* Repositories: an operation is running (RepositoriesNotificationDot). Changes and Home stay red. */
+    /* Repositories: an operation is running (RepositoriesNotificationDot). Changes and Home stay red; AI is blue. */
     .nav-item ::deep .nav-notification-dot--running {
         background-color: var(--warning);
+    }
+
+    /* AI Operations: something waits for the person (AiOperationsNotificationDot). */
+    .nav-item ::deep .nav-notification-dot--ai {
+        background-color: var(--info);
     }
 
     .nav-item ::deep .nav-link .nav-link-text {
