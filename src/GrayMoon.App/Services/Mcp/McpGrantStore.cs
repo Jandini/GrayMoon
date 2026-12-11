@@ -83,7 +83,7 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
             .Where(g => g.TokenHash == hash)
             .Select(g => new { g.McpGrantId, g.ClientId, g.TokenHash, g.Capabilities, g.RevokedAt })
             .FirstOrDefaultAsync(cancellationToken);
-        if (row is null || row.RevokedAt is not null || !McpToken.HashesEqual(row.TokenHash, hash))
+        if (row is null || row.RevokedAt is not null || !McpToken.HashesEqual(row.TokenHash, hash) || McpClients.Find(row.ClientId) is null)
             return null;
         return new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
     }
@@ -94,7 +94,7 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var row = await db.McpGrants.AsNoTracking()
             .FirstOrDefaultAsync(g => g.McpGrantId == grantId && g.RevokedAt == null, cancellationToken);
-        return row is null ? null : new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
+        return row is null || McpClients.Find(row.ClientId) is null ? null : new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
     }
 
     public async Task<bool> RevokeAsync(int grantId, CancellationToken cancellationToken = default)
@@ -113,7 +113,8 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
             .Where(g => g.RevokedAt == null)
             .OrderBy(g => g.ClientId)
             .ToListAsync(cancellationToken);
-        return rows.Select(ToSummary).ToList();
+        // A grant of a client GrayMoon no longer supports (Gemini CLI) is not listed; it is refused too.
+        return rows.Where(r => McpClients.Find(r.ClientId) is not null).Select(ToSummary).ToList();
     }
 
     /// <summary>

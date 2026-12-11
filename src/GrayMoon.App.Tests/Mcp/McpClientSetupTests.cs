@@ -22,7 +22,7 @@ public sealed class McpClientSetupTests
     [Theory]
     [InlineData("claude", "\"type\": \"http\"", "Bearer ${GRAYMOON_MCP_TOKEN_CLAUDE}")]
     [InlineData("cursor", "\"url\": \"http://127.0.0.1:8384/mcp\"", "Bearer ${env:GRAYMOON_MCP_TOKEN_CURSOR}")]
-    [InlineData("gemini", "\"httpUrl\": \"http://127.0.0.1:8384/mcp\"", "Bearer ${GRAYMOON_MCP_TOKEN_GEMINI}")]
+
     public void A_new_json_file_holds_only_the_graymoon_entry_with_the_variable_name_and_a_repeat_changes_nothing(string clientId, string expectedUrl, string expectedHeader)
     {
         var created = McpClientConfigFiles.Apply(File(clientId), null, enabled: true);
@@ -62,7 +62,7 @@ public sealed class McpClientSetupTests
     [InlineData("{ \"mcpServers\": [] }")]
     public void A_json_file_graymoon_cannot_read_safely_is_never_rewritten(string existing)
     {
-        var merge = McpClientConfigFiles.Apply(File("gemini"), existing, enabled: true);
+        var merge = McpClientConfigFiles.Apply(File("cursor"), existing, enabled: true);
 
         Assert.Null(merge.Content);
         Assert.NotNull(merge.Error);
@@ -234,12 +234,12 @@ public sealed class McpClientSetupTests
     {
         await using var h = await CreateAsync();
         const string commented = "{ // mine\n \"mcpServers\": {} }";
-        h.Files[".gemini/settings.json"] = commented;
+        h.Files[".cursor/mcp.json"] = commented;
 
         var problems = await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true);
 
-        Assert.Contains(problems, p => p.Contains(".gemini/settings.json", StringComparison.Ordinal));
-        Assert.Equal(commented, h.Files[".gemini/settings.json"]);
+        Assert.Contains(problems, p => p.Contains(".cursor/mcp.json", StringComparison.Ordinal));
+        Assert.Equal(commented, h.Files[".cursor/mcp.json"]);
         Assert.True(McpClientConfigFiles.IsCurrent(File("claude"), h.Files[".mcp.json"]));
         Assert.True(await h.StoredSwitchAsync());
     }
@@ -340,6 +340,20 @@ public sealed class McpClientSetupTests
 
         Assert.True(result.Success, result.Error);
         Assert.Contains("\"mcp\": true", h.Files["graymoon.json"]);
+    }
+
+    [Fact]
+    public void Settings_says_in_full_what_each_permission_allows_and_names_a_set_no_choice_has()
+    {
+        // The list showed only "Local changes" and the like, and people could not tell what it was for.
+        var texts = McpCapabilityPresets.All.Select(p => GrayMoon.App.Components.Pages.Settings.McpPermissionText(p.Capabilities)).ToList();
+
+        Assert.Equal(texts.Count, texts.Distinct().Count());
+        Assert.All(texts, t => Assert.DoesNotContain("Also", t, StringComparison.Ordinal));
+        Assert.Contains("Never commits", GrayMoon.App.Components.Pages.Settings.McpPermissionText(McpCapabilities.Default));
+        Assert.StartsWith("Custom", GrayMoon.App.Components.Pages.Settings.McpPermissionText(McpCapabilities.Read | McpCapabilities.Commit));
+        Assert.Equal(3, McpClients.All.Count);
+        Assert.Equal(3, McpClientConfigFiles.All.Count);
     }
 
     [Fact]

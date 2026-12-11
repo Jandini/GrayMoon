@@ -28,7 +28,7 @@ public sealed class ContextPageBindingDisciplineTests
     [Fact]
     public void The_pages_this_test_knows_are_the_pages_that_take_a_context()
         => Assert.Equal(
-            ["WorkspaceActions", "WorkspaceDependencies", "WorkspaceDocuments", "WorkspaceFiles", "WorkspaceGitChanges", "WorkspacePackages", "WorkspaceProjects", "WorkspaceRepositories"],
+            ["AiOperations", "WorkspaceActions", "WorkspaceDependencies", "WorkspaceDocuments", "WorkspaceFiles", "WorkspaceGitChanges", "WorkspacePackages", "WorkspaceProjects", "WorkspaceRepositories"],
             FindContextPages());
 
     [Theory]

@@ -1,0 +1,130 @@
+﻿@using GrayMoon.App.Services.Mcp
+@inject McpWorkspaceSetup McpSetup
+@inject McpAccessState McpAccess
+@inject WorkerNoticeService WorkerNotice
+@inject ILogger<WorkspaceAiAgentsSection> Logger
+
+@* "Use GrayMoon" for one Workspace: the "mcp" switch of its graymoon.json and the AI clients' project files. Applied at
+   once, not with the dialog's Save. Tokens and what each client may do stay in Settings, because they belong to this
+   computer, not to the Workspace. *@
+<div class="mb-0 workspace-ai-agents-section">
+    <div class="d-flex align-items-start justify-content-between gap-3">
+        <div>
+            <label class="form-label mb-1" for="workspaceUseGrayMoon">Let AI agents use GrayMoon in this Workspace</label>
+            <div class="form-text mt-0">@Help</div>
+        </div>
+        <div class="form-check form-switch m-0 flex-shrink-0" @key="_attempt">
+            <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
+                   checked="@(_status?.Switch == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
+                   @onchange="OnChangedAsync" />
+        </div>
+    </div>
+
+    @if (!McpAccess.Enabled)
+    {
+        <Callout Severity="MessageSeverity.Info" Text="@InstallationOffText" Class="mt-3 mb-0" Role="note" />
+    }
+
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <Callout Severity="@_severity" Text="@_message" Class="mt-3 mb-0" />
+    }
+</div>
+
+@code {
+    public const string InstallationOffText =
+        "AI agents are refused on this computer. Turning this on also turns on Let AI agents connect to GrayMoon in Settings, where each AI client gets its token.";
+
+    /// <summary>The Workspace being edited.</summary>
+    [Parameter, EditorRequired] public int WorkspaceId { get; set; }
+
+    /// <summary>
+    /// True while the tab is shown. The dialog keeps every tab mounted, so the switch is read from graymoon.json only
+    /// the first time the tab is shown, not each time the dialog opens.
+    /// </summary>
+    [Parameter] public bool Active { get; set; }
+
+    private McpWorkspaceStatus? _status;
+    private int? _loadedFor;
+    private bool _busy;
+    private int _attempt;
+    private string? _message;
+    private MessageSeverity _severity = MessageSeverity.Info;
+
+    private string Help => _status switch
+    {
+        null when _loadedFor is null => "Reading graymoon.json...",
+        null => "graymoon.json could not be read.",
+        { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored in its graymoon.json.",
+        { Switch: not true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor and installs GrayMoon's skills. No token is written.",
+        var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
+    };
+
+    public static string FileState(McpClientFileState state) => state switch
+    {
+        McpClientFileState.Current => "set",
+        McpClientFileState.Missing => "missing",
+        McpClientFileState.Outdated => "out of date",
+        _ => "left alone (edit by hand)",
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Active || _loadedFor == WorkspaceId)
+            return;
+
+        _loadedFor = WorkspaceId;
+        _status = null;
+        _message = null;
+        try
+        {
+            // Reading the switch also refreshes this computer's copy of it, so a value pulled with graymoon.json takes
+            // effect when a person looks at it here.
+            _status = await McpSetup.GetStatusAsync(WorkspaceId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not read the AI agent setup of Workspace {WorkspaceId}", WorkspaceId);
+        }
+    }
+
+    private async Task OnChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        if (_busy || WorkerNotice.RefuseIfUnavailable())
+        {
+            _attempt++;
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        try
+        {
+            var problems = await McpSetup.SetEnabledAsync(WorkspaceId, enabled);
+            _status = await McpSetup.GetStatusAsync(WorkspaceId);
+            if (problems.Count == 0)
+                Show(enabled
+                    ? "AI agents can use GrayMoon here. The files are in the Workspace repository's Git Changes."
+                    : "AI agents can no longer use GrayMoon here.", MessageSeverity.Info);
+            else
+                Show(string.Join(" ", problems), MessageSeverity.Warning);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Changing the AI agent setup of Workspace {WorkspaceId} failed", WorkspaceId);
+            Show(ex.Message, MessageSeverity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            _attempt++;
+        }
+    }
+
+    private void Show(string message, MessageSeverity severity)
+    {
+        _message = message;
+        _severity = severity;
+    }
+}

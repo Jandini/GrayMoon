@@ -26,8 +26,7 @@ namespace GrayMoon.Common.Manifest;
 /// </param>
 /// <param name="Mcp">
 /// <c>mcp</c>: "Let AI agents use GrayMoon". True makes GrayMoon keep the <c>graymoon</c> entry in the project MCP files
-/// of the AI clients it knows (<c>.mcp.json</c>, <c>.codex/config.toml</c>, <c>.cursor/mcp.json</c>,
-/// <c>.gemini/settings.json</c>) and lets an agent grant reach this Workspace. Owned by the file like
+/// of the AI clients it knows (<c>.mcp.json</c>, <c>.codex/config.toml</c>, <c>.cursor/mcp.json</c>) and lets an agent grant reach this Workspace. Owned by the file like
 /// <see cref="CodeGraph"/>: GrayMoon keeps it on rewrite and drift detection ignores it. Null (absent) means off.
 /// </param>
 public sealed record WorkspaceManifest(

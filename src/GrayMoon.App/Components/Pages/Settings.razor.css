@@ -111,3 +111,70 @@
     background: #0c0c0c;
     border-radius: 0.25rem;
 }
+
+/* AI agents: name and status on the left, permission and buttons on the right of the first line (they wrap
+   below the name only when the row is too narrow); the help text spans the lines under it. */
+.settings-ai-client__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+}
+
+.settings-ai-client__title {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-width: 0;
+}
+
+.settings-ai-client__status {
+    --status: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.75rem;
+    color: var(--status);
+    white-space: nowrap;
+}
+
+.settings-ai-client__status::before {
+    content: "";
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--status);
+}
+
+.settings-ai-client__status--connected { --status: var(--success); }
+.settings-ai-client__status--waiting { --status: var(--warning); }
+
+.settings-ai-client__actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.settings-ai-client__permission.form-select {
+    width: auto;
+    min-width: 11rem;
+}
+
+.settings-ai-client.settings-row--stacked {
+    gap: 0.25rem;
+}
+
+.settings-ai-client__head {
+    margin-bottom: 0.25rem;
+}
+
+.settings-ai-client .settings-row__help {
+    margin-top: 0;
+}
+
+.settings-ai-client__label {
+    color: var(--text-primary);
+}

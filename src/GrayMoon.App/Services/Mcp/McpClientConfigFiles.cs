@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrayMoon.App.Desktop;
@@ -16,8 +16,7 @@ public enum McpClientConfigFormat
     /// <summary><c>mcpServers.graymoon</c> with <c>url</c> and an <c>${env:...}</c> header (Cursor).</summary>
     CursorJson,
 
-    /// <summary><c>mcpServers.graymoon</c> with <c>httpUrl</c> and a header (Gemini CLI).</summary>
-    GeminiJson,
+
 
     /// <summary>The <c>[mcp_servers.graymoon]</c> table (Codex).</summary>
     CodexToml,
@@ -39,7 +38,7 @@ public static class McpClientConfigFiles
         new("claude", ".mcp.json", McpClientConfigFormat.ClaudeJson),
         new("codex", ".codex/config.toml", McpClientConfigFormat.CodexToml),
         new("cursor", ".cursor/mcp.json", McpClientConfigFormat.CursorJson),
-        new("gemini", ".gemini/settings.json", McpClientConfigFormat.GeminiJson),
+
     ];
 
     private const string CodexHeader = "[mcp_servers.graymoon]";
@@ -91,11 +90,7 @@ public static class McpClientConfigFiles
                 ["url"] = ServerUrl,
                 ["headers"] = new JsonObject { ["Authorization"] = $"Bearer ${{env:{variable}}}" },
             },
-            McpClientConfigFormat.GeminiJson => new JsonObject
-            {
-                ["httpUrl"] = ServerUrl,
-                ["headers"] = new JsonObject { ["Authorization"] = $"Bearer ${{{variable}}}" },
-            },
+
             _ => throw new ArgumentOutOfRangeException(nameof(file)),
         };
     }

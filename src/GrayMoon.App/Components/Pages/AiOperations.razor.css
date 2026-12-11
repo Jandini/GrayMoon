@@ -1,46 +1,319 @@
-﻿.ai-ops__section {
-    margin-bottom: 1.5rem;
+﻿/* AI Operations: a Workspace-page header (app.css .workspace-repos-*), tiles for what is running or needs a
+   person, and the standard grid card for Recent. Tile accents use the house status colors (app.css
+   .action-badge-*): amber waits for you, blue runs, red is held, purple needs review, green is allowed. */
+
+/* Status pills in the title row */
+.ai-ops-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    align-self: center;
 }
 
-.ai-ops__title {
-    font-size: 1rem;
-    font-weight: 600;
-    margin-bottom: 0.5rem;
+.ai-ops-pill {
+    --pill: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.125rem 0.625rem;
+    border: 1px solid color-mix(in srgb, var(--pill) 45%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--pill) 12%, transparent);
+    color: var(--pill);
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    white-space: nowrap;
 }
 
-.ai-ops__item {
+.ai-ops-pill--decide { --pill: #d29922; }
+.ai-ops-pill--running { --pill: var(--info); }
+.ai-ops-pill--held { --pill: var(--error); }
+.ai-ops-pill--review { --pill: #a371f7; }
+.ai-ops-pill--idle { --pill: var(--success); }
+
+.ai-ops-pulse {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: currentColor;
+    animation: ai-ops-pulse 1.4s ease-out infinite;
+}
+
+@keyframes ai-ops-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 70%, transparent); }
+    100% { box-shadow: 0 0 0 0.45rem transparent; }
+}
+
+/* Tiles above the grid: they never push Recent off the page, they scroll on their own. */
+.ai-ops-attention {
+    flex: none;
+    max-height: 60vh;
+    overflow-y: auto;
     display: flex;
-    gap: 1rem;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 0.5rem 0;
-    border-bottom: 1px solid var(--bs-border-color);
+    flex-direction: column;
+    gap: 0.875rem;
+    margin-bottom: 1rem;
+    padding-right: 0.125rem;
 }
 
-.ai-ops__text {
+.ai-ops-group-title {
+    margin: 0 0 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
+}
+
+.ai-ops-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+    gap: 0.75rem;
+}
+
+.ai-op-tile {
+    --tile: var(--text-secondary);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.875rem 1rem 0.875rem 1.125rem;
+    overflow: hidden;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--tile) 9%, var(--bg-card)) 0%, var(--bg-card) 55%);
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    animation: ai-op-tile-in 0.25s ease-out;
+}
+
+.ai-op-tile::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--tile);
+}
+
+.ai-op-tile:hover {
+    border-color: color-mix(in srgb, var(--tile) 40%, var(--border-color));
+}
+
+@keyframes ai-op-tile-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+}
+
+.ai-op-tile--running { --tile: var(--info); }
+.ai-op-tile--cancelling { --tile: var(--warning); }
+.ai-op-tile--decide { --tile: #d29922; }
+.ai-op-tile--held { --tile: var(--error); }
+.ai-op-tile--review { --tile: #a371f7; }
+.ai-op-tile--allowed { --tile: var(--success); }
+
+.ai-op-tile__head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.ai-op-tile__icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 0.5rem;
+    background: color-mix(in srgb, var(--tile) 16%, transparent);
+    color: var(--tile);
+    font-size: 1.125rem;
+}
+
+.ai-op-tile__icon .spinner-border {
+    color: var(--tile);
+}
+
+.ai-op-tile__heading {
+    flex: 1 1 auto;
     min-width: 0;
 }
 
-.ai-ops__name {
-    font-weight: 500;
+.ai-op-tile__kind {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--tile);
 }
 
-.ai-ops__detail {
-    color: var(--bs-secondary-color);
+.ai-op-tile__title {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ai-op-tile__actions,
+.ai-op-tile__footer {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
+
+.ai-op-tile__footer {
+    justify-content: flex-end;
+    margin-top: auto;
+    padding-top: 0.25rem;
+}
+
+.ai-op-tile__confirm {
+    margin-right: auto;
     font-size: 0.875rem;
+    color: var(--text-primary);
 }
 
-.ai-ops__summary {
-    margin: 0.25rem 0 0;
-    max-height: 12rem;
+.ai-op-tile__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+}
+
+.ai-op-tile__meta > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+}
+
+.ai-op-tile__meta .bi {
+    color: var(--text-muted);
+}
+
+.ai-op-tile__where a {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ai-op-tile__client {
+    color: var(--text-primary);
+}
+
+.ai-op-tile__summary {
+    margin: 0;
+    max-height: 9rem;
     overflow: auto;
+    padding: 0.5rem 0.625rem;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 0.375rem;
     white-space: pre-wrap;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+}
+
+.ai-op-tile__note {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+}
+
+.ai-op-tile__progress-text {
+    font-size: 0.875rem;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Indeterminate progress line along the tile's bottom edge */
+.ai-op-tile__bar {
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 2px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--tile) 15%, transparent);
+}
+
+.ai-op-tile__bar > span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 35%;
+    background: var(--tile);
+    animation: ai-op-tile-bar 1.6s ease-in-out infinite;
+}
+
+@keyframes ai-op-tile-bar {
+    0% { left: -35%; }
+    100% { left: 100%; }
+}
+
+/* Recent grid columns */
+.ai-ops-col-result { width: 9.5rem; }
+.ai-ops-col-op { width: 14rem; }
+.ai-ops-col-where { width: 16rem; }
+.ai-ops-col-client { width: 9rem; }
+.ai-ops-col-started { width: 10rem; }
+
+.ai-ops-op-icon {
+    margin-right: 0.5rem;
+}
+
+/* Beats app.css `.table tbody td *:not(a):not(.btn):not(.badge)`, which forces the primary color. */
+.ai-ops-table.table tbody td .ai-ops-op-icon,
+.ai-ops-table.table tbody td .ai-ops-muted {
+    color: var(--text-secondary) !important;
+}
+
+.ai-ops-muted {
+    margin-left: 0.375rem;
     font-size: 0.8125rem;
 }
 
-.ai-ops__actions {
-    display: flex;
-    flex-wrap: nowrap;
-    flex-shrink: 0;
-    gap: 0.5rem;
+/* A row that arrived while the page is open flashes once, so a short operation is not missed. */
+.ai-ops-row--fresh > td {
+    animation: ai-ops-row-fresh 2.4s ease-out;
+}
+
+@keyframes ai-ops-row-fresh {
+    0% { box-shadow: inset 3px 0 0 var(--info); background-color: color-mix(in srgb, var(--info) 22%, var(--bg-card)); }
+    100% { box-shadow: inset 3px 0 0 transparent; }
+}
+
+.ai-ops-table.table tbody td.ai-ops-empty {
+    padding: 2.5rem 1rem;
+    text-align: center;
+}
+
+.ai-ops-table.table tbody td.ai-ops-empty > .bi {
+    font-size: 2rem;
+    color: var(--info) !important;
+}
+
+.ai-ops-table.table tbody td .ai-ops-empty__text {
+    max-width: 34rem;
+    margin: 0.25rem auto 0;
+    font-size: 0.875rem;
+    color: var(--text-secondary) !important;
+}
+
+.ai-ops-empty__title {
+    margin-top: 0.5rem;
+    font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ai-ops-pulse,
+    .ai-op-tile,
+    .ai-op-tile__bar > span,
+    .ai-ops-row--fresh > td {
+        animation: none;
+    }
 }

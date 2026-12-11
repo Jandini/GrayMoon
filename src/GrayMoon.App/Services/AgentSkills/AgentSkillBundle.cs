@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -26,7 +26,7 @@ public static class AgentSkillBundle
     /// <summary>
     /// One folder per client, never two for the same client. Codex reads both <c>.agents/skills</c> and
     /// <c>.codex/skills</c>, so only <c>.agents/skills</c> is used; Claude Code reads only <c>.claude/skills</c>.
-    /// Cursor and Gemini CLI were not verified, so no copy is written for them.
+    /// Cursor reads both of these folders, so it gets no copy of its own.
     /// </summary>
     public static IReadOnlyList<AgentSkillProjection> Projections { get; } =
     [

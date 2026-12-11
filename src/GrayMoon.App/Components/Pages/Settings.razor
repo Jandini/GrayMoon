@@ -12,7 +12,7 @@
 @inject GrayMoon.App.Services.Mcp.McpAccessState McpAccess
 @inject GrayMoon.App.Services.Mcp.McpGrantStore McpGrants
 @inject GrayMoon.App.Components.AiOperations.AiOperationsControls AiOperationsControls
-@inject GrayMoon.App.Services.Mcp.McpWorkspaceSetup McpSetup
+
 @inject GrayMoon.App.Services.Mcp.DesktopMcpTokenClient McpTokens
 
 <PageTitle>Settings - GrayMoon</PageTitle>
@@ -56,65 +56,65 @@
                 <section class="settings-section" aria-labelledby="settingsAiAgents">
                     <div class="settings-section__heading">
                         <h3 class="settings-section__title" id="settingsAiAgents">AI agents</h3>
-                        <span class="settings-section__note">Claude Code, Codex, Cursor and Gemini CLI on this computer</span>
+                        <span class="settings-section__note">Claude Code, Codex and Cursor on this computer</span>
                     </div>
                     <div class="settings-section__box">
                         <div class="settings-row">
                             <div class="settings-row__text">
                                 <label class="settings-row__name" for="mcpEndpoint">Let AI agents connect to GrayMoon</label>
-                                <div class="settings-row__help">Agents with a token below can read the workspaces you open to them, on this computer only. Off refuses every agent.</div>
+                                <div class="settings-row__help">Agents with a token below can use GrayMoon in the Workspaces you open to them (Edit Workspace, AI agents tab), on this computer only. Off refuses every agent.</div>
                             </div>
                             <div class="form-check form-switch m-0" @key="mcpEndpointAttempt">
                                 <input class="form-check-input" type="checkbox" role="switch" id="mcpEndpoint"
                                        checked="@McpAccess.Enabled" disabled="@mcpBusy" @onchange="OnMcpEndpointChanged" />
                             </div>
                         </div>
-                        @foreach (var workspace in mcpWorkspaces)
-                        {
-                            <div class="settings-row" @key="workspace.WorkspaceId">
-                                <div class="settings-row__text">
-                                    <label class="settings-row__name" for="@McpSwitchId(workspace)">Use GrayMoon in @workspace.Name</label>
-                                    <div class="settings-row__help">@McpWorkspaceHelp(workspace)</div>
-                                </div>
-                                <div class="form-check form-switch m-0" @key="McpSwitchKey(workspace)">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="@McpSwitchId(workspace)"
-                                           checked="@workspace.Enabled" disabled="@mcpBusy"
-                                           @onchange="e => OnMcpWorkspaceChanged(workspace, e)" />
-                                </div>
-                            </div>
-                        }
+
                         @foreach (var client in GrayMoon.App.Services.Mcp.McpClients.All)
                         {
                             var grant = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id);
-                            <div class="settings-row" @key="client.Id">
-                                <div class="settings-row__text">
-                                    <span class="settings-row__name">@client.DisplayName@(client.Verified ? "" : " (not verified)")</span>
-                                    <div class="settings-row__help">@McpClientHelp(client, grant)</div>
+                            @* Name, status and controls share the first line; the help spans the row below, so a long
+                               help text never leaves the controls floating in the middle of the row. *@
+                            <div class="settings-row settings-row--stacked settings-ai-client" @key="client.Id">
+                                <div class="settings-ai-client__head">
+                                    <div class="settings-ai-client__title">
+                                        <span class="settings-row__name">@client.DisplayName</span>
+                                        <span class="settings-ai-client__status settings-ai-client__status--@McpClientStatus(grant).Kind">@McpClientStatus(grant).Text</span>
+                                    </div>
+                                    <div class="settings-ai-client__actions">
+                                        @if (grant is not null)
+                                        {
+                                            <select class="form-select settings-ai-client__permission" disabled="@mcpBusy"
+                                                    aria-label="What @client.DisplayName may do through GrayMoon"
+                                                    title="What @client.DisplayName may do through GrayMoon"
+                                                    @key="McpCapabilityKey(grant)"
+                                                    @onchange="e => OnMcpCapabilitiesChanged(client, grant, e)">
+                                                <optgroup label="What @client.DisplayName may do">
+                                                    @foreach (var preset in GrayMoon.App.Services.Mcp.McpCapabilityPresets.All)
+                                                    {
+                                                        <option value="@((int)preset.Capabilities)" selected="@(preset.Capabilities == grant.Capabilities)">@preset.Label</option>
+                                                    }
+                                                    @if (GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.All(p => p.Capabilities != grant.Capabilities))
+                                                    {
+                                                        <option value="@((int)grant.Capabilities)" selected>Custom</option>
+                                                    }
+                                                </optgroup>
+                                            </select>
+                                        }
+                                        <button type="button" class="btn @(grant is null ? "btn-primary" : "btn-secondary") text-nowrap" disabled="@mcpBusy"
+                                                @onclick="() => CreateMcpTokenAsync(client)">@(grant is null ? "Create token" : "Replace token")</button>
+                                        @if (grant is not null)
+                                        {
+                                            <button type="button" class="btn btn-outline-secondary btn-remove text-nowrap" disabled="@mcpBusy"
+                                                    @onclick="() => RevokeMcpTokenAsync(client, grant)">Revoke</button>
+                                        }
+                                    </div>
                                 </div>
-                                <div class="d-flex gap-2 flex-shrink-0">
-                                    @if (grant is not null)
-                                    {
-                                        <select class="form-select form-select-sm" aria-label="What @client.DisplayName may do" disabled="@mcpBusy"
-                                                @key="McpCapabilityKey(grant)"
-                                                @onchange="e => OnMcpCapabilitiesChanged(client, grant, e)">
-                                            @foreach (var preset in GrayMoon.App.Services.Mcp.McpCapabilityPresets.All)
-                                            {
-                                                <option value="@((int)preset.Capabilities)" selected="@(preset.Capabilities == grant.Capabilities)">@preset.Label</option>
-                                            }
-                                            @if (GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.All(p => p.Capabilities != grant.Capabilities))
-                                            {
-                                                <option value="@((int)grant.Capabilities)" selected>Custom</option>
-                                            }
-                                        </select>
-                                    }
-                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@mcpBusy"
-                                            @onclick="() => CreateMcpTokenAsync(client)">@(grant is null ? "Create token" : "Replace token")</button>
-                                    @if (grant is not null)
-                                    {
-                                        <button type="button" class="btn btn-sm btn-outline-danger text-nowrap" disabled="@mcpBusy"
-                                                @onclick="() => RevokeMcpTokenAsync(client, grant)">Revoke</button>
-                                    }
-                                </div>
+                                <div class="settings-row__help">@McpClientHelp(client, grant)</div>
+                                @if (grant is not null)
+                                {
+                                    <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant.Capabilities)</div>
+                                }
                             </div>
                         }
                     </div>

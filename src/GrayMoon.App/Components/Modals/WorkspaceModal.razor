@@ -1,6 +1,7 @@
 @using GrayMoon.App.Models
 @using GrayMoon.Abstractions.Workspaces
 @using GrayMoon.App.Services.Workspaces
+@inject IServiceProvider Services
 
 @if (IsVisible)
 {
@@ -42,6 +43,13 @@
                             <button class="nav-link @(_tab == LockTab ? "active" : "")" type="button" role="tab"
                                     aria-selected="@(_tab == LockTab)" @onclick="() => SetTab(LockTab)">Lock</button>
                         </li>
+                        @if (ShowAiAgentsTab)
+                        {
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link @(_tab == AiAgentsTab ? "active" : "")" type="button" role="tab"
+                                        aria-selected="@(_tab == AiAgentsTab)" @onclick="() => SetTab(AiAgentsTab)">AI agents</button>
+                            </li>
+                        }
                     </ul>
 
                     @* Every panel stays mounted in one grid cell, so the dialog is as tall as the tallest tab and does not change height when the tab changes. *@
@@ -172,6 +180,15 @@
                                                             ConfirmationChanged="OnRepositoryLockConfirmationChanged" />
                             }
                         </div>
+
+                        @* Applied at once like the Lock tab, so Enter here never saves the dialog. *@
+                        @if (ShowAiAgentsTab && WorkspaceId is { } aiWorkspaceId)
+                        {
+                            <div class="workspace-settings-panel @PanelClass(AiAgentsTab)" @attributes="PanelAttributes(AiAgentsTab)"
+                                 @onkeydown="HandleButtonAreaKeyDown" @onkeydown:stopPropagation="true">
+                                <WorkspaceAiAgentsSection WorkspaceId="@aiWorkspaceId" Active="@(_tab == AiAgentsTab)" />
+                            </div>
+                        }
                     </div>
                 </div>
                 @* Enter on Cancel cancels, and Enter on Save saves once, through the button's own click. *@
@@ -190,6 +207,7 @@
     private const string OptionsTab = "options";
     private const string ReposTab = "repos";
     private const string LockTab = "lock";
+    private const string AiAgentsTab = "ai-agents";
     private static readonly Dictionary<string, object> InactivePanelAttributes = new() { ["inert"] = true };
 
     private ElementReference firstInputElement;
@@ -318,6 +336,13 @@
             }
         }
     }
+
+    /// <summary>
+    /// AI agents reach GrayMoon only in Desktop mode, where the endpoint and the skills updater are registered, and the
+    /// switch lives in an existing Workspace's graymoon.json.
+    /// </summary>
+    private bool ShowAiAgentsTab => WorkspaceId is not null
+        && Services.GetService<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>() is not null;
 
     private void SetTab(string tab) => _tab = tab;
 

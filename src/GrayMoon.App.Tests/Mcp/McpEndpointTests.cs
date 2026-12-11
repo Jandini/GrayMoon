@@ -255,6 +255,30 @@ public sealed class McpEndpointTests
     }
 
     [Fact]
+    public async Task A_grant_of_a_client_GrayMoon_no_longer_supports_is_refused_and_not_listed()
+    {
+        // Gemini CLI was dropped; a token an earlier build created for it must not keep working unseen.
+        await using var server = await McpTestServer.StartAsync();
+        const string token = "gmcp_ExampleGeminiTokenFromAnEarlierBuild0000000";
+        await using (var db = await server.CreateDbAsync())
+        {
+            db.McpGrants.Add(new GrayMoon.App.Models.Mcp.McpGrant
+            {
+                ClientId = "gemini", Name = "Gemini CLI", TokenHash = McpToken.Hash(token),
+                Capabilities = (int)McpCapabilities.Default, CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var http = server.CreateHttpClient();
+        using var response = await http.SendAsync(McpTestServer.JsonRpcPost(server.Endpoint, token, "initialize"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(await server.Grants.AuthenticateAsync(token));
+        Assert.DoesNotContain(await server.Grants.ListActiveAsync(), g => g.ClientId == "gemini");
+    }
+
+    [Fact]
     public async Task A_protocol_version_below_the_floor_is_refused()
     {
         await using var server = await McpTestServer.StartAsync();

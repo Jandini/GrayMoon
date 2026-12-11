@@ -1,83 +1,45 @@
-using GrayMoon.App.Data;
+
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Ui;
 using Microsoft.AspNetCore.Components;
-using Microsoft.EntityFrameworkCore;
+
 
 namespace GrayMoon.App.Components.Pages;
 
 /// <summary>
-/// The "AI agents" section of Settings (Desktop only): the endpoint switch of this installation, "Use GrayMoon" per
-/// Workspace (the <c>mcp</c> switch of its graymoon.json and the client project files), and one token per AI client,
-/// which GrayMoon Desktop keeps in that client's per-user environment variable. A token is never shown on the page.
+/// The "AI agents" section of Settings (Desktop only): the endpoint switch of this installation and one token per AI
+/// client, which GrayMoon Desktop keeps in that client's per-user environment variable, with what the client may do.
+/// A token is never shown on the page. Which Workspaces agents may use is set per Workspace, in its Edit dialog
+/// (<see cref="Modals.WorkspaceAiAgentsSection"/>).
 /// </summary>
 public sealed partial class Settings
 {
-    private sealed class McpWorkspaceRow
-    {
-        public required int WorkspaceId { get; init; }
-        public required string Name { get; init; }
-        public bool Enabled { get; set; }
-        public McpWorkspaceStatus? Status { get; set; }
-    }
-
-    [Inject]
-    private IDbContextFactory<AppDbContext> DbContextFactory { get; set; } = null!;
-
-    private List<McpWorkspaceRow> mcpWorkspaces = [];
     private IReadOnlyList<McpGrantSummary> mcpGrants = [];
     private bool mcpBusy;
     private int mcpEndpointAttempt;
-    private int mcpWorkspaceAttempt;
     private string? mcpMessage;
     private MessageSeverity mcpMessageSeverity = MessageSeverity.Info;
-
-    private string McpSwitchKey(McpWorkspaceRow row) => $"{row.WorkspaceId}-{mcpWorkspaceAttempt}";
-
-    private static string McpSwitchId(McpWorkspaceRow row) => $"mcpWorkspace{row.WorkspaceId}";
 
     private async Task LoadMcpAsync()
     {
         mcpGrants = await McpGrants.ListActiveAsync();
-        await using var db = await DbContextFactory.CreateDbContextAsync();
-        mcpWorkspaces = await db.Workspaces.AsNoTracking()
-            .OrderBy(w => w.Name)
-            .Select(w => new McpWorkspaceRow { WorkspaceId = w.WorkspaceId, Name = w.Name, Enabled = w.McpEnabled })
-            .ToListAsync();
         StateHasChanged();
-
-        // The file is the switch: read it (which also refreshes this computer's copy) and the client files.
-        foreach (var row in mcpWorkspaces)
-        {
-            try
-            {
-                row.Status = await McpSetup.GetStatusAsync(row.WorkspaceId);
-                row.Enabled = row.Status.Switch == true;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                Logger.LogWarning(ex, "Could not read the AI agent setup of Workspace {WorkspaceId}", row.WorkspaceId);
-            }
-        }
     }
 
     [Inject]
     private ILogger<Settings> Logger { get; set; } = null!;
 
-    private static string McpWorkspaceHelp(McpWorkspaceRow row) => row.Status switch
-    {
-        null => "Reading graymoon.json...",
-        { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting lives in its graymoon.json.",
-        { Switch: not true } => "Off. On adds GrayMoon to the project files of every AI client (no token is written).",
-        var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
-    };
+    /// <summary>What the client's permission allows, in full; a set of capabilities no preset has is "Custom".</summary>
+    internal static string McpPermissionText(McpCapabilities capabilities) =>
+        McpCapabilityPresets.All.FirstOrDefault(p => p.Capabilities == capabilities)?.Description
+        ?? "Custom: a set of permissions none of the choices has.";
 
-    private static string FileState(McpClientFileState state) => state switch
+    /// <summary>The short status beside a client's name; <c>Kind</c> picks its color in Settings.razor.css.</summary>
+    internal static (string Kind, string Text) McpClientStatus(McpGrantSummary? grant) => grant switch
     {
-        McpClientFileState.Current => "set",
-        McpClientFileState.Missing => "missing",
-        McpClientFileState.Outdated => "out of date",
-        _ => "left alone (edit by hand)",
+        null => ("none", "No token"),
+        { LastSeenAt: null } => ("waiting", "Not connected yet"),
+        _ => ("connected", "Connected"),
     };
 
     internal static string McpClientHelp(McpClientInfo client, McpGrantSummary? grant) => grant switch
@@ -100,21 +62,6 @@ public sealed partial class Settings
         mcpEndpointAttempt++;
     }
 
-    private async Task OnMcpWorkspaceChanged(McpWorkspaceRow row, ChangeEventArgs e)
-    {
-        var enabled = e.Value is true;
-        await RunMcpAsync(async () =>
-        {
-            var problems = await McpSetup.SetEnabledAsync(row.WorkspaceId, enabled);
-            row.Status = await McpSetup.GetStatusAsync(row.WorkspaceId);
-            row.Enabled = row.Status.Switch == true;
-            if (problems.Count == 0)
-                ShowMcp(enabled ? $"{row.Name} is open to AI agents. The files are in the Workspace repository's Git Changes." : $"{row.Name} is closed to AI agents.", MessageSeverity.Info);
-            else
-                ShowMcp(string.Join(" ", problems), MessageSeverity.Warning);
-        });
-        mcpWorkspaceAttempt++;
-    }
 
     private async Task CreateMcpTokenAsync(McpClientInfo client)
     {
@@ -157,7 +104,7 @@ public sealed partial class Settings
         {
             var changed = await McpGrants.SetCapabilitiesAsync(grant.GrantId, preset.Capabilities);
             ShowMcp(changed
-                    ? $"{client.DisplayName} may now: {preset.Label.ToLowerInvariant()}. Restart {client.DisplayName} to see the new list of tools."
+                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools."
                     : $"{client.DisplayName}'s token was revoked; nothing changed.",
                 changed ? MessageSeverity.Info : MessageSeverity.Warning);
             mcpGrants = await McpGrants.ListActiveAsync();

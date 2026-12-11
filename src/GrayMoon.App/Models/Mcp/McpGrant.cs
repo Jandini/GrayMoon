@@ -1,4 +1,4 @@
-﻿namespace GrayMoon.App.Models.Mcp;
+namespace GrayMoon.App.Models.Mcp;
 
 /// <summary>
 /// One agent client's permission to use GrayMoon over MCP on this machine ("Claude Code on this computer"). The
@@ -9,7 +9,7 @@ public sealed class McpGrant
 {
     public int McpGrantId { get; set; }
 
-    /// <summary>The client this grant is for: <c>claude</c>, <c>codex</c>, <c>cursor</c> or <c>gemini</c>.</summary>
+    /// <summary>The client this grant is for: <c>claude</c>, <c>codex</c> or <c>cursor</c> (<see cref="Services.Mcp.McpClients"/>); a grant of any other client is refused.</summary>
     public string ClientId { get; set; } = string.Empty;
 
     /// <summary>Display name, for example "Claude Code on this computer".</summary>
