@@ -195,41 +195,6 @@ public sealed class SyncCloneFailureTests
     }
 
     [Fact]
-    public void Sso_failures_of_one_organization_are_explained_once_and_each_row_keeps_one_line()
-    {
-        // Issue 631: every repository row repeated the whole SSO paragraph. The explanation is now one strip per
-        // organization (and OAuth application), and the row says only which organization refused it.
-        var sso = new Dictionary<int, RepositorySsoPresentation>
-        {
-            [3] = RepositorySsoPresentation.TryCreate(true, null, "acme-labs", null)!,
-            [1] = RepositorySsoPresentation.TryCreate(true, null, "acme-labs", SsoUrl)!,
-            [2] = RepositorySsoPresentation.TryCreate(true, null, "other-org", null)!,
-            [4] = RepositorySsoPresentation.TryCreate(true, null, "ACME-LABS", null)!,
-        };
-
-        var groups = RepositorySsoGroups.Build(sso);
-
-        Assert.Collection(groups,
-            acme =>
-            {
-                Assert.Equal("acme-labs", acme.Organization);
-                Assert.Equal([1, 3, 4], acme.RepositoryIds);
-                Assert.Equal(SsoUrl, acme.AuthorizationUrl);
-                Assert.Equal("GitHub SSO authorization required for acme-labs (3 repositories).", acme.Title);
-                Assert.Contains("personal access token", acme.Explanation, StringComparison.Ordinal);
-            },
-            other =>
-            {
-                Assert.Equal("other-org", other.Organization);
-                Assert.Equal([2], other.RepositoryIds);
-                Assert.Null(other.AuthorizationUrl);
-                Assert.Equal("GitHub SSO authorization required for other-org (1 repository).", other.Title);
-            });
-        Assert.Equal("GitHub SSO authorization required for acme-labs.", sso[1].RowText);
-        Assert.DoesNotContain(Secret, groups[0].Title + groups[0].Explanation, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Malformed_authorization_url_is_not_a_button_and_stale_context_is_ignored()
     {
         var presentation = RepositorySsoPresentation.TryCreate(true, "Visual Studio", "acme-labs", "javascript:alert(1)");

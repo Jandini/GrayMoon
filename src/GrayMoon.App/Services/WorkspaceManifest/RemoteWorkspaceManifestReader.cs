@@ -51,7 +51,7 @@ public sealed class GitHubRemoteWorkspaceManifestReader(
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
         {
             logger.LogWarning(ex, "Could not read the Workspace definition of repository {RepositoryId} from GitHub", repositoryId);
-            return new RemoteManifestRead(false, null, $"Could not read {manifestFile.FileName} from GitHub: {Detail(ex)}");
+            return new RemoteManifestRead(false, null, SsoMessage(ex, target.Connector) ?? $"Could not read {manifestFile.FileName} from GitHub: {Detail(ex)}");
         }
     }
 
@@ -69,6 +69,9 @@ public sealed class GitHubRemoteWorkspaceManifestReader(
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
         {
             logger.LogWarning(ex, "Could not list the branches of repository {RepositoryId} from GitHub", repositoryId);
+            if (SsoMessage(ex, target.Connector) is { } sso)
+                return RemoteBranchList.Failed(sso) with { AuthorizationUrl = ((GitHubHttpRequestException)ex).Sso!.AuthorizationUrl };
+
             return RemoteBranchList.Failed($"Could not list branches from GitHub: {Detail(ex)}");
         }
     }
@@ -83,6 +86,12 @@ public sealed class GitHubRemoteWorkspaceManifestReader(
         ordered.AddRange(distinct.OrderBy(b => b, StringComparer.OrdinalIgnoreCase).ThenBy(b => b, StringComparer.Ordinal));
         return ordered;
     }
+
+    /// <summary>What to show when GitHub refused the connector's token for single sign-on, or null for any other failure.</summary>
+    private static string? SsoMessage(Exception ex, Connector connector) =>
+        ex is GitHubHttpRequestException { Sso: { } refusal }
+            ? $"{GitHubSsoBanner.BuildTitle(connector.ConnectorName)} GitHub SSO authorization is required for {refusal.Organization ?? "its organization"}."
+            : null;
 
     private static string Detail(Exception ex) =>
         ex is HttpRequestException http ? GitHubApiErrorHelper.FormatFriendlyGitHubHttpError(http) : ex.Message;

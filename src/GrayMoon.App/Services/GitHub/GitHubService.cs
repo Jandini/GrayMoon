@@ -34,8 +34,11 @@ public sealed partial class GitHubService : IConnectorService
 
     public ConnectorType ConnectorType => ConnectorType.GitHub;
 
-    public GitHubService(HttpClient httpClient, IConfiguration configuration, IGitHubRateLimitTracker rateLimitTracker, IGitHubETagCache eTagCache, IGitHubApiUsageRecorder usageRecorder, ILogger<GitHubService> logger)
+    private readonly GitHubSsoRequirementStore? _ssoRequirements;
+
+    public GitHubService(HttpClient httpClient, IConfiguration configuration, IGitHubRateLimitTracker rateLimitTracker, IGitHubETagCache eTagCache, IGitHubApiUsageRecorder usageRecorder, ILogger<GitHubService> logger, GitHubSsoRequirementStore? ssoRequirements = null)
     {
+        _ssoRequirements = ssoRequirements;
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _rateLimitTracker = rateLimitTracker ?? throw new ArgumentNullException(nameof(rateLimitTracker));
@@ -68,8 +71,8 @@ public sealed partial class GitHubService : IConnectorService
 
     /// <summary>
     /// Verifies the token is valid with one cheap call instead of listing every visible org and repo (which could be
-    /// hundreds of API calls for a large account/organization), then reads one page of its repository list: when GitHub
-    /// leaves organizations out for SAML SSO, the result is a success with a <see cref="ConnectorTestResult.Warning"/>.
+    /// hundreds of API calls for a large account/organization), then asks <see cref="GitHubSsoDetector"/> which
+    /// organizations still need the token authorized for SAML SSO: a success with a <see cref="ConnectorTestResult.Warning"/>.
     /// </summary>
     public async Task<ConnectorTestResult> TestConnectionAsync(Connector connector)
     {

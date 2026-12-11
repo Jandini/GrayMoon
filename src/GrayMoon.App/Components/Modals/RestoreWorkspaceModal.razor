@@ -82,7 +82,15 @@
                                 <label class="form-label text-nowrap" for="restore-workspace-branch">Branch</label>
                                 @if (_branchList is { Error: not null } branchFailed)
                                 {
-                                    <Callout Severity="MessageSeverity.Error" Text="@branchFailed.Error" />
+                                    <Callout Severity="MessageSeverity.Error" Text="@branchFailed.Error" ActionsBelow="true">
+                                        <Actions>
+                                            @if (branchFailed.AuthorizationUrl is not null)
+                                            {
+                                                <a class="gm-callout__btn gm-callout__btn--primary" href="@branchFailed.AuthorizationUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Authorize</a>
+                                            }
+                                            <button type="button" class="gm-callout__btn" @onclick="() => LoadBranchesAsync(_repositoryId)">Retry</button>
+                                        </Actions>
+                                    </Callout>
                                 }
                                 else
                                 {

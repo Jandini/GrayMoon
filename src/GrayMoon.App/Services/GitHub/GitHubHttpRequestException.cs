@@ -10,6 +10,9 @@ public sealed class GitHubHttpRequestException : HttpRequestException
     /// <summary>Raw JSON error body from GitHub, if any, for callers that need to inspect the <c>errors</c> array.</summary>
     public string? RawErrorContent { get; }
 
+    /// <summary>Set when GitHub refused the request because the token is not authorized for single sign-on.</summary>
+    public GitHubSsoRefusal? Sso { get; init; }
+
     public GitHubHttpRequestException(
         string message,
         HttpStatusCode statusCode,

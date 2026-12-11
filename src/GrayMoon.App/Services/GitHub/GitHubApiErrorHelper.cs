@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Services.GitHub;
 
@@ -135,6 +136,19 @@ public static class GitHubApiErrorHelper
         HttpResponseMessage? response = null)
     {
         var rateLimit = response != null ? TryParseRateLimitHeaders(response) : null;
+        if (GitHubSsoRefusal.Read(statusCode, response?.Headers, errorContent) is { } refusal)
+        {
+            // GitHub's own text carries the authorize URL, a credential: it is not part of the message.
+            return new GitHubHttpRequestException(
+                $"{GitHubSsoAuthorization.Heading}. {GitHubSsoAuthorization.BuildSsoExplanation(null, refusal.Organization)}",
+                statusCode,
+                rateLimit,
+                GitHubSsoAuthorization.Redact(errorContent))
+            {
+                Sso = refusal
+            };
+        }
+
         var detail = TryParseGitHubApiUserMessage(errorContent);
         var core = !string.IsNullOrWhiteSpace(detail)
             ? detail.Trim()
@@ -148,6 +162,9 @@ public static class GitHubApiErrorHelper
     /// <summary>User-facing text for Actions error badges and connector tests.</summary>
     public static string FormatFriendlyGitHubHttpError(HttpRequestException ex)
     {
+        if (ex is GitHubHttpRequestException { Sso: not null })
+            return ex.Message;
+
         var rateLimit = ex is GitHubHttpRequestException githubEx ? githubEx.RateLimit : null;
         var rawErrorContent = ex is GitHubHttpRequestException githubEx2 ? githubEx2.RawErrorContent : null;
         var status = ex.StatusCode;
