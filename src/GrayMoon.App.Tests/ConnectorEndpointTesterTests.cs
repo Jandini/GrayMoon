@@ -25,7 +25,7 @@ public sealed class ConnectorEndpointTesterTests
         var handler = new ScriptedHandler();
         handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]",
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]",
             ("X-GitHub-SSO", "partial-results; organizations=111,222"));
         handler.Respond("https://api.github.com/organizations/111", HttpStatusCode.Forbidden,
             """{"message":"Resource protected by organization SAML enforcement."}""",
@@ -44,12 +44,61 @@ public sealed class ConnectorEndpointTesterTests
     }
 
     [Fact]
+    public async Task A_token_refused_by_an_organization_whose_repositories_are_listed_is_reported_without_any_list_header()
+    {
+        // Issue 632, reopened: an enterprise enforced SAML. The repository list was complete and carried no
+        // X-GitHub-SSO header, so the test said "connection OK", and listing the branches of one of the listed
+        // repositories was refused later.
+        const string authorizeUrl = "https://github.com/enterprises/acme-inc/sso?authorization_request=SECRET123";
+        var handler = new ScriptedHandler();
+        handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
+        handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=100", HttpStatusCode.OK,
+            """
+            [
+              {"name":"mine","private":true,"owner":{"login":"me","type":"User"}},
+              {"name":"public-site","private":false,"owner":{"login":"Open-Org","type":"Organization"}},
+              {"name":"workspace","private":true,"owner":{"login":"Acme-Org","type":"Organization"}}
+            ]
+            """);
+        handler.Respond("https://api.github.com/repos/Acme-Org/workspace/branches?per_page=1", HttpStatusCode.Forbidden,
+            """{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}""",
+            ("X-GitHub-SSO", "required; url=" + authorizeUrl));
+
+        var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://api.github.com/", null, Token);
+
+        Assert.Equal(ConnectorEndpointTestOutcome.Ok, result.Outcome);
+        Assert.Equal([new GitHubSsoOrganization(0, "Acme-Org", authorizeUrl)], result.SsoOrganizations);
+        Assert.Contains("single sign-on of Acme-Org", result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET123", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_organization_with_no_listed_private_repository_is_asked_for_its_repositories()
+    {
+        const string authorizeUrl = "https://github.com/orgs/Acme-Org/sso?authorization_request=SECRET123";
+        var handler = new ScriptedHandler();
+        handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
+        handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]");
+        handler.Respond("https://api.github.com/user/orgs?per_page=100", HttpStatusCode.OK, """[{"login":"Acme-Org"},{"login":"Open-Org"}]""");
+        handler.Respond("https://api.github.com/orgs/Acme-Org/repos?per_page=1", HttpStatusCode.Forbidden,
+            """{"message":"Resource protected by organization SAML enforcement."}""",
+            ("X-GitHub-SSO", "required; url=" + authorizeUrl));
+        handler.Respond("https://api.github.com/orgs/Open-Org/repos?per_page=1", HttpStatusCode.OK, "[]");
+
+        var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://api.github.com/", null, Token);
+
+        Assert.Equal([new GitHubSsoOrganization(0, "Acme-Org", authorizeUrl)], result.SsoOrganizations);
+    }
+
+    [Fact]
     public async Task A_token_whose_repository_list_cannot_be_read_is_not_reported_as_ok()
     {
         var handler = new ScriptedHandler();
         handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.Forbidden, """{"message":"no"}""");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=100", HttpStatusCode.Forbidden, """{"message":"no"}""");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://api.github.com/", null, Token);
 
@@ -63,14 +112,14 @@ public sealed class ConnectorEndpointTesterTests
         var handler = new ScriptedHandler();
         handler.Respond("https://api.github.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.github.com/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
+        handler.Respond("https://api.github.com/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://github.com/acme/repo", null, Token);
 
         Assert.Equal(ConnectorEndpointTestOutcome.Ok, result.Outcome);
         Assert.Equal("https://api.github.com/", result.ResolvedUrl);
         Assert.Equal("GitHub API found - connection OK.", result.Message);
-        Assert.Equal(["https://api.github.com/", "https://api.github.com/user", "https://api.github.com/user/repos?visibility=all&per_page=1"], handler.Urls);
+        Assert.Equal(["https://api.github.com/", "https://api.github.com/user", "https://api.github.com/user/repos?visibility=all&per_page=100", "https://api.github.com/user/orgs?per_page=100"], handler.Urls);
     }
 
     [Fact]
@@ -97,7 +146,7 @@ public sealed class ConnectorEndpointTesterTests
             """{"message":"Must authenticate to access this API.","documentation_url":"https://docs.github.com/enterprise-server@3.17/rest"}""",
             ("X-GitHub-Enterprise-Version", "3.17.2"));
         handler.Respond("https://git.company.com/api/v3/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://git.company.com/api/v3/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
+        handler.Respond("https://git.company.com/api/v3/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://git.company.com/team/repo", null, Token);
 
@@ -114,13 +163,13 @@ public sealed class ConnectorEndpointTesterTests
         handler.Respond("https://git.company.com/api/v3/", HttpStatusCode.OK, "<html>Sign in</html>");
         handler.Respond("https://api.git.company.com/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://api.git.company.com/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://api.git.company.com/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
+        handler.Respond("https://api.git.company.com/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://git.company.com/team/repo", null, Token);
 
         Assert.Equal("https://api.git.company.com/", result.ResolvedUrl);
         var withToken = handler.Requests.Where(r => r.Authorization != null).Select(r => r.Url).ToList();
-        Assert.Equal(["https://api.git.company.com/user", "https://api.git.company.com/user/repos?visibility=all&per_page=1"], withToken);
+        Assert.Equal(["https://api.git.company.com/user", "https://api.git.company.com/user/repos?visibility=all&per_page=100", "https://api.git.company.com/user/orgs?per_page=100"], withToken);
     }
 
     [Fact]
@@ -159,7 +208,7 @@ public sealed class ConnectorEndpointTesterTests
         var handler = new ScriptedHandler();
         handler.Respond("https://ghe.example.com/api/v3/", HttpStatusCode.OK, GitHubRoot);
         handler.Respond("https://ghe.example.com/api/v3/user", HttpStatusCode.OK, """{"login":"me"}""");
-        handler.Respond("https://ghe.example.com/api/v3/user/repos?visibility=all&per_page=1", HttpStatusCode.OK, "[]");
+        handler.Respond("https://ghe.example.com/api/v3/user/repos?visibility=all&per_page=100", HttpStatusCode.OK, "[]");
 
         var result = await Tester(handler).TestAsync(ConnectorType.GitHub, "https://ghe.example.com/api/v3", null, Token);
 

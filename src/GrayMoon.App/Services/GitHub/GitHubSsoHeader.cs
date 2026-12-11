@@ -54,6 +54,10 @@ public static class GitHubSsoHeader
         return ids;
     }
 
+    /// <summary>True for a <c>required</c> header: the request was refused until the token is authorized.</summary>
+    public static bool IsRequired(HttpResponseHeaders headers)
+        => Values(headers).Any(value => value.Split(';', 2, StringSplitOptions.TrimEntries)[0].Equals("required", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The validated authorize URL of a <c>required; url=...</c> header, or null.</summary>
     public static string? ReadAuthorizationUrl(HttpResponseHeaders headers)
     {

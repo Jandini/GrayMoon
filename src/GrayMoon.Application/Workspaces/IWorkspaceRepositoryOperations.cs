@@ -128,6 +128,9 @@ public sealed record RestoreWorkspacePreflight
 public sealed record RemoteBranchList(string? DefaultBranchName, IReadOnlyList<string> Branches, bool Truncated, string? Error)
 {
     public static RemoteBranchList Failed(string error) => new(null, Array.Empty<string>(), false, error);
+
+    /// <summary>The page that authorizes the connector's token when it was refused for single sign-on. A credential: shown as a link only.</summary>
+    public string? AuthorizationUrl { get; init; }
 }
 
 public interface IRemoteRepositoryBranchReader

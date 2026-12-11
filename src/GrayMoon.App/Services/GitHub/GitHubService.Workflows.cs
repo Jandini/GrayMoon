@@ -58,7 +58,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 response.RequestMessage?.RequestUri,
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -86,7 +86,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 response.RequestMessage?.RequestUri,
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -190,7 +190,7 @@ public sealed partial class GitHubService
             _logger.LogError("GitHub API call failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
                 response.StatusCode,
                 response.RequestMessage?.RequestUri,
-                errorContent);
+                GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
             ThrowGitHubApiFailure(response, errorContent);
         }
 
@@ -351,7 +351,7 @@ public sealed partial class GitHubService
         _logger.LogError("GitHub API POST failed. Status: {StatusCode}, URL: {Url}, Response: {Response}",
             response.StatusCode,
             new Uri(new Uri(baseUrl), requestUri),
-            errorContent);
+            GrayMoon.Common.Git.GitHubSsoAuthorization.Redact(errorContent));
 
         throw GitHubApiErrorHelper.CreateHttpRequestException(response.StatusCode, errorContent, response);
     }

@@ -86,7 +86,7 @@ public sealed class GitHubRepositoryService(
                     {
                         ConnectorName = connector.ConnectorName,
                         Message = $"GitHub left out the repositories of {fetch.SsoOmittedOrganizations}: the token must be authorized for their single sign-on. "
-                            + "Repositories of this connector that were not returned were left unchanged. Test the connector in Edit for the Authorize SSO link."
+                            + "Repositories of this connector that were not returned were left unchanged. Test the connector in Edit for the Authorize button."
                     });
                     continue;
                 }
