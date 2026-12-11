@@ -226,7 +226,7 @@ public sealed partial class WorkspaceGitChanges
             return Task.CompletedTask;
         }
 
-        StartPageJob("Undoing changes in 1 repository...", async (job, ct) =>
+        StartPageJob("Undoing changes in 1 repository...", OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
             if (resolved == null)
@@ -307,7 +307,7 @@ public sealed partial class WorkspaceGitChanges
 
         var label = $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...";
 
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
@@ -396,7 +396,7 @@ public sealed partial class WorkspaceGitChanges
         var fileCount = targets.Sum(t => t.Value.Count);
         var label = $"Undoing {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
 
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));

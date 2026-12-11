@@ -110,7 +110,14 @@ public sealed class WorkerBridge(
 
         Action<WorkerCommandStreamLine> onLine = OnLine;
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-        var task = WorkerResponseDelivery.WaitAsync(requestId, linkedCts.Token, onLine, connectionId);
+
+        // Delivery classification (coordinator contract, section 6): a command that failed before it was sent changed
+        // nothing; one that was sent and never answered (connection lost, timeout, cancel after the send) may have
+        // run, so the operation on this flow is told and a failure becomes Unknown. "Sent" is SignalR's SendAsync
+        // returning: the App cannot see the Worker receive it without a Worker change, so this errs toward Unknown.
+        var operation = Jobs.OperationAmbient.Current;
+        var sent = false;
+        var task = WorkerResponseDelivery.WaitAsync(requestId, linkedCts.Token, onLine, connectionId, onLost: () => operation?.MarkReplyLost());
         var sw = Stopwatch.StartNew();
 
         using var requestProp = LogContext.PushProperty(GrayMoonLogProperties.RequestId, requestId);
@@ -121,6 +128,7 @@ public sealed class WorkerBridge(
         {
             await hubContext.Clients.Client(connectionId).SendAsync(
                 WorkerHubMethods.RequestCommand, requestId, command, argsJson, operationId, cancellationToken);
+            sent = true;
             logger.LogDebug("Sent RequestCommand: {RequestId}, {Command}", requestId, command);
             var response = await task;
             sw.Stop();
@@ -148,6 +156,8 @@ public sealed class WorkerBridge(
             // across the app already handle a false/error WorkerCommandResponse, so no call-site changes
             // are needed to get this "fail fast, let the user retry" behavior everywhere.
             cancelSender.NotifyCancel(requestId);
+            if (sent)
+                operation?.MarkReplyLost();
             logger.LogWarning(
                 "Worker command {Command} ({RequestId}) timed out: no response or output for {TimeoutSeconds}s",
                 command, requestId, _commandTimeout.TotalSeconds);
@@ -160,6 +170,8 @@ public sealed class WorkerBridge(
             // WaitAsync cancel registration also notifies the worker; send here too in case
             // RequestCommand was delivered before SendAsync observed cancellation.
             cancelSender.NotifyCancel(requestId);
+            if (sent)
+                operation?.MarkReplyLost();
             logger.LogDebug("Worker command {Command} ({RequestId}) cancelled", command, requestId);
             if (isSelfUpdate)
                 EndSelfUpdateIfStillConnected();

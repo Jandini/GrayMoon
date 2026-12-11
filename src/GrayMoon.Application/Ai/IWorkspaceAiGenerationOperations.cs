@@ -33,6 +33,26 @@ public interface IWorkspaceAiGenerationOperations
         AiPullRequestScope scope,
         string providerId,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The bounded Git evidence a generation reads, without a provider: no CLI check, no generation, nothing written to
+    /// <c>graymoon.json</c> or the environment. A caller (an AI agent) writes its own text from it. Redaction is the
+    /// caller's step before it shows anything (<c>EvidenceRedactor</c>).
+    /// </summary>
+    Task<GitEvidenceCollection> CollectEvidenceAsync(
+        GitEvidenceKind kind,
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        GitCommitEvidenceMode mode,
+        IReadOnlyList<GitEvidenceRepositoryScope> repositories,
+        GitEvidenceLimits limits,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>The Worker's evidence per repository, or why there is none. Never partial.</summary>
+public sealed record GitEvidenceCollection(IReadOnlyList<RepositoryGitEvidence> Repositories, AiGenerationFailure? Failure, long ElapsedMs = 0)
+{
+    public static GitEvidenceCollection Fail(AiGenerationErrorKind kind, string message) => new([], new AiGenerationFailure(kind, message));
 }
 
 public sealed record AiProviderOption(

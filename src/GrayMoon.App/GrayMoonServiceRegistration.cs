@@ -227,8 +227,21 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<WorkspaceBranchHandler>();
         services.AddScoped<IPrepareWorkspacePhases, PrepareWorkspacePhases>();
         services.AddScoped<PrepareWorkspaceOrchestrator>();
-        services.AddSingleton<IWorkspaceOperationRunner, WorkspaceOperationRunner>();
-        services.AddSingleton<IWorkspaceOperationLock>(sp => (IWorkspaceOperationLock)sp.GetRequiredService<IWorkspaceOperationRunner>());
+        // The runner is the lock; only the coordinator starts work on it. Readers take IWorkspaceOperationRunner.
+        services.AddSingleton<WorkspaceOperationRunner>();
+        services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());
+        // Step C: the journal of AI operations, the person's holds on AI work and one-time approvals.
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationJournal>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
+        // Step E: the integration workflow, its steps over the existing services, and its authorizations.
+        services.AddSingleton<GrayMoon.App.Services.Operations.IntegrationAuthorizationStore>();
+        services.AddScoped<GrayMoon.App.Services.Integration.IIntegrationSteps, GrayMoon.App.Services.Integration.IntegrationSteps>();
+        services.AddScoped<GrayMoon.Application.Integration.IWorkspaceIntegrationOperations, GrayMoon.App.Services.Integration.WorkspaceIntegrationOperations>();
+        services.AddSingleton<OperationCoordinator>();
+        services.AddSingleton<GrayMoon.Application.Operations.IOperationCoordinator>(sp => sp.GetRequiredService<OperationCoordinator>());
+        services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());
+
         services.AddScoped<IBackgroundJobService, BackgroundJobService>();
         services.AddScoped<IWorkspacePageService, WorkspacePageService>();
         services.AddScoped<IWorkspaceTopBarService, WorkspaceTopBarService>();

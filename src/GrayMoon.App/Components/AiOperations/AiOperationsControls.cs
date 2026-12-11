@@ -1,0 +1,241 @@
+using System.Collections.Concurrent;
+using GrayMoon.App.Data;
+using GrayMoon.App.Models;
+using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Mcp;
+using GrayMoon.App.Services.Operations;
+using GrayMoon.Application.Operations;
+using Microsoft.EntityFrameworkCore;
+
+namespace GrayMoon.App.Components.AiOperations;
+
+/// <summary>What the AI Operations page shows: GrayMoon-observed AI work only, never an agent's own thinking or edits.</summary>
+public sealed record AiOperationsView(
+    IReadOnlyList<OperationSnapshot> Active,
+    IReadOnlyList<OperationApproval> Approvals,
+    IReadOnlyList<IntegrationAuthorization> Authorizations,
+    IReadOnlyList<OperationHold> Holds,
+    IReadOnlyList<OperationReceiptView> NeedsReview,
+    IReadOnlyList<OperationReceiptView> Recent,
+    IReadOnlyDictionary<int, string> WorkspaceNames,
+    IReadOnlyDictionary<int, string> ContextNames,
+    IReadOnlyDictionary<int, string> ClientNames)
+{
+    public static AiOperationsView Empty { get; } = new([], [], [], [], [], [],
+        new Dictionary<int, string>(), new Dictionary<int, string>(), new Dictionary<int, string>());
+
+    /// <summary>The name of the client a grant belongs to; a revoked grant is no longer listed.</summary>
+    public string ClientName(int grantId) => ClientNames.TryGetValue(grantId, out var name) ? name : "a client whose access was revoked";
+
+    /// <summary>
+    /// Items that wait for a person or that a person may want to stop: running AI work, requests to approve,
+    /// holds to resume and operations to review after a restart. The navigation item shows this number.
+    /// </summary>
+    public int AttentionCount =>
+        Active.Count
+        + Approvals.Count
+        + Authorizations.Count(a => a.State == IntegrationAuthorizationState.Pending)
+        + Holds.Count
+        + NeedsReview.Count;
+
+    public string ScopeName(OperationScope scope) => ScopeName(scope.WorkspaceId, scope.ContextId?.Value);
+
+    public string ScopeName(int workspaceId, int? contextId)
+    {
+        var workspace = WorkspaceNames.TryGetValue(workspaceId, out var name) ? name : $"Workspace {workspaceId}";
+        if (contextId is not { } id)
+            return workspace;
+        return ContextNames.TryGetValue(id, out var context) ? $"{workspace} / {context}" : $"{workspace} / context {id}";
+    }
+}
+
+/// <summary>
+/// The person's controls over AI work (plan 5.3): Abort, Resume, approve or deny one request, approve, deny or revoke
+/// an integration authorization, and mark a recovered operation reviewed. Every control is a trusted owner action in
+/// this App and is the only caller of the human-only store methods (<c>HumanOnlyDecisionConventionTests</c>).
+/// Nothing here starts, retries or resumes AI work: Resume only releases a hold.
+/// <para>
+/// One instance per circuit. <see cref="Changed"/> is raised when an approval, authorization or hold changes and when
+/// an AI operation starts, changes execution state or settles; progress ticks do not raise it, so an open page or the
+/// navigation count re-reads only on real changes.
+/// </para>
+/// </summary>
+public sealed class AiOperationsControls : IDisposable
+{
+    internal const string PlacedBy = "GrayMoon (AI Operations)";
+    internal const string AbortReason = "Aborted by a person in GrayMoon.";
+    internal const string RevokedReason = "A person revoked this client's access in GrayMoon.";
+    private const int RecentLimit = 50;
+
+    private readonly OperationCoordinator _coordinator;
+    private readonly OperationApprovalStore _approvals;
+    private readonly IntegrationAuthorizationStore _authorizations;
+    private readonly OperationHoldStore _holds;
+    private readonly OperationJournal _journal;
+    private readonly McpGrantStore _grants;
+    private readonly ILogger<AiOperationsControls> _logger;
+    private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
+    private readonly ConcurrentDictionary<OperationId, ExecutionState> _seen = new();
+
+    public AiOperationsControls(
+        OperationCoordinator coordinator,
+        OperationApprovalStore approvals,
+        IntegrationAuthorizationStore authorizations,
+        OperationHoldStore holds,
+        OperationJournal journal,
+        McpGrantStore grants,
+        IDbContextFactory<AppDbContext> dbContextFactory,
+        ILogger<AiOperationsControls>? logger = null)
+    {
+        _grants = grants;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<AiOperationsControls>.Instance;
+        _coordinator = coordinator;
+        _approvals = approvals;
+        _authorizations = authorizations;
+        _holds = holds;
+        _journal = journal;
+        _dbContextFactory = dbContextFactory;
+        _coordinator.Changed += OnOperationChanged;
+        _approvals.Changed += RaiseChanged;
+        _authorizations.Changed += RaiseChanged;
+        _holds.Changed += RaiseChanged;
+    }
+
+    /// <summary>Raised on a background thread; a component applies it inside <c>InvokeAsync</c>.</summary>
+    public event Action? Changed;
+
+    public async Task<AiOperationsView> LoadAsync(CancellationToken cancellationToken = default)
+    {
+        var active = _coordinator.ListAllActive().Where(s => s.Actor.Origin == OperationOrigin.Mcp).ToList();
+        var approvals = await _approvals.ListPendingAsync(cancellationToken);
+        var authorizations = await _authorizations.ListOpenAsync(cancellationToken);
+        var holds = _holds.ListActive();
+        var (unresolved, _) = await _journal.ListAsync(null, null, unresolvedOnly: true, 100, null, cancellationToken);
+        var needsReview = unresolved.Where(r => r.State == ExecutionState.RecoveryRequired).ToList();
+        var (recent, _) = await _journal.ListAsync(null, null, unresolvedOnly: false, RecentLimit, null, cancellationToken);
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var workspaceNames = await db.Workspaces.AsNoTracking().ToDictionaryAsync(w => w.WorkspaceId, w => w.Name, cancellationToken);
+        var contexts = await db.WorkspaceFeatureContexts.AsNoTracking()
+            .Select(c => new { c.WorkspaceFeatureContextId, c.Kind, Name = c.WorkspaceFeature == null ? null : c.WorkspaceFeature.Name })
+            .ToListAsync(cancellationToken);
+        var contextNames = contexts.ToDictionary(
+            c => c.WorkspaceFeatureContextId,
+            c => c.Kind == WorkspaceFeatureContextKind.Workspace ? "Workspace" : c.Name ?? $"context {c.WorkspaceFeatureContextId}");
+
+        var clientNames = (await _grants.ListActiveAsync(cancellationToken)).ToDictionary(g => g.GrantId, g => g.Name);
+
+        foreach (var snapshot in active)
+            _seen[snapshot.Id] = snapshot.State;
+
+        return new AiOperationsView(active, approvals, authorizations, holds, needsReview, recent, workspaceNames, contextNames, clientNames);
+    }
+
+    /// <summary>
+    /// Asks the exact AI operation to stop. The coordinator places a hold on its scope for every agent, and the
+    /// operation shows Cancelling until its work returns; the lock is held until then.
+    /// </summary>
+    public CancelResult Abort(OperationId operationId) =>
+        _coordinator.RequestCancel(operationId, OperationActor.Human, AbortReason);
+
+    /// <summary>Releases a hold: AI agents may start work in its scope again. Starts nothing.</summary>
+    public Task<bool> ResumeAsync(int holdId, CancellationToken cancellationToken = default) =>
+        _holds.ReleaseAsync(holdId, cancellationToken);
+
+    public Task<bool> ApproveAsync(string approvalId, CancellationToken cancellationToken = default) =>
+        _approvals.ApproveAsync(approvalId, cancellationToken);
+
+    public Task<bool> DenyAsync(string approvalId, CancellationToken cancellationToken = default) =>
+        _approvals.DenyAsync(approvalId, PlacedBy, cancellationToken);
+
+    public Task<bool> ApproveIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+        _authorizations.ApproveAsync(authorizationId, cancellationToken);
+
+    public Task<bool> DenyIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+        _authorizations.DenyAsync(authorizationId, PlacedBy, cancellationToken);
+
+    public Task<bool> RevokeIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+        _authorizations.RevokeAsync(authorizationId, cancellationToken);
+
+    /// <summary>
+    /// Revokes a client's access (Settings, AI agents): its token is refused at once, its approved or running
+    /// integration authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
+    /// the client was allowed goes on after a person took the access away. Returns how many operations were asked to stop.
+    /// </summary>
+    public async Task<int> RevokeGrantAsync(int grantId, CancellationToken cancellationToken = default)
+    {
+        await _grants.RevokeAsync(grantId, cancellationToken);
+        foreach (var authorization in await _authorizations.ListOpenAsync(cancellationToken))
+        {
+            if (authorization.GrantId == grantId && authorization.State != IntegrationAuthorizationState.Pending)
+                await _authorizations.RevokeAsync(authorization.AuthorizationId, cancellationToken);
+        }
+
+        var actorId = OperationActor.McpGrant(grantId, string.Empty).Id;
+        var stopped = 0;
+        foreach (var operation in _coordinator.ListAllActive().Where(o => o.Actor.Origin == OperationOrigin.Mcp && o.Actor.Id == actorId))
+        {
+            if (_coordinator.RequestCancel(operation.Id, OperationActor.Human, RevokedReason) == CancelResult.Requested)
+                stopped++;
+        }
+
+        return stopped;
+    }
+
+    /// <summary>A person reviewed an operation that was running when GrayMoon stopped. Runs nothing again.</summary>
+    public async Task<bool> MarkReviewedAsync(OperationId operationId, CancellationToken cancellationToken = default)
+    {
+        var resolved = await _journal.ResolveRecoveryAsync(operationId, cancellationToken);
+        if (resolved)
+            RaiseChanged();
+        return resolved;
+    }
+
+    private void OnOperationChanged(OperationSnapshot snapshot)
+    {
+        if (snapshot.Actor.Origin != OperationOrigin.Mcp)
+            return;
+
+        if (snapshot.State.IsFinished())
+        {
+            _seen.TryRemove(snapshot.Id, out _);
+            RaiseChanged();
+            return;
+        }
+
+        if (_seen.TryGetValue(snapshot.Id, out var previous) && previous == snapshot.State)
+            return;
+        _seen[snapshot.Id] = snapshot.State;
+        RaiseChanged();
+    }
+
+    /// <summary>
+    /// Calls each subscriber on its own. The stores and the coordinator raise their events inside a write (an approval
+    /// use, a hold, an operation settling), so a subscriber that throws, such as a component of a closed tab, must
+    /// never reach them.
+    /// </summary>
+    private void RaiseChanged()
+    {
+        if (Changed is not { } handlers)
+            return;
+        foreach (var handler in handlers.GetInvocationList().Cast<Action>())
+        {
+            try
+            {
+                handler();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "An AI Operations subscriber failed");
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _coordinator.Changed -= OnOperationChanged;
+        _approvals.Changed -= RaiseChanged;
+        _authorizations.Changed -= RaiseChanged;
+        _holds.Changed -= RaiseChanged;
+    }
+}

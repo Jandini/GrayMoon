@@ -22,6 +22,11 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
     public DbSet<WorkspaceRepositoryCustomDependency> WorkspaceRepositoryCustomDependencies => Set<WorkspaceRepositoryCustomDependency>();
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<AgentEnvironmentVariableRow> AgentEnvironmentVariables => Set<AgentEnvironmentVariableRow>();
+    public DbSet<GrayMoon.App.Models.Mcp.McpGrant> McpGrants => Set<GrayMoon.App.Models.Mcp.McpGrant>();
+    public DbSet<GrayMoon.App.Models.Operations.OperationReceipt> OperationReceipts => Set<GrayMoon.App.Models.Operations.OperationReceipt>();
+    public DbSet<GrayMoon.App.Models.Operations.OperationHoldRecord> OperationHolds => Set<GrayMoon.App.Models.Operations.OperationHoldRecord>();
+    public DbSet<GrayMoon.App.Models.Operations.OperationApprovalRecord> OperationApprovals => Set<GrayMoon.App.Models.Operations.OperationApprovalRecord>();
+    public DbSet<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord> IntegrationAuthorizations => Set<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord>();
     public DbSet<WorkspaceGitRepositoryStatus> WorkspaceGitRepositoryStatuses => Set<WorkspaceGitRepositoryStatus>();
     public DbSet<WorkspaceGitChangeEntry> WorkspaceGitChangeEntries => Set<WorkspaceGitChangeEntry>();
     public DbSet<WorkspaceFeature> WorkspaceFeatures => Set<WorkspaceFeature>();
@@ -172,6 +177,75 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
 
             entity.Property(workspace => workspace.PinnedAiProviderId)
                 .HasMaxLength(32);
+
+            entity.Property(workspace => workspace.McpEnabled)
+                .HasDefaultValue(false);
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Mcp.McpGrant>(entity =>
+        {
+            entity.ToTable("McpGrants");
+            entity.HasKey(g => g.McpGrantId);
+            entity.Property(g => g.McpGrantId).ValueGeneratedOnAdd();
+            entity.Property(g => g.ClientId).IsRequired().HasMaxLength(32);
+            entity.Property(g => g.Name).IsRequired().HasMaxLength(200);
+            entity.Property(g => g.TokenHash).IsRequired().HasMaxLength(64);
+            entity.Property(g => g.LastClientName).HasMaxLength(100);
+            entity.Property(g => g.LastClientVersion).HasMaxLength(50);
+            entity.HasIndex(g => g.TokenHash).IsUnique();
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.OperationReceipt>(entity =>
+        {
+            entity.ToTable("OperationReceipts");
+            entity.HasKey(r => r.OperationReceiptId);
+            entity.Property(r => r.OperationReceiptId).ValueGeneratedOnAdd();
+            entity.Property(r => r.OperationId).IsRequired().HasMaxLength(32);
+            entity.Property(r => r.Intent).IsRequired().HasMaxLength(100);
+            entity.Property(r => r.ActorLabel).IsRequired().HasMaxLength(200);
+            entity.Property(r => r.Summary).HasMaxLength(2000);
+            entity.Property(r => r.CancelActorLabel).HasMaxLength(200);
+            entity.Property(r => r.CancelReason).HasMaxLength(500);
+            entity.HasIndex(r => r.OperationId).IsUnique();
+            entity.Property(r => r.IdempotencyKey).HasMaxLength(100);
+            entity.Property(r => r.ArgumentsFingerprint).HasMaxLength(64);
+            entity.HasIndex(r => new { r.McpGrantId, r.Intent, r.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL").HasDatabaseName("IX_OperationReceipts_Idempotency");
+            entity.HasIndex(r => new { r.WorkspaceId, r.ContextId });
+            entity.HasIndex(r => r.McpGrantId);
+            entity.HasIndex(r => r.ExecutionState);
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.OperationHoldRecord>(entity =>
+        {
+            entity.ToTable("OperationHolds");
+            entity.HasKey(h => h.OperationHoldRecordId);
+            entity.Property(h => h.OperationHoldRecordId).ValueGeneratedOnAdd();
+            entity.Property(h => h.OperationId).HasMaxLength(32);
+            entity.Property(h => h.PlacedBy).IsRequired().HasMaxLength(200);
+            entity.HasIndex(h => h.WorkspaceId);
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.OperationApprovalRecord>(entity =>
+        {
+            entity.ToTable("OperationApprovals");
+            entity.HasKey(a => a.ApprovalId);
+            entity.Property(a => a.ApprovalId).HasMaxLength(32);
+            entity.Property(a => a.Intent).IsRequired().HasMaxLength(100);
+            entity.Property(a => a.ArgumentsFingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(a => a.EvidenceFingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(a => a.Summary).IsRequired().HasMaxLength(4000);
+            entity.HasIndex(a => a.State);
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord>(entity =>
+        {
+            entity.ToTable("IntegrationAuthorizations");
+            entity.HasKey(a => a.AuthorizationId);
+            entity.Property(a => a.AuthorizationId).HasMaxLength(32);
+            entity.Property(a => a.RepositoryIds).IsRequired().HasMaxLength(4000);
+            entity.Property(a => a.PlanFingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(a => a.Summary).IsRequired().HasMaxLength(4000);
+            entity.HasIndex(a => a.State);
         });
 
         modelBuilder.Entity<WorkspaceRepositoryLink>(entity =>

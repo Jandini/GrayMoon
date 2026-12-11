@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
@@ -269,7 +269,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             else
             {
                 _hideTreePendingRestore = false;
-                // Remembered file is gone (or unrestorable): tree is forced visible — treat like the
+                // Remembered file is gone (or unrestorable): tree is forced visible - treat like the
                 // user showed it, so the next file click does not hide it again from the old preference.
                 await CollapseDiffReviewWhenTreeForcedVisibleAsync();
             }
@@ -680,7 +680,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         await ClearMarkdownViewerAsync();
-        // Tree is forced visible without a file — same as the user showing it (persist collapsed).
+        // Tree is forced visible without a file - same as the user showing it (persist collapsed).
         await CollapseDiffReviewWhenTreeForcedVisibleAsync();
     }
 
@@ -914,6 +914,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         var jobContextId = RequireSelectedContextId();
         StartPageJob(
             isStage ? "Staging repository..." : "Unstaging repository...",
+            isStage ? OperationDescriptors.ChangesStage : OperationDescriptors.ChangesUnstage,
             async (job, ct) =>
             {
                 var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);

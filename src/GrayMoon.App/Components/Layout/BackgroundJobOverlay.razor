@@ -6,14 +6,17 @@
 
 @if (_job is { State: BackgroundJobState.Running })
 {
+    @* Cancelling: the work was asked to stop and still runs; the overlay stays until it has, without a second Abort. *@
     <LoadingOverlay IsVisible="true"
-                    Message="@_job.DisplayMessage"
+                    Message="@(_job.IsCancelling ? CancellingMessage : _job.DisplayMessage)"
                     TerminalBuffer="@_job.Terminal"
-                    OnAbort="@HandleAbort"
+                    OnAbort="@(_job.IsCancelling ? default : EventCallback.Factory.Create(this, HandleAbort))"
                     OnBackground="@(_job.CanRunInBackground ? EventCallback.Factory.Create(this, HandleBackground) : default)" />
 }
 
 @code {
+    internal const string CancellingMessage = "Cancelling - waiting for the current step to stop...";
+
     private BackgroundJobHandle? _job;
 
     protected override void OnInitialized()
@@ -43,8 +46,7 @@
 
     private void UpdateJob()
     {
-        var key = new Uri(Nav.Uri).AbsolutePath.ToLowerInvariant();
-        _job = JobService.GetJob(key);
+        _job = JobService.FindOverlayJob(new Uri(Nav.Uri));
     }
 
     private void HandleAbort() => _job?.Abort();

@@ -57,6 +57,11 @@ public static partial class Migrations
         (23, "Feature repository removal outcome", dbContext => MigrateFeatureRepositoryRemovalOutcomeAsync(dbContext)),
         (24, "Effective version evidence key", dbContext => MigrateEffectiveVersionEvidenceKeyAsync(dbContext)),
         (25, "Remove the terminal colour setting", dbContext => MigrateRemovedTerminalColorSchemeAsync(dbContext)),
+        (26, "MCP grants and Workspace switch", dbContext => MigrateMcpAccessAsync(dbContext)),
+        (27, "Context state revision", dbContext => MigrateContextStateRevisionAsync(dbContext)),
+        (28, "Repository catalog freshness", dbContext => MigrateCatalogFreshnessAsync(dbContext)),
+        (29, "Operation journal, holds and approvals", dbContext => MigrateOperationJournalAsync(dbContext)),
+        (30, "Integration authorizations", dbContext => MigrateIntegrationAuthorizationsAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -95,6 +100,11 @@ public static partial class Migrations
             await AddEffectiveVersionColumnsAsync(conn);
             // The same reason: strict step 24 repeats this idempotently.
             await AddEffectiveVersionEvidenceKeyColumnAsync(conn);
+            // Older strict steps load Workspaces and Feature contexts through EF, whose model has these columns;
+            // strict steps 26 and 27 repeat them idempotently and record the version.
+            await MigrateMcpAccessAsync(dbContext, logger);
+            await MigrateContextStateRevisionAsync(dbContext, logger);
+            await MigrateCatalogFreshnessAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

@@ -1,0 +1,349 @@
+@page "/ai-operations"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using GrayMoon.App.Components.AiOperations
+@using GrayMoon.App.Services.Operations
+@using GrayMoon.Application.Operations
+@implements IDisposable
+@inject AiOperationsControls Controls
+@inject IToastService ToastService
+@inject ILogger<AiOperations> Logger
+
+<PageTitle>AI Operations - GrayMoon</PageTitle>
+
+<div class="container-fluid page-container grid-page">
+    <div class="grid-page-header">
+        <h2>AI Operations</h2>
+        <p class="text-muted">What AI agents asked GrayMoon to do on this computer. Only what GrayMoon did is shown, never an agent's own work.</p>
+    </div>
+
+    <div class="grid-page-body ai-ops">
+        @if (loadError is not null)
+        {
+            <Callout Severity="MessageSeverity.Error" Text="@loadError" />
+        }
+
+        @if (view.Approvals.Count > 0 || view.Authorizations.Count > 0)
+        {
+            <section class="ai-ops__section" aria-labelledby="ai-ops-decide">
+                <h3 id="ai-ops-decide" class="ai-ops__title">Waiting for your decision</h3>
+                @foreach (var approval in view.Approvals)
+                {
+                    <div class="ai-ops__item" @key="approval.ApprovalId">
+                        <div class="ai-ops__text">
+                            <div class="ai-ops__name">@IntentName(approval.Intent) in @view.ScopeName(approval.Scope)</div>
+                            <div class="ai-ops__detail">Asked by @view.ClientName(approval.GrantId) at @Time(approval.RequestedAt); waits until @Time(approval.ExpiresAt). Approving allows this exact request once; if anything it shows changes first, nothing runs.</div>
+                            <pre class="ai-ops__summary">@approval.Summary</pre>
+                        </div>
+                        <div class="ai-ops__actions">
+                            @if (confirming == approval.ApprovalId)
+                            {
+                                <button type="button" class="btn btn-sm btn-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ApproveAsync(approval.ApprovalId), approved: true)">Yes, approve</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => confirming = null">Cancel</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" disabled="@busy" @onclick="() => confirming = approval.ApprovalId">Approve...</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@busy" title="AI work in this scope stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyAsync(approval.ApprovalId), approved: false)">Deny</button>
+                            }
+                        </div>
+                    </div>
+                }
+                @foreach (var authorization in view.Authorizations)
+                {
+                    <div class="ai-ops__item" @key="authorization.AuthorizationId">
+                        <div class="ai-ops__text">
+                            <div class="ai-ops__name">Integrate pull requests in @view.ScopeName(authorization.WorkspaceId, authorization.ContextId) <span class="badge text-bg-secondary">@AuthorizationState(authorization.State)</span></div>
+                            <div class="ai-ops__detail">Asked by @view.ClientName(authorization.GrantId) at @Time(authorization.RequestedAt). @(authorization.State == IntegrationAuthorizationState.Pending ? $"Waits until {Time(authorization.ExpiresAt)}. Approving allows one run of up to {authorization.MaxWaves} waves until 4 hours from now; you can revoke it at any time." : $"Allowed until {Time(authorization.ExpiresAt)}. Revoking stops before the next merge.")</div>
+                            <pre class="ai-ops__summary">@authorization.Summary</pre>
+                        </div>
+                        <div class="ai-ops__actions">
+                            @if (authorization.State == IntegrationAuthorizationState.Pending)
+                            {
+                                @if (confirming == authorization.AuthorizationId)
+                                {
+                                    <button type="button" class="btn btn-sm btn-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ApproveIntegrationAsync(authorization.AuthorizationId), approved: true)">Yes, approve</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => confirming = null">Cancel</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" disabled="@busy" @onclick="() => confirming = authorization.AuthorizationId">Approve...</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@busy" title="AI work in this Feature stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyIntegrationAsync(authorization.AuthorizationId), approved: false)">Deny</button>
+                                }
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.RevokeIntegrationAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
+                            }
+                        </div>
+                    </div>
+                }
+            </section>
+        }
+
+        <section class="ai-ops__section" aria-labelledby="ai-ops-active">
+            <h3 id="ai-ops-active" class="ai-ops__title">Running</h3>
+            @if (view.Active.Count == 0)
+            {
+                <p class="text-muted small mb-0">No AI work is running.</p>
+            }
+            @foreach (var operation in view.Active)
+            {
+                <div class="ai-ops__item" @key="operation.Id">
+                    <div class="ai-ops__text">
+                        <div class="ai-ops__name">@IntentName(operation.Intent) in <a href="@ContextHref(operation.Scope)">@view.ScopeName(operation.Scope)</a></div>
+                        <div class="ai-ops__detail">@operation.Actor.Label, started @Time(operation.StartedAt). @StateText(operation)@(string.IsNullOrEmpty(operation.Progress) ? "" : $" {operation.Progress}")</div>
+                    </div>
+                    <div class="ai-ops__actions">
+                        @if (operation.CancelRequest is null)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-danger text-nowrap" disabled="@busy" title="Asks this operation to stop and holds AI work in its scope until you resume it" @onclick="() => Abort(operation.Id)">Abort</button>
+                        }
+                        else
+                        {
+                            <span class="text-muted small text-nowrap">Cancelling...</span>
+                        }
+                    </div>
+                </div>
+            }
+        </section>
+
+        @if (view.Holds.Count > 0)
+        {
+            <section class="ai-ops__section" aria-labelledby="ai-ops-holds">
+                <h3 id="ai-ops-holds" class="ai-ops__title">Held</h3>
+                @foreach (var hold in view.Holds)
+                {
+                    <div class="ai-ops__item" @key="hold.HoldId">
+                        <div class="ai-ops__text">
+                            <div class="ai-ops__name">AI work is stopped in @view.ScopeName(hold.WorkspaceId, hold.ContextId?.Value)</div>
+                            <div class="ai-ops__detail">@HoldReason(hold.Reason) by @hold.PlacedBy at @Time(hold.PlacedAt). Agents get "ask the user" until you resume; resuming starts nothing.</div>
+                        </div>
+                        <div class="ai-ops__actions">
+                            <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ResumeAsync(hold.HoldId), approved: true)">Resume AI</button>
+                        </div>
+                    </div>
+                }
+            </section>
+        }
+
+        @if (view.NeedsReview.Count > 0)
+        {
+            <section class="ai-ops__section" aria-labelledby="ai-ops-review">
+                <h3 id="ai-ops-review" class="ai-ops__title">To review after a restart</h3>
+                @foreach (var receipt in view.NeedsReview)
+                {
+                    <div class="ai-ops__item" @key="receipt.Id">
+                        <div class="ai-ops__text">
+                            <div class="ai-ops__name">@IntentName(receipt.Intent) in <a href="@ContextHref(receipt.Scope)">@view.ScopeName(receipt.Scope)</a></div>
+                            <div class="ai-ops__detail">@receipt.ActorLabel, started @Time(receipt.AcceptedAt). GrayMoon stopped while it ran, so its result is unknown; check the repositories. It was not run again.</div>
+                        </div>
+                        <div class="ai-ops__actions">
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.MarkReviewedAsync(receipt.Id), approved: true)">Mark reviewed</button>
+                        </div>
+                    </div>
+                }
+            </section>
+        }
+
+        <section class="ai-ops__section" aria-labelledby="ai-ops-recent">
+            <h3 id="ai-ops-recent" class="ai-ops__title">Recent</h3>
+            @if (view.Recent.Count == 0)
+            {
+                <p class="text-muted small mb-0">No AI operations yet.</p>
+            }
+            else
+            {
+                <table class="table table-sm table-dark ai-ops__table">
+                    <thead>
+                        <tr><th scope="col">Started</th><th scope="col">Client</th><th scope="col">Operation</th><th scope="col">Where</th><th scope="col">Result</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var receipt in view.Recent)
+                        {
+                            <tr @key="receipt.Id">
+                                <td class="text-nowrap">@Time(receipt.AcceptedAt)</td>
+                                <td>@receipt.ActorLabel</td>
+                                <td>@IntentName(receipt.Intent)</td>
+                                <td><a href="@ContextHref(receipt.Scope)">@view.ScopeName(receipt.Scope)</a></td>
+                                <td>
+                                    <span class="badge @OutcomeBadge(receipt)">@OutcomeText(receipt)</span>
+                                    @if (!string.IsNullOrEmpty(receipt.Summary))
+                                    {
+                                        <span class="ai-ops__detail ms-1">@receipt.Summary</span>
+                                    }
+                                    @if (receipt.CancelActorLabel is not null)
+                                    {
+                                        <span class="ai-ops__detail ms-1">Cancel requested by @receipt.CancelActorLabel.</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+    </div>
+</div>
+
+@code {
+    private AiOperationsView view = AiOperationsView.Empty;
+    private string? loadError;
+    private string? confirming;
+    private bool busy;
+    private bool _disposed;
+    private int _reloads;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Controls.Changed += OnControlsChanged;
+        await ReloadAsync();
+    }
+
+    private void OnControlsChanged()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(ReloadAsync);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>Reads on the dispatcher's await, applies only the newest read.</summary>
+    private async Task ReloadAsync()
+    {
+        var reload = ++_reloads;
+        try
+        {
+            var loaded = await Controls.LoadAsync();
+            if (_disposed || reload != _reloads)
+                return;
+            view = loaded;
+            loadError = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "AI Operations could not be read");
+            if (_disposed)
+                return;
+            loadError = "AI Operations could not be read. " + ex.Message;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task DecideAsync(Func<Task<bool>> decide, bool approved)
+    {
+        busy = true;
+        try
+        {
+            if (!await decide())
+                ToastService.ShowWarning("Nothing changed: it was already decided, used or expired, or GrayMoon released it.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "An AI Operations decision failed");
+            ToastService.ShowError("That did not work: " + ex.Message);
+        }
+        finally
+        {
+            busy = false;
+            confirming = null;
+        }
+
+        await ReloadAsync();
+    }
+
+    private void Abort(OperationId id)
+    {
+        var result = Controls.Abort(id);
+        if (result == CancelResult.AlreadySettled)
+            ToastService.Show("It had already finished.");
+    }
+
+    private static string Time(DateTimeOffset value) => value.ToLocalTime().ToString("g");
+
+    private static string Time(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("g");
+
+    private static string ContextHref(OperationScope scope) =>
+        scope.ContextId is { } contextId ? $"workspaces/{scope.WorkspaceId}/changes?context={contextId.Value}" : $"workspaces/{scope.WorkspaceId}";
+
+    internal static string IntentName(string intent) => intent switch
+    {
+        "workspace.refresh" => "Refresh",
+        "workspace.pull" => "Pull",
+        "workspace.update" => "Update dependencies",
+        "workspace.prepare" => "Prepare Workspace",
+        "workspace.push" => "Push",
+        "repository.add" => "Add repositories",
+        "changes.stage" => "Stage",
+        "changes.unstage" => "Unstage",
+        "changes.commit" => "Commit",
+        "changes.commit-push" => "Commit and push",
+        "workspace.restore" => "Restore",
+        "pull-request.create" => "Create pull request",
+        "pull-request.merge" => "Merge pull request",
+        "feature.create" => "Create Feature",
+        "feature.repair" => "Repair Feature",
+        "feature.remove" => "Remove Feature",
+        "integration.run" => "Integrate pull requests",
+        _ => intent,
+    };
+
+    private static string StateText(OperationSnapshot operation) => operation.State switch
+    {
+        ExecutionState.Cancelling => "Cancelling; the lock is kept until it stops.",
+        ExecutionState.AwaitingApproval => "Waiting for approval.",
+        ExecutionState.Accepted => "Starting.",
+        _ => "Running.",
+    };
+
+    private static string AuthorizationState(IntegrationAuthorizationState state) => state switch
+    {
+        IntegrationAuthorizationState.Pending => "waiting",
+        IntegrationAuthorizationState.Approved => "approved",
+        IntegrationAuthorizationState.Running => "running",
+        _ => state.ToString().ToLowerInvariant(),
+    };
+
+    private static string HoldReason(OperationHoldReason reason) => reason switch
+    {
+        OperationHoldReason.UserAbort => "Aborted",
+        OperationHoldReason.ApprovalDenied => "A request was denied",
+        _ => reason.ToString(),
+    };
+
+    private static string OutcomeText(OperationReceiptView receipt) => receipt.State switch
+    {
+        ExecutionState.RecoveryRequired => "needs review",
+        ExecutionState.Settled => receipt.Outcome switch
+        {
+            OperationOutcomeStatus.Succeeded => "succeeded",
+            OperationOutcomeStatus.NoOp => "nothing to do",
+            OperationOutcomeStatus.Skipped => "skipped",
+            OperationOutcomeStatus.Blocked => "blocked",
+            OperationOutcomeStatus.Failed => "failed",
+            OperationOutcomeStatus.Cancelled => "cancelled",
+            OperationOutcomeStatus.Partial => "partly done",
+            _ => "unknown",
+        },
+        _ => "running",
+    };
+
+    private static string OutcomeBadge(OperationReceiptView receipt) => receipt.Outcome switch
+    {
+        _ when receipt.State != ExecutionState.Settled => "text-bg-warning",
+        OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp => "text-bg-success",
+        OperationOutcomeStatus.Failed or OperationOutcomeStatus.Unknown => "text-bg-danger",
+        _ => "text-bg-secondary",
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Controls.Changed -= OnControlsChanged;
+    }
+}

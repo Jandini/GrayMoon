@@ -1,6 +1,8 @@
 using GrayMoon.App.Services.Queries;
 using GrayMoon.App.Services.Security;
+using GrayMoon.Application;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,9 +20,10 @@ public sealed class McpBaselineCharacterizationTests
 {
     private const int WorkspaceId = 9;
 
-    // Phase 2.2: Abort must become "cancellation requested", and Aborted only a settled fact.
+    // Inverted in step B (contract 8.3): Abort is a cancel request. The operation shows Cancelling, still projects
+    // Running and keeps its lock until the work returns; Aborted is only a settled fact.
     [Fact]
-    public async Task Abort_reports_Aborted_while_the_work_still_runs_and_holds_the_lock()
+    public async Task Abort_is_a_cancel_request_and_the_operation_holds_its_lock_until_the_work_returns()
     {
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
         var entered = NewLatch();
@@ -45,20 +48,26 @@ public sealed class McpBaselineCharacterizationTests
             out var operation));
         await entered.Task;
 
-        ((WorkspaceOperation)operation).Abort();
+        var concrete = (WorkspaceOperation)operation;
+        concrete.Abort();
 
-        Assert.Equal(BackgroundJobState.Aborted, ((WorkspaceOperation)operation).State);
+        Assert.Equal(BackgroundJobState.Running, concrete.State);
+        Assert.Equal(ExecutionState.Cancelling, concrete.ExecutionState);
+        Assert.Equal(OperationOrigin.Ui, concrete.CancelRequest!.Actor.Origin);
         Assert.False(operation.WhenCompleted.IsCompleted);
         Assert.True(runner.IsContextBusy(context));
 
         cleanupMayFinish.SetResult();
         await operation.WhenCompleted;
         Assert.False(runner.IsContextBusy(context));
+        Assert.Equal(BackgroundJobState.Aborted, concrete.State);
+        Assert.Equal(OperationOutcomeStatus.Cancelled, concrete.Outcome);
     }
 
-    // Phase 2.2: the outcome must come from what the work did, not from the abort click.
+    // Inverted in step B (contract 8.3): the outcome comes from what the work did, not from the abort click; the
+    // cancel request is kept beside it.
     [Fact]
-    public async Task Work_that_finishes_despite_an_abort_is_still_recorded_as_Aborted()
+    public async Task Work_that_finishes_despite_an_abort_is_Completed_with_the_cancel_request_recorded()
     {
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
         var entered = NewLatch();
@@ -82,11 +91,15 @@ public sealed class McpBaselineCharacterizationTests
         await operation.WhenCompleted;
 
         Assert.True(sideEffectDone);
-        Assert.Equal(BackgroundJobState.Aborted, ((WorkspaceOperation)operation).State);
+        var concrete = (WorkspaceOperation)operation;
+        Assert.Equal(BackgroundJobState.Completed, concrete.State);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, concrete.Outcome);
+        Assert.NotNull(concrete.CancelRequest);
     }
 
-    // Phase 1.3 / 2.1: the lifecycle has no place for a business outcome, so a failed or partial result that
-    // does not throw ends as Completed.
+    // Still true for a legacy delegate that returns only a Task (contract 8.3): it is Completed and flagged
+    // unclassified, so the callers still to migrate can be counted. Work that reports an outcome is settled from it
+    // (OperationCoordinatorTests).
     [Fact]
     public async Task Work_that_returns_normally_is_Completed_whatever_it_achieved()
     {
@@ -105,11 +118,13 @@ public sealed class McpBaselineCharacterizationTests
 
         Assert.False(businessResultSucceeded);
         Assert.Equal(BackgroundJobState.Completed, ((WorkspaceOperation)operation).State);
+        Assert.True(((WorkspaceOperation)operation).ToSnapshot().Unclassified);
     }
 
-    // Phase 1.2: every running operation of a workspace must be listable.
+    // Inverted in step B (contract 8.4): every running operation of a Workspace is listable. GetRunning stays a
+    // one-operation projection for its old callers.
     [Fact]
-    public async Task GetRunning_shows_one_operation_when_two_contexts_run()
+    public async Task ListActive_shows_every_operation_when_two_contexts_run()
     {
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
         var release = NewLatch();
@@ -123,14 +138,20 @@ public sealed class McpBaselineCharacterizationTests
         Assert.NotSame(first, second);
         Assert.NotNull(runner.GetRunningForContext(new WorkspaceFeatureContextId(1)));
         Assert.NotNull(runner.GetRunningForContext(new WorkspaceFeatureContextId(2)));
+        var listed = TestCoordinator.Over(runner).ListActive(WorkspaceId);
+        Assert.Equal(2, listed.Count);
+        Assert.Equal(
+            new[] { ((WorkspaceOperation)first).Id.Value, ((WorkspaceOperation)second).Id.Value }.Order(StringComparer.Ordinal),
+            listed.Select(s => s.Id.Value).Order(StringComparer.Ordinal));
 
         release.SetResult();
         await Task.WhenAll(first.WhenCompleted, second.WhenCompleted);
     }
 
-    // Phase 1.2 / 2.2: a refused start must not hand the refused caller the other caller's operation to abort.
+    // Inverted in step B (contract 8.4): a refused start gets a snapshot of the holder and nothing that can cancel it,
+    // through the coordinator and through a page's refused job handle.
     [Fact]
-    public async Task A_refused_start_returns_the_running_operation_and_the_refused_caller_can_abort_it()
+    public async Task A_refused_start_gets_only_a_snapshot_and_cannot_abort_the_running_operation()
     {
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
         var entered = NewLatch();
@@ -155,15 +176,29 @@ public sealed class McpBaselineCharacterizationTests
             out var first));
         await entered.Task;
 
-        var started = runner.TryStartContext(
-            context, WorkspaceId, "second", WorkspaceJobKeys.ContextOverlayKey(WorkspaceId, 1), "Second...",
-            (_, _) => Task.CompletedTask,
-            out var handedToSecondCaller);
+        var coordinator = TestCoordinator.Over(runner);
+        var refusal = coordinator.TryAdmit(
+            new OperationRequest(
+                OperationDescriptors.PageJob("Second...") with { Structural = false },
+                OperationScope.Context(WorkspaceId, context),
+                OperationActor.Human),
+            (_, _) => Task.FromResult(OperationOutcomeReport.Succeeded()));
 
-        Assert.False(started);
-        Assert.Same(first, handedToSecondCaller);
+        Assert.False(refusal.Admitted);
+        Assert.Equal(AdmissionRefusal.Busy, refusal.Refusal);
+        Assert.Equal(((WorkspaceOperation)first).Id, refusal.Holder!.Id);
 
-        ((WorkspaceOperation)handedToSecondCaller).Abort();
+        using var tab = new BackgroundJobService(coordinator, new GrayMoon.App.Services.Ui.ToastService(), NullLogger<BackgroundJobService>.Instance);
+        var refusedHandle = tab.StartJob(WorkspaceJobKeys.ContextOverlayKey(WorkspaceId, 1), "Second...", (_, _) => Task.CompletedTask);
+        Assert.False(refusedHandle.WasStarted);
+        refusedHandle.Abort();
+
+        Assert.False(observedCancel.Task.IsCompleted);
+        Assert.Null(((WorkspaceOperation)first).CancelRequest);
+        Assert.Equal(ExecutionState.Running, ((WorkspaceOperation)first).ExecutionState);
+
+        // A human viewer of the running operation (not a refused start) may still cancel it.
+        coordinator.RequestCancel(((WorkspaceOperation)first).Id, OperationActor.Human, null);
         await observedCancel.Task;
         await first.WhenCompleted;
     }
@@ -193,10 +228,11 @@ public sealed class McpBaselineCharacterizationTests
         Assert.Equal(all, withUnknownField);
     }
 
-    // Phase 3.1: /mcp is neither a REST path nor a hub path, so only the Host header is checked for it today.
-    // A page on another site that reaches a loopback host passes with its Origin unchecked.
+    // Phase 3.1 (inverted in step A): /mcp used to be neither a REST path nor a hub path, so only the Host header
+    // was checked and a page on another site that reached a loopback host passed with its Origin unchecked. Any
+    // Origin on /mcp is now refused before the request reaches the MCP gate.
     [Fact]
-    public async Task A_post_to_mcp_with_a_foreign_origin_passes_the_request_security_middleware()
+    public async Task A_post_to_mcp_with_a_foreign_origin_is_refused_by_the_request_security_middleware()
     {
         var reachedNext = false;
         var configuration = new ConfigurationBuilder()
@@ -220,7 +256,8 @@ public sealed class McpBaselineCharacterizationTests
         await middleware.InvokeAsync(context);
 
         Assert.False(RequestSecurityMiddleware.IsRestPath("/mcp"));
-        Assert.True(reachedNext);
+        Assert.False(reachedNext);
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
     }
 
     private static TaskCompletionSource NewLatch() => new(TaskCreationOptions.RunContinuationsAsynchronously);

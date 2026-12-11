@@ -21,4 +21,15 @@ public sealed class WriteRepositoryFileRequest : WorkspaceCommandRequest, IRepos
     /// <summary>When true (default) the existing bytes are compared first and the write is skipped when equal.</summary>
     [JsonPropertyName("onlyIfChanged")]
     public bool OnlyIfChanged { get; set; } = true;
+
+    /// <summary>
+    /// Compare and swap: when set, the file is written only while its current bytes have this SHA-256 (lowercase
+    /// hex). Otherwise nothing is written and the response is a conflict with the current hash.
+    /// </summary>
+    [JsonPropertyName("expectedSha256")]
+    public string? ExpectedSha256 { get; set; }
+
+    /// <summary>Compare and swap: the file is created only when it does not exist; otherwise the response is a conflict.</summary>
+    [JsonPropertyName("mustNotExist")]
+    public bool MustNotExist { get; set; }
 }

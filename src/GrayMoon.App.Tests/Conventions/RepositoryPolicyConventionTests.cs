@@ -47,6 +47,8 @@ public sealed class RepositoryPolicyConventionTests
             "Shows the branch the repositories share; a tag checkout has no branch to show.",
         ["GrayMoon.App.Components.Pages.WorkspaceRepositoriesRow"] =
             "Shows the tag and passes it to badges; whether a badge is active is asked of the policy.",
+        ["GrayMoon.App.Services.Mcp.McpContextReads"] =
+            "Reports the stored tag to an AI agent in the read tools; it decides no operation.",
         ["GrayMoon.App.Components.Pages.WorkspaceRepositories"] =
             "Shows tag state and passes it to badges; 'Skip repos on tags' in the Workspace-wide dialogs is a user option, "
             + "not a rule.",

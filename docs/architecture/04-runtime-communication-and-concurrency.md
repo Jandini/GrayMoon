@@ -169,7 +169,7 @@ App side:
 
 ## 3. App-side operation locking
 
-`WorkspaceOperationRunner` is the process-wide mutation coordinator. It implements both `IWorkspaceOperationRunner` and the hierarchical `IWorkspaceOperationLock`.
+`OperationCoordinator` (singleton, `Services/Jobs/OperationCoordinator.cs`, contract `IOperationCoordinator` in `GrayMoon.Application/Operations`) is the only way to start Workspace work. It admits an `OperationRequest` (an intent descriptor, a scope, and an actor: Ui, Rest, Mcp or System) over `WorkspaceOperationRunner`, the process-wide hierarchical lock, whose start methods are internal to it (`OperationStartConventionTests` fails on any other caller). The runner implements only the reads of `IWorkspaceOperationRunner`; the coordinator implements `IWorkspaceOperationLock`, the port the facades use.
 
 The lock has two levels:
 
@@ -178,7 +178,13 @@ structural (TryStartStructural)   whole Workspace; refused while any context mut
 context    (TryStartContext)      one per WorkspaceFeatureContextId; refused while a structural one runs
 ```
 
-Mutations in different contexts (the special Workspace and Feature A, or Feature A and Feature B) can run concurrently. A second mutation in the same context does not start; the caller attaches to the running one.
+Mutations in different contexts (the special Workspace and Feature A, or Feature A and Feature B) can run concurrently. A second mutation in the same context does not start: the caller gets a snapshot of the holder (`AdmissionResult.Holder`; in a page, a view handle whose Abort and Background do nothing), never something that can cancel it. There is no queue.
+
+An operation has three separate parts: `ExecutionState` (Accepted, Running, Cancelling, Settled; AwaitingApproval and RecoveryRequired come with the journal), `Outcome` (`OperationOutcomeStatus`, set when it settles) and `CancelRequest` (who asked, when, why). Abort is a cancel request: the state becomes Cancelling, the token is cancelled once, and the lock is held until the work returns; the overlay says "Cancelling - waiting for the current step to stop..." and offers no second Abort. The outcome comes from the work: its `OperationOutcomeReport`, or for older work that returns nothing, Succeeded marked unclassified; a cancellation after a cancel request is Cancelled, or Partial when a target already changed; a cancellation nobody asked for, or any other exception, is Failed. The page's `BackgroundJobState` is a projection: Running until settled, then Completed (Succeeded, NoOp, Skipped, Partial), Aborted (Cancelled) or Faulted. Settling records the outcome, releases the lock, then publishes the settled state, so a listener can start the next operation at once. One `OperationId` (128 random bits) names the operation in the lock, the logs (`GrayMoonOperationContext`) and later the journal and MCP receipts.
+
+Who may cancel: a person (Ui) or System may cancel any operation; Rest and Mcp only an operation started under the same actor. Closing a tab never cancels a Workspace operation; another tab sees it and can cancel it.
+
+Join rule for the facades: while an admitted operation runs, `OperationAmbient` (an `AsyncLocal`) names it. A facade's `TryStartStructural` / `TryStartContext` inside it runs as a phase of that operation (same id, token and terminal, no new lock) when the operation's scope covers the request, and is refused and logged as an error when it does not. Outside any operation the facade's start is admitted for a person.
 
 Structural operation kinds:
 
@@ -194,11 +200,15 @@ legacy TryStart              treated as structural; also REST WorkspaceCommandHt
 
 Remove Feature is not structural and takes no Workspace lock (section 3A).
 
-`BackgroundJobService` picks the level from the job key: keys shaped `/workspaces/{id}/ctx/{contextId}/...` (`WorkspaceJobKeys.ContextOverlayKey`) take a context lock; other `/workspaces/{id}...` keys take the legacy (structural) lock.
+`BackgroundJobService.StartWorkspaceJob(key, message, descriptor, scope, work)` admits a page job with the scope the page captured when it queued the job. The Git Changes page does that: stage, unstage, commit and undo lock only the selected context (commit with "Push committed" stays structural, because the push writes rows all contexts share), and its key is the path plus the URL's `?context=` (`WorkspaceJobKeys.ContextPageKey`). `BackgroundJobOverlay` looks up that key first and then the bare path, so a tab on another Feature neither shows nor can abort the job. Other page jobs still go through `StartJob`, which picks the level from the key: `/workspaces/{id}/ctx/{contextId}/...` takes a context lock, any other `/workspaces/{id}...` key the structural lock. Restore, dependency update, push and prepare are still structural.
 
 This protects multi-step orchestration from overlapping writes and Git operations.
 
-`BackgroundJobService` is not the lock itself. It attaches UI/circuit job handles and overlays to process-wide operations.
+`BackgroundJobService` is not the lock itself. It attaches UI/circuit job handles and overlays to process-wide operations. It never attaches an AI operation (actor Mcp): `GetJob` skips them, so no page shows an overlay for AI work, and `IsRunning` / `IsBusyFor` count only work that is not an agent's, so AI work never disables a page. The coordinator's admission stays the authority: when a person's page job is refused because an AI operation holds the lock, `BackgroundJobService` posts the conflict card (`AiConflictKey`, a `CornerResult` with `CornerAction`s: View AI Operations, Abort of that operation id) instead of `StartRefusedMessage`, and attaches nothing.
+
+AI operations (actor Mcp) get three more rules at the coordinator. A person's hold (`OperationHoldStore`) on a context, or on the whole Workspace, refuses every AI start it covers with `Held`, for every grant; it never refuses a person or a read. A person's cancel of AI work places that hold (on the context, or the Workspace for structural work) and writes it to the database before the cancel returns; a cancel by the agent itself or by System places none. A denied approval places one too. Only a person releases a hold, in GrayMoon (`HumanOnlyDecisionConventionTests` fails on any other caller of `ReleaseAsync`, `ApproveAsync` or `DenyAsync`). Each AI operation is journaled (`OperationJournal`): the row is written as the first step of its work, and a write that fails settles the operation Failed without running anything; the settled row is written before the lock is released.
+
+Worker delivery: `WorkerBridge.SendCommandAsync` tells the operation on its flow when a command was sent and its reply never came (the Worker connection dropped, the command timed out, or it was cancelled after the send). "Sent" means SignalR's `SendAsync` returned; without a Worker change the App cannot see the Worker receive it, so this errs toward "may have run". An operation that then fails settles with outcome Unknown and execution state RecoveryRequired (its lock is released; the page shows it as Faulted). A command refused or failed before the send, or answered, keeps its normal outcome. A cancel after the send keeps Cancelled or Partial.
 
 `IWorkspaceLockedOperation.RunBackgroundableAsync(work)` marks a phase of a locked operation as backgroundable: while it runs the overlay shows Background instead of Abort, and Background cancels only that phase's token (section 5F).
 

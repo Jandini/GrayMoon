@@ -37,6 +37,9 @@ public sealed class WorkspaceManifestService(
     public const string CodeGraphNeedsWorkspaceRepositoryMessage =
         "CodeGraph lives in the Workspace definition and needs a Workspace repository.";
 
+    public const string McpNeedsWorkspaceRepositoryMessage =
+        "Letting AI agents use GrayMoon is a setting of the Workspace definition and needs a Workspace repository.";
+
     public const string DefinitionNotFoundMessage = "The Workspace definition was not found.";
 
     /// <summary>
@@ -352,7 +355,7 @@ public sealed class WorkspaceManifestService(
                 manifest = WorkspaceManifestSchemaPolicy.KeepSchema(manifest, existing);
                 manifest = WorkspaceRepositoryRevisionPins.CopyOnto(manifest, existing);
                 // File-owned sections: the database has no copy of them, so the file's value is kept.
-                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai };
+                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp };
 
                 // Version files of repositories that are not linked here could not be imported; keep them in the file.
                 await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -484,7 +487,63 @@ public sealed class WorkspaceManifestService(
     public async Task<bool> IsCodeGraphEnabledAsync(int workspaceId, CancellationToken cancellationToken = default)
         => await GetCodeGraphSwitchAsync(workspaceId, cancellationToken) == true;
 
-    public async Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
+    public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        SetFileOwnedSwitchAsync(workspaceId, m => m with { CodeGraph = enabled }, CodeGraphNeedsWorkspaceRepositoryMessage, "codegraph", cancellationToken);
+
+    public async Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
+    {
+        var result = await SetFileOwnedSwitchAsync(
+            workspaceId, m => m with { Mcp = enabled }, McpNeedsWorkspaceRepositoryMessage, "mcp", cancellationToken);
+        if (result.Success)
+            await StoreMcpSwitchAsync(workspaceId, enabled, cancellationToken);
+        return result;
+    }
+
+    public async Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            if (args.WorkspaceRepositoryName is null)
+            {
+                await StoreMcpSwitchAsync(workspaceId, false, cancellationToken);
+                return null;
+            }
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
+                workerBridge, args, manifestFile.FileName, cancellationToken);
+            // A read that failed says nothing about the switch: the stored copy is left as it is.
+            if (read.Error is not null)
+                return null;
+            WorkspaceManifest? manifest = null;
+            if (read.Found && !manifestFile.TryParse(read.Content ?? string.Empty, out manifest, out _))
+                return null;
+
+            var value = manifest?.Mcp;
+            await StoreMcpSwitchAsync(workspaceId, value == true, cancellationToken);
+            return value;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Reading the mcp setting failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return null;
+        }
+    }
+
+    private async Task StoreMcpSwitchAsync(int workspaceId, bool enabled, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await db.Workspaces
+            .Where(w => w.WorkspaceId == workspaceId && w.McpEnabled != enabled)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, enabled), cancellationToken);
+    }
+
+    private async Task<OperationResult> SetFileOwnedSwitchAsync(
+        int workspaceId,
+        Func<WorkspaceManifest, WorkspaceManifest> apply,
+        string noWorkspaceRepositoryMessage,
+        string switchName,
+        CancellationToken cancellationToken)
     {
         var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
@@ -492,7 +551,7 @@ public sealed class WorkspaceManifestService(
         {
             var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
             if (args.WorkspaceRepositoryName is null)
-                return OperationResult.Fail(CodeGraphNeedsWorkspaceRepositoryMessage);
+                return OperationResult.Fail(noWorkspaceRepositoryMessage);
 
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(
                 workerBridge, args, manifestFile.FileName, cancellationToken);
@@ -503,7 +562,7 @@ public sealed class WorkspaceManifestService(
             if (!manifestFile.TryParse(read.Content, out var manifest, out var parseError) || manifest is null)
                 return OperationResult.Fail(parseError ?? "The Workspace definition could not be read.");
 
-            var updated = manifest with { CodeGraph = enabled };
+            var updated = apply(manifest);
             var content = manifestFile.Serialize(updated);
             if (string.Equals(content, read.Content.Replace("\r\n", "\n"), StringComparison.Ordinal))
                 return OperationResult.Ok();
@@ -513,7 +572,7 @@ public sealed class WorkspaceManifestService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Writing the codegraph setting failed. WorkspaceId={WorkspaceId}", workspaceId);
+            logger.LogWarning(ex, "Writing the {Switch} setting failed. WorkspaceId={WorkspaceId}", switchName, workspaceId);
             return OperationResult.Fail(ex.Message);
         }
         finally
@@ -871,8 +930,58 @@ internal static class WorkspaceRepositoryFileAccess
         return OperationResult.Ok();
     }
 
+    /// <summary>
+    /// Compare and swap: writes only while the file still has <paramref name="expectedSha256"/>, or, when that is
+    /// null, only while it does not exist. A conflict writes nothing and returns the current hash (null: no file).
+    /// </summary>
+    public static async Task<(bool Written, bool Conflict, string? CurrentSha256, string? Error)> WriteConditionalAsync(
+        IWorkerBridge workerBridge,
+        WorkerWorkspaceArgs args,
+        string filePath,
+        string content,
+        string? expectedSha256,
+        CancellationToken cancellationToken)
+    {
+        var workspaceRepositoryName = args.WorkspaceRepositoryName
+            ?? throw new InvalidOperationException("The Workspace has no Workspace repository.");
+
+        var response = await workerBridge.SendCommandAsync(
+            WorkerHubMethods.WriteRepositoryFile,
+            new
+            {
+                workspaceName = args.WorkspaceFolderName,
+                workspaceRoot = args.WorkspaceRoot,
+                workspaceRepositoryName,
+                repositoryName = workspaceRepositoryName,
+                filePath,
+                content,
+                onlyIfChanged = true,
+                expectedSha256,
+                mustNotExist = expectedSha256 is null,
+            },
+            cancellationToken);
+
+        if (!response.Success)
+            return (false, false, null, response.Error ?? $"Could not write {filePath}.");
+
+        var data = WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
+        if (data is null)
+            return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
+        if (data.Conflict)
+            return (false, true, data.CurrentSha256, null);
+        if (!data.Success)
+            return (false, false, null, data.ErrorMessage ?? $"Could not write {filePath}.");
+        return (data.Written, false, data.CurrentSha256, null);
+    }
+
     internal sealed class WriteRepositoryFileWorkerResponse
     {
+        [System.Text.Json.Serialization.JsonPropertyName("conflict")]
+        public bool Conflict { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("currentSha256")]
+        public string? CurrentSha256 { get; set; }
+
         [System.Text.Json.Serialization.JsonPropertyName("success")]
         public bool Success { get; set; }
 

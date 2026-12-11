@@ -1,0 +1,166 @@
+using System.Security.Cryptography;
+using System.Text;
+using GrayMoon.App.Data;
+using GrayMoon.Application.Ai;
+using GrayMoon.Application.Features;
+using GrayMoon.Common.Ai;
+using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol.Protocol;
+
+namespace GrayMoon.App.Services.Mcp.Tools;
+
+/// <summary>
+/// <c>gm_git_evidence</c>: the evidence GrayMoon's own commit and pull request text generation reads (plan 4A.3), for
+/// an agent that writes the text itself. The same Worker collector, without a provider: nothing is generated and nothing
+/// is written. Patches, commit subjects and paths pass the redactor; a sensitive file never shows a patch. Bounded: at most
+/// <see cref="MaxRepositories"/> repositories and <c>maxFiles</c> files each, the rest counted. Read only.
+/// </summary>
+public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
+{
+    public const int MaxRepositories = 20;
+    public const int DefaultFiles = 30;
+
+    public McpToolDefinition Definition { get; } = new(
+        "gm_git_evidence",
+        "Git evidence",
+        "Compact, redacted Git evidence to write a commit message (purpose commit: staged or all changes) or a pull request text (purpose pull_request: the branch of the context against a base) yourself. detail summary lists files and commits; standard adds short patch excerpts. Read only; generates nothing.",
+        McpSchema.Object(
+            McpToolArguments.WorkspaceId,
+            McpToolArguments.ContextId,
+            McpProperty.Enum("purpose", "commit or pull_request.", ["commit", "pull_request"], required: true),
+            McpProperty.IntegerArray("repositoryIds", "Repositories to describe.", maxItems: MaxRepositories, required: true),
+            McpProperty.Enum("mode", "commit only: staged (default) or all changes.", ["staged", "all"]),
+            McpProperty.String("baseBranch", "pull_request only: the target branch. Omit for the default branch of each repository.", maxLength: 250),
+            McpProperty.Enum("detail", "summary (default) or standard (adds patch excerpts).", ["summary", "standard"]),
+            McpProperty.Integer("maxFiles", "Files listed per repository (default 30).", minimum: 1, maximum: 100)),
+        McpCapabilities.Read,
+        ReadOnly: true);
+
+    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    {
+        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        if (refusal is not null)
+            return refusal;
+        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")!.Distinct().ToList();
+        if (repositoryIds.Count == 0)
+            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "Name at least one repository.");
+        var kind = call.Arguments.StringOrNull("purpose") == "pull_request" ? GitEvidenceKind.PullRequest : GitEvidenceKind.Commit;
+        var mode = call.Arguments.StringOrNull("mode") == "all" ? GitCommitEvidenceMode.All : GitCommitEvidenceMode.Staged;
+        var withPatches = call.Arguments.StringOrNull("detail") == "standard";
+        var maxFiles = call.Arguments.IntOrNull("maxFiles") ?? DefaultFiles;
+
+        // Branches come from the context's stored state, never from the caller; only the base may be named.
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.WorkspaceRepositoryContextStates.AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == context!.ContextId && repositoryIds.Contains(s.WorkspaceRepository!.RepositoryId))
+            .Select(s => new { s.WorkspaceRepository!.RepositoryId, s.BranchName, s.WorkspaceRepository.DefaultBranchName })
+            .ToListAsync(cancellationToken);
+        var missing = repositoryIds.Except(rows.Select(r => r.RepositoryId)).ToList();
+        if (missing.Count > 0)
+            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments, $"Not in this context: {string.Join(", ", missing)}.");
+
+        var baseBranch = call.Arguments.StringOrNull("baseBranch")?.Trim();
+        var scopes = new List<GitEvidenceRepositoryScope>();
+        foreach (var row in rows.OrderBy(r => r.RepositoryId))
+        {
+            var scope = new GitEvidenceRepositoryScope { RepositoryId = row.RepositoryId };
+            if (kind == GitEvidenceKind.PullRequest)
+            {
+                scope.HeadBranch = row.BranchName;
+                scope.BaseBranch = string.IsNullOrEmpty(baseBranch) ? row.DefaultBranchName : baseBranch;
+                if (string.IsNullOrWhiteSpace(scope.HeadBranch) || string.IsNullOrWhiteSpace(scope.BaseBranch)
+                    || string.Equals(scope.HeadBranch, scope.BaseBranch, StringComparison.Ordinal))
+                {
+                    return McpResult.Refused("BaseBranchInvalid", McpNextAction.FixArguments,
+                        $"Repository {row.RepositoryId} has no branch, no base, or is on its base branch.");
+                }
+            }
+
+            scopes.Add(scope);
+        }
+
+        var limits = new GitEvidenceLimits
+        {
+            MaxInventoryFiles = Math.Max(maxFiles, 30),
+            MaxPatchBytesPerFile = withPatches ? 1_200 : 200,
+            MaxPatchBytesPerRepository = withPatches ? 6_000 : 1_200,
+            MaxHistoryCommits = 30,
+        };
+        await using var services = scopeFactory.CreateAsyncScope();
+        var collection = await services.ServiceProvider.GetRequiredService<IWorkspaceAiGenerationOperations>().CollectEvidenceAsync(
+            kind, context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), mode, scopes, limits, cancellationToken);
+        if (collection.Failure is { } failure)
+        {
+            return failure.Kind switch
+            {
+                AiGenerationErrorKind.WorkerUnavailable => McpResult.Refused("WorkerUnavailable", McpNextAction.StartWorker, failure.Message),
+                AiGenerationErrorKind.NothingToDescribe => McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { contextId = context.ContextId, message = failure.Message }),
+                _ => McpResult.Refused("EvidenceUnavailable", McpNextAction.None, failure.Message),
+            };
+        }
+
+        var redacted = 0;
+        string Clean(string text)
+        {
+            var clean = EvidenceRedactor.Redact(text, out var lines);
+            redacted += lines;
+            return clean;
+        }
+
+        var repositories = collection.Repositories.Select(r => new
+        {
+            repositoryId = r.RepositoryId,
+            name = r.RepositoryName,
+            headRef = r.HeadRef,
+            headOid = r.HeadOid,
+            baseRef = r.BaseRef,
+            baseOid = r.BaseOid,
+            mergeBaseOid = r.MergeBaseOid,
+            totalFiles = r.TotalFiles,
+            added = r.TotalAdded,
+            deleted = r.TotalDeleted,
+            files = r.Files.Take(maxFiles).Select(f => new
+            {
+                path = Clean(f.Path),
+                oldPath = f.OldPath is null ? null : Clean(f.OldPath),
+                change = f.Change,
+                category = f.Category,
+                added = f.Added,
+                deleted = f.Deleted,
+                binary = f.IsBinary ? true : (bool?)null,
+                patch = withPatches && !f.IsSensitive && f.Patch is { } patch ? Clean(patch) : null,
+                patchTruncated = withPatches && f.PatchTruncated ? true : (bool?)null,
+            }).ToList(),
+            filesNotListed = Math.Max(0, r.TotalFiles - Math.Min(maxFiles, r.Files.Count)),
+            commits = r.Commits.Take(30).Select(c => new { oid = c.Oid, subject = Clean(c.Subject), files = c.FilesChanged }).ToList(),
+            commitsNotListed = r.CommitsOmitted + Math.Max(0, r.Commits.Count - 30),
+        }).ToList();
+
+        return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
+        {
+            contextId = context.ContextId,
+            purpose = kind == GitEvidenceKind.Commit ? "commit" : "pull_request",
+            mode = kind == GitEvidenceKind.Commit ? (mode == GitCommitEvidenceMode.All ? "all" : "staged") : null,
+            evidenceId = EvidenceId(kind, mode, collection.Repositories),
+            redactedLines = redacted,
+            repositories,
+        });
+    }
+
+    /// <summary>
+    /// Identity of what was described: per repository the head, base and merge base, and every listed path with its counts.
+    /// The same Git state gives the same id, so an agent can tell its evidence still describes the repositories.
+    /// </summary>
+    public static string EvidenceId(GitEvidenceKind kind, GitCommitEvidenceMode mode, IReadOnlyList<RepositoryGitEvidence> repositories)
+    {
+        var text = new StringBuilder($"{kind}|{mode}");
+        foreach (var r in repositories.OrderBy(r => r.RepositoryId))
+        {
+            text.Append('\n').Append(r.RepositoryId).Append('|').Append(r.HeadOid).Append('|').Append(r.BaseOid).Append('|').Append(r.MergeBaseOid);
+            foreach (var f in r.Files.OrderBy(f => f.Path, StringComparer.Ordinal))
+                text.Append('\n').Append(f.Path).Append(':').Append(f.Change).Append(':').Append(f.Added).Append(':').Append(f.Deleted);
+        }
+
+        return "ev-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
+    }
+}

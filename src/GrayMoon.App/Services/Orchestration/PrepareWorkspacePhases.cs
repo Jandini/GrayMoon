@@ -8,6 +8,18 @@ namespace GrayMoon.App.Services.Orchestration;
 /// </summary>
 public interface IPrepareWorkspacePhases
 {
+    /// <summary>
+    /// The sync-before-prepare gate (plan 4A.1): a fetch of the repositories the branches will be created in, so the
+    /// remote base each new branch starts from (<c>origin/&lt;base&gt;</c>) is current. Moves no branch and changes no
+    /// working tree. Returns the repositories whose fetch failed, with the reason; throws when the Worker is not connected.
+    /// </summary>
+    Task<IReadOnlyDictionary<int, string>> FetchBasesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        IReadOnlySet<int>? repositoryIds,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken);
+
     Task<BranchCreationOutcome> CreateBranchesAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -46,8 +58,22 @@ public interface IPrepareWorkspacePhases
 public sealed class PrepareWorkspacePhases(
     WorkspaceBranchHandler branchHandler,
     DependencyUpdateOrchestrator dependencyUpdateOrchestrator,
-    IWorkspaceUpdateAndPushOperations updateAndPush) : IPrepareWorkspacePhases
+    IWorkspaceUpdateAndPushOperations updateAndPush,
+    GrayMoon.App.Services.Git.WorkspaceGitService gitService) : IPrepareWorkspacePhases
 {
+    public Task<IReadOnlyDictionary<int, string>> FetchBasesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        IReadOnlySet<int>? repositoryIds,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken)
+        => gitService.QuickFetchAsync(
+            workspaceId,
+            contextId,
+            repositoryIds,
+            onProgress: (done, total) => progress.Report($"Fetched {done} of {total}", done, total),
+            cancellationToken);
+
     public Task<BranchCreationOutcome> CreateBranchesAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,

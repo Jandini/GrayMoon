@@ -193,6 +193,35 @@ public sealed class WorkspacePageJobDisciplineTests
         throw new InvalidOperationException($"Method '{signature}' has no closing brace.");
     }
 
+    /// <summary>
+    /// Coordinator contract step 8.6: every Git Changes page job names its intent, and the helper locks the context
+    /// captured when the job is queued (structural only for an intent that writes shared rows), not the whole Workspace.
+    /// </summary>
+    [Fact]
+    public void Git_Changes_page_jobs_lock_the_queued_context_with_a_named_intent()
+    {
+        var helper = ReadPage("WorkspaceGitChanges.JobHelper.cs");
+        Assert.Contains("JobService.StartWorkspaceJob(PageJobKey, label, descriptor, scope,", helper);
+        Assert.Contains("OperationScope.Context(WorkspaceId, lockedContextId)", helper);
+        Assert.DoesNotContain("JobService.StartJob(PageJobKey,", helper);
+
+        var calls = PageFiles("WorkspaceGitChanges*.cs")
+            .SelectMany(f => File.ReadAllLines(f).Select(l => (File: Path.GetFileName(f), Line: l.Trim())))
+            .Where(x => x.Line.StartsWith("StartPageJob(", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(calls);
+        Assert.All(calls, c => Assert.True(
+            c.Line.Contains("OperationDescriptors.Changes", StringComparison.Ordinal)
+            || c.Line == "StartPageJob(",
+            c.File + ": " + c.Line));
+
+        Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesStage.Structural);
+        Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesUnstage.Structural);
+        Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesCommit.Structural);
+        Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesDiscard.Structural);
+        Assert.True(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesCommitAndPush.Structural);
+    }
+
     private static string ReadPage(string fileName) => File.ReadAllText(Path.Combine(PagesDirectory(), fileName));
 
     private static IEnumerable<string> PageFiles(string pattern) => Directory.EnumerateFiles(PagesDirectory(), pattern);

@@ -254,13 +254,50 @@ public sealed class CommitSyncPullOnlyTests : IDisposable
         Assert.False(response.State!.ProjectsProbed);
     }
 
-    private Task<CommitSyncRepositoryResponse> PullAsync(bool pullOnly) =>
-        PullAsync(pullOnly, BasicWithoutVersioning, new CountingCsProjFileService());
+    [Fact]
+    public async Task A_pull_without_push_merges_a_diverged_branch_and_pushes_nothing()
+    {
+        var repo = GitScenarios.CloneBehindRemote(_root);
+        File.WriteAllText(Path.Combine(repo, "local.txt"), "mine\n");
+        GitConfigTestSupport.Git(repo, "add -A");
+        GitConfigTestSupport.Git(repo, "commit -q -m local");
+        var remoteBefore = RemoteHead();
+
+        var response = await PullAsync(pullOnly: false, skipPush: true);
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Assert.Equal(remoteBefore, RemoteHead());
+        // The remote commit was merged in (the read-only mode would have refused), and the merge stays local.
+        Assert.Equal("from the remote\n", ReadReadme(repo));
+        Assert.Equal("0", GitConfigTestSupport.Git(repo, $"rev-list --count HEAD..{remoteBefore}").Trim());
+        Assert.Equal(2, response.OutgoingCommits);
+        Assert.Equal(0, response.IncomingCommits);
+    }
+
+    [Fact]
+    public async Task A_pull_without_push_leaves_a_local_commit_unpushed()
+    {
+        var repo = GitScenarios.ClonedRepository(_root, push: true);
+        File.WriteAllText(Path.Combine(repo, "local.txt"), "mine\n");
+        GitConfigTestSupport.Git(repo, "add -A");
+        GitConfigTestSupport.Git(repo, "commit -q -m local");
+        var remoteBefore = RemoteHead();
+
+        var response = await PullAsync(pullOnly: false, skipPush: true);
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Assert.Equal(remoteBefore, RemoteHead());
+        Assert.Equal(1, response.OutgoingCommits);
+    }
+
+    private Task<CommitSyncRepositoryResponse> PullAsync(bool pullOnly, bool skipPush = false) =>
+        PullAsync(pullOnly, BasicWithoutVersioning, new CountingCsProjFileService(), skipPush);
 
     private Task<CommitSyncRepositoryResponse> PullAsync(
         bool pullOnly,
         RepositoryOperationCapabilities capabilities,
-        CountingCsProjFileService projectScanner)
+        CountingCsProjFileService projectScanner,
+        bool skipPush = false)
     {
         var versionProviders = CapabilityTestDoubles.RealFactory(_git);
         var command = new CommitSyncRepositoryCommand(
@@ -277,6 +314,7 @@ public sealed class CommitSyncPullOnlyTests : IDisposable
             RepositoryId = 2,
             Capabilities = capabilities,
             PullOnly = pullOnly,
+            SkipPush = skipPush,
         });
     }
 

@@ -67,5 +67,12 @@ public class Workspace
     [MaxLength(32)]
     public string? PinnedAiProviderId { get; set; }
 
+    /// <summary>
+    /// "Let AI agents use GrayMoon": whether MCP grants may see and act in this Workspace. The switch is written to
+    /// <c>graymoon.json</c> as <c>"mcp": true</c> together with this column; the column is what every MCP request is
+    /// authorized against, so a request never needs the Worker to read the file.
+    /// </summary>
+    public bool McpEnabled { get; set; }
+
     public ICollection<WorkspaceRepositoryLink> Repositories { get; set; } = new List<WorkspaceRepositoryLink>();
 }

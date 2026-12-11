@@ -54,7 +54,7 @@ public sealed partial class WorkspaceGitChanges
             : $"Staging {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
 
         var contextId = RequireSelectedContextId();
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, unstage ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
         {
             string NameOf(int id) =>
                 _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == id)?.RepositoryName ?? $"repository {id}";

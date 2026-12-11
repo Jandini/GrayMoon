@@ -24,6 +24,12 @@ namespace GrayMoon.Common.Manifest;
 /// file like <see cref="CodeGraph"/>: GrayMoon keeps it on rewrite, drift detection ignores it, and nothing local (the
 /// pinned provider, credentials, executable paths) is ever written into it. Null (absent) means no overrides.
 /// </param>
+/// <param name="Mcp">
+/// <c>mcp</c>: "Let AI agents use GrayMoon". True makes GrayMoon keep the <c>graymoon</c> entry in the project MCP files
+/// of the AI clients it knows (<c>.mcp.json</c>, <c>.codex/config.toml</c>, <c>.cursor/mcp.json</c>,
+/// <c>.gemini/settings.json</c>) and lets an agent grant reach this Workspace. Owned by the file like
+/// <see cref="CodeGraph"/>: GrayMoon keeps it on rewrite and drift detection ignores it. Null (absent) means off.
+/// </param>
 public sealed record WorkspaceManifest(
     [property: JsonPropertyName("version")] int SchemaVersion,
     WorkspaceManifestWorkspace Workspace,
@@ -38,7 +44,11 @@ public sealed record WorkspaceManifest(
     IReadOnlyList<WorkspaceManifestVersionFile>? VersionFiles = null,
     [property: JsonPropertyName("ai")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    WorkspaceManifestAi? Ai = null);
+    WorkspaceManifestAi? Ai = null,
+    [property: JsonPropertyName("mcp")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [property: JsonConverter(typeof(McpBooleanJsonConverter))]
+    bool? Mcp = null);
 
 /// <summary>
 /// The <c>ai</c> section. <c>providers</c> lists provider ids (<c>claude</c>, <c>codex</c>, <c>cursor</c>) each with an
@@ -82,6 +92,9 @@ public abstract class LenientBooleanJsonConverterBase(string propertyName) : Jso
 
 /// <summary>The lenient boolean of <c>codegraph</c>.</summary>
 public sealed class LenientBooleanJsonConverter() : LenientBooleanJsonConverterBase("codegraph");
+
+/// <summary>The lenient boolean of <c>mcp</c>.</summary>
+public sealed class McpBooleanJsonConverter() : LenientBooleanJsonConverterBase("mcp");
 
 /// <summary>The lenient boolean of <c>reference</c>, on the workspace object and on a repository entry.</summary>
 public sealed class ReferenceBooleanJsonConverter() : LenientBooleanJsonConverterBase("reference");

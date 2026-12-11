@@ -1,8 +1,9 @@
-using GrayMoon.App.Models;
+﻿using GrayMoon.App.Models;
 using GrayMoon.Application;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Queries;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Git;
 
@@ -74,7 +75,7 @@ public static class WorkspaceOperationsEndpoints
         return Results.Ok(new
         {
             running = op.State == BackgroundJobState.Running,
-            id = op.Id,
+            id = op.Id.Value,
             operationKind = op.OperationKind,
             displayMessage = op.DisplayMessage,
             state = op.State.ToString()
@@ -87,7 +88,7 @@ public static class WorkspaceOperationsEndpoints
         IWorkspaceUpdateOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
         IWorkspaceCapabilitiesResolver capabilitiesResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         var capabilities = await capabilitiesResolver.GetAsync(workspaceId, cancellationToken);
@@ -117,7 +118,7 @@ public static class WorkspaceOperationsEndpoints
         PushWorkspaceApiRequest? body,
         IWorkspacePushOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Preparing push...", async (progress, ct) =>
         {
@@ -147,7 +148,7 @@ public static class WorkspaceOperationsEndpoints
         UpdateAndPushApiRequest? body,
         IWorkspaceUpdateAndPushOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Updating dependencies...", async (progress, ct) =>
         {
@@ -172,7 +173,7 @@ public static class WorkspaceOperationsEndpoints
         ApproveUpdateAndPushApiRequest? body,
         IWorkspaceUpdateAndPushOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || string.IsNullOrWhiteSpace(body.PendingApprovalId))
@@ -217,7 +218,7 @@ public static class WorkspaceOperationsEndpoints
         IWorkspacePreparationOperations operations,
         IWorkspacePushOperations pushOperations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || string.IsNullOrWhiteSpace(body.NewBranchName))
@@ -275,7 +276,7 @@ public static class WorkspaceOperationsEndpoints
         SyncWorkspaceApiRequest? body,
         IWorkspaceSyncOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Synchronizing...", async (progress, ct) =>
         {
@@ -297,7 +298,7 @@ public static class WorkspaceOperationsEndpoints
         ReturnToDefaultApiRequest? body,
         IWorkspaceSyncOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body?.RepositoryIds is not { Count: > 0 })
@@ -316,7 +317,7 @@ public static class WorkspaceOperationsEndpoints
         PullWorkspaceApiRequest? body,
         IWorkspaceSyncOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Synchronizing commits...", async (progress, ct) =>
         {
@@ -333,7 +334,7 @@ public static class WorkspaceOperationsEndpoints
         UndoPushApiRequest? body,
         IWorkspaceSyncOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Reverting outgoing commits...", async (progress, ct) =>
         {
@@ -346,7 +347,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         IWorkspaceUpdateOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Restoring packages...", async (progress, ct) =>
         {
@@ -359,7 +360,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         CreatePullRequestsApiRequest? body,
         IWorkspacePullRequestOperations operations,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body?.Requests is not { Count: > 0 })
@@ -376,7 +377,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         MergePullRequestApiRequest? body,
         IWorkspacePullRequestOperations operations,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || body.RepositoryId <= 0 || body.PullRequestNumber <= 0)
@@ -411,7 +412,7 @@ public static class WorkspaceOperationsEndpoints
         GitChangesCommitApiRequest? body,
         IWorkspaceGitChangesOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || body.RepositoryId <= 0 || string.IsNullOrWhiteSpace(body.Message))
@@ -430,7 +431,7 @@ public static class WorkspaceOperationsEndpoints
         GitChangesPathsApiRequest? body,
         IWorkspaceGitChangesOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || body.RepositoryId <= 0)
@@ -449,7 +450,7 @@ public static class WorkspaceOperationsEndpoints
         GitChangesPathsApiRequest? body,
         IWorkspaceGitChangesOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
         if (body == null || body.RepositoryId <= 0)
@@ -467,7 +468,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         IWorkspaceFileOperations operations,
         IWorkspaceFeatureContextResolver contextResolver,
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         CancellationToken cancellationToken)
         => WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Updating file versions...", async (_, ct) =>
         {
@@ -482,29 +483,34 @@ public static class WorkspaceOperationsEndpoints
 file static class WorkspaceCommandHttp
 {
     public static async Task<IResult> RunExclusiveAsync(
-        IWorkspaceOperationRunner runner,
+        OperationCoordinator runner,
         int workspaceId,
         string displayMessage,
         Func<IProgress<OperationProgress>, CancellationToken, Task<IResult>> work,
         CancellationToken cancellationToken)
     {
         IResult? result = null;
-        var started = runner.TryStart(
-            workspaceId,
-            "workspace",
-            WorkspaceJobKeys.RepositoriesOverlayKey(workspaceId),
-            displayMessage,
+        var started = runner.TryAdmit(
+            new OperationRequest(
+                OperationDescriptors.RestCommand(displayMessage),
+                OperationScope.Structural(workspaceId),
+                OperationActor.Rest,
+                WorkspaceJobKeys.RepositoriesOverlayKey(workspaceId),
+                displayMessage),
             async (op, ct) =>
             {
+                // The HTTP request's abort still stops the work it started, as before the coordinator.
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellationToken);
                 result = await work(op.ToOperationProgress(), linked.Token);
+                return null;
             },
-            out var operation);
+            out var operation,
+            out _);
 
         if (!started)
             return Results.Conflict("A workspace operation is already running.");
 
-        await operation.WhenCompleted;
+        await operation!.WhenCompleted;
         return result ?? Results.Problem("Workspace operation failed.", statusCode: 500);
     }
 }

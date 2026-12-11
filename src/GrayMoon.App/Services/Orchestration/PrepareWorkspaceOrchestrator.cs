@@ -16,6 +16,9 @@ public sealed class PrepareWorkspaceOrchestrator(
 
     public const string OnlyReadOnlyRepositoriesMessage = "Prepare Workspace stopped: every selected repository is read only.";
 
+    public const string FetchFailedMessage =
+        "Prepare Workspace stopped: the repositories could not all be fetched, so a new branch could start from an old base. Nothing was created.";
+
     public async Task<PrepareWorkspaceResult> RunAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -42,6 +45,33 @@ public sealed class PrepareWorkspaceOrchestrator(
         {
             sink.Level(0, NoRepositoriesMessage);
             return PrepareWorkspaceResult.BranchesFailed(new Dictionary<int, string>());
+        }
+
+        // Sync before prepare (plan 4A.1): each new branch starts from origin/<base>, which is only as new as the last
+        // fetch. One fetch now; a failure, unknown answer or missing Worker stops here, before any branch exists.
+        progress.Report("Fetching the base branches...");
+        IReadOnlyDictionary<int, string> fetchErrors;
+        try
+        {
+            fetchErrors = await phases.FetchBasesAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
+        }
+        catch (GrayMoon.Abstractions.Exceptions.WorkerNotConnectedException)
+        {
+            sink.Level(0, FetchFailedMessage);
+            return PrepareWorkspaceResult.BranchesFailed(new Dictionary<int, string>());
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (fetchErrors.Count > 0)
+        {
+            var failures = fetchErrors.ToDictionary(e => e.Key, e => $"Fetch failed: {e.Value}");
+            foreach (var (repoId, msg) in failures)
+                sink.Repository(repoId, msg);
+            sink.Level(0, FetchFailedMessage);
+            logger.LogWarning(
+                "PrepareWorkspaceOrchestrator stopped for workspace {WorkspaceId}: the fetch before branch creation failed in {FailedCount} repositories",
+                workspaceId, failures.Count);
+            return PrepareWorkspaceResult.BranchesFailed(failures);
         }
 
         progress.Report("Creating branches...");

@@ -514,6 +514,7 @@ public sealed partial class WorkspaceFeatureOperations(
             await selectedContextService.SetSelectedAsync(workspaceId, contextId, cancellationToken);
             if (createCodeGraphIndex)
                 await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
+            await WriteMcpContextFilesAsync(workspaceId, cancellationToken);
             progress?.Report(new OperationProgress($"Feature '{name}' is ready."));
             return new CreateFeatureResult
             {
@@ -919,6 +920,31 @@ public sealed partial class WorkspaceFeatureOperations(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "CodeGraph init failed. WorkspaceId={WorkspaceId} ContextId={ContextId}", workspaceId, featureContextId.Value);
+        }
+    }
+
+    /// <summary>
+    /// When the Workspace is open to AI agents, writes <c>.graymoon/context.json</c> into the new or repaired Feature
+    /// root (and refreshes the others), so an agent started there knows its workspace and context ids. Optional like
+    /// CodeGraph: never throws, since the Feature is already Ready; a failure is logged.
+    /// </summary>
+    private async Task WriteMcpContextFilesAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            if (!await db.Workspaces.AnyAsync(w => w.WorkspaceId == workspaceId && w.McpEnabled, cancellationToken))
+                return;
+
+            await using var scope = scopeFactory.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<GrayMoon.App.Services.Mcp.McpWorkspaceSetup>() is not { } setup)
+                return;
+            foreach (var problem in await setup.WriteContextFilesAsync(workspaceId, cancellationToken))
+                logger.LogWarning("AI agent context file: {Problem}", problem);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Writing the AI agent context files failed. WorkspaceId={WorkspaceId}", workspaceId);
         }
     }
 
@@ -1599,6 +1625,7 @@ public sealed partial class WorkspaceFeatureOperations(
         feature.UpdatedAt = DateTime.UtcNow;
         await finalizeDb.SaveChangesAsync(cancellationToken);
         await InitializeCodeGraphAsync(info.WorkspaceId, featureContextId, progress, cancellationToken);
+        await WriteMcpContextFilesAsync(info.WorkspaceId, cancellationToken);
         return new RepairFeatureResult(true, null, ordered);
     }
 

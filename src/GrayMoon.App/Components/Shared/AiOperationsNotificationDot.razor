@@ -1,0 +1,66 @@
+﻿@using GrayMoon.App.Components.AiOperations
+@inject AiOperationsControls Controls
+@inject ILogger<AiOperationsNotificationDot> Logger
+@rendermode @(new InteractiveServerRenderMode(prerender: true))
+@implements IDisposable
+
+@if (count > 0)
+{
+    <span class="nav-notification-dot nav-notification-dot--count"
+          title="@Title"
+          aria-label="@Title"
+          role="status">@(count > 9 ? "9+" : count.ToString())</span>
+}
+
+@code {
+    private int count;
+    private bool _disposed;
+    private int _reloads;
+
+    private string Title => count == 1 ? "1 AI item needs your attention" : $"{count} AI items need your attention";
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The prerender reads nothing; the interactive render reads once and then on every change of AI work.
+        if (!RendererInfo.IsInteractive)
+            return;
+        Controls.Changed += OnChanged;
+        await ReloadAsync();
+    }
+
+    private void OnChanged()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(ReloadAsync);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        var reload = ++_reloads;
+        try
+        {
+            var view = await Controls.LoadAsync();
+            if (_disposed || reload != _reloads)
+                return;
+            count = view.AttentionCount;
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "The AI Operations count could not be read");
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Controls.Changed -= OnChanged;
+    }
+}

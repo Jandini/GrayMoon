@@ -1,0 +1,37 @@
+﻿namespace GrayMoon.App.Models.Mcp;
+
+/// <summary>
+/// One agent client's permission to use GrayMoon over MCP on this machine ("Claude Code on this computer"). The
+/// bearer token is shown once when the grant is made; only its SHA-256 hash is stored. A grant covers the Workspaces
+/// whose MCP switch is on (<see cref="Workspace.McpEnabled"/>) and only the capabilities it was given.
+/// </summary>
+public sealed class McpGrant
+{
+    public int McpGrantId { get; set; }
+
+    /// <summary>The client this grant is for: <c>claude</c>, <c>codex</c>, <c>cursor</c> or <c>gemini</c>.</summary>
+    public string ClientId { get; set; } = string.Empty;
+
+    /// <summary>Display name, for example "Claude Code on this computer".</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Lower-case hex SHA-256 of the token. Unique.</summary>
+    public string TokenHash { get; set; } = string.Empty;
+
+    /// <summary><see cref="GrayMoon.App.Services.Mcp.McpCapabilities"/> flags.</summary>
+    public int Capabilities { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    /// <summary>Set when the grant was revoked or replaced; a revoked grant authenticates nothing.</summary>
+    public DateTime? RevokedAt { get; set; }
+
+    /// <summary>Last request that authenticated with this grant.</summary>
+    public DateTime? LastSeenAt { get; set; }
+
+    /// <summary>The client name the last session reported (<c>clientInfo.name</c>), bounded.</summary>
+    public string? LastClientName { get; set; }
+
+    /// <summary>The client version the last session reported (<c>clientInfo.version</c>), bounded.</summary>
+    public string? LastClientVersion { get; set; }
+}

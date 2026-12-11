@@ -101,6 +101,30 @@ public sealed class ConnectorRepositoryFeatureProtectionTests
     }
 
     [Fact]
+    public async Task MergeRepositoriesAsync_records_catalog_freshness_only_for_a_connector_that_answered_completely()
+    {
+        await using var ctx = await MergeTestContext.CreateAsync();
+        var silentConnectorId = await ctx.AddConnectorAsync("github-silent");
+        await ctx.AddRepositoryAsync(silentConnectorId, "silent-repo", linked: false);
+        await using (var scope = ctx.CreateScope())
+            await ctx.MergeRepo(scope).MergeRepositoriesAsync([ctx.FetchedKeptRepository()], incompleteConnectorIds: new HashSet<int>());
+        await using (var scope = ctx.CreateScope())
+        {
+            var db = ctx.Db(scope);
+            Assert.NotNull((await db.Connectors.AsNoTracking().SingleAsync(c => c.ConnectorId == ctx.ConnectorId)).CatalogCompleteAtUtc);
+            Assert.Null((await db.Connectors.AsNoTracking().SingleAsync(c => c.ConnectorId == silentConnectorId)).CatalogCompleteAtUtc);
+        }
+
+        await using var incompleteScope = ctx.CreateScope();
+        var fresh = ctx.Db(incompleteScope);
+        await fresh.Connectors.Where(c => c.ConnectorId == ctx.ConnectorId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.CatalogCompleteAtUtc, (DateTime?)null));
+        await ctx.MergeRepo(incompleteScope).MergeRepositoriesAsync([ctx.FetchedKeptRepository()], incompleteConnectorIds: new HashSet<int> { ctx.ConnectorId });
+
+        Assert.Null((await fresh.Connectors.AsNoTracking().SingleAsync(c => c.ConnectorId == ctx.ConnectorId)).CatalogCompleteAtUtc);
+    }
+
+    [Fact]
     public async Task MergeRepositoriesAsync_keeps_repository_still_used_by_a_feature()
     {
         // Step 1: the connector no longer returns the dropped repository, but a Feature still uses it.

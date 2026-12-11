@@ -208,7 +208,7 @@ public sealed partial class WorkspaceGitChanges
         var committingLabel = $"Committing in {clickedTargets.Count} repositor{(clickedTargets.Count == 1 ? "y" : "ies")}...";
         var label = generation is null ? committingLabel : $"Writing the commit message with {generation.Provider.Label}...";
 
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, pushAfterCommit ? OperationDescriptors.ChangesCommitAndPush : OperationDescriptors.ChangesCommit, async (job, ct) =>
         {
             var message = generation is null
                 ? typedMessage
@@ -470,7 +470,7 @@ public sealed partial class WorkspaceGitChanges
             : $"Staging {targets.Count} repositories...";
 
         var contextId = RequireSelectedContextId();
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, unstageStagedSection ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
         {
             var outcomes = new RepositoryOutcomes(targets.Select(t => (t.WorkspaceRepositoryId, t.RepositoryName)));
             var completed = 0;

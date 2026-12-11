@@ -1,5 +1,7 @@
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Jobs;
+using GrayMoon.Application.Operations;
 
 namespace GrayMoon.App.Components.Pages;
 
@@ -15,7 +17,8 @@ public sealed partial class WorkspaceGitChanges
         public Action<Exception>? OnError { get; init; }
     }
 
-    private string PageJobKey => new Uri(NavigationManager.Uri).AbsolutePath.ToLowerInvariant();
+    /// <summary>The page path plus the URL's <c>?context=</c> (<see cref="WorkspaceJobKeys.ContextPageKey"/>), as BackgroundJobOverlay builds it.</summary>
+    private string PageJobKey => WorkspaceJobKeys.ContextPageKey(new Uri(NavigationManager.Uri));
 
     /// <summary>
     /// Sibling of <see cref="PageJobKey"/> that does not match the URL path, so BackgroundJobOverlay
@@ -45,7 +48,13 @@ public sealed partial class WorkspaceGitChanges
     /// Do NOT use this to disable the AI provider control either: generation takes no Workspace lock (see
     /// <see cref="IsAiControlDisabled"/>).
     /// </summary>
-    private bool IsJobRunning => JobService.IsRunning(PageJobKey);
+    /// <remarks>
+    /// Git Changes work locks only the selected context, so work running in another context of the Workspace does
+    /// not count here; a structural operation (or any Workspace job when no context is selected yet) does.
+    /// </remarks>
+    private bool IsJobRunning => _selectedContextId is { } contextId
+        ? JobService.IsBusyFor(PageJobKey, OperationScope.Context(WorkspaceId, contextId))
+        : JobService.IsRunning(PageJobKey);
 
     /// <summary>
     /// True while a Git Changes status scan (<c>:scan</c> key) is running - warm-up, empty-state
@@ -73,13 +82,24 @@ public sealed partial class WorkspaceGitChanges
     /// files or repositories (commit, whole-repository/section/multi-repository stage-unstage, manual
     /// refresh) - single-file/folder stage/unstage stay on the lightweight inline indicator instead.
     /// </summary>
+    /// <remarks>
+    /// The job takes the lock of the context selected when it is queued (<paramref name="descriptor"/> is a
+    /// per-context intent), so Git Changes work in two contexts of one Workspace runs at the same time. The key stays
+    /// the page path, so the overlay finds the job from the page's URL.
+    /// </remarks>
     private void StartPageJob(
         string label,
+        OperationDescriptor descriptor,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
         PageJobOptions? options = null)
     {
         options ??= new PageJobOptions();
-        JobService.StartJob(PageJobKey, label, async (job, ct) =>
+        // Captured when the job is queued - never re-read inside the job.
+        var lockedContextId = RequireSelectedContextId();
+        var scope = descriptor.Structural
+            ? OperationScope.Structural(WorkspaceId)
+            : OperationScope.Context(WorkspaceId, lockedContextId);
+        JobService.StartWorkspaceJob(PageJobKey, label, descriptor, scope, async (job, ct) =>
         {
             try
             {

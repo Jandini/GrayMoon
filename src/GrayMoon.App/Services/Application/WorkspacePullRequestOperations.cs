@@ -14,10 +14,11 @@ public sealed class WorkspacePullRequestOperations(
         int workspaceId,
         IReadOnlyList<CreatePullRequestRequest> requests,
         IProgress<CreatePullRequestProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? contextId = null)
     {
         var refusals = await GetReferenceRefusalsAsync(
-            workspaceId, RepositoryOperation.CreatePullRequest, requests.Select(request => request.RepositoryId), cancellationToken);
+            workspaceId, RepositoryOperation.CreatePullRequest, requests.Select(request => request.RepositoryId), cancellationToken, contextId);
         if (refusals.Count == 0)
             return await pullRequestService.CreatePullRequestsAsync(requests, progress, cancellationToken);
 
@@ -44,10 +45,11 @@ public sealed class WorkspacePullRequestOperations(
         int prNumber,
         MergeMethod method,
         string? expectedHeadSha,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? contextId = null)
     {
         var refusals = await GetReferenceRefusalsAsync(
-            workspaceId, RepositoryOperation.MergePullRequest, [repositoryId], cancellationToken);
+            workspaceId, RepositoryOperation.MergePullRequest, [repositoryId], cancellationToken, contextId);
         if (refusals.TryGetValue(repositoryId, out var refusal))
             return new MergeResult(false, refusal);
 
@@ -121,9 +123,10 @@ public sealed class WorkspacePullRequestOperations(
         int workspaceId,
         RepositoryOperation operation,
         IEnumerable<int> repositoryIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? requestedContextId = null)
     {
-        var contextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        var contextId = requestedContextId ?? await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         var subjects = await operationPolicy.GetSubjectsAsync(workspaceId, contextId, cancellationToken: cancellationToken);
 
         var refusals = new Dictionary<int, string>();

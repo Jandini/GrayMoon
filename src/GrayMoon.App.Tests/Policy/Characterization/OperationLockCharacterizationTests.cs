@@ -1,4 +1,4 @@
-using GrayMoon.App.Api.Endpoints;
+﻿using GrayMoon.App.Api.Endpoints;
 using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,7 +33,7 @@ public sealed class OperationLockCharacterizationTests
             out var running));
         await entered.Task;
 
-        var result = await WorkspaceOperationsEndpoints.UpdateAndPush(WorkspaceId, null, null!, null!, runner, CancellationToken.None);
+        var result = await WorkspaceOperationsEndpoints.UpdateAndPush(WorkspaceId, null, null!, null!, TestCoordinator.Over(runner), CancellationToken.None);
 
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
         release.SetResult();
@@ -60,7 +60,7 @@ public sealed class OperationLockCharacterizationTests
             out var running));
         await entered.Task;
 
-        var result = await WorkspaceOperationsEndpoints.UpdateAndPush(WorkspaceId, null, null!, null!, runner, CancellationToken.None);
+        var result = await WorkspaceOperationsEndpoints.UpdateAndPush(WorkspaceId, null, null!, null!, TestCoordinator.Over(runner), CancellationToken.None);
 
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
         release.SetResult();

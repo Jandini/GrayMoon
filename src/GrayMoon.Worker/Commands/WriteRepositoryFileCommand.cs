@@ -8,13 +8,19 @@ using GrayMoon.Worker.Services;
 namespace GrayMoon.Worker.Commands;
 
 /// <summary>
-/// Writes one text file into a repository working tree (UTF-8, no BOM) through a temp file in the same
-/// directory so a crash never leaves a half-written file. Performs no git operation.
+/// Writes one text file into a repository working tree (UTF-8, no BOM) through a unique temp file in the same
+/// directory so a crash never leaves a half-written file. Performs no git operation. Writes of one path never
+/// overlap; with <see cref="WriteRepositoryFileRequest.ExpectedSha256"/> or
+/// <see cref="WriteRepositoryFileRequest.MustNotExist"/> the write happens only when the file is still as expected
+/// (compare and swap, for GrayMoon's managed skill files: a file a person changed is never overwritten).
 /// </summary>
 public sealed class WriteRepositoryFileCommand()
     : ICommandHandler<WriteRepositoryFileRequest, WriteRepositoryFileResponse>
 {
     private const string TempSuffix = ".graymoon-tmp";
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> PathGates =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<WriteRepositoryFileResponse> ExecuteAsync(WriteRepositoryFileRequest request, CancellationToken cancellationToken = default)
     {
@@ -47,9 +53,42 @@ public sealed class WriteRepositoryFileCommand()
 
         var target = validation.FullPath;
         var bytes = Encoding.UTF8.GetBytes(content);
-
+        var gate = PathGates.GetOrAdd(Path.GetFullPath(target), _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
+            return await WriteAsync(request, target, bytes, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task<WriteRepositoryFileResponse> WriteAsync(
+        WriteRepositoryFileRequest request, string target, byte[] bytes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (request.MustNotExist || request.ExpectedSha256 is not null)
+            {
+                string? current = null;
+                if (File.Exists(target))
+                    current = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(target, cancellationToken)));
+                else if (Directory.Exists(target))
+                    return new WriteRepositoryFileResponse { ErrorMessage = $"{request.FilePath} is a folder." };
+
+                var holds = request.MustNotExist
+                    ? current is null
+                    : current is not null && string.Equals(current, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase);
+                if (!holds)
+                {
+                    var same = current is not null
+                        && string.Equals(current, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), StringComparison.Ordinal);
+                    return new WriteRepositoryFileResponse { Success = same, Conflict = !same, CurrentSha256 = current, Written = false };
+                }
+            }
+
             if (request.OnlyIfChanged && File.Exists(target))
             {
                 var existing = await File.ReadAllBytesAsync(target, cancellationToken);
@@ -65,7 +104,7 @@ public sealed class WriteRepositoryFileCommand()
                 Directory.CreateDirectory(directory);
             }
 
-            var temp = target + TempSuffix;
+            var temp = $"{target}.{Guid.NewGuid():N}{TempSuffix}";
             try
             {
                 await File.WriteAllBytesAsync(temp, bytes, cancellationToken);

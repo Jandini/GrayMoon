@@ -1,26 +1,42 @@
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 
 namespace GrayMoon.App.Services.Jobs;
 
 /// <summary>
-/// One in-flight workspace mutation owned by <see cref="WorkspaceOperationRunner"/>.
-/// Circuit job handles attach to this instance for overlay, progress, and abort.
+/// One Workspace operation admitted by <see cref="OperationCoordinator"/> and locked by <see cref="WorkspaceOperationRunner"/>.
+/// Its state has three independent parts: <see cref="ExecutionState"/> (where the work is), <see cref="Outcome"/> (what
+/// it did, once settled) and <see cref="CancelRequest"/> (who asked to stop it). <see cref="State"/> projects them onto
+/// the UI's <see cref="BackgroundJobState"/>. Circuit job handles attach to this instance for overlay and progress.
 /// </summary>
-public sealed class WorkspaceOperation : IWorkspaceLockedOperation
+public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationContext
 {
+    private readonly object _sync = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TimeProvider _time;
+    private readonly List<OperationTargetResult> _targets = [];
     private string _displayMessage;
-    private BackgroundJobState _state = BackgroundJobState.Running;
+    private ExecutionState _executionState = ExecutionState.Running;
+    private OperationOutcomeStatus? _outcome;
+    private string? _outcomeMessage;
+    private bool _unclassified;
+    private OperationCancelRequest? _cancelRequest;
+    private DateTimeOffset? _settledAt;
+    private long _sequence;
     private Exception? _fault;
     private CancellationTokenSource? _backgroundCts;
 
-    public Guid Id { get; } = Guid.NewGuid();
+    public OperationId Id { get; } = OperationId.New();
     public int WorkspaceId { get; }
     public WorkspaceFeatureContextId? ContextId { get; }
     public bool IsStructural { get; }
     public string OperationKind { get; }
     public string OverlayKey { get; }
+    public OperationDescriptor Descriptor { get; }
+    public OperationActor Actor { get; }
+    public OperationScope Scope => new(WorkspaceId, ContextId);
+    public DateTimeOffset StartedAt { get; }
     public JobTerminalBuffer Terminal { get; } = new();
     public CancellationToken CancellationToken => _cts.Token;
     public Task WhenCompleted => _completed.Task;
@@ -28,52 +44,81 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation
     public IProgress<OperationProgress> ToOperationProgress()
         => new SynchronousOperationProgress(p => ReportProgress(p.Message));
 
-    public string DisplayMessage
-    {
-        get => _displayMessage;
-        private set => _displayMessage = value;
-    }
+    public string DisplayMessage => _displayMessage;
 
-    public BackgroundJobState State => _state;
+    public ExecutionState ExecutionState => _executionState;
+    public OperationOutcomeStatus? Outcome => _outcome;
+    public OperationCancelRequest? CancelRequest => _cancelRequest;
+    public long Sequence => Interlocked.Read(ref _sequence);
+
+    /// <summary>
+    /// The UI projection: Running until the operation settled (also while it is Cancelling, so the overlay stays until
+    /// the work has really stopped); then Completed for Succeeded, NoOp, Skipped and Partial, Aborted for Cancelled,
+    /// Faulted for everything else.
+    /// </summary>
+    public BackgroundJobState State => !_executionState.IsFinished()
+        ? BackgroundJobState.Running
+        : _outcome switch
+        {
+            OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp or OperationOutcomeStatus.Skipped or OperationOutcomeStatus.Partial => BackgroundJobState.Completed,
+            OperationOutcomeStatus.Cancelled => BackgroundJobState.Aborted,
+            _ => BackgroundJobState.Faulted,
+        };
+
+    /// <summary>True from the first cancel request until the operation settles.</summary>
+    public bool IsCancelling => _executionState == ExecutionState.Cancelling;
+
     public Exception? Fault => _fault;
 
     public event Action? Changed;
 
     internal WorkspaceOperation(
+        OperationDescriptor descriptor,
+        OperationActor actor,
         int workspaceId,
-        string operationKind,
         string overlayKey,
         string displayMessage,
-        WorkspaceFeatureContextId? contextId = null,
-        bool isStructural = true)
+        WorkspaceFeatureContextId? contextId,
+        TimeProvider time)
     {
+        Descriptor = descriptor;
+        Actor = actor;
         WorkspaceId = workspaceId;
-        OperationKind = operationKind;
+        OperationKind = descriptor.Intent;
         OverlayKey = overlayKey;
         _displayMessage = displayMessage;
         ContextId = contextId;
-        IsStructural = isStructural;
+        IsStructural = contextId is null;
+        _time = time;
+        StartedAt = time.GetUtcNow();
     }
 
     public void ReportProgress(string message)
     {
         _displayMessage = message;
-        Changed?.Invoke();
+        RaiseChanged();
+    }
+
+    public void ReportTarget(OperationTargetResult result)
+    {
+        lock (_sync)
+            _targets.Add(result);
+        RaiseChanged();
     }
 
     /// <summary>True while a <see cref="RunBackgroundableAsync"/> phase runs: the overlay shows Background instead of Abort.</summary>
-    public bool CanRunInBackground => Volatile.Read(ref _backgroundCts) is not null && _state == BackgroundJobState.Running;
+    public bool CanRunInBackground => Volatile.Read(ref _backgroundCts) is not null && _executionState == ExecutionState.Running;
 
     /// <inheritdoc />
     /// <remarks>
-    /// One way only for now: once in the background, the work is out of sight. At some point background jobs may be
-    /// listed somewhere the user can come back to and watch again (e.g. the CodeGraph build's terminal), but not yet.
+    /// One way only for now: once in the background, the work is out of sight. Background is not cancellation: it
+    /// records no cancel request and only stops watching.
     /// </remarks>
     public async Task RunBackgroundableAsync(Func<CancellationToken, Task> work)
     {
         using var background = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
         Volatile.Write(ref _backgroundCts, background);
-        Changed?.Invoke();
+        RaiseChanged();
         try
         {
             await work(background.Token);
@@ -85,7 +130,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation
         finally
         {
             Volatile.Write(ref _backgroundCts, null);
-            Changed?.Invoke();
+            RaiseChanged();
         }
     }
 
@@ -102,47 +147,177 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation
         }
     }
 
-    public void Abort()
-    {
-        if (_state != BackgroundJobState.Running)
-            return;
+    /// <summary>A human's Abort in this App: a cancel request by <see cref="OperationActor.Human"/>.</summary>
+    public void Abort() => RequestCancel(OperationActor.Human, reason: null);
 
-        _state = BackgroundJobState.Aborted;
-        _cts.Cancel();
-        Changed?.Invoke();
+    /// <summary>
+    /// Records the first cancel request and cancels the work's token once. The operation stays Cancelling, and keeps
+    /// its lock, until the work returns; its outcome then comes from what the work did.
+    /// </summary>
+    internal CancelResult RequestCancel(OperationActor by, string? reason)
+    {
+        lock (_sync)
+        {
+            if (_executionState.IsFinished() || _outcome is not null)
+                return CancelResult.AlreadySettled;
+            if (_cancelRequest is not null)
+                return CancelResult.AlreadyRequested;
+
+            _cancelRequest = new OperationCancelRequest(by, reason, _time.GetUtcNow());
+            _executionState = ExecutionState.Cancelling;
+        }
+
+        // Before the work hears it and before the caller is answered: a person's cancel of AI work places the AI hold.
+        BeforeCancel?.Invoke(this, by);
+
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Settled meanwhile.
+        }
+
+        RaiseChanged();
+        return CancelResult.Requested;
     }
 
-    internal void MarkCompleted()
+    /// <summary>Records the outcome (settle step one). The state stays unsettled until <see cref="PublishSettled"/>.</summary>
+    internal void RecordOutcome(OperationOutcomeReport report, Exception? fault)
     {
-        if (_state != BackgroundJobState.Running)
-            return;
-        _state = BackgroundJobState.Completed;
-        Changed?.Invoke();
+        lock (_sync)
+        {
+            _outcome = report.Status;
+            _outcomeMessage = report.Message;
+            _unclassified = report.Unclassified;
+            _fault = fault;
+            if (report.Targets is { Count: > 0 } targets)
+                _targets.AddRange(targets);
+        }
     }
 
-    internal void MarkFaulted(Exception ex)
+    /// <summary>True when a target reported a change, so a cancelled run is Partial rather than Cancelled.</summary>
+    internal bool AnyTargetChanged()
     {
-        if (_state != BackgroundJobState.Running)
-            return;
-        _fault = ex;
-        _state = BackgroundJobState.Faulted;
-        Changed?.Invoke();
+        lock (_sync)
+            return _targets.Any(t => t.Status is OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.Partial);
     }
 
-    internal void MarkAborted()
+    /// <summary>
+    /// Set by the coordinator at admission: runs once, on the first cancel request, before the token is cancelled and
+    /// before <see cref="RequestCancel"/> returns.
+    /// </summary>
+    internal Action<WorkspaceOperation, OperationActor>? BeforeCancel { get; set; }
+
+    /// <summary>
+    /// Set by the coordinator at admission: runs after the outcome is recorded and before the lock is released
+    /// (the journal's settled write). A failure is logged and does not keep the lock.
+    /// </summary>
+    internal Func<WorkspaceOperation, Task>? BeforeRelease { get; set; }
+
+    /// <summary>The MCP caller's retry key and argument fingerprint, set at admission; journaled with the operation.</summary>
+    internal string? IdempotencyKey { get; set; }
+
+    internal string? ArgumentsFingerprint { get; set; }
+
+    /// <summary>
+    /// True when a Worker command of this operation was sent and its reply never came (connection lost, timeout, or a
+    /// cancel after the send). A failure is then Unknown: the command may have run.
+    /// </summary>
+    public bool ReplyLost => Volatile.Read(ref _replyLost);
+
+    private bool _replyLost;
+
+    /// <summary>Called by the Worker bridge for a command sent on this operation's flow whose reply was lost.</summary>
+    internal void MarkReplyLost() => Volatile.Write(ref _replyLost, true);
+
+    /// <summary>The outcome recorded in settle step one; null before.</summary>
+    internal OperationOutcomeStatus? RecordedOutcome
     {
-        _state = BackgroundJobState.Aborted;
-        Changed?.Invoke();
+        get
+        {
+            lock (_sync)
+                return _outcome;
+        }
     }
 
-    internal void NotifySettled()
+    internal string? OutcomeMessage
     {
+        get
+        {
+            lock (_sync)
+                return _outcomeMessage;
+        }
+    }
+
+    internal bool Unclassified
+    {
+        get
+        {
+            lock (_sync)
+                return _unclassified;
+        }
+    }
+
+    internal DateTimeOffset? SettledAt => _settledAt;
+
+    internal IReadOnlyList<OperationTargetResult> Targets
+    {
+        get
+        {
+            lock (_sync)
+                return _targets.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Settle step three, after the lock was released: the operation is Settled (or RecoveryRequired when its outcome
+    /// is Unknown) and its waiters wake.
+    /// </summary>
+    internal void PublishSettled()
+    {
+        lock (_sync)
+        {
+            _executionState = _outcome == OperationOutcomeStatus.Unknown ? ExecutionState.RecoveryRequired : ExecutionState.Settled;
+            _settledAt = _time.GetUtcNow();
+        }
+
+        RaiseChanged();
         _completed.TrySetResult();
+    }
+
+    public OperationSnapshot ToSnapshot()
+    {
+        lock (_sync)
+        {
+            return new OperationSnapshot(
+                Id,
+                Descriptor.Intent,
+                Scope,
+                Actor,
+                _executionState,
+                _executionState.IsFinished() ? _outcome : null,
+                _unclassified,
+                _outcomeMessage,
+                _cancelRequest,
+                _displayMessage,
+                Interlocked.Read(ref _sequence),
+                StartedAt,
+                _settledAt,
+                _targets.ToArray());
+        }
+    }
+
+    private void RaiseChanged()
+    {
+        Interlocked.Increment(ref _sequence);
+        Changed?.Invoke();
     }
 
     internal void Dispose()
     {
-        NotifySettled();
+        _completed.TrySetResult();
         _cts.Dispose();
     }
 }

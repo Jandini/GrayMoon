@@ -11,7 +11,14 @@ public sealed record CornerResult(
     string? Text,
     IReadOnlyList<CornerLine> Lines,
     DateTime AtUtc,
-    Action? OnClose = null);
+    Action? OnClose = null,
+    IReadOnlyList<CornerAction>? Actions = null);
+
+/// <summary>
+/// A button on a corner result: a link to <see cref="Href"/>, or <see cref="OnClick"/>. A click on either closes the
+/// result. Used where the person must choose (for example the AI conflict card: view AI Operations or abort).
+/// </summary>
+public sealed record CornerAction(string Label, string? Href = null, Action? OnClick = null, bool Danger = false);
 
 /// <summary>
 /// One line of a corner result, shown without a bullet: <see cref="Name"/> in the title colour, then

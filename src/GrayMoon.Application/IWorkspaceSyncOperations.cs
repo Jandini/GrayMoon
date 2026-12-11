@@ -190,6 +190,17 @@ public interface IWorkspaceSyncOperations
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Pulls one repository with a merge as <see cref="PullAsync"/> does, and never pushes: local commits stay local
+    /// (the AI agent's <c>gm_workspace_pull</c>). A merge conflict is reported as the Pull button reports it.
+    /// </summary>
+    Task<OperationResult> PullWithoutPushAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int repositoryId,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken);
+
     Task<OperationResult> PullLevelAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,

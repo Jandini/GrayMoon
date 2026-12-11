@@ -131,6 +131,11 @@ Current strict steps:
 23  Feature repository removal outcome                     (WorkspaceFeatureRepositories.RemovalOutcomeJson)
 24  Effective version evidence key                         (WorkspaceRepositoryContextStates.EffectiveVersionEvidenceKey, section 22)
 25  Remove the terminal colour setting                     (deletes the Settings row Terminal.ColorScheme; the green log colour was removed)
+26  MCP grants and Workspace switch                        (McpGrants table, Workspaces.McpEnabled, section 18 and 4A)
+27  Context state revision                                 (WorkspaceFeatureContexts.StateRevision, section 22)
+28  Repository catalog freshness                           (Connectors.CatalogCompleteAtUtc, section 3)
+29  Operation journal, holds and approvals                 (OperationReceipts, OperationHolds, OperationApprovals, section 18)
+30  Integration authorizations                             (IntegrationAuthorizations, section 18)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -234,6 +239,8 @@ visibility/archive metadata
 ```
 
 `MissingFromProviderSinceUtc` (nullable) is set when a repository refresh finds that the connector no longer returns a repository a Workspace links. The repository is kept, never deleted; the next fetch that returns it clears the value. Only repositories no Workspace links are deleted by a refresh (`GitHubRepositoryRepository.MergeRepositoriesAsync`).
+
+`Connectors.CatalogCompleteAtUtc` (nullable, strict step 28) is when a repository refresh last stored the full list of that connector (`RepositoryRepository.MergeRepositoriesAsync` sets it for every connector that answered completely, in the merge's transaction). MCP `gm_repository_search` reports complete coverage only when every active connector has it; otherwise its result says the catalog may be incomplete and asks the user to refresh repositories.
 
 `Connectors.RemovedAtUtc` (nullable) marks a removed connector. `ConnectorRepository.DeleteAsync` deletes the connector's repositories that no Workspace links; when none is left it deletes the connector row, otherwise the row stays as a soft delete: `RemovedAtUtc` set, token cleared, inactive, `Status` `Removed`, and the name changed to `<name> (removed <id>)` because `ConnectorName` is unique and the old name must be free again. The `Repositories.ConnectorId` foreign key still cascades, so the connector row is deleted only when it has no repository. `ConnectorRepository` reads, the token health check and the restore context skip removed connectors; `Connector.IsRemoved` is the check for code that holds a connector from `Repository.Connector`. `RemovedConnectorCleanup.PurgeUnusedAsync` (run at the end of every repository merge) deletes a removed connector's repositories that no Workspace links any more and then the connector row once it has no repository, which is what happens after the merge's clone URL match moved its repositories to another connector.
 
@@ -362,6 +369,7 @@ repositories[]     { name, repositoryUrl (CloneUrl as stored), connectorUrl, ref
                    reference: bool?, lenient. Written (true or false, on every entry, with workspace.reference)
                    only when the default is on or a Source is read only; an entry without it takes workspace.reference
 codegraph          bool?, lenient (true/false or "true"/"false"), omitted when null
+mcp                bool?, lenient like codegraph, omitted when null: "Let AI agents use GrayMoon" for this Workspace
 versionFiles[]     { repository (folder name of a Source or the Workspace repo), path ("/" separators), pattern [lines] }
                    omitted when empty
 ai                 { providers: [ { provider: claude|codex|cursor|<unknown kept>, model? } ] }, omitted when null
@@ -371,7 +379,8 @@ ai                 { providers: [ { provider: claude|codex|cursor|<unknown kept>
 
 ```text
 DB-owned    workspace.profile, workspace.reference, connectors, repositories (name/url/connector/reference), versionFiles
-File-owned  codegraph, ai, repositories[].tag / branch / commit pins   (no DB copy; kept on every rewrite; ignored by drift)
+File-owned  codegraph, mcp, ai, repositories[].tag / branch / commit pins   (kept on every rewrite; ignored by drift;
+            mcp has a copy on this computer, Workspaces.McpEnabled, see below)
 Never       anything local: the Workspace name (folder), pinned AI provider, credentials, paths, local ids
 ```
 
@@ -399,6 +408,7 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 
 - `BuildFromDatabaseAsync` produces the DB-owned parts, including `versionFiles`.
 - `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph` and `ai` onto the result and keep `versionFiles` entries of repositories not linked here (`WithUnlinkedEntriesAsync`). An existing file that does not parse is replaced from the database alone. A read error fails the write.
+- `SetMcpEnabledAsync` writes `mcp` the same way (`SetCodeGraphEnabledAsync` and it share `SetFileOwnedSwitchAsync`) and then stores the value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call. `GetMcpSwitchAsync` reads the file and brings the copy in step (false without a Workspace repository); a read that fails leaves the copy as it was. The file stays the switch: a value pulled from the remote takes effect when Settings next reads it.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles`; the Files page calls it after a configuration save, a configured file's removal and Update.
 - `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when `codegraph` is true. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
@@ -881,6 +891,12 @@ At startup, right after migrations, `TokenReencryptionService.ReencryptLegacyTok
 
 Runtime operations obtain decrypted credentials through the connector layer; the Worker receives tokens per command and passes them to git as `-c http.extraHeader=...`, never writing them to disk.
 
+The operation journal of AI (MCP) operations, `OperationReceipts` (strict step 29, `OperationJournal`), has one row per operation an agent started: id, intent, Workspace and context, grant, the agent's idempotency key and the SHA-256 fingerprint of its arguments (unique per grant, intent and key), execution state, outcome, a bounded summary (2,000 characters) and per-target results (200 targets, 300 characters each), the cancel request and the times. It never holds a prompt, a secret, a diff or command output. The row is written when the work starts, before it can change anything, and updated when the operation settles, before its lock is released. At App start every row that did not settle becomes RecoveryRequired with outcome Unknown; GrayMoon never runs it again. Settled rows are deleted after 7 days or past 1,000 per Workspace; RecoveryRequired rows stay. `OperationHolds` holds a person's stops on AI work (a context, or the whole Workspace when `ContextId` is null; active while `ReleasedAt` is null). `OperationApprovals` holds one-time approvals of AI operations: grant, intent, scope, argument and evidence fingerprints, state (Pending, Approved, Denied, Expired, Consumed) and expiry. Operations a person starts are not journaled.
+
+The integration workflow's authorizations, `IntegrationAuthorizations` (strict step 30, `IntegrationAuthorizationStore`), are separate from grants and one-time approvals: one row per authorization an agent requested for a Feature, with the grant, Workspace and context, the frozen repository ids (comma separated), merge method, wave limit, the SHA-256 fingerprint of the plan the person saw, a bounded summary (4,000 characters), state (Pending, Approved, Denied, Expired, Revoked, Running, Closed) and its times. A request lapses after 30 minutes; an approval lasts 4 hours and starts one run; the row is closed when that run ends. Only GrayMoon's UI approves, denies or revokes one (`HumanOnlyDecisionConventionTests`); a denial places an ApprovalDenied hold on the Feature.
+
+MCP bearer tokens (`McpGrants`) are never stored: a grant keeps only the SHA-256 hash of its token (`McpToken.Hash`), its client id, capabilities, timestamps and the client name and version last seen. The token itself is shown to no one; GrayMoon Desktop writes it into the client's per-user environment variable (02 section 14A).
+
 ASP.NET Core Data Protection (`DataProtection-Keys/` next to the database) is unrelated: it protects antiforgery and circuit state only. The Worker pairing secret `graymoon-worker.secret` also lives next to the database (`WorkerSecretService`, 05 section 33).
 
 ---
@@ -996,7 +1012,10 @@ WorkspaceId
 Kind                 Workspace (0) | Feature (1)
 WorkspaceFeatureId   (null for the special Workspace context; filtered unique when not null)
 LastSyncedAt / IsInSync
+StateRevision        long, starts at 0 (strict step 27)
 ```
+
+`StateRevision` goes up by one after every save that adds, changes or removes a row of the context's repository state or Git Changes projection. Only the two writers of those rows bump it (`WorkspaceRepositoryStateWriter` and `GitChangesSnapshotPushHandler`, through `ContextStateRevision.BumpAsync`), with `StateRevision = StateRevision + 1` after the data is stored, so a reader may be told "changed" once too often but never "unchanged" for changed data. MCP `gm_workspace_status` returns it, and a caller that passes it back as `sinceRevision` gets `unchanged` without rows.
 
 A filtered unique index (`IX_WorkspaceFeatureContexts_Workspace_KindWorkspace`, `Kind = 0`) guarantees one special Workspace context per Workspace; `IX_WorkspaceFeatureContexts_WorkspaceId` (strict step 9) serves lookups. The legacy baseline backfilled the special context for Workspaces that existed before Features; new ones get it on demand (`GetOrCreateSpecialWorkspaceContextIdAsync`).
 

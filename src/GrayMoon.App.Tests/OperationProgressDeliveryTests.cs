@@ -1,4 +1,4 @@
-using GrayMoon.App.Services;
+﻿using GrayMoon.App.Services;
 using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Features;
 using GrayMoon.App.Tests.Conventions;
@@ -32,7 +32,7 @@ public sealed class OperationProgressDeliveryTests
     [Fact]
     public void A_workspace_operation_shows_the_message_before_Report_returns()
     {
-        var operation = new WorkspaceOperation(1, "test", "/workspaces/1", "Starting...");
+        var operation = TestOperations.Create(1, "test", "/workspaces/1", "Starting...");
 
         RunWhereNothingPostedEverRuns(() => operation.ToOperationProgress().Report(new OperationProgress("Working...")));
 
@@ -52,7 +52,7 @@ public sealed class OperationProgressDeliveryTests
     [Fact]
     public void The_Feature_overlay_adapter_reaches_the_overlay_and_the_caller_before_Report_returns()
     {
-        var operation = new WorkspaceOperation(1, "create-feature", "/workspaces/1", "Creating feature...");
+        var operation = TestOperations.Create(1, "create-feature", "/workspaces/1", "Creating feature...");
         var caller = new List<string>();
 
         RunWhereNothingPostedEverRuns(() =>
@@ -69,7 +69,7 @@ public sealed class OperationProgressDeliveryTests
     [Fact]
     public void The_Workspace_repository_adapter_reaches_the_overlay_and_the_caller_before_Report_returns()
     {
-        var operation = new WorkspaceOperation(1, "workspace-repository", "/workspaces/1", "Starting...");
+        var operation = TestOperations.Create(1, "workspace-repository", "/workspaces/1", "Starting...");
         var caller = new List<string>();
 
         RunWhereNothingPostedEverRuns(() =>

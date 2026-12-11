@@ -1,0 +1,46 @@
+﻿.ai-ops__section {
+    margin-bottom: 1.5rem;
+}
+
+.ai-ops__title {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 0.5rem;
+}
+
+.ai-ops__item {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.ai-ops__text {
+    min-width: 0;
+}
+
+.ai-ops__name {
+    font-weight: 500;
+}
+
+.ai-ops__detail {
+    color: var(--bs-secondary-color);
+    font-size: 0.875rem;
+}
+
+.ai-ops__summary {
+    margin: 0.25rem 0 0;
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    font-size: 0.8125rem;
+}
+
+.ai-ops__actions {
+    display: flex;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 0.5rem;
+}

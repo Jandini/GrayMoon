@@ -1,0 +1,179 @@
+﻿using System.Text.Json;
+using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Mcp;
+using GrayMoon.Application;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+namespace GrayMoon.App.Tests.Mcp;
+
+/// <summary>
+/// The slice 2 Workspace and Feature tools: each starts its facade inside one admitted MCP operation. Create Feature's
+/// real facade takes the structural lock itself, so its call joins the MCP operation instead of being refused.
+/// </summary>
+public sealed class McpWorkspaceMutationToolTests
+{
+    private sealed class RecordingSync : IWorkspaceSyncOperations
+    {
+        public List<IReadOnlyList<int>?> Calls { get; } = [];
+
+        public Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<int>? repositoryIds, bool skipDependencyLevelPersistence,
+            CancellationToken cancellationToken, IProgress<OperationProgress>? progress,
+            Action<int, RepoGitVersionInfo> updateRepoGitInfo, Action<int, RepoSyncStatus> setRepoSyncStatus)
+        {
+            Calls.Add(repositoryIds);
+            setRepoSyncStatus(1, RepoSyncStatus.InSync);
+            setRepoSyncStatus(2, RepoSyncStatus.Error);
+            return Task.FromResult<IReadOnlyDictionary<int, RepoGitVersionInfo>>(new Dictionary<int, RepoGitVersionInfo>());
+        }
+
+        public Task<ReturnToDefaultPlan> AnalyzeReturnToDefaultAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<OperationResult> ExecuteReturnToDefaultAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, ReturnToDefaultOptions o, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<UnattendedReturnToDefaultResult> ReturnToDefaultAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<UnattendedReturnToDefaultBatchResult> ReturnToDefaultBatchAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<OperationResult> PullAsync(int w, WorkspaceFeatureContextId c, int r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public List<int> PulledWithoutPush { get; } = [];
+
+        public Task<OperationResult> PullWithoutPushAsync(int w, WorkspaceFeatureContextId c, int r, IProgress<OperationProgress>? p, CancellationToken t)
+        {
+            PulledWithoutPush.Add(r);
+            return Task.FromResult(r == 2 ? OperationResult.Fail("Pull failed.", new Dictionary<int, string> { [2] = "Merge conflict detected. Merge aborted." }) : OperationResult.Ok());
+        }
+
+        public Task<OperationResult> PullLevelAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<OperationResult> UndoPushAsync(int w, WorkspaceFeatureContextId c, bool k, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+        public Task<OperationResult> QuickFetchAsync(int w, WorkspaceFeatureContextId c, IReadOnlyCollection<int>? r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
+    }
+
+    private static Task<CallToolResult> Call(McpClient client, string tool, object arguments) =>
+        client.CallToolAsync(tool, JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))).AsTask();
+
+    /// <summary>
+    /// The real Create Feature facade, with only what its first step reads: it locks the Workspace through the coordinator
+    /// port, then refuses a duplicate name. A start that did not join the MCP operation would answer WorkspaceBusy instead.
+    /// </summary>
+    private static void AddRealFeatureFacade(IServiceCollection services) =>
+        services.AddScoped<IWorkspaceFeatureOperations>(sp => new WorkspaceFeatureOperations(
+            sp.GetRequiredService<IDbContextFactory<Data.AppDbContext>>(),
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<OperationCoordinator>(),
+            null!, null!, null!,
+            sp.GetRequiredService<IWorkerBridge>(),
+            null!, null!, null!, null!, null!,
+            Options.Create(new WorkspaceOptions()),
+            NullLogger<WorkspaceFeatureOperations>.Instance));
+
+    [Fact]
+    public async Task Create_feature_s_own_lock_joins_the_admitted_MCP_operation()
+    {
+        await using var server = await McpTestServer.StartAsync(AddRealFeatureFacade);
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using (var db = await server.CreateDbAsync())
+        {
+            db.WorkspaceFeatures.Add(new WorkspaceFeature { WorkspaceId = workspaceId, Name = "login", LifecycleState = WorkspaceFeatureLifecycleState.Ready, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_create", new { workspaceId, name = "login", waitMs = 15000 })).Payload;
+
+        Assert.Equal("settled", receipt.GetProperty("state").GetString());
+        Assert.Equal("Failed", receipt.GetProperty("outcome").GetString());
+        Assert.Contains("already exists", receipt.GetProperty("summary").GetString());
+        Assert.Empty(server.Services.GetRequiredService<OperationCoordinator>().ListActive(workspaceId));
+    }
+
+    [Fact]
+    public async Task Refresh_locks_the_workspace_passes_the_selection_and_reports_each_repository()
+    {
+        var sync = new RecordingSync();
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 2);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        Assert.Equal("EmptyScope", McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, repositoryIds = Array.Empty<int>() }))
+            .Payload.GetProperty("reason").GetString());
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, repositoryIds = new[] { 1, 2 }, waitMs = 15000 })).Payload;
+
+        Assert.Equal([1, 2], Assert.Single(sync.Calls));
+        Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
+        Assert.Equal(1, receipt.GetProperty("counts").GetProperty("failed").GetInt32());
+        var view = await server.Services.GetRequiredService<Services.Operations.OperationJournal>().GetAsync(new OperationId(receipt.GetProperty("operationId").GetString()!));
+        Assert.Null(view!.Scope.ContextId);
+    }
+
+    [Fact]
+    public async Task Pull_never_pushes_and_reports_each_repository()
+    {
+        var sync = new RecordingSync();
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 2);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_pull", new { workspaceId, repositoryIds = new[] { 1, 2 }, waitMs = 15000 })).Payload;
+
+        Assert.Equal([1, 2], sync.PulledWithoutPush);
+        Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
+        var targets = receipt.GetProperty("targets").EnumerateArray().ToList();
+        Assert.Equal("Merge conflict detected. Merge aborted.", targets[1].GetProperty("message").GetString());
+        Assert.Contains("nothing was pushed", receipt.GetProperty("summary").GetString());
+    }
+
+    [Fact]
+    public async Task Refresh_without_a_Worker_starts_nothing()
+    {
+        var sync = new RecordingSync();
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        server.Worker.IsWorkerConnected = false;
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var refused = await Call(client, "gm_workspace_refresh", new { workspaceId });
+        Assert.True(refused.IsError);
+        Assert.Equal("WorkerUnavailable", McpResultReader.Read(refused).Payload.GetProperty("reason").GetString());
+        Assert.Empty(sync.Calls);
+    }
+
+    [Fact]
+    public async Task Restore_is_refused_for_a_profile_without_packages()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        Assert.Equal("NotSupportedByProfile", McpResultReader.Read(await Call(client, "gm_workspace_restore", new { workspaceId }))
+            .Payload.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Repair_is_refused_for_the_workspace_s_own_context()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        Assert.Equal("NotAFeature", McpResultReader.Read(await Call(client, "gm_feature_repair", new { workspaceId, contextId }))
+            .Payload.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void Create_feature_conditions_map_to_outcomes_an_agent_can_act_on()
+    {
+        Assert.Equal(OperationOutcomeStatus.Blocked, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult
+        {
+            Condition = "BranchExists", BranchCollisions = [new CreateFeatureBranchCollision { RepositoryName = "alpha-repo0" }],
+        }).Status);
+        Assert.Equal(OperationOutcomeStatus.Partial, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = "NeedsRepair" }).Status);
+        Assert.Equal(OperationOutcomeStatus.Cancelled, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = CreateFeatureResult.CancelledCondition }).Status);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Success = true }).Status);
+    }
+}

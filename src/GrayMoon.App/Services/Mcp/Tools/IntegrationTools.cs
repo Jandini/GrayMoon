@@ -1,0 +1,207 @@
+﻿using GrayMoon.App.Models;
+using GrayMoon.App.Services.Operations;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.Integration;
+using GrayMoon.Application.Operations;
+using ModelContextProtocol.Protocol;
+
+namespace GrayMoon.App.Services.Mcp.Tools;
+
+internal static class Integration
+{
+    public static OperationDescriptor Intent { get; } = new("integration.run", OperationRisk.Destructive, Structural: true, "Integrating...");
+
+    /// <summary>Merging, committing and pushing: the workflow needs every one of them.</summary>
+    public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
+
+    public static string Fingerprint(IntegrationPlan plan) => McpApprovalGate.Hash(
+        [.. plan.Targets.OrderBy(t => t.RepositoryId).Select(t => string.Join("|", t.RepositoryId, t.Level, t.PullRequestNumber, t.HeadCommit, t.State))]);
+
+    public static CallToolResult? RefuseWithoutCapabilities(McpCaller caller) =>
+        caller.Has(Needed)
+            ? null
+            : McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
+                "Integration merges, commits and pushes; this grant may not do all of them. Ask the user to allow it in GrayMoon, Settings, AI agents.");
+
+    public static McpProperty FeatureContextId { get; } = McpProperty.Integer("contextId", "Context id of the Feature.", required: true);
+}
+
+/// <summary>
+/// <c>gm_integration_plan</c>: the Feature's pull requests in dependency waves, what blocks them, and a request for a
+/// person's one authorization of the whole workflow (design 12.3.1). Changes nothing in any repository.
+/// </summary>
+public sealed class IntegrationPlanTool(
+    McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, IntegrationAuthorizationStore authorizations) : IMcpTool
+{
+    public McpToolDefinition Definition { get; } = new(
+        "gm_integration_plan",
+        "Plan integration",
+        "Plan merging the pull requests of a Feature in dependency order, updating and pushing dependents between waves, and request one authorization from a person in GrayMoon. Changes nothing.",
+        McpSchema.Object(
+            McpToolArguments.WorkspaceId,
+            Integration.FeatureContextId,
+            McpProperty.Enum("method", "How to merge every pull request.", ["merge", "squash", "rebase"], required: true),
+            McpProperty.Integer("maxWaves", "At most this many waves (default 10).", minimum: 1, maximum: 20)),
+        McpCapabilities.Destructive,
+        ReadOnly: false,
+        Idempotent: false,
+        OpenWorld: true);
+
+    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    {
+        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        if (refusal is not null)
+            return refusal;
+        if (Integration.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
+            return noCapability;
+        if (context!.IsWorkspace)
+            return McpResult.Refused("NotAFeature", McpNextAction.ListFeatures, GrayMoon.App.Services.Integration.WorkspaceIntegrationOperations.WorkspaceContextRefusal);
+
+        var method = call.Arguments.StringOrNull("method") switch { "squash" => MergeMethod.Squash, "rebase" => MergeMethod.Rebase, _ => MergeMethod.Merge };
+        var maxWaves = call.Arguments.IntOrNull("maxWaves") ?? IntegrationAuthorizationStore.DefaultMaxWaves;
+        var contextId = new WorkspaceFeatureContextId(context!.ContextId);
+        IntegrationPlan plan;
+        await using (var services = scopeFactory.CreateAsyncScope())
+            plan = await services.ServiceProvider.GetRequiredService<IWorkspaceIntegrationOperations>().PlanAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+        if (plan.Refusal is not null)
+            return McpResult.Refused(context.IsWorkspace ? "NotAFeature" : "PlanUnavailable", McpNextAction.ListFeatures, plan.Refusal);
+
+        var targets = plan.Targets.Select(t => new
+        {
+            t.RepositoryId,
+            Repository = t.RepositoryName,
+            t.Level,
+            PullRequest = t.PullRequestNumber,
+            Head = t.HeadCommit,
+            State = McpResult.Name(t.State),
+            t.Reason,
+        }).ToList();
+        if (!plan.CanRun)
+            return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { Message = "No pull request in this Feature is open and pushed; there is nothing to integrate.", Targets = targets });
+
+        var scope = plan.Targets.Where(t => t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked).Select(t => t.RepositoryId).ToList();
+        var waves = plan.Targets.Where(t => scope.Contains(t.RepositoryId)).GroupBy(t => t.Level).Count();
+        var summary = $"Integrate Feature {context.FeatureName} of {context.Workspace.Name}: {scope.Count} pull requests in about {waves} waves, {method.ToString().ToLowerInvariant()}, at most {maxWaves} waves.";
+        var authorization = await authorizations.RequestAsync(call.Caller.GrantId, context.Workspace.WorkspaceId, contextId, scope, method, maxWaves,
+            Integration.Fingerprint(plan), summary, cancellationToken);
+
+        return McpResult.ApprovalRequested(authorization.AuthorizationId, new
+        {
+            authorization.AuthorizationId,
+            authorization.ExpiresAt,
+            Method = method.ToString().ToLowerInvariant(),
+            MaxWaves = maxWaves,
+            Targets = targets,
+            Effects = "Merges the listed pull requests wave by wave, each only at its pushed head with a clean mergeable state; between waves refreshes the Feature and runs Update and Push, which commits and pushes dependency updates in this Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not merge completely.",
+            Lifetime = $"The person's authorization lasts {IntegrationAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
+            Message = "Ask the user to authorize this integration in GrayMoon, then call gm_integration_execute with the authorizationId.",
+        });
+    }
+}
+
+/// <summary>
+/// <c>gm_integration_execute</c>: the authorized run. Starts only for the grant and Feature the authorization was made
+/// for, only once, and only while the plan is what the person saw. Merges stop as soon as the authorization is revoked
+/// or expires; the authorization is closed when the run ends.
+/// </summary>
+public sealed class IntegrationExecuteTool(
+    McpWorkspaceAccess access,
+    McpOperations operations,
+    IntegrationAuthorizationStore authorizations,
+    IServiceScopeFactory scopeFactory,
+    IWorkerBridge worker,
+    McpGrantStore grants) : IMcpTool
+{
+    /// <summary>
+    /// Checked before every wave: the authorization is still running, the client still has its access with every
+    /// capability integration needs, and the Workspace still lets agents use GrayMoon. Null while all hold.
+    /// </summary>
+    internal async Task<string?> CheckRunAllowedAsync(string authorizationId, int grantId, int workspaceId, CancellationToken cancellationToken)
+    {
+        if (await authorizations.CheckActiveAsync(authorizationId, cancellationToken) is { } inactive)
+            return inactive;
+        var grant = await grants.GetActiveAsync(grantId, cancellationToken);
+        if (grant is null || !grant.Has(Integration.Needed))
+            return "A person revoked or narrowed this client's access; nothing more is merged.";
+        if (await access.GetAsync(workspaceId, cancellationToken) is null)
+            return "The Workspace no longer lets AI agents use GrayMoon; nothing more is merged.";
+        return null;
+    }
+
+    public McpToolDefinition Definition { get; } = new(
+        "gm_integration_execute",
+        "Run integration",
+        "Run an integration a person authorized (from gm_integration_plan). Returns an operation receipt; follow it with gm_operation_status.",
+        McpSchema.Object(
+            McpToolArguments.WorkspaceId,
+            Integration.FeatureContextId,
+            McpProperty.String("authorizationId", "The authorization id from gm_integration_plan, once a person authorized it.", required: true, maxLength: 64),
+            McpOperationArguments.IdempotencyKey,
+            McpOperationArguments.WaitMs),
+        McpCapabilities.Destructive,
+        ReadOnly: false,
+        Destructive: true,
+        Idempotent: false,
+        OpenWorld: true);
+
+    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    {
+        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        if (refusal is not null)
+            return refusal;
+        if (Integration.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
+            return noCapability;
+        if (context!.IsWorkspace)
+            return McpResult.Refused("NotAFeature", McpNextAction.ListFeatures, GrayMoon.App.Services.Integration.WorkspaceIntegrationOperations.WorkspaceContextRefusal);
+
+        var authorizationId = call.Arguments.StringOrNull("authorizationId")!;
+        var authorization = await authorizations.GetAsync(authorizationId, cancellationToken);
+        if (authorization is null || authorization.GrantId != call.Caller.GrantId
+            || authorization.WorkspaceId != context!.Workspace.WorkspaceId || authorization.ContextId != context.ContextId)
+            return McpResult.Refused("AuthorizationNotFound", McpNextAction.FixArguments, "No integration authorization with this id was made for this client and Feature.");
+        switch (authorization.State)
+        {
+            case IntegrationAuthorizationState.Pending:
+                return McpResult.Refused("AuthorizationPending", McpNextAction.AskUser, "A person has not authorized this integration yet. Ask the user to authorize it in GrayMoon, AI Operations.");
+            case IntegrationAuthorizationState.Denied:
+                return McpResult.Refused("ApprovalDenied", McpNextAction.AskUser, "A person denied this integration. Do not retry; ask the user.");
+            case IntegrationAuthorizationState.Expired:
+                return McpResult.Refused("AuthorizationExpired", McpNextAction.FixArguments, "The authorization expired. Plan again.");
+            case IntegrationAuthorizationState.Revoked:
+                return McpResult.Refused("AuthorizationRevoked", McpNextAction.AskUser, "A person revoked this authorization.");
+            case IntegrationAuthorizationState.Running or IntegrationAuthorizationState.Closed:
+                return McpResult.Refused("AuthorizationUsed", McpNextAction.CheckOperation, "This authorization already started a run. An authorization starts one run.");
+        }
+
+        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
+            return noWorker;
+
+        var workspaceId = context.Workspace.WorkspaceId;
+        var contextId = new WorkspaceFeatureContextId(context.ContextId);
+        return await operations.StartAsync(McpMutationStarts.Start(call, Integration.Intent, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        {
+            if (await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct) != IntegrationStartResult.Started)
+                return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, "The authorization is no longer approved. Nothing was merged.");
+            try
+            {
+                await using var services = scopeFactory.CreateAsyncScope();
+                var integration = services.ServiceProvider.GetRequiredService<IWorkspaceIntegrationOperations>();
+                var plan = await integration.PlanAsync(workspaceId, contextId, ct);
+                if (Integration.Fingerprint(plan) != authorization.PlanFingerprint)
+                    return new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
+                        "ChangedSinceReview: the Feature's pull requests or heads changed since the person authorized the plan. Nothing was merged; plan again.");
+
+                var result = await integration.RunAsync(
+                    new IntegrationRun(workspaceId, contextId, authorization.RepositoryIds, authorization.Method, authorization.MaxWaves,
+                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token)),
+                    new SynchronousOperationProgress(p => op.ReportProgress(p.Message)),
+                    ct);
+                return new OperationOutcomeReport(result.Status, result.Summary, result.Targets);
+            }
+            finally
+            {
+                await authorizations.CloseAsync(authorizationId, CancellationToken.None);
+            }
+        }, cancellationToken);
+    }
+}

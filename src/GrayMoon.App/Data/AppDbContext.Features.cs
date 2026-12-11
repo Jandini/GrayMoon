@@ -35,6 +35,7 @@ public partial class AppDbContext
             entity.HasKey(c => c.WorkspaceFeatureContextId);
             entity.Property(c => c.WorkspaceFeatureContextId).ValueGeneratedOnAdd();
             entity.Property(c => c.Kind).HasConversion<int>();
+            entity.Property(c => c.StateRevision).HasDefaultValue(0L);
             entity.HasIndex(c => c.WorkspaceId)
                 .IsUnique()
                 .HasFilter("\"Kind\" = 0")

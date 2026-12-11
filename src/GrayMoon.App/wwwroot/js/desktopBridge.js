@@ -24,6 +24,15 @@
     if (!entry) return;
     delete pending[data.id];
 
+    if (entry.method === 'OnMcpTokenVariableResult') {
+      try {
+        entry.dotNetRef.invokeMethodAsync('OnMcpTokenVariableResult', data.id, !!data.success, data.message || null);
+      } catch (e) {
+        // Circuit-scoped callback target may already be disposed (tab closed).
+      }
+      return;
+    }
+
     if (entry.method === 'OnSignInStartupResult') {
       try {
         entry.dotNetRef.invokeMethodAsync(

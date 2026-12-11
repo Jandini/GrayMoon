@@ -77,6 +77,22 @@ public static class WorkspaceJobKeys
     public static string ContextGitChangesScanKey(int workspaceId, int contextId)
         => ContextGitChangesPageKey(workspaceId, contextId) + ":scan";
 
+    /// <summary>
+    /// The job key of a page that runs per-context work: the URL path, plus <c>?context={id}</c> when the URL names a
+    /// Feature context. Work of two contexts on the same page then has two keys, so a tab never shows, and never
+    /// aborts, the job of a context it is not looking at. The special Workspace's URL has no <c>?context=</c>.
+    /// </summary>
+    public static string ContextPageKey(Uri pageUri)
+    {
+        var path = NormalizeOverlayKey(pageUri.AbsolutePath);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(pageUri.Query);
+        return query.TryGetValue("context", out var values)
+               && int.TryParse(values.ToString(), out var contextId)
+               && contextId > 0
+            ? path + "?context=" + contextId
+            : path;
+    }
+
     public static bool OverlayMatches(string overlayKey, WorkspaceOperation operation)
         => TryGetWorkspaceId(overlayKey, out var workspaceId)
            && workspaceId == operation.WorkspaceId

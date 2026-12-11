@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 using GrayMoon.App.Api.Endpoints;
 using GrayMoon.App.Services.Git;
@@ -430,7 +430,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         var runner = NewRunner();
 
         var first = await ReadAsync(await WorkspaceOperationsEndpoints.UpdateAndPush(
-            WorkspaceId, new UpdateAndPushApiRequest(), h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId, new UpdateAndPushApiRequest(), h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
 
         Assert.Equal(409, first.Status);
         Assert.Equal("ApprovalRequired", first.Body.GetProperty("status").GetString());
@@ -441,9 +441,9 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
 
         var approve = new ApproveUpdateAndPushApiRequest { PendingApprovalId = id };
         var done = await ReadAsync(await WorkspaceOperationsEndpoints.ApproveUpdateAndPush(
-            WorkspaceId, approve, h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId, approve, h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
         var replay = await ReadAsync(await WorkspaceOperationsEndpoints.ApproveUpdateAndPush(
-            WorkspaceId, approve, h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId, approve, h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
 
         Assert.Equal(200, done.Status);
         Assert.Equal("Completed", done.Body.GetProperty("status").GetString());
@@ -461,14 +461,14 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         var resolver = new FakeContextResolver(h);
         var runner = NewRunner();
         var first = await ReadAsync(await WorkspaceOperationsEndpoints.UpdateAndPush(
-            WorkspaceId, null, h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId, null, h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
         var id = first.Body.GetProperty("pendingApprovalId").GetString();
         var pushesBefore = h.Push.PushCalls.Count;
 
         var otherWorkspace = await ReadAsync(await WorkspaceOperationsEndpoints.ApproveUpdateAndPush(
-            WorkspaceId + 1, new ApproveUpdateAndPushApiRequest { PendingApprovalId = id }, h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId + 1, new ApproveUpdateAndPushApiRequest { PendingApprovalId = id }, h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
         var unknown = await ReadAsync(await WorkspaceOperationsEndpoints.ApproveUpdateAndPush(
-            WorkspaceId, new ApproveUpdateAndPushApiRequest { PendingApprovalId = "nope" }, h.Operations, resolver, runner, CancellationToken.None));
+            WorkspaceId, new ApproveUpdateAndPushApiRequest { PendingApprovalId = "nope" }, h.Operations, resolver, TestCoordinator.Over(runner), CancellationToken.None));
 
         Assert.Equal(409, otherWorkspace.Status);
         Assert.Equal(409, unknown.Status);
@@ -482,7 +482,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
     {
         var h = new Harness();
         h.Push.ThrowNotPossibleWhenSynchronized = true;
-        var phases = new PreparePhasesOverCoordinator(new PrepareWorkspacePhases(null!, null!, h.Operations));
+        var phases = new PreparePhasesOverCoordinator(new PrepareWorkspacePhases(null!, null!, h.Operations, null!));
         var orchestrator = new PrepareWorkspaceOrchestrator(phases, NullLogger<PrepareWorkspaceOrchestrator>.Instance);
 
         var result = await orchestrator.RunAsync(
@@ -508,7 +508,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         var h = new Harness();
         h.Update.Update = DependencyUpdateRunResult.Ok(new HashSet<int> { 1 });
         h.Push.ThrowNotPossibleWhenSynchronized = true;
-        var phases = new PreparePhasesOverCoordinator(new PrepareWorkspacePhases(null!, null!, h.Operations));
+        var phases = new PreparePhasesOverCoordinator(new PrepareWorkspacePhases(null!, null!, h.Operations, null!));
         var orchestrator = new PrepareWorkspaceOrchestrator(phases, NullLogger<PrepareWorkspaceOrchestrator>.Instance);
 
         var result = await orchestrator.RunAsync(
@@ -528,6 +528,10 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
     /// <summary>Branch creation is faked; the combined step is the real <see cref="PrepareWorkspacePhases"/> mapping.</summary>
     private sealed class PreparePhasesOverCoordinator(IPrepareWorkspacePhases real) : IPrepareWorkspacePhases
     {
+        public Task<IReadOnlyDictionary<int, string>> FetchBasesAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<int>? repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
+
         public Task<BranchCreationOutcome> CreateBranchesAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, string newBranchName, string baseBranch,
             IReadOnlySet<int>? repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)

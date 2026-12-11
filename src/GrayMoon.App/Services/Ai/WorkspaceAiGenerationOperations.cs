@@ -188,6 +188,71 @@ public sealed class WorkspaceAiGenerationOperations(
             : AiGenerationResult<GeneratedPullRequestText>.Fail(providerId, AiGenerationErrorKind.InvalidOutput, error!, run.Coverage);
     }
 
+    /// <summary>
+    /// The Worker's bounded evidence for the scope, with no provider check and nothing written: the half of a generation
+    /// that <c>gm_git_evidence</c> shares. Repository names come from this Workspace's links, never from the caller. All
+    /// or nothing: a failed comparison, a merge conflict or no change at all is a failure that names the reason.
+    /// </summary>
+    public async Task<GitEvidenceCollection> CollectEvidenceAsync(
+        GitEvidenceKind kind,
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        GitCommitEvidenceMode mode,
+        IReadOnlyList<GitEvidenceRepositoryScope> repositories,
+        GitEvidenceLimits limits,
+        CancellationToken cancellationToken)
+    {
+        if (repositories.Count == 0)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.NothingToDescribe, "No repository was named.");
+        if (workerBridge.GetUnavailableReason() is { } unavailable)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.WorkerUnavailable, unavailable);
+
+        var names = await RepositoryNamesAsync(workspaceId, repositories.Select(r => r.RepositoryId).ToList(), cancellationToken);
+        if (repositories.Any(r => !names.ContainsKey(r.RepositoryId)))
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, "A repository is not part of this Workspace.");
+        foreach (var repository in repositories)
+            repository.RepositoryName = names[repository.RepositoryId];
+
+        var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
+        if (string.IsNullOrWhiteSpace(args.WorkspaceRoot))
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, "Workspace root is not configured.");
+
+        var evidenceResponse = await workerBridge.SendCommandAsync(
+            WorkerHubMethods.CollectGitEvidence,
+            new
+            {
+                workspaceRoot = args.WorkspaceRoot,
+                workspaceRepositoryName = args.WorkspaceRepositoryName,
+                workspaceName = args.WorkspaceFolderName,
+                maxParallelOperations = Math.Max(1, gitChangesOptions.Value.MaxParallelRepositoryOperations),
+                kind,
+                commitMode = mode,
+                repositories,
+                limits,
+            },
+            cancellationToken);
+        var evidence = evidenceResponse.Success
+            ? WorkerResponseJson.DeserializeWorkerResponse<CollectGitEvidenceWorkerResponse>(evidenceResponse.Data)
+            : null;
+        if (evidence is null)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, evidenceResponse.Error ?? "The Worker could not collect the Git changes.");
+
+        var failed = evidence.Repositories.Where(r => !r.Success).ToList();
+        if (failed.Count > 0)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, Describe(failed));
+
+        var conflicted = evidence.Repositories.Where(r => r.ConflictedPaths.Count > 0).ToList();
+        if (conflicted.Count > 0)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence,
+                $"Resolve the merge conflicts first ({string.Join(", ", conflicted.Select(r => r.RepositoryName))}).");
+
+        if (evidence.Repositories.Sum(r => r.TotalFiles) == 0)
+            return GitEvidenceCollection.Fail(AiGenerationErrorKind.NothingToDescribe,
+                kind == GitEvidenceKind.Commit ? "There are no changes to describe in the selected scope." : "The branches have no file changes to describe.");
+
+        return new GitEvidenceCollection(evidence.Repositories, null, evidence.ElapsedMs);
+    }
+
     private async Task<GenerationRun> RunAsync(
         GitEvidenceKind kind,
         int workspaceId,
@@ -219,18 +284,6 @@ public sealed class WorkspaceAiGenerationOperations(
         if (!cli.IsInstalled)
             return GenerationRun.Fail(AiGenerationErrorKind.NotInstalled, cli.Problem ?? $"{AiProviderIds.DisplayName(providerId)} CLI is not available on the Worker.");
 
-        // Repository names come from this Workspace's links, never from the caller.
-        var names = await RepositoryNamesAsync(workspaceId, repositories.Select(r => r.RepositoryId).ToList(), cancellationToken);
-        var missing = repositories.Where(r => !names.ContainsKey(r.RepositoryId)).ToList();
-        if (missing.Count > 0)
-            return GenerationRun.Fail(AiGenerationErrorKind.Evidence, "A repository is not part of this Workspace.");
-        foreach (var repository in repositories)
-            repository.RepositoryName = names[repository.RepositoryId];
-
-        var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
-        if (string.IsNullOrWhiteSpace(args.WorkspaceRoot))
-            return GenerationRun.Fail(AiGenerationErrorKind.Evidence, "Workspace root is not configured.");
-
         // Collection budget per repository: an even share of the evidence budget, never below a useful minimum, so a
         // large selection cannot read more than the prompt could ever use.
         var evidenceChars = (int)(budget.MaxChars * 0.6);
@@ -243,41 +296,10 @@ public sealed class WorkspaceAiGenerationOperations(
         };
 
         progress.Report($"Collecting the changes of {repositories.Count} repositor{(repositories.Count == 1 ? "y" : "ies")}...");
-        var evidenceResponse = await workerBridge.SendCommandAsync(
-            WorkerHubMethods.CollectGitEvidence,
-            new
-            {
-                workspaceRoot = args.WorkspaceRoot,
-                workspaceRepositoryName = args.WorkspaceRepositoryName,
-                workspaceName = args.WorkspaceFolderName,
-                maxParallelOperations = Math.Max(1, gitChangesOptions.Value.MaxParallelRepositoryOperations),
-                kind,
-                commitMode = mode,
-                repositories,
-                limits,
-            },
-            cancellationToken);
-        var evidence = evidenceResponse.Success
-            ? WorkerResponseJson.DeserializeWorkerResponse<CollectGitEvidenceWorkerResponse>(evidenceResponse.Data)
-            : null;
-        if (evidence is null)
-            return GenerationRun.Fail(AiGenerationErrorKind.Evidence, evidenceResponse.Error ?? "The Worker could not collect the Git changes.");
+        var evidence = await CollectEvidenceAsync(kind, workspaceId, contextId, mode, repositories, limits, cancellationToken);
+        if (evidence.Failure is { } evidenceFailure)
+            return GenerationRun.Fail(evidenceFailure.Kind, evidenceFailure.Message);
         var evidenceMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-
-        // All or nothing: a commit message or pull request description that silently leaves a repository out would be
-        // wrong for that repository, so any failed comparison stops here with the reason per repository.
-        var failed = evidence.Repositories.Where(r => !r.Success).ToList();
-        if (failed.Count > 0)
-            return GenerationRun.Fail(AiGenerationErrorKind.Evidence, Describe(failed));
-
-        var conflicted = evidence.Repositories.Where(r => r.ConflictedPaths.Count > 0).ToList();
-        if (conflicted.Count > 0)
-            return GenerationRun.Fail(AiGenerationErrorKind.Evidence,
-                $"Resolve the merge conflicts first ({string.Join(", ", conflicted.Select(r => r.RepositoryName))}).");
-
-        if (evidence.Repositories.Sum(r => r.TotalFiles) == 0)
-            return GenerationRun.Fail(AiGenerationErrorKind.NothingToDescribe,
-                kind == GitEvidenceKind.Commit ? "There are no changes to describe in the selected scope." : "The branches have no file changes to describe.");
 
         var prompt = buildPrompt(evidence.Repositories);
         var promptMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;

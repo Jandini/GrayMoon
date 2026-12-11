@@ -732,11 +732,15 @@ commit message options
 ### Flow
 
 ```text
+0 fetch the selected repositories ("Fetching the base branches...",
+  IPrepareWorkspacePhases.FetchBasesAsync -> the Quick Fetch's FetchCommits)
 1 create branches in parallel with inline state sync, hooks suppressed
   (WorkspaceBranchHandler.CreateBranchesWithOutcomeAsync -> BranchCreationOutcome)
 2 branch gate: every targeted repository must be provably on the new branch
 3 then one of: branches only | update only | update and push as two lanes
 ```
+
+A new branch starts at `origin/<base>` when that ref exists, which is only as new as the last fetch, so step 0 fetches first (sync before prepare). A repository whose fetch fails, or a Worker that is not connected, stops the workflow before any branch is created: each failed repository shows "Fetch failed: ..." and the page shows `PrepareWorkspaceOrchestrator.FetchFailedMessage`. The fetch moves no branch and changes no working tree. The page, the REST `prepare-workspace` endpoint and the MCP tool `gm_workspace_prepare` all run this one orchestrator.
 
 The branch gate (`PrepareWorkspaceOrchestrator.GetBranchFailures`) counts as a failure a reported error, a requested repository that was never targeted, an attempt with no result, and a success whose checked-out branch is unknown or different. Any failure, or zero targeted repositories, stops the workflow with "Prepare Workspace stopped: branches could not be created in all selected repositories. No dependency updates or pushes were started." (`PrepareWorkspaceResult.BranchesStoppedMessage`), or "Prepare Workspace stopped: no repositories were selected."; nothing is updated, committed or pushed, and branches already created are left in place.
 
@@ -1517,7 +1521,7 @@ The web/container application remains fully functional without Desktop.
 
 ## 31. Current intentional limitations
 
-There is no MCP server.
+The MCP server (section 35) reads only; AI agents cannot change anything through it yet.
 
 Feature limitations in the current code:
 
@@ -1931,7 +1935,7 @@ AiPromptBuilder             one prompt under a hard budget (commit 4,000 / PR 8,
 Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Cursor: read-only ask mode),
                             timeout AiGeneration:TimeoutSeconds (default 120); Cursor may return success=true
                             with optional warning metadata (ProviderExitedAfterResult) when a verified success
-                            envelope was recovered after a nonzero exit — never on timeout, cancel, start
+                            envelope was recovered after a nonzero exit - never on timeout, cancel, start
                             failure or truncated stdout; the process gets the environment variables
                             listed for the provider and for All (Worker page, Environment tab)
 App: known failure          when Cursor fails with "unable to get local issuer certificate" the Worker names
@@ -1961,3 +1965,40 @@ IWorkspaceAiGenerationOperations -> WorkspaceAiGenerationOperations (AiGeneratio
 AiTextApplyPolicy, AiPromptBuilder, CommitHistoryCondenser, GitCommitLogParser, AiGeneratedTextParser, AiGenerationWarning (Common)
 Worker: GitEvidenceCollector, AiCliRunner, AiCliAdapters, AiCliDiagnostics (correlated recovery logs; anomaly-only Cursor launcher snapshot)
 ```
+---
+
+## 35. AI agents (MCP, Desktop only)
+
+GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex, Cursor; Gemini CLI is set up but not verified) read Workspaces through the Model Context Protocol. Nothing is open by default. Settings, **AI agents**:
+
+- **Let AI agents connect to GrayMoon** - the switch for this installation. Off refuses every agent.
+- **Use GrayMoon in <Workspace>** - per Workspace, stored as `"mcp": true` in its `graymoon.json`, so it needs a Workspace repository and travels with it. On adds a `graymoon` entry to `.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json` and `.gemini/settings.json` in the Workspace repository (only the URL `http://127.0.0.1:8384/mcp` and the name of an environment variable, never a token), writes `.graymoon/context.json` into each context root, and turns the switch above on. The file changes show in Git Changes; GrayMoon does not commit them. Off removes only the `graymoon` entries. A file GrayMoon cannot change safely (for example JSON with comments) is left alone and named in the message.
+- **One row per client** - **Create token** makes a new token and GrayMoon Desktop puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`, `_GEMINI`); the token is never shown. **Replace token** revokes the old one. **Revoke** stops it at once and removes the variable. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted.
+
+An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, the repository catalog, dependency levels and impact, Git Changes (stored state), pull requests, and documents from the Documents catalog. What it may change depends on the client's row in Settings (read only by default): it can refresh, pull, stage, commit, update dependencies, push, prepare a Workspace, add repositories, create and repair Features and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **AI Operations**. No tool runs git or a raw Worker command, or takes a file path that is not in a catalog. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
+
+### GrayMoon skills
+
+Turning **Use GrayMoon in <Workspace>** on also adds seven short skills to the Workspace repository: `.agents/skills/graymoon-*/SKILL.md` (Codex) and `.claude/skills/graymoon-*/SKILL.md` (Claude Code), recorded in `.agents/graymoon-skills.json`. They tell an agent to work in a Feature, read the stored state before acting, review before it commits, plan before it pushes, and check an operation it lost track of instead of retrying. Cursor and Gemini CLI get no skills yet (their project skill folders were not verified). A newer GrayMoon updates its own skills when the Worker connects; a skill file you changed, deleted or wrote yourself is kept and never restored, and an older GrayMoon never replaces skills a newer one installed. GrayMoon does not commit the files: they show in Git Changes.
+
+### Limits and troubleshooting
+
+- GrayMoon controls only what an agent asks GrayMoon to do. An agent that can run a shell can still run git or edit files directly; that work does not appear on AI Operations and no hold stops it. Use the client's own permission settings for that.
+- GrayMoon answers agents; it cannot make an idle agent act or speak. A hold or an abort is seen by the agent the next time it calls GrayMoon.
+- A client that reports 401: the token variable was not in its environment. Terminals and editors started before **Create token** do not see it; start them again. **Replace token** and **Revoke** take effect at once.
+- Cursor must approve a new server before it loads it (`agent mcp enable graymoon`, or `--approve-mcps` when headless), and its command-line agent asks before each tool call unless its permissions allow `Mcp(graymoon:*)`; Settings shows this note for Cursor until it has connected. Cursor shows no progress during a long wait.
+- Reads answer from GrayMoon's stored state and work without the Worker (they say how fresh it is); every change, and the reads that look into files (document text, Git evidence), need it, and without it they answer that the Worker is unavailable and change nothing.
+- Turning the installation switch off refuses every agent at once and keeps the grants; operations agents already started keep running until they finish or a person aborts them on AI Operations. **Revoke** removes a client's access for good and also stops what it was allowed to do: its running operations are asked to stop (as **Abort** does, so AI work in their scopes is held) and its approved or running integration authorizations are revoked. A running integration also checks before every wave that its client still has its access with every capability integration needs and that the Workspace is still on.
+- **Use GrayMoon in <Workspace>** is stored in `graymoon.json`, which is repository content: anyone who can change that file in the Workspace repository (a pull, a restore, a collaborator's commit) can turn agent access to the Workspace on or off on this computer the next time Settings reads it. The installation switch and a client's token are still required.
+
+### AI Operations
+
+The **AI Operations** page (`/ai-operations`, in the left navigation while **Let AI agents connect to GrayMoon** is on) shows only what GrayMoon did for agents, never an agent's own thinking or edits. The navigation item carries a count of what needs a person. The page lists:
+
+- **Waiting for your decision** - a request to remove a Feature or merge a pull request (**Approve...** then **Yes, approve**, or **Deny**), and an integration authorization (**Approve...** / **Deny** while it waits, **Revoke** while it is approved or running). An approval allows that exact request once; if what it showed changed before it runs, nothing runs. An integration authorization allows one run for 4 hours. Deny holds AI work in that scope.
+- **Running** - AI operations with client, scope (a link to it), start time and progress. **Abort** asks that exact operation to stop; it shows Cancelling until its work returns, and AI work in its scope is held for every client.
+- **Held** - scopes where AI work is stopped, why and by whom. **Resume AI** releases the hold and starts nothing; agents had been told to ask you.
+- **To review after a restart** - operations that were running when GrayMoon stopped. Their result is unknown and they were not run again; **Mark reviewed** clears them.
+- **Recent** - the last 50 AI operations with their result.
+
+AI work never shows the page's loading overlay and never disables a page: a person can browse Changes, documents and pull requests and switch Features while an agent works. When a person's own action needs the lock an AI operation holds, the action is not started and a card in the bottom-right corner names the agent and its operation, with **View AI Operations** and **Abort AI operation** (that exact operation); closing the card is waiting. Nothing is queued or retried. An action that calls an operation without a page job (`IWorkspaceOperationLock.TryStartStructural` / `TryStartContext` from a dialog) still shows its own "already running" message instead of the card.

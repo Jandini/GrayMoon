@@ -1,0 +1,157 @@
+﻿using GrayMoon.App.Data;
+using GrayMoon.App.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace GrayMoon.App.Services.Mcp;
+
+/// <summary>What GrayMoon has stored about one repository of a context. Read only from the database, never from Git.</summary>
+public sealed record McpRepositoryRow(
+    int RepositoryId,
+    int WorkspaceRepositoryId,
+    string Name,
+    string? Owner,
+    bool IsWorkspaceRepository,
+    bool IsReadOnly,
+    string? DefaultBranch,
+    WorkspaceRepositoryContextState? State,
+    WorkspaceGitContextRepositoryStatus? Changes,
+    McpPullRequestRow? PullRequest);
+
+/// <summary>The stored pull request of a repository in a context.</summary>
+public sealed record McpPullRequestRow(int? Number, string? State, bool? Mergeable, string? MergeableState, string? Url, DateTimeOffset? MergedAt, DateTime LastCheckedAt);
+
+/// <summary>
+/// The stored facts of a context's repositories, for the read tools. The special Workspace context holds every linked
+/// repository; a Feature holds the repositories of its worktrees that are not removed. A repository with no stored
+/// state or no stored Git status gets null there, which every tool reports as unknown, never as clean or in sync.
+/// </summary>
+public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFactory)
+{
+    public async Task<IReadOnlyList<McpRepositoryRow>> LoadAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var workspaceId = context.Workspace.WorkspaceId;
+        var links = db.WorkspaceRepositories.AsNoTracking().Where(l => l.WorkspaceId == workspaceId);
+        if (repositoryIds is not null)
+            links = links.Where(l => repositoryIds.Contains(l.RepositoryId));
+
+        Dictionary<int, bool>? featureMembers = null;
+        if (!context.IsWorkspace)
+        {
+            featureMembers = await db.WorkspaceFeatureRepositories.AsNoTracking()
+                .Where(r => r.WorkspaceFeatureContextId == context.ContextId && r.State != WorkspaceFeatureRepositoryState.Removed)
+                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.IsReferenceSnapshot, cancellationToken);
+            var memberIds = featureMembers.Keys.ToList();
+            links = links.Where(l => memberIds.Contains(l.WorkspaceRepositoryId));
+        }
+
+        var rows = await links
+            .Select(l => new { Link = l, l.Repository!.RepositoryName, l.Repository.OrgName })
+            .ToListAsync(cancellationToken);
+        var linkIds = rows.Select(r => r.Link.WorkspaceRepositoryId).ToList();
+
+        var states = await db.WorkspaceRepositoryContextStates.AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(s.WorkspaceRepositoryId))
+            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
+        var changes = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(s.WorkspaceRepositoryId))
+            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
+
+        Dictionary<int, McpPullRequestRow> pullRequests;
+        if (context.IsWorkspace)
+        {
+            pullRequests = await db.WorkspaceRepositoryPullRequests.AsNoTracking()
+                .Where(p => linkIds.Contains(p.WorkspaceRepositoryId))
+                .ToDictionaryAsync(p => p.WorkspaceRepositoryId,
+                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt),
+                    cancellationToken);
+        }
+        else
+        {
+            pullRequests = await db.WorkspaceRepositoryContextPullRequests.AsNoTracking()
+                .Where(p => p.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(p.WorkspaceRepositoryId))
+                .ToDictionaryAsync(p => p.WorkspaceRepositoryId,
+                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt),
+                    cancellationToken);
+        }
+
+        return rows
+            .Select(r => new McpRepositoryRow(
+                r.Link.RepositoryId,
+                r.Link.WorkspaceRepositoryId,
+                r.RepositoryName,
+                r.OrgName,
+                r.Link.Role == WorkspaceRepositoryRole.Workspace,
+                featureMembers is null ? r.Link.IsReference : featureMembers.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
+                r.Link.DefaultBranchName,
+                states.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
+                changes.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
+                pullRequests.GetValueOrDefault(r.Link.WorkspaceRepositoryId)))
+            .OrderBy(r => r.State?.DependencyLevel ?? int.MaxValue)
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>The compact state of a repository the status and details tools share. Unknown facts are null and omitted.</summary>
+    public static McpRepositoryState Project(McpRepositoryRow row) => new(
+        row.RepositoryId,
+        row.Name,
+        row.IsWorkspaceRepository ? true : null,
+        row.IsReadOnly ? true : null,
+        row.State?.BranchName,
+        row.State?.CheckedOutTag,
+        row.State?.HeadCommit is { Length: > 12 } head ? head[..12] : row.State?.HeadCommit,
+        row.State is null ? "unknown" : SyncName(row.State.SyncStatus),
+        row.State?.OutgoingCommits,
+        row.State?.IncomingCommits,
+        row.State?.DefaultBranchBehindCommits,
+        row.State?.BranchHasUpstream,
+        row.State?.EffectiveVersion ?? row.State?.GitVersion,
+        row.State?.DependencyLevel,
+        row.Changes is null ? null : new McpChangeCounts(row.Changes.StagedCount, row.Changes.ChangedCount, row.Changes.ConflictCount),
+        row.Changes is null ? "unknown" : row.Changes.LastErrorCode is not null ? "error" : "scanned",
+        row.PullRequest?.Number,
+        row.PullRequest?.State);
+
+    /// <summary>True when the repository needs the user's or the agent's attention: anything not settled or not known.</summary>
+    public static bool NeedsAttention(McpRepositoryRow row) =>
+        row.State is null
+        || row.State.SyncStatus != RepoSyncStatus.InSync
+        || row.State.OutgoingCommits > 0
+        || row.State.IncomingCommits > 0
+        || row.Changes is null
+        || row.Changes.LastErrorCode is not null
+        || row.Changes.StagedCount + row.Changes.ChangedCount + row.Changes.ConflictCount > 0
+        || row.Changes.IsMerging || row.Changes.IsRebasing || row.Changes.IsCherryPicking;
+
+    public static string SyncName(RepoSyncStatus status) => status switch
+    {
+        RepoSyncStatus.InSync => "in_sync",
+        RepoSyncStatus.NotCloned => "not_cloned",
+        RepoSyncStatus.VersionMismatch => "version_mismatch",
+        RepoSyncStatus.Error => "error",
+        _ => "needs_sync",
+    };
+}
+
+public sealed record McpChangeCounts(int Staged, int Changed, int Conflicts);
+
+public sealed record McpRepositoryState(
+    int Id,
+    string Name,
+    bool? IsWorkspaceRepository,
+    bool? ReadOnly,
+    string? Branch,
+    string? Tag,
+    string? Head,
+    string Sync,
+    int? Outgoing,
+    int? Incoming,
+    int? BehindDefault,
+    bool? HasUpstream,
+    string? Version,
+    int? Level,
+    McpChangeCounts? Changes,
+    string ChangesState,
+    int? PullRequest,
+    string? PullRequestState);

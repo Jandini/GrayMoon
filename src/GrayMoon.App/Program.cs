@@ -16,6 +16,7 @@ using GrayMoon.App.Services.Git;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.GitHub;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.App.Services.Queries;
 using GrayMoon.App.Services.Security;
@@ -58,7 +59,9 @@ try
 
     if (isDesktopMode && desktopPipeName is not null)
     {
-        builder.WebHost.UseDesktopMode(desktopPipeName);
+        // Development only: a second App (tests, real agent-client runs) can listen next to an installed GrayMoon.
+        var developmentPort = builder.Environment.IsDevelopment() ? builder.Configuration.GetValue<int?>("Desktop:DevelopmentPort") : null;
+        builder.WebHost.UseDesktopMode(desktopPipeName, developmentPort);
         builder.Services.AddHostedService<DesktopStartupService>();
     }
 
@@ -90,6 +93,12 @@ try
     connectionString = EnsureConnectionSetting(connectionString, "Default Timeout=", "Default Timeout=5");
     connectionString = EnsureConnectionSetting(connectionString, "Foreign Keys=", "Foreign Keys=True");
     builder.Services.AddGrayMoonServices(builder.Configuration, connectionString);
+    builder.Services.AddGrayMoonMcpCore();
+    if (isDesktopMode)
+    {
+        builder.Services.AddGrayMoonMcpServer(typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
+        builder.Services.AddGrayMoonAgentSkillsUpdater();
+    }
 
     var app = builder.Build();
     WorkerResponseDelivery.SetCancelNotifier(app.Services.GetRequiredService<WorkerCommandCancelSender>().NotifyCancel);
@@ -141,6 +150,14 @@ try
         var appSettingRepository = services.GetRequiredService<AppSettingRepository>();
         var topBarVisible = await appSettingRepository.GetBoolAsync(AppSettingRepository.TopBarShowKey, defaultValue: true);
         services.GetRequiredService<DesktopTopBarState>().LoadSilently(topBarVisible);
+        await services.GetRequiredService<McpAccessState>().LoadAsync();
+
+        // AI operations that were running when the App stopped are never run again: they need review. Then the
+        // person's holds, so the first MCP call is checked against them.
+        var operationJournal = services.GetRequiredService<GrayMoon.App.Services.Operations.OperationJournal>();
+        await operationJournal.MarkUnfinishedForRecoveryAsync();
+        await operationJournal.PruneAsync();
+        await services.GetRequiredService<GrayMoon.App.Services.Operations.OperationHoldStore>().LoadAsync();
     }
 
     static string? GetDatabasePath(string connectionString) => DatabasePathResolver.GetDatabasePath(connectionString);
@@ -173,6 +190,9 @@ try
     app.UseMiddleware<RequestSecurityMiddleware>();
     // F2: Worker secret on /hub/worker and /repos/{id}/connector.
     app.UseMiddleware<WorkerSecretMiddleware>();
+    // MCP: switch, loopback peer, protocol floor, failed-attempt limit and grant token, in front of the SDK.
+    if (isDesktopMode)
+        app.UseMiddleware<McpAccessMiddleware>();
 
     app.UseStaticFiles();
     app.UseAntiforgery();
@@ -189,6 +209,7 @@ try
     if (isDesktopMode)
     {
         app.MapHub<DesktopNotificationHub>("/hubs/desktop");
+        app.MapGrayMoonMcp();
     }
 
     app.MapGet("/health", () => Results.Ok());

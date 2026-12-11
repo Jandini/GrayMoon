@@ -223,6 +223,39 @@ public sealed class AiGenerationTests
     }
 
     [Fact]
+    public async Task Evidence_alone_needs_no_provider_and_writes_nothing()
+    {
+        // No CLI installed, no ai section: a generation would stop before collecting; the evidence path must not.
+        await using var h = await CreateHarnessAsync();
+        h.ClaudeInstalled = false;
+        h.Evidence = request => EvidenceFor(request);
+        var before = h.ManifestContent;
+
+        var collection = await h.Operations.CollectEvidenceAsync(
+            GitEvidenceKind.Commit, h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.All,
+            [new GitEvidenceRepositoryScope { RepositoryId = h.RepositoryIds["Api"] }], new GitEvidenceLimits(), CancellationToken.None);
+
+        Assert.Null(collection.Failure);
+        Assert.Equal("Api", Assert.Single(collection.Repositories).RepositoryName);
+        Assert.Equal([WorkerHubMethods.CollectGitEvidence], h.Sent.Select(s => s.Command).ToArray());
+        Assert.Equal(before, h.ManifestContent);
+    }
+
+    [Fact]
+    public async Task Evidence_for_a_repository_of_another_workspace_is_refused_before_the_Worker_is_asked()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+
+        var collection = await h.Operations.CollectEvidenceAsync(
+            GitEvidenceKind.Commit, h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.All,
+            [new GitEvidenceRepositoryScope { RepositoryId = 9999 }], new GitEvidenceLimits(), CancellationToken.None);
+
+        Assert.Equal(AiGenerationErrorKind.Evidence, collection.Failure!.Kind);
+        Assert.Empty(h.Sent);
+    }
+
+    [Fact]
     public async Task A_provider_the_worker_did_not_report_is_unavailable_with_a_reason_instead_of_an_exception()
     {
         await using var h = await CreateHarnessAsync();

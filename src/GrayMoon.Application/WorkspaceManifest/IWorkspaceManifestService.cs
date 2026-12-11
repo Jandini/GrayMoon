@@ -69,6 +69,20 @@ public interface IWorkspaceManifestService
     Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The "Let AI agents use GrayMoon" switch (<c>"mcp"</c>) from <c>graymoon.json</c>. Null when absent, when there is
+    /// no Workspace repository, or the definition cannot be read. Never throws. Also brings this computer's copy of the
+    /// switch (<c>Workspaces.McpEnabled</c>, which the agent endpoint reads) in step with the file.
+    /// </summary>
+    Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes <c>"mcp": true</c> or <c>false</c> into <c>graymoon.json</c>, leaving every other property alone, and
+    /// stores it in this computer's copy of the switch. Fails when the Workspace has no Workspace repository or the
+    /// definition cannot be read; then the stored copy is not changed.
+    /// </summary>
+    Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// The <c>ai</c> section of the Workspace definition (<c>graymoon.json</c> of the special Workspace): per-provider
     /// model choices. Null with no error when there is no Workspace repository, no definition or no <c>ai</c> section;
     /// an error when the definition exists but cannot be read or parsed, so the caller never silently ignores a broken file.

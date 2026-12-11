@@ -1,0 +1,170 @@
+using System.Net;
+using System.Text.Json;
+using GrayMoon.App.Data;
+using GrayMoon.App.Services.Mcp;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace GrayMoon.App.Tests.Mcp;
+
+/// <summary>The MCP gate's parts on their own: token, limiter, loopback rule, strict schemas, migrations.</summary>
+public sealed class McpAccessUnitTests
+{
+    [Fact]
+    public void A_token_carries_256_random_bits_and_parses_only_from_a_bearer_header()
+    {
+        var token = McpToken.Create();
+        var other = McpToken.Create();
+
+        Assert.StartsWith(McpToken.Prefix, token);
+        Assert.Equal(32, Convert.FromBase64String(Pad(token[McpToken.Prefix.Length..])).Length);
+        Assert.NotEqual(token, other);
+        Assert.Equal(token, McpToken.FromAuthorizationHeader("Bearer " + token));
+        Assert.Null(McpToken.FromAuthorizationHeader("Basic " + token));
+        Assert.Null(McpToken.FromAuthorizationHeader("Bearer "));
+        Assert.Null(McpToken.FromAuthorizationHeader("Bearer " + new string('a', 500)));
+        Assert.True(McpToken.HashesEqual(McpToken.Hash(token), McpToken.Hash(token)));
+        Assert.False(McpToken.HashesEqual(McpToken.Hash(token), McpToken.Hash(other)));
+
+        static string Pad(string s)
+        {
+            s = s.Replace('-', '+').Replace('_', '/');
+            return s + new string('=', (4 - s.Length % 4) % 4);
+        }
+    }
+
+    [Fact]
+    public void The_limiter_blocks_after_the_maximum_and_forgets_after_the_window()
+    {
+        var clock = new ManualClock();
+        var limiter = new McpFailedAttemptLimiter(clock);
+        for (var i = 0; i < McpFailedAttemptLimiter.MaxFailures - 1; i++)
+            limiter.RecordFailure("127.0.0.1");
+        Assert.Null(limiter.RetryAfter("127.0.0.1"));
+
+        limiter.RecordFailure("127.0.0.1");
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(TimeSpan.FromSeconds(40), limiter.RetryAfter("127.0.0.1"));
+        Assert.Null(limiter.RetryAfter("::1"));
+        clock.Advance(TimeSpan.FromSeconds(40));
+        Assert.Null(limiter.RetryAfter("127.0.0.1"));
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20")]
+    [InlineData("10.0.0.5")]
+    [InlineData(null)]
+    public async Task A_peer_that_is_not_loopback_is_refused_before_the_token_is_looked_at(string? address)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite(connection));
+        var provider = services.BuildServiceProvider();
+        var clock = new ManualClock();
+        var access = new McpAccessState(provider.GetRequiredService<IServiceScopeFactory>());
+        access.SetForTest(true);
+        var limiter = new McpFailedAttemptLimiter(clock);
+        var reachedNext = false;
+        var middleware = new McpAccessMiddleware(
+            _ => { reachedNext = true; return Task.CompletedTask; },
+            access,
+            new McpGrantStore(provider.GetRequiredService<IDbContextFactory<AppDbContext>>(), clock),
+            limiter,
+            NullLogger<McpAccessMiddleware>.Instance);
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/mcp";
+        context.Request.Method = "POST";
+        context.Connection.RemoteIpAddress = address is null ? null : IPAddress.Parse(address);
+
+        // No database schema exists: reaching the grant store would throw.
+        await middleware.InvokeAsync(context);
+
+        Assert.False(reachedNext);
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public void A_strict_schema_rejects_unknown_wrongly_typed_out_of_range_and_missing_arguments()
+    {
+        var schema = McpSchema.Object(
+            McpProperty.Integer("workspaceId", "Workspace id.", required: true),
+            McpProperty.Enum("kind", "Kind.", ["a", "b"]),
+            McpProperty.IntegerArray("repositoryIds", "Ids.", maxItems: 2),
+            McpProperty.String("text", "Text.", maxLength: 3));
+
+        Assert.Null(schema.Validate(Args(new { workspaceId = 1, kind = "a", repositoryIds = new[] { 1, 2 }, text = "abc" })));
+        Assert.Null(schema.Validate(Args(new { workspaceId = 1, repositoryIds = Array.Empty<int>() })));
+        Assert.Contains("Missing", schema.Validate(Args(new { kind = "a" })));
+        Assert.Contains("Unknown argument 'extra'", schema.Validate(Args(new { workspaceId = 1, extra = 1 })));
+        Assert.Contains("integer", schema.Validate(Args(new { workspaceId = "1" })));
+        Assert.Contains("between", schema.Validate(Args(new { workspaceId = 0 })));
+        Assert.Contains("one of", schema.Validate(Args(new { workspaceId = 1, kind = "c" })));
+        Assert.Contains("at most 2", schema.Validate(Args(new { workspaceId = 1, repositoryIds = new[] { 1, 2, 3 } })));
+        Assert.Contains("positive", schema.Validate(Args(new { workspaceId = 1, repositoryIds = new[] { -1 } })));
+        Assert.Contains("at most 3", schema.Validate(Args(new { workspaceId = 1, text = "abcd" })));
+
+        var json = schema.Json;
+        Assert.False(json.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal("workspaceId", Assert.Single(json.GetProperty("required").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public void An_empty_id_list_is_kept_apart_from_a_missing_one()
+    {
+        var arguments = new McpArguments(Args(new { repositoryIds = Array.Empty<int>() }));
+
+        Assert.NotNull(arguments.IntListOrNull("repositoryIds"));
+        Assert.Empty(arguments.IntListOrNull("repositoryIds")!);
+        Assert.Null(arguments.IntListOrNull("other"));
+    }
+
+    [Fact]
+    public async Task A_version_25_database_gets_the_grant_table_and_both_switch_columns_and_keeps_its_rows()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        db.Workspaces.Add(new Models.Workspace { Name = "kept", RootPath = @"C:\example\kept" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await ExecuteAsync(connection, "DROP TABLE McpGrants;");
+        await ExecuteAsync(connection, "ALTER TABLE Workspaces DROP COLUMN McpEnabled;");
+        await ExecuteAsync(connection, "ALTER TABLE WorkspaceFeatureContexts DROP COLUMN StateRevision;");
+        await ExecuteAsync(connection, "ALTER TABLE Connectors DROP COLUMN CatalogCompleteAtUtc;");
+        await ExecuteAsync(connection, "PRAGMA user_version = 25;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal(Migrations.StrictSteps.Max(s => s.Version), (int)await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'McpGrants'"));
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT McpEnabled FROM Workspaces WHERE Name = 'kept'"));
+        Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM pragma_table_info('WorkspaceFeatureContexts') WHERE name = 'StateRevision'"));
+        Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM pragma_table_info('Connectors') WHERE name = 'CatalogCompleteAtUtc'"));
+        await Migrations.MigrateMcpAccessAsync(db);
+        await Migrations.MigrateCatalogFreshnessAsync(db);
+        await Migrations.MigrateContextStateRevisionAsync(db);
+    }
+
+    private static Dictionary<string, JsonElement> Args(object value) =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(value))!;
+
+    private static async Task ExecuteAsync(SqliteConnection connection, string sql)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<long> ScalarAsync(SqliteConnection connection, string sql)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+}

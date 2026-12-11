@@ -157,7 +157,7 @@ Most `IWorkspace*Operations` methods take an explicit `WorkspaceFeatureContextId
 
 Blazor pages and REST endpoints should use this boundary instead of reaching directly into orchestration internals where a suitable application operation exists.
 
-This layer is also the intended future seam for automation such as MCP. There is no MCP server or MCP documentation yet; notes for building one are in section 15 (REST API) and section 8A.
+This layer is also the seam for automation. The MCP server (section 14A) reads through the query side today; its mutation tools are not built yet.
 
 ### GrayMoon.Abstractions
 
@@ -866,7 +866,7 @@ Browser broadcasts are notifications to re-read persisted state, not authoritati
 
 Long-running Workspace operations must survive page navigation correctly.
 
-The process-wide `WorkspaceOperationRunner` owns mutation exclusivity. It is hierarchical: structural operations lock the whole Workspace, ordinary operations lock one Feature context (see `04-runtime-communication-and-concurrency.md` section 3).
+The process-wide `OperationCoordinator` admits every Workspace mutation over `WorkspaceOperationRunner`, the hierarchical lock: structural operations lock the whole Workspace, ordinary operations lock one Feature context (see "App-side operation locking" in `04-runtime-communication-and-concurrency.md`).
 
 `BackgroundJobService` provides circuit/page overlay handles over those operations.
 
@@ -915,6 +915,108 @@ On every connect the hub replays the current `WorkspaceChanged`, `TopBarVisibleC
 GrayMoon.App remains the core application.
 
 Native OS process behavior belongs at the Desktop boundary, not in the normal web/container App.
+
+---
+
+## 14A. MCP server (Desktop only)
+
+GrayMoon.App serves the Model Context Protocol at `/mcp` for AI agents on the same computer (Claude Code, Codex, Cursor, Gemini CLI). Code: `src/GrayMoon.App/Services/Mcp/`. SDK: `ModelContextProtocol.AspNetCore` 2.4.1, Streamable HTTP only (legacy SSE off), `StatefulForInitializeClients` sessions, server name `graymoon`, protocol floor `2025-06-18` (`McpHosting.ProtocolFloor`; an older `MCP-Protocol-Version` header is refused with 400). The Worker has no MCP dependency.
+
+### Where it exists and who gets in
+
+- Mapped only in Desktop mode, where the App binds `127.0.0.1`. Never in Docker. `AddGrayMoonMcpCore` (grants, tools) is registered everywhere so the Settings page and tests can resolve it; `AddGrayMoonMcpServer` and `MapGrayMoonMcp` run only in Desktop mode.
+- `McpAccessState`: one installation switch, the `Mcp.Enabled` setting, default off. Off answers 404 at once.
+- `RequestSecurityMiddleware` refuses any `/mcp` request that carries an `Origin` header (a browser page), before anything else.
+- `McpAccessMiddleware`, in this order: switch off 404; peer not loopback 403; protocol below the floor 400; source over the failed-attempt limit (`McpFailedAttemptLimiter`) 429; missing, unknown or revoked bearer token 401 with a bare `WWW-Authenticate: Bearer`. There is no OAuth and no protected-resource metadata. A request that passes carries its grant as `HttpContext.User`; the grant is looked up on every request, so a revoked token stops at once, also inside a session.
+- `McpGrantStore`: one active grant per client id (`claude`, `codex`, `cursor`, `gemini`; `McpClients`). Creating one revokes the client's previous grant. A token is `gmcp_` plus 256 random bits in base64url (`McpToken`); only its SHA-256 hash is stored. Capabilities are a flag set (`McpCapabilities`); a grant always has Read. The last seen client name and version are recorded.
+- `McpWorkspaceAccess`: a grant sees only Workspaces whose `Workspaces.McpEnabled` is on (the copy of `graymoon.json` `mcp`, 03 section 4A). Any other id is answered as not found, the same as a missing one.
+
+### Tools and results
+
+`McpToolCatalog` lists the `IMcpTool` registrations in a fixed order and dispatches calls by name; there are no resources, prompts, elicitation or Tasks, and `tools.listChanged` is false. `McpWireFilters` removes the SDK's logging capability from the initialize answer. Each tool's input schema is strict (`McpSchema`: `additionalProperties: false`, typed bounds); an argument that does not fit is a protocol error (`InvalidParams`).
+
+Every result is built by hand (`McpResult`): the first text line is a status line, then compact JSON.
+
+- Query: `result=<matches|no_match|empty_scope|not_ready|incomplete|unchanged> coverage=<complete|partial|unknown>`.
+- Refusal (`isError` true, the call was understood but nothing was done): `refused reason=<Reason> nextAction=<action>`. A Workspace or context the grant may not see is `WorkspaceNotFoundOrInaccessible` / `ContextNotFound`.
+
+Read tools (slice 1), all scoped by `workspaceId` and an optional `contextId` (default: the special Workspace context), Feature membership as in section 7:
+
+```text
+gm_workspace_list         Workspaces this grant may see
+gm_workspace_get          profile, capabilities in use, counts, context ids, Worker availability
+gm_feature_list           the Workspace context and its Features with lifecycle state and StateRevision
+gm_workspace_status       per-repository state of a context; select attention|all, sinceRevision, cursor paging
+gm_repository_details     up to 20 repositories by id
+gm_repository_search      the connectors' repository catalog; coverage from Connectors.CatalogCompleteAtUtc
+gm_workspace_dependencies dependency levels, ambiguous packages, optional impact of one repository and edges
+gm_changes_summary        changed repositories from the stored Git Changes projection
+gm_changes_details        changed files of one repository, cursor paging
+gm_documents_search       the Worker's documents catalog (never starts a scan)
+gm_documents_read         one document; the path must be an exact catalog entry, content capped at 200000 chars
+gm_pull_request_list      stored pull requests of a context
+```
+
+Every read comes from the database or a Worker catalog GrayMoon already keeps (`McpContextReads`); no tool runs git, scans a folder, or takes a path that is not in a catalog. Unknown state is reported as `unknown`, never as clean. Cursors are opaque, bound to their query and revision; a foreign or stale cursor is refused with `CursorStale`.
+
+Operation tools and slice 2 tools (`McpOperations`, `Tools/OperationTools.cs`, `ChangesMutationTools.cs`, `WorkspaceMutationTools.cs`, `PushTools.cs`, `PullRequestCreateTool.cs`, `RepositoryAddTool.cs`, `WorkspaceUpdateTool.cs`, `WorkspacePrepareTool.cs`, `GitEvidenceTool.cs`):
+
+```text
+gm_operation_status    receipt of an operation this grant started; waitMs (at most 15000) or afterSequence; journal once it left memory
+gm_operation_list      this grant's operations from the journal, newest first
+gm_operation_details   per-target results, paged
+gm_operation_cancel    cancel request for this grant's own operation; places no hold
+gm_changes_stage       paths exactly as gm_changes_details reported them, or wholeRepository: true (LocalMutation)
+gm_changes_unstage     the same, unstage (LocalMutation)
+gm_changes_commit      what is staged, with the caller's message; never stages, never pushes (Commit)
+gm_workspace_refresh   the existing Sync: clone missing, fetch, refresh state; structural lock (LocalMutation)
+gm_workspace_restore   dotnet restore of a context; .NET Dependency profile only (LocalMutation)
+gm_feature_create      New Feature from the current branches; the facade's lock joins the MCP operation (LocalMutation)
+gm_feature_repair      Repair Feature (LocalMutation)
+gm_workspace_pull      named repositories pulled with a merge as Pull does, but never pushed (Worker skipPush); one result per repository (LocalMutation)
+gm_workspace_update    Update dependencies level by level, committing each level; never pushes (Commit, .NET Dependency only)
+gm_workspace_prepare   Prepare Workspace: fetch first, branch from the fresh remote base, optional update and commit; never pushes (LocalMutation; update needs Commit)
+gm_repository_add      add catalog repositories by id as Sources through IWorkspaceRepositoryOperations.AddRepositoriesAsync; never removes; then writes the definition (LocalMutation)
+gm_push_plan           what a push would send, from stored state, with a planId hashing every branch and head (RemotePush, read only)
+gm_push_execute        the reviewed planId: rebuilt under the lock, refused ChangedSinceReview if anything moved; synchronized push only (RemotePush)
+gm_pull_request_create one pull request from the context's pushed branch with the caller's title and body; the context's read-only state decides (RemotePush)
+gm_git_evidence        the bounded, redacted evidence the AI text generation reads, without a provider; evidenceId identifies the Git state (Read)
+gm_feature_remove_plan the Remove dialog's Review details of a Feature, and a request for a person's one-time approval (Destructive)
+gm_feature_remove      the approved removal through FeatureRemovalQueue; details read again, a change answers ChangedSinceReview; no consents (Destructive)
+gm_pull_request_merge  one open pull request at a full expected head: without approvalId it requests the approval, with it it merges once (Destructive)
+gm_integration_plan    a Feature's pull requests in dependency waves and a request for one integration authorization (Destructive + Commit + RemotePush)
+gm_integration_execute the authorized run of IWorkspaceIntegrationOperations, structural lock, one run per authorization (same)
+```
+
+The AI Operations page (`Components/Pages/AiOperations.razor`, nav item and `AiOperationsNotificationDot` while MCP is on) reads and decides through `AiOperationsControls` (scoped per circuit, `Components/AiOperations`): the coordinator's unsettled AI operations (`ListAllActive`), pending approvals, open integration authorizations, holds and the journal. It is the only caller of the human-only methods (`HumanOnlyDecisionConventionTests`: approve, deny, revoke, release a hold, `OperationJournal.ResolveRecoveryAsync`), and Abort is `RequestCancel` as `OperationActor.Human` (the coordinator places the hold). The stores raise `Changed` on every write and the controls forward an AI operation's change only when its execution state changes, so the page re-reads without polling and progress ticks cause no re-read.
+
+Destructive tools (`McpApprovalGate`): the plan call requests an `OperationApprovals` row bound to grant, intent, scope, the arguments and the facts shown; the execute call refuses before admission unless a person approved it (`ApprovalPending`, `ApprovalDenied`, `ApprovalExpired`, `ApprovalUsed`, `ApprovalNotFound` for another grant or intent) and uses it inside the admitted work against facts read again, so it is consumed only by work that runs. `gm_feature_remove` never sets `AllowDiscardUncommitted`, `AllowForceDeleteLocalBranches`, `AllowUnlockWorktrees` or `DeleteRemoteBranches`; it waits for the queue's `Completed` event of that Feature and cannot be cancelled once queued, as on the page. `gm_pull_request_merge` uses the page's Workspace-level read-only check and sends the expected head to the provider. The integration workflow (`IWorkspaceIntegrationOperations`, `Services/Integration`) runs in a Feature only: per wave it merges the open pull requests of the lowest remaining dependency level, each only when the provider's head equals the context's pushed head (upstream set, nothing outgoing) and the mergeable state is clean (a pending state is waited for on the App's clock, 15 s polls, 30 minutes at most); after the wave it refreshes the Feature's pull requests and syncs it (merged producers then use the version at the default branch tip, `ApplyDefaultTipVersionsForMergedFeatureReposAsync`) and runs Update and Push. It checks the authorization before every merge, stops at the first wave that does not merge completely, at the wave limit or when the authorization ends, and reports a merge whose reply was lost as Unknown without sending it again. It deletes nothing. The Workspace context is refused (`WorkspaceContextRefusal`).
+
+`gm_push_execute` never falls back to an unsynchronized push: when the package wait cannot run, the push is Blocked and a person decides in GrayMoon. The prepare gate lives in `PrepareWorkspaceOrchestrator` (`IPrepareWorkspacePhases.FetchBasesAsync`), so the page, `POST .../prepare` and MCP all fetch before any branch is created, and a failed or unknown fetch, or a missing Worker, creates nothing (`FetchFailedMessage`). `IWorkspacePullRequestOperations.CreateAsync` takes an optional context: null keeps the page's behaviour (the special Workspace decides), MCP passes the context the branch is checked out in. `IWorkspaceAiGenerationOperations.CollectEvidenceAsync` is the collection half of a generation; it checks no provider and writes nothing.
+
+Every mutation tool goes through `McpOperations.StartAsync`: the idempotency key (per grant and intent, stored on the journal row with a SHA-256 fingerprint of the arguments without `idempotencyKey` and `waitMs`) is checked first, so a retry gets the first operation's receipt even after a person stopped AI work; a key reused with other arguments is refused `IdempotencyKeyReused`. Then the coordinator admits the work with actor `grant:<id>`; refusals are `OperationBusy` (with a description of the holder, never its id), `UserAbortPending` or `ApprovalDenied` (from the hold's reason, `nextAction: ask_user`), and `WorkerUnavailable` before anything starts. The work runs in its own DI scope, never on the request; the call waits at most `waitMs` (default 5000) for the operation to settle, using the App's `TimeProvider`, and needs no progress token. A dropped request or an elapsed wait changes nothing about the operation. The receipt's status line is `operationId=... state=... outcome=... nextAction=...`; its JSON carries the cancel (`requestedBy`: `user_ui`, `agent_client`, `system`), per-status counts, the first 20 targets and `nextAction` (`check_operation` while running, `ask_user` after a person's cancel, Unknown, RecoveryRequired or Blocked).
+
+Settings offers five capability steps per client (`McpCapabilityPresets`: Read only, Local changes (the default), Local changes and commit, Commit and push, Also ask to remove or merge). `McpGrantStore.SetCapabilitiesAsync` changes a grant in place; Replace token keeps the choice. Creating, revoking and changing a grant, approving, denying and releasing a hold are called only from `GrayMoon.App.Components` (`HumanOnlyDecisionConventionTests`).
+
+Not exposed: connector tokens, raw Worker commands, file writes, any tool that takes a path that is not a reported changed file or catalog entry, Worker update or restart, removal with consents (discard, unlock, force delete, remote branch delete), pull request close, any approval or authorization decision, and integration in the Workspace context.
+
+### Client setup
+
+Settings, "AI agents" (Desktop host only, `Settings.Mcp.cs`):
+
+- the installation switch;
+- "Use GrayMoon in <Workspace>": `McpWorkspaceSetup.SetEnabledAsync` needs the Worker, writes `mcp` in `graymoon.json` and the `McpEnabled` copy, merges the client project files, and when turned on writes the context files and turns the installation switch on;
+- one row per client: what it may do (capability step), Create or Replace token, Revoke, last connection.
+
+The tracked project files (`McpClientConfigFiles`) are written into the Workspace repository root through the Worker's `WriteRepositoryFile` and hold only the loopback URL and the name of an environment variable, never a token: `.mcp.json` (Claude Code, `Bearer ${GRAYMOON_MCP_TOKEN_CLAUDE}`), `.cursor/mcp.json` (`${env:...}`), `.gemini/settings.json` (`httpUrl`) and `.codex/config.toml` (`[mcp_servers.graymoon]` with `bearer_token_env_var`). Only the `graymoon` entry is GrayMoon's: other servers and settings stay, turning off removes only that entry, a file is never deleted, and a file GrayMoon cannot read safely (JSON with comments or of an unexpected shape; TOML that names `graymoon` in another form) is left alone and reported. GrayMoon never runs a client's own `mcp add`.
+
+Each context root (the Workspace folder and every Feature that is not being removed) gets `.graymoon/context.json` (`workspaceId`, `contextId`, kind, Feature name) and a self-ignoring `.graymoon/.gitignore`; Create and Repair Feature write it for a Workspace that is on (`WorkspaceFeatureOperations.WriteMcpContextFilesAsync`, logged only on failure).
+
+Revoke in Settings goes through `AiOperationsControls.RevokeGrantAsync` (human-only, like the other decisions): the grant is revoked, its approved or running integration authorizations are revoked, and each of its running operations gets a person's cancel request (which also places the UserAbort hold). `IntegrationExecuteTool.CheckRunAllowedAsync` is the per-wave check of a run: the authorization is still running, the grant is still active with `Integration.Needed`, and the Workspace still has `McpEnabled`. Merging a pull request (`gm_pull_request_merge` and the integration's merges) passes the context to `IWorkspacePullRequestOperations.MergeAsync`, so a Feature's read only snapshot refuses it. Trust limits: the MCP gates bind an agent that reaches GrayMoon only through `/mcp`. An agent that can also run shell commands can use git, the REST API and the Blazor UI directly (local requests without an Origin are accepted there), so grants, holds and approvals are not a sandbox against it; the workspace switch is read from `graymoon.json`, so whoever can change that file controls it.
+
+GrayMoon's own agent skills (`Services/AgentSkills`): seven `SKILL.md` guides (`graymoon-workspace`, `-feature`, `-changes`, `-dependencies`, `-publish`, `-operation-recovery`, `-integration`) are embedded in the App (`Resources/AgentSkills`, never fetched) and installed by `WorkspaceAgentSkillsService` in the Workspace repository root checkout only, in one folder per verified client: `.agents/skills/` (Codex, which also reads `.codex/skills`, so nothing goes there) and `.claude/skills/` (Claude Code). Cursor and Gemini CLI get no copy until their discovery is verified. Installing runs when "Use GrayMoon in <Workspace>" is turned on, and `AgentSkillsUpdater` (Desktop only, hosted) brings every Workspace that is on to this release's bundle once per App process when the Worker comes online. A template's bytes are normalized to LF before hashing (`AgentSkillBundle`). Every write is a compare and swap through `WriteRepositoryFile` (`expectedSha256`, or `mustNotExist` for a new file): a file is created only where none is and replaced only while it still has the bytes GrayMoon recorded, so a file a person changed, deleted or created first is kept and reported, never overwritten or restored. The tracked ownership manifest `.agents/graymoon-skills.json` (bundle number, path, template, projection, SHA-256; sorted, LF, no time or machine data) is written last and only when it changes; it is repository content, so an entry is used only for a path this App's bundle produces and other entries and properties are kept untouched. A manifest from a newer bundle is never downgraded, an unreadable one stops the install, and nothing is written while the Workspace is busy, on a tag or without a Workspace repository. Nothing is staged or committed: the files show in Git Changes, and Features get them through their branch.
+
+The token reaches the client through GrayMoon Desktop, not through `/hubs/desktop` (unauthenticated for local processes): the page calls `DesktopMcpTokenClient`, which posts `SetMcpTokenVariable` over the WebView2 bridge; Desktop checks the origin (privileged command), the variable name (one of the four) and the token shape, and sets or removes the per-user environment variable. A failed write revokes the grant it was for. Terminals and editors started before the change do not see the new variable.
 
 ---
 

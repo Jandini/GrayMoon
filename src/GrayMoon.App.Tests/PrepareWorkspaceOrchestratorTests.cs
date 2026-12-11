@@ -1,4 +1,4 @@
-using GrayMoon.App.Services.Git;
+﻿using GrayMoon.App.Services.Git;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -51,6 +51,54 @@ public sealed class PrepareWorkspaceOrchestratorTests
         Assert.False(errors.Repository.ContainsKey(RepoA));
         Assert.False(errors.Repository.ContainsKey(RepoB));
         Assert.Equal(PrepareWorkspaceResult.BranchesStoppedMessage, errors.Level[0]);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllModes))]
+    public async Task The_bases_are_fetched_before_any_branch_is_created(bool update, bool push)
+    {
+        var phases = new FakePhases { Branches = Outcome(created: [RepoA]) };
+
+        await RunAsync(phases, new RecordedErrors(), update, push, requested: Set(RepoA));
+
+        Assert.Equal(["fetch", "branches"], phases.Order);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllModes))]
+    public async Task A_failed_fetch_creates_no_branch_and_stops_every_later_phase(bool update, bool push)
+    {
+        var phases = new FakePhases
+        {
+            Branches = Outcome(created: [RepoA, RepoB]),
+            FetchErrors = new Dictionary<int, string> { [RepoB] = "fatal: unable to access the remote" },
+        };
+        var errors = new RecordedErrors();
+
+        var result = await RunAsync(phases, errors, update, push, requested: Set(RepoA, RepoB));
+
+        Assert.False(result.Success);
+        Assert.False(result.PushPending);
+        Assert.Equal((1, 0, 0, 0), (phases.FetchCalls, phases.BranchCalls, phases.UpdateCalls, phases.PipelineCalls));
+        Assert.Contains("unable to access", errors.Repository[RepoB]);
+        Assert.Equal(PrepareWorkspaceOrchestrator.FetchFailedMessage, errors.Level[0]);
+    }
+
+    [Fact]
+    public async Task Without_a_Worker_for_the_fetch_no_branch_is_created()
+    {
+        var phases = new FakePhases
+        {
+            Branches = Outcome(created: [RepoA]),
+            FetchException = new GrayMoon.Abstractions.Exceptions.WorkerNotConnectedException(),
+        };
+        var errors = new RecordedErrors();
+
+        var result = await RunAsync(phases, errors, update: true, push: true, requested: Set(RepoA));
+
+        Assert.False(result.Success);
+        Assert.Equal(0, phases.BranchCalls);
+        Assert.Equal(PrepareWorkspaceOrchestrator.FetchFailedMessage, errors.Level[0]);
     }
 
     [Fact]
@@ -274,7 +322,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
         Assert.False(result.Combined.Push!.Success);
         Assert.Equal(Set(RepoA), result.SyncedRepoIds);
         Assert.Equal(0, phases.UpdateCalls);
-        Assert.Equal(["Creating branches...", "Pushing Level 1"], progress);
+        Assert.Equal(["Fetching the base branches...", "Creating branches...", "Pushing Level 1"], progress);
     }
 
     [Fact]
@@ -404,6 +452,25 @@ public sealed class PrepareWorkspaceOrchestratorTests
         public Exception? PipelineException { get; init; }
         public Action<Action<string>>? OnPipeline { get; init; }
 
+        public IReadOnlyDictionary<int, string> FetchErrors { get; init; } = new Dictionary<int, string>();
+        public Exception? FetchException { get; init; }
+        public int FetchCalls { get; private set; }
+        public List<string> Order { get; } = [];
+
+        public Task<IReadOnlyDictionary<int, string>> FetchBasesAsync(
+            int workspaceId,
+            WorkspaceFeatureContextId contextId,
+            IReadOnlySet<int>? repositoryIds,
+            IProgress<OperationProgress>? progress,
+            CancellationToken cancellationToken)
+        {
+            FetchCalls++;
+            Order.Add("fetch");
+            if (FetchException != null)
+                throw FetchException;
+            return Task.FromResult(FetchErrors);
+        }
+
         public int BranchCalls { get; private set; }
         public int UpdateCalls { get; private set; }
         public int PipelineCalls { get; private set; }
@@ -420,6 +487,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
             CancellationToken cancellationToken)
         {
             BranchCalls++;
+            Order.Add("branches");
             RequestedRepositoryIds = repositoryIds;
             OnBranches?.Invoke();
             if (BranchException != null)

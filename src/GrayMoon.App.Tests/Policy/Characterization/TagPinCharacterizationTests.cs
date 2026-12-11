@@ -317,6 +317,11 @@ public sealed class TagPinCharacterizationTests
 
         public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
             Task.FromResult(OperationResult.Ok());
+        public Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<bool?>(null);
+
+        public Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+            Task.FromResult(OperationResult.Ok());
 
         public Task<(WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             Task.FromResult<(WorkspaceManifestAi?, string?)>((null, null));
