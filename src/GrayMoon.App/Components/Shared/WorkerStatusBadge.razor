@@ -1,10 +1,13 @@
 @using GrayMoon.App.Services
 @using GrayMoon.Abstractions.Worker
 @using GrayMoon.App.Services.Security
+@using GrayMoon.App.Services.Jobs
+@using GrayMoon.Application.Operations
 @inject WorkerSecretService WorkerSecret
 @inject WorkerConnectionTracker WorkerConnectionTracker
 @inject WorkerQueueStateService WorkerQueueStateService
 @inject AppBackgroundWorkStateService AppBackgroundWork
+@inject OperationCoordinator Operations
 @inject IWorkerBridge WorkerBridge
 @inject NavigationManager NavigationManager
 @inject IToastService ToastService
@@ -12,30 +15,23 @@
 
 @if (LogonPasswordRequired || InstallFailed)
 {
-    <a href="/worker" class="badge bg-danger text-decoration-none ms-2"
-       title="@TitleText"
-       style="cursor: pointer; display: inline-flex; align-items: center; vertical-align: middle; background-color: #dc3545 !important; color: #fff !important;">
-        @StateLabel
+    <a href="/worker" class="gm-status-pill gm-status-pill--danger ms-2" title="@TitleText">
+        <span class="gm-status-pill__dot" aria-hidden="true"></span>@StateLabel
     </a>
 }
 else if (State == WorkerConnectionState.VersionMismatch && !IsUpdating)
 {
-    <a class="@BadgeClassFull"
-       title="@TitleText"
-       style="cursor: pointer; display: inline-flex; align-items: center; vertical-align: middle; @BadgeStyle"
-       @onclick="StartUpdateAsync">
-        update
-    </a>
+    <button type="button" class="gm-status-pill gm-status-pill--danger ms-2" title="@TitleText" @onclick="StartUpdateAsync">
+        <span class="gm-status-pill__dot" aria-hidden="true"></span>update
+    </button>
 }
 else
 {
-    <span class="worker-status-frame ms-2@(ShowActivityFrame ? " worker-status-frame--busy" : "")">
-        <a href="/worker" class="@BadgeLinkClass"
-           title="@TitleText"
-           style="cursor: pointer; display: inline-flex; align-items: center; vertical-align: middle; @BadgeStyle">
-            @StateLabel
-        </a>
-    </span>
+    @* Blue "running" while an AI agent's operation runs (the link opens AI Operations); otherwise the dot flashes while
+       the Worker or GrayMoon has work queued, and the label stays, so the badge keeps its size. *@
+    <a href="@(AiRunning ? "/ai-operations" : "/worker")" class="gm-status-pill @PillTone ms-2" title="@TitleText">
+        <span class="gm-status-pill__dot @DotAnimation" aria-hidden="true"></span>@(AiRunning ? "running" : StateLabel)
+    </a>
 }
 
 @implements IDisposable
@@ -48,6 +44,7 @@ else
     private bool InstallFailed => WorkerConnectionTracker.InstallFailed;
 
     private bool _subscribed;
+    private bool _aiRunning;
 
     protected override void OnInitialized()
     {
@@ -60,11 +57,36 @@ else
         WorkerConnectionTracker.OnStateChanged(OnWorkerStateChanged);
         WorkerQueueStateService.OnQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.OnStateChanged(OnQueueStateChanged);
+        Operations.Changed += OnOperationChanged;
+        _aiRunning = ReadAiRunning();
     }
 
     private void OnWorkerStateChanged(WorkerConnectionState state) => _ = InvokeAsync(StateHasChanged);
 
     private void OnQueueStateChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>
+    /// Raised by the coordinator inside its own write, on any thread: never throws back into it, and re-renders only
+    /// when whether AI work runs has changed.
+    /// </summary>
+    private void OnOperationChanged(OperationSnapshot snapshot)
+    {
+        if (!_subscribed || snapshot.Actor.Origin != OperationOrigin.Mcp)
+            return;
+        try
+        {
+            var running = ReadAiRunning();
+            if (running == _aiRunning)
+                return;
+            _aiRunning = running;
+            _ = InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private bool ReadAiRunning() => Operations.ListAllActive().Any(s => s.Actor.Origin == OperationOrigin.Mcp);
 
     private async Task StartUpdateAsync()
     {
@@ -80,33 +102,30 @@ else
         }
     }
 
-    private string BadgeClass => State switch
-    {
-        WorkerConnectionState.Online => "bg-success",
-        WorkerConnectionState.Offline => "bg-danger",
-        WorkerConnectionState.Connecting => "bg-secondary",
-        WorkerConnectionState.VersionMismatch => "bg-danger",
-        _ => "bg-secondary"
-    };
+    private string PillTone =>
+        IsUpdating ? "gm-status-pill--warning"
+        : AiRunning ? "gm-status-pill--info"
+        : State switch
+        {
+            WorkerConnectionState.Online => "gm-status-pill--success",
+            WorkerConnectionState.Offline or WorkerConnectionState.VersionMismatch => "gm-status-pill--danger",
+            _ => string.Empty,
+        };
 
-    private string BadgeStyle => State switch
-    {
-        WorkerConnectionState.Online => "background-color: #198754 !important;",
-        WorkerConnectionState.Offline => "background-color: #dc3545 !important; color: #fff !important;",
-        WorkerConnectionState.VersionMismatch => "background-color: #dc3545 !important; color: #fff !important;",
-        _ => ""
-    };
+    /// <summary>While online, an AI agent's operation runs (the badge is blue and reads "running").</summary>
+    private bool AiRunning => !IsUpdating && State == WorkerConnectionState.Online && ReadAiRunning();
 
-    private bool ShowActivityFrame =>
-        !IsUpdating
-        && !LogonPasswordRequired
-        && !InstallFailed
-        && State == WorkerConnectionState.Online
-        && (WorkerQueueStateService.GetTotalPendingCount() > 0 || AppBackgroundWork.GetTotalPendingCount() > 0);
-
-    private string BadgeClassFull => $"badge {BadgeClass} text-decoration-none ms-2";
-
-    private string BadgeLinkClass => $"badge {BadgeClass} text-decoration-none";
+    /// <summary>
+    /// The dot pulses while AI work runs, while the Worker or GrayMoon has work queued, and while installing or
+    /// connecting; it is steady when the Worker is online with nothing to do, and still when it is offline.
+    /// </summary>
+    private string DotAnimation =>
+        IsUpdating
+        || State == WorkerConnectionState.Connecting
+        || (State == WorkerConnectionState.Online
+            && (AiRunning || WorkerQueueStateService.GetTotalPendingCount() > 0 || AppBackgroundWork.GetTotalPendingCount() > 0))
+            ? "gm-status-pill__dot--pulse"
+            : string.Empty;
 
     private string StateLabel => WorkerStatusText.Label(
         IsUpdating,
@@ -114,15 +133,16 @@ else
         State,
         InstallFailed);
 
-    private string TitleText => WorkerStatusText.Title(
-        IsUpdating,
-        LogonPasswordRequired,
-        State,
-        WorkerSemVer,
-        WorkerQueueStateService.GetTotalPendingCount(),
-        WorkerSecret.UnsecuredWorkerConnected,
-        InstallFailed,
-        AppBackgroundWork.GetTotalPendingCount());
+    private string TitleText => (AiRunning ? "An AI agent's operation is running; open AI Operations to see it. " : string.Empty)
+        + WorkerStatusText.Title(
+            IsUpdating,
+            LogonPasswordRequired,
+            State,
+            WorkerSemVer,
+            WorkerQueueStateService.GetTotalPendingCount(),
+            WorkerSecret.UnsecuredWorkerConnected,
+            InstallFailed,
+            AppBackgroundWork.GetTotalPendingCount());
 
     public void Dispose()
     {
@@ -133,5 +153,6 @@ else
         WorkerConnectionTracker.RemoveStateChanged(OnWorkerStateChanged);
         WorkerQueueStateService.RemoveQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.RemoveStateChanged(OnQueueStateChanged);
+        Operations.Changed -= OnOperationChanged;
     }
 }

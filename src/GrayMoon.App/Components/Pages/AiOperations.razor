@@ -37,41 +37,6 @@
                         <span>&nbsp;</span>
                     }
                 </p>
-                @if (loaded && loadError is null)
-                {
-                    <span class="ai-ops-pills" role="status" aria-label="AI work right now">
-                        @if (DecisionCount > 0)
-                        {
-                            <span class="ai-ops-pill ai-ops-pill--decide" title="Requests waiting for your decision">
-                                <i class="bi bi-hand-index-thumb" aria-hidden="true"></i>@DecisionCount waiting
-                            </span>
-                        }
-                        @if (view.Active.Count > 0)
-                        {
-                            <span class="ai-ops-pill ai-ops-pill--running" title="AI operations running now">
-                                <span class="ai-ops-pulse" aria-hidden="true"></span>@view.Active.Count running
-                            </span>
-                        }
-                        @if (view.Holds.Count > 0)
-                        {
-                            <span class="ai-ops-pill ai-ops-pill--held" title="Scopes where AI work is stopped">
-                                <i class="bi bi-pause-circle" aria-hidden="true"></i>@view.Holds.Count held
-                            </span>
-                        }
-                        @if (view.NeedsReview.Count > 0)
-                        {
-                            <span class="ai-ops-pill ai-ops-pill--review" title="Operations to review after a restart">
-                                <i class="bi bi-exclamation-diamond" aria-hidden="true"></i>@view.NeedsReview.Count to review
-                            </span>
-                        }
-                        @if (!HasAttention)
-                        {
-                            <span class="ai-ops-pill ai-ops-pill--idle" title="No AI work is running or waiting for you">
-                                <i class="bi bi-check2-circle" aria-hidden="true"></i>All clear
-                            </span>
-                        }
-                    </span>
-                }
                 <span class="workspace-repos-title-spacer"></span>
             </div>
             <div class="d-flex gap-2 align-items-center workspace-repos-header-actions">
@@ -96,15 +61,18 @@
     </div>
 
     <div class="grid-page-body">
+        <div class="ai-ops-layout">
+        @* The side panel opens on the right while something runs or waits for a person, and the grid gives way to it. *@
+        <aside class="ai-ops-side@(HasAttention ? " ai-ops-side--open" : "")" aria-label="Running and waiting AI work">
         @if (HasAttention)
         {
             <div class="ai-ops-attention">
-                @if (DecisionCount > 0 || view.Authorizations.Count > 0 || view.Holds.Count > 0 || view.NeedsReview.Count > 0)
+                @if (DecisionCount > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0)
                 {
                     <section aria-labelledby="ai-ops-needs-you">
                         <h3 id="ai-ops-needs-you" class="ai-ops-group-title">Needs you</h3>
                         <div class="ai-ops-tiles">
-                            @foreach (var approval in view.Approvals)
+                            @foreach (var approval in Tiles.Approvals)
                             {
                                 <article class="ai-op-tile ai-op-tile--decide" @key="approval.ApprovalId">
                                     <div class="ai-op-tile__head">
@@ -115,7 +83,10 @@
                                         </div>
                                     </div>
                                     <div class="ai-op-tile__meta">
-                                        <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(approval.Scope)">@view.ScopeName(approval.Scope)</a></span>
+                                        @if (TilePlace(approval.Scope) is { } approvalPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(approval.Scope)">@approvalPlace</a></span>
+                                        }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@view.ClientName(approval.GrantId)</span>
                                         <span title="@FullTime(approval.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @ShortTime(approval.RequestedAt)</span>
                                         <span title="@FullTime(approval.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>waits until @ShortTime(approval.ExpiresAt)</span>
@@ -141,7 +112,7 @@
                                 </article>
                             }
 
-                            @foreach (var authorization in view.Authorizations)
+                            @foreach (var authorization in Tiles.Authorizations)
                             {
                                 var pending = authorization.State == IntegrationAuthorizationState.Pending;
                                 <article class="ai-op-tile @(pending ? "ai-op-tile--decide" : "ai-op-tile--allowed")" @key="authorization.AuthorizationId">
@@ -153,7 +124,10 @@
                                         </div>
                                     </div>
                                     <div class="ai-op-tile__meta">
-                                        <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@view.ScopeName(authorization.WorkspaceId, authorization.ContextId)</span>
+                                        @if (TilePlace(authorization.WorkspaceId, authorization.ContextId) is { } authorizationPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@authorizationPlace</span>
+                                        }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@view.ClientName(authorization.GrantId)</span>
                                         <span title="@FullTime(authorization.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @ShortTime(authorization.RequestedAt)</span>
                                         <span title="@FullTime(authorization.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>@(pending ? "waits until" : "allowed until") @ShortTime(authorization.ExpiresAt)</span>
@@ -185,7 +159,7 @@
                                 </article>
                             }
 
-                            @foreach (var hold in view.Holds)
+                            @foreach (var hold in Tiles.Holds)
                             {
                                 <article class="ai-op-tile ai-op-tile--held" @key="hold.HoldId">
                                     <div class="ai-op-tile__head">
@@ -196,7 +170,10 @@
                                         </div>
                                     </div>
                                     <div class="ai-op-tile__meta">
-                                        <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@view.ScopeName(hold.WorkspaceId, hold.ContextId?.Value)</span>
+                                        @if (TilePlace(hold.WorkspaceId, hold.ContextId?.Value) is { } holdPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@holdPlace</span>
+                                        }
                                         <span><i class="bi bi-person" aria-hidden="true"></i>@HoldReason(hold.Reason) by @hold.PlacedBy</span>
                                         <span title="@FullTime(hold.PlacedAt)"><i class="bi bi-clock" aria-hidden="true"></i>@ShortTime(hold.PlacedAt)</span>
                                     </div>
@@ -207,7 +184,7 @@
                                 </article>
                             }
 
-                            @foreach (var receipt in view.NeedsReview)
+                            @foreach (var receipt in Tiles.NeedsReview)
                             {
                                 <article class="ai-op-tile ai-op-tile--review" @key="receipt.Id">
                                     <div class="ai-op-tile__head">
@@ -218,7 +195,10 @@
                                         </div>
                                     </div>
                                     <div class="ai-op-tile__meta">
-                                        <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(receipt.Scope)">@view.ScopeName(receipt.Scope)</a></span>
+                                        @if (TilePlace(receipt.Scope) is { } receiptPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(receipt.Scope)">@receiptPlace</a></span>
+                                        }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@receipt.ActorLabel</span>
                                         <span title="@FullTime(receipt.AcceptedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(receipt.AcceptedAt)</span>
                                     </div>
@@ -232,12 +212,12 @@
                     </section>
                 }
 
-                @if (view.Active.Count > 0)
+                @if (Tiles.Active.Count > 0)
                 {
                     <section aria-labelledby="ai-ops-running">
                         <h3 id="ai-ops-running" class="ai-ops-group-title">Running now</h3>
                         <div class="ai-ops-tiles">
-                            @foreach (var operation in view.Active)
+                            @foreach (var operation in Tiles.Active)
                             {
                                 var cancelling = operation.CancelRequest is not null || operation.State == ExecutionState.Cancelling;
                                 <article class="ai-op-tile @(cancelling ? "ai-op-tile--cancelling" : "ai-op-tile--running")" @key="operation.Id">
@@ -252,14 +232,17 @@
                                         <div class="ai-op-tile__actions">
                                             @if (operation.CancelRequest is null)
                                             {
-                                                <button type="button" class="btn btn-outline-danger text-nowrap" disabled="@busy"
+                                                <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
                                                         title="Asks this operation to stop and holds AI work in its scope until you resume it"
                                                         @onclick="() => Abort(operation.Id)">Abort</button>
                                             }
                                         </div>
                                     </div>
                                     <div class="ai-op-tile__meta">
-                                        <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(operation.Scope)">@view.ScopeName(operation.Scope)</a></span>
+                                        @if (TilePlace(operation.Scope) is { } operationPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(operation.Scope)">@operationPlace</a></span>
+                                        }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
                                         <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
                                     </div>
@@ -272,16 +255,19 @@
                 }
             </div>
         }
+        </aside>
 
-        <div class="card page-card mb-4">
+        <div class="card page-card mb-4 ai-ops-grid">
             <div class="card-body p-0">
                 <div class="table-responsive">
-                    <table class="table table-striped table-hover mb-0 ai-ops-table">
+                    <table class="table table-striped table-hover mb-0 ai-ops-table resizable-columns" data-workspace-id="@(WorkspaceId > 0 ? WorkspaceId : null)">
                         <thead class="table-dark">
                             <tr>
-                                <th class="ai-ops-col-result text-nowrap">Result</th>
                                 <th class="ai-ops-col-op text-nowrap">Operation</th>
-                                <th class="ai-ops-col-where text-nowrap">Where</th>
+                                @if (ShowWhere)
+                                {
+                                    <th class="ai-ops-col-where text-nowrap">Where</th>
+                                }
                                 <th class="ai-ops-col-client text-nowrap">Client</th>
                                 <th class="ai-ops-col-started text-nowrap">Started</th>
                                 <th class="ai-ops-col-details text-nowrap">Details</th>
@@ -290,43 +276,43 @@
                         <tbody>
                             @if (!loaded)
                             {
-                                <tr><td colspan="6" class="text-center text-muted py-4">Loading AI operations...</td></tr>
+                                <tr><td colspan="@ColumnCount" class="text-center text-muted py-4">Loading AI operations...</td></tr>
                             }
-                            else if (view.Recent.Count == 0)
+                            else if (ScopedRecent.Count == 0)
                             {
                                 <tr>
-                                    <td colspan="6" class="ai-ops-empty">
+                                    <td colspan="@ColumnCount" class="ai-ops-empty">
                                         <i class="bi bi-stars" aria-hidden="true"></i>
-                                        <div class="ai-ops-empty__title">No AI operations yet</div>
+                                        <div class="ai-ops-empty__title">@(WorkspaceId > 0 ? "No AI operations here yet" : "No AI operations yet")</div>
                                         <div class="ai-ops-empty__text">When an agent asks GrayMoon to pull, commit, push or open a pull request, it shows up here with its result. Only what GrayMoon did is shown, never an agent's own work.</div>
                                     </td>
                                 </tr>
                             }
                             else if (FilteredRecent.Count == 0)
                             {
-                                <tr><td colspan="6" class="text-center text-muted py-4">No AI operations match your search.</td></tr>
+                                <tr><td colspan="@ColumnCount" class="text-center text-muted py-4">No AI operations match your search.</td></tr>
                             }
                             else
                             {
                                 @foreach (var receipt in FilteredRecent)
                                 {
                                     <tr @key="(receipt.Id, receipt.State)" class="@(_freshIds.Contains(receipt.Id) ? "ai-ops-row--fresh" : null)">
-                                        <td class="ai-ops-col-result">
-                                            <span class="badge action-badge @OutcomeBadge(receipt)">@OutcomeText(receipt)</span>
+                                        <td class="ai-ops-col-op" title="@IntentName(receipt.Intent): @OutcomeText(receipt)">
+                                            <span class="ai-ops-dot @OutcomeTone(receipt)" role="img" aria-label="@OutcomeText(receipt)"></span><i class="bi @IntentIcon(receipt.Intent) ai-ops-op-icon" aria-hidden="true"></i>@IntentName(receipt.Intent)
                                         </td>
-                                        <td class="ai-ops-col-op">
-                                            <i class="bi @IntentIcon(receipt.Intent) ai-ops-op-icon" aria-hidden="true"></i>@IntentName(receipt.Intent)
-                                        </td>
-                                        <td class="ai-ops-col-where text-truncate"><a href="@ContextHref(receipt.Scope)" title="@view.ScopeName(receipt.Scope)">@view.ScopeName(receipt.Scope)</a></td>
-                                        <td class="ai-ops-col-client text-truncate">@receipt.ActorLabel</td>
-                                        <td class="ai-ops-col-started text-nowrap" title="@FullTime(receipt.AcceptedAt)">
+                                        @if (ShowWhere)
+                                        {
+                                            <td class="ai-ops-col-where"><a class="ai-ops-link" href="@ContextHref(receipt.Scope)" title="@view.ScopeName(receipt.Scope)">@view.ScopeName(receipt.Scope)</a></td>
+                                        }
+                                        <td class="ai-ops-col-client">@receipt.ActorLabel</td>
+                                        <td class="ai-ops-col-started" title="@FullTime(receipt.AcceptedAt)">
                                             @ShortTime(receipt.AcceptedAt)
                                             @if (Duration(receipt) is { } took)
                                             {
                                                 <span class="ai-ops-muted">@took</span>
                                             }
                                         </td>
-                                        <td class="ai-ops-col-details">
+                                        <td class="ai-ops-col-details" title="@DetailsTitle(receipt)">
                                             @if (!string.IsNullOrEmpty(receipt.Summary))
                                             {
                                                 <span>@receipt.Summary</span>
@@ -344,18 +330,19 @@
                 </div>
             </div>
         </div>
+        </div>
     </div>
 </div>
 
 @code {
     /// <summary>
     /// Set when the page is opened from a Workspace's menu (0 on <c>/ai-operations</c>), so the menu, the Feature
-    /// selector and the header stay on that Workspace. The page lists the AI work of every Workspace either way: a
-    /// decision waiting elsewhere must not be hidden.
+    /// selector and the header stay on that Workspace, and the page shows only that Workspace's work (see
+    /// <see cref="Tiles"/> and <see cref="ScopedRecent"/>). The navigation dot still counts every Workspace.
     /// </summary>
     [Parameter] public int WorkspaceId { get; set; }
 
-    /// <summary>The selector's context. It does not filter the page; it keeps the Workspace's selection as on every Workspace page.</summary>
+    /// <summary>The selector's context, as on every Workspace page. The Recent grid shows that context's operations.</summary>
     [Parameter, PageQuery("context")]
     public int? ContextQuery { get; set; }
 
@@ -379,21 +366,87 @@
 
     private string? WorkspaceName => WorkspaceId > 0 && view.WorkspaceNames.TryGetValue(WorkspaceId, out var name) ? name : null;
 
-    private int DecisionCount => view.Approvals.Count + view.Authorizations.Count(a => a.State == IntegrationAuthorizationState.Pending);
+    private AiOperationsView? _tiles;
+    private AiOperationsView? _tilesSource;
+    private int _tilesWorkspaceId;
+
+    /// <summary>
+    /// What the tiles and the title-row counts show: every Workspace on <c>/ai-operations</c>; inside a Workspace, only
+    /// that Workspace's work (all its Features: a decision in another Feature of the same Workspace is still shown,
+    /// with its place). The navigation dot still counts every Workspace.
+    /// </summary>
+    private AiOperationsView Tiles
+    {
+        get
+        {
+            if (WorkspaceId <= 0)
+                return view;
+            if (_tiles is null || !ReferenceEquals(_tilesSource, view) || _tilesWorkspaceId != WorkspaceId)
+            {
+                _tilesSource = view;
+                _tilesWorkspaceId = WorkspaceId;
+                _tiles = view with
+                {
+                    Active = view.Active.Where(o => o.Scope.WorkspaceId == WorkspaceId).ToList(),
+                    Approvals = view.Approvals.Where(a => a.Scope.WorkspaceId == WorkspaceId).ToList(),
+                    Authorizations = view.Authorizations.Where(a => a.WorkspaceId == WorkspaceId).ToList(),
+                    Holds = view.Holds.Where(h => h.WorkspaceId == WorkspaceId).ToList(),
+                    NeedsReview = view.NeedsReview.Where(r => r.Scope.WorkspaceId == WorkspaceId).ToList(),
+                };
+            }
+
+            return _tiles;
+        }
+    }
+
+    private int DecisionCount => Tiles.Approvals.Count + Tiles.Authorizations.Count(a => a.State == IntegrationAuthorizationState.Pending);
 
     private bool HasAttention =>
-        view.Active.Count > 0 || view.Approvals.Count > 0 || view.Authorizations.Count > 0 || view.Holds.Count > 0 || view.NeedsReview.Count > 0;
+        Tiles.Active.Count > 0 || Tiles.Approvals.Count > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0;
+
+    /// <summary>The Where column is shown only on <c>/ai-operations</c>; inside a Workspace the grid shows only its own work.</summary>
+    private bool ShowWhere => WorkspaceId <= 0;
+
+    private int ColumnCount => ShowWhere ? 5 : 4;
+
+    /// <summary>
+    /// Recent operations of the page's place: all of them on <c>/ai-operations</c>; inside a Workspace, those of the
+    /// selected context plus the Workspace-wide ones (they lock every context).
+    /// </summary>
+    private IReadOnlyList<OperationReceiptView> ScopedRecent =>
+        WorkspaceId <= 0
+            ? view.Recent
+            : view.Recent.Where(r => InPagePlace(r.Scope)).ToList();
+
+    private string? TilePlace(OperationScope scope) => TilePlace(scope.WorkspaceId, scope.ContextId?.Value);
+
+    /// <summary>
+    /// Where a tile's work is. On <c>/ai-operations</c> the Workspace and Feature; inside a Workspace only the Feature,
+    /// and nothing for work in the Workspace itself or Workspace-wide (the header already names the Workspace).
+    /// </summary>
+    private string? TilePlace(int workspaceId, int? contextId)
+    {
+        if (WorkspaceId <= 0 || workspaceId != WorkspaceId)
+            return view.ScopeName(workspaceId, contextId);
+        if (contextId is not { } id || !view.ContextNames.TryGetValue(id, out var name) || name == AiOperationsView.WorkspaceContextName)
+            return null;
+        return name;
+    }
+
+    private bool InPagePlace(OperationScope scope) =>
+        scope.WorkspaceId == WorkspaceId
+        && (scope.IsStructural || _selectedContextId is null || scope.ContextId == _selectedContextId);
 
     private IReadOnlyList<OperationReceiptView> FilteredRecent =>
         string.IsNullOrWhiteSpace(searchTerm)
-            ? view.Recent
-            : view.Recent.Where(r => AiOperationSearchMatcher.Matches(SearchRow(r), searchTerm)).ToList();
+            ? ScopedRecent
+            : ScopedRecent.Where(r => AiOperationSearchMatcher.Matches(SearchRow(r), searchTerm)).ToList();
 
     private string RecentCountText
     {
         get
         {
-            var count = string.IsNullOrWhiteSpace(searchTerm) ? view.Recent.Count : FilteredRecent.Count;
+            var count = FilteredRecent.Count;
             return string.IsNullOrWhiteSpace(searchTerm)
                 ? $"{count} recent {(count == 1 ? "operation" : "operations")}"
                 : $"{count} {(count == 1 ? "operation" : "operations")} found";
@@ -546,6 +599,9 @@
             : $"{(int)took.TotalHours} h {took.Minutes} min";
     }
 
+    private static string DetailsTitle(OperationReceiptView receipt) =>
+        string.Join(" ", new[] { receipt.Summary, receipt.CancelActorLabel is null ? null : $"Cancel requested by {receipt.CancelActorLabel}." }.Where(s => !string.IsNullOrEmpty(s)));
+
     private static string ContextHref(OperationScope scope) =>
         scope.ContextId is { } contextId ? $"workspaces/{scope.WorkspaceId}/changes?context={contextId.Value}" : $"workspaces/{scope.WorkspaceId}";
 
@@ -634,15 +690,15 @@
         _ => "running",
     };
 
-    /// <summary>The house status palette (app.css <c>.action-badge-*</c>), the same colors as the Actions page.</summary>
-    private static string OutcomeBadge(OperationReceiptView receipt) => receipt.Outcome switch
+    /// <summary>The color of the result dot in front of the operation; the result itself is its label and the cell's title.</summary>
+    private static string OutcomeTone(OperationReceiptView receipt) => receipt.Outcome switch
     {
-        _ when receipt.State == ExecutionState.RecoveryRequired => "action-badge-aborted",
-        _ when receipt.State != ExecutionState.Settled => "action-badge-running",
-        OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp => "action-badge-success",
-        OperationOutcomeStatus.Failed or OperationOutcomeStatus.Unknown => "action-badge-failed",
-        OperationOutcomeStatus.Cancelled => "action-badge-aborted",
-        _ => "action-badge-none",
+        _ when receipt.State == ExecutionState.RecoveryRequired => "ai-ops-dot--review",
+        _ when receipt.State != ExecutionState.Settled => "ai-ops-dot--running",
+        OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp => "ai-ops-dot--success",
+        OperationOutcomeStatus.Failed or OperationOutcomeStatus.Unknown => "ai-ops-dot--failed",
+        OperationOutcomeStatus.Cancelled or OperationOutcomeStatus.Partial or OperationOutcomeStatus.Blocked => "ai-ops-dot--warning",
+        _ => "ai-ops-dot--none",
     };
 
     public void Dispose()

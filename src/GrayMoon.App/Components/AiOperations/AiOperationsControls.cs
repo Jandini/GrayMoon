@@ -21,6 +21,9 @@ public sealed record AiOperationsView(
     IReadOnlyDictionary<int, string> ContextNames,
     IReadOnlyDictionary<int, string> ClientNames)
 {
+    /// <summary>The name <see cref="ContextNames"/> gives a Workspace's own context (its main checkouts).</summary>
+    public const string WorkspaceContextName = "Workspace";
+
     public static AiOperationsView Empty { get; } = new([], [], [], [], [], [],
         new Dictionary<int, string>(), new Dictionary<int, string>(), new Dictionary<int, string>());
 
@@ -121,7 +124,7 @@ public sealed class AiOperationsControls : IDisposable
             .ToListAsync(cancellationToken);
         var contextNames = contexts.ToDictionary(
             c => c.WorkspaceFeatureContextId,
-            c => c.Kind == WorkspaceFeatureContextKind.Workspace ? "Workspace" : c.Name ?? $"context {c.WorkspaceFeatureContextId}");
+            c => c.Kind == WorkspaceFeatureContextKind.Workspace ? AiOperationsView.WorkspaceContextName : c.Name ?? $"context {c.WorkspaceFeatureContextId}");
 
         var clientNames = (await _grants.ListActiveAsync(cancellationToken)).ToDictionary(g => g.GrantId, g => g.Name);
 

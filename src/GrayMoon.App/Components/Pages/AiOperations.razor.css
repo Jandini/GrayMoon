@@ -2,59 +2,74 @@
    person, and the standard grid card for Recent. Tile accents use the house status colors (app.css
    .action-badge-*): amber waits for you, blue runs, red is held, purple needs review, green is allowed. */
 
-/* Status pills in the title row */
-.ai-ops-pills {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem;
-    align-self: center;
+/* Recent on the left and a side panel on the right that opens while something runs or waits for a person: the grid
+   slides left to make room and takes the width back when the panel closes. Below 1100px the panel opens above it. */
+.ai-ops-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: stretch;
 }
 
-.ai-ops-pill {
-    --pill: var(--text-secondary);
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.125rem 0.625rem;
-    border: 1px solid color-mix(in srgb, var(--pill) 45%, transparent);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--pill) 12%, transparent);
-    color: var(--pill);
-    font-size: 0.75rem;
-    line-height: 1.25rem;
-    white-space: nowrap;
+.ai-ops-grid {
+    min-width: 0;
 }
 
-.ai-ops-pill--decide { --pill: #d29922; }
-.ai-ops-pill--running { --pill: var(--info); }
-.ai-ops-pill--held { --pill: var(--error); }
-.ai-ops-pill--review { --pill: #a371f7; }
-.ai-ops-pill--idle { --pill: var(--success); }
-
-.ai-ops-pulse {
-    width: 0.5rem;
-    height: 0.5rem;
-    border-radius: 50%;
-    background: currentColor;
-    animation: ai-ops-pulse 1.4s ease-out infinite;
+.ai-ops-side {
+    order: 2;
+    flex: 0 0 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    transform: translateX(1rem);
+    transition: flex-basis 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), margin 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+        max-height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s ease-out, transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-@keyframes ai-ops-pulse {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 70%, transparent); }
-    100% { box-shadow: 0 0 0 0.45rem transparent; }
+.ai-ops-side--open {
+    flex-basis: 26rem;
+    margin-left: 1rem;
+    opacity: 1;
+    transform: none;
 }
 
-/* Tiles above the grid: they never push Recent off the page, they scroll on their own. */
+@media (max-width: 1100px) {
+    .ai-ops-layout {
+        flex-direction: column;
+    }
+
+    .ai-ops-side {
+        order: 0;
+        flex: none;
+        max-height: 0;
+        transform: none;
+    }
+
+    .ai-ops-side--open {
+        max-height: 45vh;
+        margin: 0 0 1rem;
+    }
+}
+
+/* The panel scrolls on its own. Its content keeps its width, so the tiles do not reflow while it opens. */
 .ai-ops-attention {
-    flex: none;
-    max-height: 60vh;
+    width: 26rem;
+    max-width: 100%;
+    height: 100%;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 0.875rem;
-    margin-bottom: 1rem;
     padding-right: 0.125rem;
+}
+
+@media (max-width: 1100px) {
+    .ai-ops-attention {
+        width: 100%;
+        height: auto;
+        max-height: 45vh;
+    }
 }
 
 .ai-ops-group-title {
@@ -68,7 +83,7 @@
 
 .ai-ops-tiles {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
 }
 
@@ -81,7 +96,7 @@
     min-width: 0;
     padding: 0.875rem 1rem 0.875rem 1.125rem;
     overflow: hidden;
-    background: linear-gradient(135deg, color-mix(in srgb, var(--tile) 9%, var(--bg-card)) 0%, var(--bg-card) 55%);
+    background: var(--bg-card);
     border: 1px solid var(--border-color);
     border-radius: 0.5rem;
     animation: ai-op-tile-in 0.25s ease-out;
@@ -165,6 +180,20 @@
     flex-shrink: 0;
 }
 
+/* Abort is flat and gray at rest and turns red only under the pointer, so a running tile is not a red alarm. */
+.ai-op-tile__abort.btn {
+    background-color: var(--bg-tertiary);
+    border-color: transparent;
+    color: var(--text-secondary);
+}
+
+.ai-op-tile__abort.btn:hover:not(:disabled),
+.ai-op-tile__abort.btn:focus-visible {
+    background-color: var(--error);
+    border-color: var(--error);
+    color: var(--bg-primary);
+}
+
 .ai-op-tile__footer {
     justify-content: flex-end;
     margin-top: auto;
@@ -197,9 +226,17 @@
 }
 
 .ai-op-tile__where a {
+    color: inherit;
+    text-decoration: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.ai-op-tile__where a:hover,
+.ai-op-tile__where a:focus-visible {
+    color: var(--text-primary);
+    text-decoration: underline;
 }
 
 .ai-op-tile__client {
@@ -255,15 +292,63 @@
     100% { left: 100%; }
 }
 
-/* Recent grid columns */
-.ai-ops-col-result { width: 9.5rem; }
+/* Recent grid: one line per row like every grid (the full text is in the title); the shared
+   resizable-columns.js sizes the columns from these defaults. The result is the dot in front of the operation. */
+.ai-ops-table th,
+.ai-ops-table td {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Where links read as text, underlined on hover, like the repository names in Workspace Repositories. Beats
+   app.css `.table tbody td a:not(.badge)` and its :hover twin, which turn links blue. */
+.ai-ops-table.table tbody td a.ai-ops-link,
+.ai-ops-table.table tbody td a.ai-ops-link:hover {
+    color: inherit !important;
+    text-decoration: none;
+}
+
+.ai-ops-table.table tbody td a.ai-ops-link:hover,
+.ai-ops-table.table tbody td a.ai-ops-link:focus-visible {
+    text-decoration: underline;
+}
 .ai-ops-col-op { width: 14rem; }
-.ai-ops-col-where { width: 16rem; }
+.ai-ops-col-where { width: 15rem; }
 .ai-ops-col-client { width: 9rem; }
 .ai-ops-col-started { width: 10rem; }
 
 .ai-ops-op-icon {
     margin-right: 0.5rem;
+}
+
+/* The result: a small dot with a soft ring in the house status colors; a running operation's dot pulses. */
+.ai-ops-dot {
+    --dot: var(--text-muted);
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin: 0 0.625rem 0.0625rem 0.125rem;
+    vertical-align: middle;
+    border-radius: 50%;
+    background: var(--dot);
+    box-shadow: 0 0 0 0.1875rem color-mix(in srgb, var(--dot) 20%, transparent), 0 0 0.5rem color-mix(in srgb, var(--dot) 45%, transparent);
+}
+
+.ai-ops-dot--success { --dot: #3fb950; }
+.ai-ops-dot--failed { --dot: #f85149; }
+.ai-ops-dot--warning { --dot: #d29922; }
+.ai-ops-dot--review { --dot: #a371f7; }
+.ai-ops-dot--none { --dot: #8b949e; }
+
+.ai-ops-dot--running {
+    --dot: var(--info);
+    animation: ai-ops-dot-pulse 1.4s ease-out infinite;
+}
+
+@keyframes ai-ops-dot-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot) 70%, transparent); }
+    100% { box-shadow: 0 0 0 0.45rem transparent; }
 }
 
 /* Beats app.css `.table tbody td *:not(a):not(.btn):not(.badge)`, which forces the primary color. */
@@ -277,17 +362,33 @@
     font-size: 0.8125rem;
 }
 
-/* A row that arrived while the page is open flashes once, so a short operation is not missed. */
-.ai-ops-row--fresh > td {
-    animation: ai-ops-row-fresh 2.4s ease-out;
+/* A row that finished while the page is open flashes once, so a short operation is not missed: one stripe over the
+   whole row, not a cell at a time (each grid row is its own table box, app.css .grid-page-body .table tbody tr). */
+.ai-ops-table tbody tr.ai-ops-row--fresh {
+    position: relative;
+}
+
+.ai-ops-table tbody tr.ai-ops-row--fresh::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        linear-gradient(var(--info), var(--info)) left / 3px 100% no-repeat,
+        linear-gradient(90deg, color-mix(in srgb, var(--info) 30%, transparent), color-mix(in srgb, var(--info) 12%, transparent) 70%, color-mix(in srgb, var(--info) 4%, transparent));
+    opacity: 0;
+    animation: ai-ops-row-fresh 2.6s ease-out;
 }
 
 @keyframes ai-ops-row-fresh {
-    0% { box-shadow: inset 3px 0 0 var(--info); background-color: color-mix(in srgb, var(--info) 22%, var(--bg-card)); }
-    100% { box-shadow: inset 3px 0 0 transparent; }
+    0% { opacity: 0; }
+    10% { opacity: 1; }
+    40% { opacity: 1; }
+    100% { opacity: 0; }
 }
 
 .ai-ops-table.table tbody td.ai-ops-empty {
+    white-space: normal;
     padding: 2.5rem 1rem;
     text-align: center;
 }
@@ -310,10 +411,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ai-ops-pulse,
     .ai-op-tile,
     .ai-op-tile__bar > span,
-    .ai-ops-row--fresh > td {
+    .ai-ops-dot--running,
+    .ai-ops-table tbody tr.ai-ops-row--fresh::after {
         animation: none;
+    }
+
+    .ai-ops-side {
+        transition: none;
     }
 }

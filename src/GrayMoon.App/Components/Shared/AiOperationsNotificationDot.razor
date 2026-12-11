@@ -6,10 +6,10 @@
 
 @if (count > 0)
 {
-    <span class="nav-notification-dot nav-notification-dot--count"
+    <span class="nav-notification-dot"
           title="@Title"
           aria-label="@Title"
-          role="status">@(count > 9 ? "9+" : count.ToString())</span>
+          role="status"></span>
 }
 
 @code {
