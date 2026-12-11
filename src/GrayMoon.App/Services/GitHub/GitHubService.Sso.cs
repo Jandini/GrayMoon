@@ -31,6 +31,10 @@ public sealed partial class GitHubService
     /// </summary>
     private async Task<string?> GetSsoWarningAsync(Connector connector, CancellationToken cancellationToken = default)
     {
+        // What was refused earlier is asked again, with the token as it is now. Only an answer removes a refusal:
+        // the detection below looks at a sample and does not prove that an organization it never asked is fine.
+        await RepeatSsoRefusedRequestsAsync(connector, cancellationToken);
+
         var detection = await GitHubSsoDetector.DetectAsync(async (request, token) =>
         {
             using var response = await GetResponseAsync(connector, request, token);
@@ -40,13 +44,7 @@ public sealed partial class GitHubService
         if (detection.ListFailure is { Status: { } status } failure)
             throw GitHubApiErrorHelper.CreateHttpRequestException(status, failure.Body);
 
-        if (detection.TotalCount == 0)
-        {
-            _ssoRequirements?.ClearConnector(connector.ConnectorId);
-            return null;
-        }
-
-        return SsoWarning(detection.Organizations, detection.TotalCount);
+        return detection.TotalCount == 0 ? null : SsoWarning(detection.Organizations, detection.TotalCount);
     }
 
     /// <summary>Asks again for what GitHub refused for SSO; a request that now succeeds removes its refusal.</summary>

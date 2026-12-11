@@ -7,6 +7,7 @@
 @inject IConfiguration Configuration
 @inject ConnectorRepository ConnectorRepository
 @inject ConnectorServiceFactory ConnectorServiceFactory
+@inject GrayMoon.App.Services.GitHub.GitHubSsoRequirementStore SsoRequirements
 @inject ILogger<Connectors> Logger
 @using Microsoft.AspNetCore.Components.Web
 
@@ -518,6 +519,7 @@
             isDeleting = true;
             deleteErrorMessage = null;
             await ConnectorRepository.DeleteAsync(selectedConnector.ConnectorId);
+            SsoRequirements.ClearConnector(selectedConnector.ConnectorId);
             showDeleteModal = false;
             await LoadConnectorsAsync();
         }

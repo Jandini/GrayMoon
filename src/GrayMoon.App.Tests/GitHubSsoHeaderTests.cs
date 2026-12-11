@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.GitHub;
 using Microsoft.Extensions.Configuration;
@@ -123,6 +124,67 @@ public sealed class GitHubSsoHeaderTests
         await service.RepeatSsoRefusedRequestsAsync(connector);
 
         Assert.Empty(store.GetAll());
+    }
+
+    [Fact]
+    public async Task A_clean_connector_test_keeps_a_refusal_it_did_not_ask_about()
+    {
+        const string farUrl = "https://github.com/orgs/Far-Org/sso?authorization_request=SECRET123";
+        var handler = new RouteHandler();
+        handler.Routes["/user"] = () => Json(HttpStatusCode.OK, """{"login":"me"}""");
+        handler.Routes["/user/repos?visibility=all&per_page=100"] = () => Json(HttpStatusCode.OK, "[]");
+        handler.Routes["/repos/Far-Org/x/branches?per_page=1"] = () => Json(HttpStatusCode.Forbidden, """{"message":"SAML"}""", "required; url=" + farUrl);
+        var store = new GitHubSsoRequirementStore();
+        store.Report(1, "github", new GitHubSsoRefusal("Far-Org", farUrl), "repos/Far-Org/x/branches?per_page=1");
+
+        var result = await CreateService(handler, store).TestConnectionAsync(CreateConnector());
+
+        Assert.True(result.Success);
+        Assert.Equal("Far-Org", Assert.Single(store.GetAll()).Organization);
+    }
+
+    [Fact]
+    public async Task The_authorize_url_of_a_refused_request_is_not_logged()
+    {
+        const string body = """{"message":"The 'Acme-Org' organization has enabled or enforced SAML SSO. Visit https://github.com/orgs/Acme-Org/sso?authorization_request=SECRET123 and try again."}""";
+        var handler = new RouteHandler();
+        handler.Routes["/user"] = () => Json(HttpStatusCode.Forbidden, body, "required; url=" + AuthorizeUrl);
+        var logger = new CapturingLogger();
+        var service = new GitHubService(
+            new HttpClient(handler), new ConfigurationBuilder().Build(), new GitHubRateLimitTracker(),
+            new GitHubETagCache(), new FakeGitHubApiUsageRecorder(), logger);
+
+        await service.TestConnectionAsync(CreateConnector());
+
+        Assert.NotEmpty(logger.Lines);
+        Assert.DoesNotContain(logger.Lines, line => line.Contains("SECRET123", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_registered_GitHub_service_reports_refusals_to_the_store_the_pages_read()
+    {
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        var database = Path.Combine(Path.GetTempPath(), "graymoon-container-validation", "graymoon.db");
+        builder.Services.AddGrayMoonServices(builder.Configuration, $"Data Source={database};Cache=Shared;Default Timeout=5;Foreign Keys=True;");
+        await using var app = builder.Build();
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var service = scope.ServiceProvider.GetRequiredService<GitHubService>();
+
+        var field = typeof(GitHubService).GetField("_ssoRequirements", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        Assert.Same(app.Services.GetRequiredService<GitHubSsoRequirementStore>(), field.GetValue(service));
+    }
+
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<GitHubService>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add(formatter(state, exception) + " " + exception);
     }
 
     [Fact]
