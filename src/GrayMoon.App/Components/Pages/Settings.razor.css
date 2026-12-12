@@ -10,6 +10,21 @@
 .settings-page__body {
     max-height: none;
     overflow-y: auto;
+    scrollbar-color: var(--settings-scroll-thumb) transparent;
+    transition: --settings-scroll-thumb 0.2s ease-out;
+}
+
+/* The scrollbar fades away while the mouse is still (js/pointer-idle.js) and comes back at once when it moves.
+   It keeps its width, so nothing shifts. A registered color is what makes scrollbar-color fade. */
+@property --settings-scroll-thumb {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: #5a5a5a;
+}
+
+html.pointer-idle .settings-page__body {
+    --settings-scroll-thumb: transparent;
+    transition-duration: 0.8s;
 }
 
 .settings-page__sections {
