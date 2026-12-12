@@ -74,5 +74,12 @@ public class Workspace
     /// </summary>
     public bool McpEnabled { get; set; }
 
+    /// <summary>
+    /// This computer's copy of <c>"agentSkills"</c> in <c>graymoon.json</c>: whether GrayMoon installs and updates its own
+    /// agent skills while <see cref="McpEnabled"/> is on. True when the property is absent. Lets the skills updater skip
+    /// a Workspace without reading the file.
+    /// </summary>
+    public bool AgentSkillsEnabled { get; set; } = true;
+
     public ICollection<WorkspaceRepositoryLink> Repositories { get; set; } = new List<WorkspaceRepositoryLink>();
 }

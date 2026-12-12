@@ -136,6 +136,7 @@ Current strict steps:
 28  Repository catalog freshness                           (Connectors.CatalogCompleteAtUtc, section 3)
 29  Operation journal, holds and approvals                 (OperationReceipts, OperationHolds, OperationApprovals, section 18)
 30  Integration authorizations                             (IntegrationAuthorizations, section 18)
+31  Agent skills switch                                    (Workspaces.AgentSkillsEnabled, default 1, section 4A)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -379,8 +380,9 @@ ai                 { providers: [ { provider: claude|codex|cursor|<unknown kept>
 
 ```text
 DB-owned    workspace.profile, workspace.reference, connectors, repositories (name/url/connector/reference), versionFiles
-File-owned  codegraph, mcp, ai, repositories[].tag / branch / commit pins   (kept on every rewrite; ignored by drift;
-            mcp has a copy on this computer, Workspaces.McpEnabled, see below)
+File-owned  codegraph, mcp, agentSkills, ai, repositories[].tag / branch / commit pins   (kept on every rewrite;
+            ignored by drift; mcp and agentSkills have copies on this computer, Workspaces.McpEnabled and
+            Workspaces.AgentSkillsEnabled, see below)
 Never       anything local: the Workspace name (folder), pinned AI provider, credentials, paths, local ids
 ```
 
@@ -407,8 +409,9 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 ### Writing
 
 - `BuildFromDatabaseAsync` produces the DB-owned parts, including `versionFiles`.
-- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph` and `ai` onto the result and keep `versionFiles` entries of repositories not linked here (`WithUnlinkedEntriesAsync`). An existing file that does not parse is replaced from the database alone. A read error fails the write.
+- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph`, `ai`, `mcp` and `agentSkills` onto the result and keep `versionFiles` entries of repositories not linked here (`WithUnlinkedEntriesAsync`). An existing file that does not parse is replaced from the database alone. A read error fails the write.
 - `SetMcpEnabledAsync` writes `mcp` the same way (`SetCodeGraphEnabledAsync` and it share `SetFileOwnedSwitchAsync`) and then stores the value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call. `GetMcpSwitchAsync` reads the file and brings the copy in step (false without a Workspace repository); a read that fails leaves the copy as it was. The file stays the switch: a value pulled from the remote takes effect when Settings next reads it.
+- `SetAgentSkillsEnabledAsync` writes `agentSkills` the same way and stores it in `Workspaces.AgentSkillsEnabled`. `GetMcpSwitchAsync` refreshes that copy too, with an absent value read as true, so a Workspace set up before the switch existed keeps its skills. The skills updater picks Workspaces by both copies and then reads the file (`GetMcpSwitchAsync`) before it installs anything, so a pulled `"agentSkills": false` or `"mcp": false`, or the 1 that strict step 31 sets before the file was read, never brings skills back; a Workspace whose file cannot be read is skipped and tried again.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles`; the Files page calls it after a configuration save, a configured file's removal and Update.
 - `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when `codegraph` is true. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".

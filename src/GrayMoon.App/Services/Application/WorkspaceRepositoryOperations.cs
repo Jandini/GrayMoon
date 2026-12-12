@@ -561,6 +561,7 @@ public sealed partial class WorkspaceRepositoryOperations(
             CodeGraph = fileManifest.CodeGraph,
             Ai = fileManifest.Ai,
             Mcp = fileManifest.Mcp,
+            AgentSkills = fileManifest.AgentSkills,
         };
         // Parsing drops workspace.name, so both sides omit it. A leftover name does not differ.
         return !string.Equals(

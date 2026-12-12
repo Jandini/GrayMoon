@@ -84,6 +84,7 @@ public sealed partial class AgentSkillsTests
         public required Workspace Workspace { get; init; }
         public required WorkspaceAgentSkillsService Service { get; init; }
         public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+        public List<string> Deletes { get; } = [];
 
         public List<string> Writes => Fixture.Bridge.Sent
             .Where(s => s.Command == WorkerHubMethods.WriteRepositoryFile)
@@ -118,10 +119,24 @@ public sealed partial class AgentSkillsTests
                     : new WorkerCommandResponse(true, new { errorMessage = $"File not found: {path}" }, null);
             }
 
-            var content = json.GetProperty("content").GetString()!;
             var expected = json.TryGetProperty("expectedSha256", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            var mustNotExist = json.TryGetProperty("mustNotExist", out var m) && m.GetBoolean();
             var currentSha = current is null ? null : AgentSkillBundle.Hash(current);
+            if (json.TryGetProperty("delete", out var d) && d.GetBoolean())
+            {
+                // A delete carries no content, so an older Worker refuses it instead of writing an empty file.
+                Assert.False(json.TryGetProperty("content", out _));
+                Assert.NotNull(expected);
+                if (current is null)
+                    return new WorkerCommandResponse(true, new { success = true, written = false }, null);
+                if (currentSha != expected)
+                    return new WorkerCommandResponse(true, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, null);
+                harness.Files.Remove(path);
+                harness.Deletes.Add(path);
+                return new WorkerCommandResponse(true, new { success = true, written = true }, null);
+            }
+
+            var content = json.GetProperty("content").GetString()!;
+            var mustNotExist = json.TryGetProperty("mustNotExist", out var m) && m.GetBoolean();
             if ((mustNotExist && current is not null) || (expected is not null && currentSha != expected))
             {
                 var same = currentSha == AgentSkillBundle.Hash(content);
@@ -261,6 +276,8 @@ public sealed partial class AgentSkillsTests
         await using var provider = new ServiceCollection()
             .AddSingleton(h.Fixture.Factory)
             .AddSingleton(h.Service)
+            .AddSingleton<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(h.Fixture.CreateService())
+            .AddSingleton<GrayMoon.App.Services.Worker.IWorkerBridge>(h.Fixture.Bridge)
             .BuildServiceProvider();
         var updater = new AgentSkillsUpdater(new GrayMoon.App.Services.Worker.WorkerConnectionTracker(appSemVer: null),
             provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentSkillsUpdater>.Instance);
@@ -271,6 +288,7 @@ public sealed partial class AgentSkillsTests
 
         await using (var db = new AppDbContext(h.Fixture.Options))
             await db.Workspaces.Where(w => w.WorkspaceId == h.Workspace.WorkspaceId).ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, true));
+        await WriteDefinitionAsync(h, mcp: true, agentSkills: null);
         h.Fixture.Bridge.UnavailableReason = "The Worker is updating.";
         Assert.Equal(0, await updater.UpdateAllAsync(CancellationToken.None));
         Assert.Empty(h.Fixture.Bridge.Sent);
@@ -282,6 +300,177 @@ public sealed partial class AgentSkillsTests
 
         Assert.Equal(0, await updater.UpdateAllAsync(CancellationToken.None));
         Assert.Equal(sent, h.Fixture.Bridge.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Removing_deletes_untouched_files_and_the_manifest_and_keeps_what_a_person_changed_or_owns()
+    {
+        await using var h = await CreateAsync();
+        await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+        h.Files[ClaudeChanges] = "a person's edit\n";
+        h.Files.Remove(ClaudeFeature);
+        h.Files[".claude/skills/someone-else/SKILL.md"] = "not GrayMoon's\n";
+
+        var report = await h.Service.RemoveAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Skipped);
+        Assert.Null(report.Error);
+        Assert.Equal(AgentSkillFileOutcome.KeptChanged, report.Files.Single(f => f.Path == ClaudeChanges).Outcome);
+        Assert.All(report.Files.Where(f => f.Path != ClaudeChanges), f => Assert.Equal(AgentSkillFileOutcome.Removed, f.Outcome));
+        Assert.Equal("a person's edit\n", h.Files[ClaudeChanges]);
+        Assert.Equal("not GrayMoon's\n", h.Files[".claude/skills/someone-else/SKILL.md"]);
+        Assert.All(AgentSkillBundle.Files().Where(f => f.Path != ClaudeChanges), f => Assert.False(h.Files.ContainsKey(f.Path), f.Path));
+        // The changed file is the person's now, so nothing is left in the manifest and it goes too.
+        Assert.False(h.Files.ContainsKey(AgentSkillsManifest.FilePath));
+        Assert.Single(report.Notices());
+
+        // Turning them on again does not take the person's file back.
+        var again = await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+        Assert.Equal(AgentSkillFileOutcome.KeptUnowned, again.Files.Single(f => f.Path == ClaudeChanges).Outcome);
+        Assert.Equal("a person's edit\n", h.Files[ClaudeChanges]);
+    }
+
+    [Fact]
+    public async Task Removing_keeps_a_manifest_that_still_lists_entries_this_release_does_not_know()
+    {
+        await using var h = await CreateAsync();
+        var foreignSha = new string('a', 64);
+        var file = File(WorkspaceSkill);
+        h.Files[WorkspaceSkill] = file.Content;
+        h.Files[AgentSkillsManifest.FilePath] =
+            "{ \"bundle\": 1, \"files\": [ { \"path\": \"" + WorkspaceSkill + "\", \"template\": \"graymoon-workspace\", \"projection\": \"agents\", \"sha256\": \"" + file.Sha256 + "\" }, " +
+            "{ \"path\": \".agents/skills/someone-else/SKILL.md\", \"sha256\": \"" + foreignSha + "\" } ] }";
+
+        var report = await h.Service.RemoveAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Error);
+        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
+        var manifest = h.Files[AgentSkillsManifest.FilePath];
+        Assert.Contains("someone-else", manifest);
+        Assert.DoesNotContain(WorkspaceSkill, manifest);
+        Assert.DoesNotContain(".agents/skills/someone-else/SKILL.md", h.Deletes);
+    }
+
+    [Fact]
+    public async Task Removing_with_no_manifest_touches_nothing()
+    {
+        await using var h = await CreateAsync();
+        h.Files[WorkspaceSkill] = File(WorkspaceSkill).Content;
+
+        var report = await h.Service.RemoveAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Error);
+        Assert.Empty(report.Files);
+        Assert.Empty(h.Writes);
+        Assert.True(h.Files.ContainsKey(WorkspaceSkill));
+    }
+
+    [Fact]
+    public async Task The_release_update_skips_a_Workspace_whose_skills_are_off()
+    {
+        await using var h = await CreateAsync();
+        await using var provider = new ServiceCollection()
+            .AddSingleton(h.Fixture.Factory)
+            .AddSingleton(h.Service)
+            .AddSingleton<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(h.Fixture.CreateService())
+            .AddSingleton<GrayMoon.App.Services.Worker.IWorkerBridge>(h.Fixture.Bridge)
+            .BuildServiceProvider();
+        var updater = new AgentSkillsUpdater(new GrayMoon.App.Services.Worker.WorkerConnectionTracker(appSemVer: null),
+            provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentSkillsUpdater>.Instance);
+        await using (var db = new AppDbContext(h.Fixture.Options))
+        {
+            await db.Workspaces.Where(w => w.WorkspaceId == h.Workspace.WorkspaceId)
+                .ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, true).SetProperty(w => w.AgentSkillsEnabled, false));
+        }
+
+        Assert.Equal(0, await updater.UpdateAllAsync(CancellationToken.None));
+        Assert.Empty(h.Fixture.Bridge.Sent);
+        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
+    }
+
+    [Theory]
+    [InlineData(true, false)]  // a pulled "agentSkills": false, or a copy the migration set to 1 before the file was read
+    [InlineData(false, null)]  // a pulled "mcp": false
+    public async Task The_release_update_reads_graymoon_json_first_and_never_brings_back_skills_the_file_turned_off(bool mcp, bool? agentSkills)
+    {
+        await using var h = await CreateAsync();
+        var updater = CreateUpdater(h, out var provider);
+        await using var _ = provider;
+        await using (var db = new AppDbContext(h.Fixture.Options))
+        {
+            // The stored copies still say on: nobody opened the AI agents tab since the change was pulled.
+            await db.Workspaces.Where(w => w.WorkspaceId == h.Workspace.WorkspaceId)
+                .ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, true).SetProperty(w => w.AgentSkillsEnabled, true));
+        }
+
+        await WriteDefinitionAsync(h, mcp, agentSkills);
+
+        Assert.Equal(0, await updater.UpdateAllAsync(CancellationToken.None));
+        Assert.Empty(h.Writes);
+        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
+        await using (var db = new AppDbContext(h.Fixture.Options))
+        {
+            var stored = await db.Workspaces.SingleAsync(w => w.WorkspaceId == h.Workspace.WorkspaceId);
+            Assert.Equal(mcp, stored.McpEnabled);
+            Assert.Equal(agentSkills != false, stored.AgentSkillsEnabled);
+        }
+    }
+
+    [Fact]
+    public async Task The_release_update_skips_a_Workspace_whose_graymoon_json_cannot_be_read_and_tries_again()
+    {
+        await using var h = await CreateAsync();
+        var updater = CreateUpdater(h, out var provider);
+        await using var _ = provider;
+        await using (var db = new AppDbContext(h.Fixture.Options))
+            await db.Workspaces.Where(w => w.WorkspaceId == h.Workspace.WorkspaceId).ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, true));
+        h.Files["graymoon.json"] = "not json";
+
+        Assert.Equal(0, await updater.UpdateAllAsync(CancellationToken.None));
+        Assert.Empty(h.Writes);
+
+        await WriteDefinitionAsync(h, mcp: true, agentSkills: true);
+        Assert.Equal(1, await updater.UpdateAllAsync(CancellationToken.None));
+        Assert.Equal(File(WorkspaceSkill).Content, h.Files[WorkspaceSkill]);
+    }
+
+    [Fact]
+    public async Task Removing_deletes_a_skill_whose_only_change_is_CRLF_line_endings_and_keeps_one_changed_meanwhile()
+    {
+        await using var h = await CreateAsync();
+        await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+        // A checkout with core.autocrlf=true: every file GrayMoon wrote now has CRLF, the manifest too.
+        foreach (var path in h.Files.Keys.ToList())
+            h.Files[path] = h.Files[path].Replace("\n", "\r\n", StringComparison.Ordinal);
+        h.Files[ClaudeChanges] = "a person's edit\r\n";
+
+        var report = await h.Service.RemoveAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Error);
+        Assert.Equal(AgentSkillFileOutcome.KeptChanged, report.Files.Single(f => f.Path == ClaudeChanges).Outcome);
+        Assert.All(report.Files.Where(f => f.Path != ClaudeChanges), f => Assert.Equal(AgentSkillFileOutcome.Removed, f.Outcome));
+        Assert.All(AgentSkillBundle.Files().Where(f => f.Path != ClaudeChanges), f => Assert.False(h.Files.ContainsKey(f.Path), f.Path));
+        Assert.Equal("a person's edit\r\n", h.Files[ClaudeChanges]);
+        Assert.False(h.Files.ContainsKey(AgentSkillsManifest.FilePath));
+    }
+
+    private static AgentSkillsUpdater CreateUpdater(Harness h, out ServiceProvider provider)
+    {
+        provider = new ServiceCollection()
+            .AddSingleton(h.Fixture.Factory)
+            .AddSingleton(h.Service)
+            .AddSingleton<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(h.Fixture.CreateService())
+            .AddSingleton<GrayMoon.App.Services.Worker.IWorkerBridge>(h.Fixture.Bridge)
+            .BuildServiceProvider();
+        return new AgentSkillsUpdater(new GrayMoon.App.Services.Worker.WorkerConnectionTracker(appSemVer: null),
+            provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentSkillsUpdater>.Instance);
+    }
+
+    /// <summary>Puts a graymoon.json with these switches into the Workspace repository the scripted Worker serves.</summary>
+    private static async Task WriteDefinitionAsync(Harness h, bool mcp, bool? agentSkills)
+    {
+        var built = await h.Fixture.CreateService().BuildFromDatabaseAsync(h.Workspace.WorkspaceId);
+        h.Files["graymoon.json"] = new GrayMoon.Common.Manifest.WorkspaceManifestFile().Serialize(built with { Mcp = mcp, AgentSkills = agentSkills });
     }
 
     [Fact]

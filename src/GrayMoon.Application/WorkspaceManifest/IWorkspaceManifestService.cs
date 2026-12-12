@@ -83,6 +83,14 @@ public interface IWorkspaceManifestService
     Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Writes <c>"agentSkills": true</c> or <c>false</c> into <c>graymoon.json</c> (whether GrayMoon keeps its own agent
+    /// skills while <c>mcp</c> is on), leaving every other property alone, and stores it in this computer's copy
+    /// (<c>Workspaces.AgentSkillsEnabled</c>). <see cref="GetMcpSwitchAsync"/> refreshes that copy too; absent reads as
+    /// true. Fails like <see cref="SetMcpEnabledAsync"/>; then the stored copy is not changed. Writes no skill file.
+    /// </summary>
+    Task<OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// The <c>ai</c> section of the Workspace definition (<c>graymoon.json</c> of the special Workspace): per-provider
     /// model choices. Null with no error when there is no Workspace repository, no definition or no <c>ai</c> section;
     /// an error when the definition exists but cannot be read or parsed, so the caller never silently ignores a broken file.

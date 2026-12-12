@@ -1,4 +1,5 @@
 ﻿@using GrayMoon.App.Services.Mcp
+@using GrayMoon.App.Services.AgentSkills
 @inject McpWorkspaceSetup McpSetup
 @inject McpAccessState McpAccess
 @inject WorkerNoticeService WorkerNotice
@@ -17,6 +18,18 @@
             <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
                    checked="@(_status?.Switch == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
                    @onchange="OnChangedAsync" />
+        </div>
+    </div>
+
+    <div class="d-flex align-items-start justify-content-between gap-3 mt-3">
+        <div>
+            <label class="form-label mb-1" for="workspaceAgentSkills">Install GrayMoon's agent skills</label>
+            <div class="form-text mt-0">@SkillsHelp</div>
+        </div>
+        <div class="form-check form-switch m-0 flex-shrink-0" @key="_skillsAttempt">
+            <input class="form-check-input" type="checkbox" role="switch" id="workspaceAgentSkills"
+                   checked="@(_status?.AgentSkills == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
+                   @onchange="OnSkillsChangedAsync" />
         </div>
     </div>
 
@@ -48,6 +61,7 @@
     private int? _loadedFor;
     private bool _busy;
     private int _attempt;
+    private int _skillsAttempt;
     private string? _message;
     private MessageSeverity _severity = MessageSeverity.Info;
 
@@ -56,8 +70,18 @@
         null when _loadedFor is null => "Reading graymoon.json...",
         null => "graymoon.json could not be read.",
         { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored in its graymoon.json.",
-        { Switch: not true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor and installs GrayMoon's skills. No token is written.",
+        { Switch: not true, AgentSkills: true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor and installs GrayMoon's skills. No token is written.",
+        { Switch: not true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
         var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
+    };
+
+    private string SkillsHelp => _status switch
+    {
+        null or { HasWorkspaceRepository: false } => "Skills teach AI agents how to use GrayMoon's tools.",
+        { Switch: not true, AgentSkills: true } => "On: turning on the switch above also installs the skills. Turn this off for the bare MCP server.",
+        { Switch: not true } => "Off: turning on the switch above sets up only the MCP server.",
+        { AgentSkills: true } => $"On. The skills are in .agents/skills and .claude/skills, recorded in {AgentSkillsManifest.FilePath}. Off removes every skill file nobody has changed.",
+        _ => "Off. AI agents get only the MCP server. On installs GrayMoon's skills in .agents/skills and .claude/skills.",
     };
 
     public static string FileState(McpClientFileState state) => state switch
@@ -119,6 +143,44 @@
         {
             _busy = false;
             _attempt++;
+        }
+    }
+
+    private async Task OnSkillsChangedAsync(ChangeEventArgs e)
+    {
+        var enabled = e.Value is true;
+        if (_busy || WorkerNotice.RefuseIfUnavailable())
+        {
+            _skillsAttempt++;
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        try
+        {
+            var problems = await McpSetup.SetAgentSkillsEnabledAsync(WorkspaceId, enabled);
+            _status = await McpSetup.GetStatusAsync(WorkspaceId);
+            if (problems.Count == 0 && _status?.Switch != true)
+                Show(enabled
+                    ? "Saved in graymoon.json: turning AI agents on will install GrayMoon's skills."
+                    : "Saved in graymoon.json: turning AI agents on will set up only the MCP server.", MessageSeverity.Info);
+            else if (problems.Count == 0)
+                Show(enabled
+                    ? "GrayMoon's skills are installed. The files are in the Workspace repository's Git Changes."
+                    : "GrayMoon's skills were removed. The change is in the Workspace repository's Git Changes.", MessageSeverity.Info);
+            else
+                Show(string.Join(" ", problems), MessageSeverity.Warning);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Changing the agent skills of Workspace {WorkspaceId} failed", WorkspaceId);
+            Show(ex.Message, MessageSeverity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            _skillsAttempt++;
         }
     }
 

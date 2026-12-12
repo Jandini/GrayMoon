@@ -164,7 +164,21 @@
 }
 
 .settings-ai-client.settings-row--stacked {
+    position: relative;
     gap: 0.25rem;
+}
+
+/* Covers the card while its token or permissions change; the other cards are only disabled. */
+.settings-ai-client__busy {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+    background: color-mix(in srgb, var(--bg-card) 82%, transparent);
+    color: var(--text-primary);
+    font-size: 0.875rem;
 }
 
 .settings-ai-client__head {

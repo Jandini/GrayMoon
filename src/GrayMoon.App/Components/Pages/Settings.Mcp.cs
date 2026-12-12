@@ -16,6 +16,10 @@ public sealed partial class Settings
 {
     private IReadOnlyList<McpGrantSummary> mcpGrants = [];
     private bool mcpBusy;
+
+    /// <summary>The client whose card shows the busy overlay and its text; null while nothing runs or for the endpoint switch.</summary>
+    private string? mcpBusyClientId;
+    private string? mcpBusyText;
     private int mcpEndpointAttempt;
     private string? mcpMessage;
     private MessageSeverity mcpMessageSeverity = MessageSeverity.Info;
@@ -65,7 +69,8 @@ public sealed partial class Settings
 
     private async Task CreateMcpTokenAsync(McpClientInfo client)
     {
-        await RunMcpAsync(async () =>
+        var replacing = mcpGrants.Any(g => g.ClientId == client.Id);
+        await RunMcpAsync(client, replacing ? "Replacing token…" : "Creating token…", async () =>
         {
             // A replaced token keeps what the client was allowed to do.
             var capabilities = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id)?.Capabilities ?? McpCapabilities.Default;
@@ -100,7 +105,7 @@ public sealed partial class Settings
             return;
         }
 
-        await RunMcpAsync(async () =>
+        await RunMcpAsync(client, "Changing permissions…", async () =>
         {
             var changed = await McpGrants.SetCapabilitiesAsync(grant.GrantId, preset.Capabilities);
             ShowMcp(changed
@@ -114,7 +119,7 @@ public sealed partial class Settings
 
     private async Task RevokeMcpTokenAsync(McpClientInfo client, McpGrantSummary grant)
     {
-        await RunMcpAsync(async () =>
+        await RunMcpAsync(client, "Revoking token…", async () =>
         {
             var stopped = await AiOperationsControls.RevokeGrantAsync(grant.GrantId);
             var error = await McpTokens.SetAsync(client.TokenVariable, string.Empty);
@@ -127,11 +132,16 @@ public sealed partial class Settings
         });
     }
 
-    private async Task RunMcpAsync(Func<Task> action)
+    /// <summary>Runs a change to one client with an overlay on its card, so the wait for GrayMoon Desktop is visible.</summary>
+    private Task RunMcpAsync(McpClientInfo client, string busyText, Func<Task> action) => RunMcpAsync(action, client.Id, busyText);
+
+    private async Task RunMcpAsync(Func<Task> action, string? busyClientId = null, string? busyText = null)
     {
         if (mcpBusy)
             return;
         mcpBusy = true;
+        mcpBusyClientId = busyClientId;
+        mcpBusyText = busyText;
         mcpMessage = null;
         try
         {
@@ -145,6 +155,8 @@ public sealed partial class Settings
         finally
         {
             mcpBusy = false;
+            mcpBusyClientId = null;
+            mcpBusyText = null;
         }
     }
 

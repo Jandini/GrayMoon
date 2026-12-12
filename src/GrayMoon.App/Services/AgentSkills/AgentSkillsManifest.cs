@@ -37,6 +37,9 @@ public sealed class AgentSkillsManifest
     /// <summary>Entries this App does not know (another release's or hand-made): kept, never acted on.</summary>
     private IReadOnlyList<JsonNode> Foreign { get; }
 
+    /// <summary>True when the manifest holds entries this App does not know; such a manifest is never deleted.</summary>
+    public bool HasForeignEntries => Foreign.Count > 0;
+
     public static AgentSkillsManifest Empty() => new(new JsonObject(), null, [], []);
 
     /// <summary>Parses the manifest, or returns why it cannot be used (then GrayMoon writes nothing).</summary>

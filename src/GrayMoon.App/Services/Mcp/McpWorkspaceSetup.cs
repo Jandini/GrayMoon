@@ -24,7 +24,8 @@ public sealed record McpClientFileStatus(McpClientInfo Client, string Path, McpC
 /// <summary>What "Let AI agents use GrayMoon" looks like for one Workspace.</summary>
 /// <param name="Switch">The <c>mcp</c> value of graymoon.json; null when absent or unreadable.</param>
 /// <param name="HasWorkspaceRepository">False when the Workspace has no Workspace repository, so nothing can be stored.</param>
-public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository, IReadOnlyList<McpClientFileStatus> Files);
+/// <param name="AgentSkills">The <c>agentSkills</c> value of graymoon.json; true when absent.</param>
+public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository, IReadOnlyList<McpClientFileStatus> Files, bool AgentSkills = true);
 
 /// <summary>
 /// Turns "Let AI agents use GrayMoon" on or off for one Workspace (design, "Client setup"): the <c>mcp</c> switch in
@@ -72,7 +73,40 @@ public sealed class McpWorkspaceSetup(
             files.Add(new McpClientFileStatus(client, file.Path, state));
         }
 
-        return new McpWorkspaceStatus(value, true, files);
+        return new McpWorkspaceStatus(value, true, files, await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken));
+    }
+
+    /// <summary>
+    /// Turns GrayMoon's own agent skills on or off for one Workspace: the <c>agentSkills</c> switch in graymoon.json, then
+    /// the skill files. While "Let AI agents use GrayMoon" is on, on installs them and off removes every one nobody has
+    /// changed; while it is off only the switch is written. Returns the problems, empty when all went well.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
+    {
+        if (workerBridge.GetUnavailableReason() is { } unavailable)
+            return [unavailable];
+
+        var stored = await manifestService.SetAgentSkillsEnabledAsync(workspaceId, enabled, cancellationToken);
+        if (!stored.Success)
+            return [stored.Error ?? "The Workspace definition could not be written."];
+
+        if (skills is null || await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken) != true)
+            return [];
+
+        var report = enabled
+            ? await skills.InstallAsync(workspaceId, cancellationToken)
+            : await skills.RemoveAsync(workspaceId, cancellationToken);
+        var problems = report.Notices().ToList();
+        if (report.Skipped is { } skipped)
+            problems.Add((enabled ? "GrayMoon skills were not installed: " : "GrayMoon skills were not removed: ") + skipped);
+        return problems;
+    }
+
+    /// <summary>This computer's copy of <c>agentSkills</c>, as <see cref="IWorkspaceManifestService.GetMcpSwitchAsync"/> last stored it.</summary>
+    private async Task<bool> IsAgentSkillsEnabledAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.Workspaces.Where(w => w.WorkspaceId == workspaceId).Select(w => w.AgentSkillsEnabled).SingleOrDefaultAsync(cancellationToken);
     }
 
     /// <summary>Turns the Workspace's switch on or off and brings the files in step. Returns the problems, empty when all went well.</summary>
@@ -90,9 +124,13 @@ public sealed class McpWorkspaceSetup(
         if (enabled)
         {
             problems.AddRange(await WriteContextFilesAsync(workspaceId, cancellationToken));
+            // Reading the switch refreshes the stored agentSkills copy from graymoon.json (a failed read keeps the copy).
             if (skills is not null)
+                await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken);
+            if (skills is not null && await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken))
             {
-                // Turning it on installs GrayMoon's own skills once; later releases update them (AgentSkillsUpdater).
+                // Turning it on installs GrayMoon's own skills once (unless the skills switch is off); later releases
+                // update them (AgentSkillsUpdater).
                 var report = await skills.InstallAsync(workspaceId, cancellationToken);
                 problems.AddRange(report.Notices());
                 if (report.Skipped is { } skipped)

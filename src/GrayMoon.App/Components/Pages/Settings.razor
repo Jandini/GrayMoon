@@ -75,7 +75,7 @@
                             var grant = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id);
                             @* Name, status and controls share the first line; the help spans the row below, so a long
                                help text never leaves the controls floating in the middle of the row. *@
-                            <div class="settings-row settings-row--stacked settings-ai-client" @key="client.Id">
+                            <div class="settings-row settings-row--stacked settings-ai-client" @key="client.Id" aria-busy="@(mcpBusyClientId == client.Id ? "true" : "false")">
                                 <div class="settings-ai-client__head">
                                     <div class="settings-ai-client__title">
                                         <span class="settings-row__name">@client.DisplayName</span>
@@ -114,6 +114,13 @@
                                 @if (grant is not null)
                                 {
                                     <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant.Capabilities)</div>
+                                }
+                                @if (mcpBusyClientId == client.Id)
+                                {
+                                    <div class="settings-ai-client__busy" role="status">
+                                        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                        <span>@mcpBusyText</span>
+                                    </div>
                                 }
                             </div>
                         }

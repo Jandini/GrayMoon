@@ -355,7 +355,7 @@ public sealed class WorkspaceManifestService(
                 manifest = WorkspaceManifestSchemaPolicy.KeepSchema(manifest, existing);
                 manifest = WorkspaceRepositoryRevisionPins.CopyOnto(manifest, existing);
                 // File-owned sections: the database has no copy of them, so the file's value is kept.
-                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp };
+                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp, AgentSkills = existing.AgentSkills };
 
                 // Version files of repositories that are not linked here could not be imported; keep them in the file.
                 await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -521,6 +521,8 @@ public sealed class WorkspaceManifestService(
 
             var value = manifest?.Mcp;
             await StoreMcpSwitchAsync(workspaceId, value == true, cancellationToken);
+            // Absent means on: a Workspace set up before the skills switch existed keeps its skills.
+            await StoreAgentSkillsSwitchAsync(workspaceId, manifest?.AgentSkills != false, cancellationToken);
             return value;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -530,12 +532,29 @@ public sealed class WorkspaceManifestService(
         }
     }
 
+    public async Task<OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
+    {
+        var result = await SetFileOwnedSwitchAsync(
+            workspaceId, m => m with { AgentSkills = enabled }, McpNeedsWorkspaceRepositoryMessage, "agentSkills", cancellationToken);
+        if (result.Success)
+            await StoreAgentSkillsSwitchAsync(workspaceId, enabled, cancellationToken);
+        return result;
+    }
+
     private async Task StoreMcpSwitchAsync(int workspaceId, bool enabled, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await db.Workspaces
             .Where(w => w.WorkspaceId == workspaceId && w.McpEnabled != enabled)
             .ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, enabled), cancellationToken);
+    }
+
+    private async Task StoreAgentSkillsSwitchAsync(int workspaceId, bool enabled, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await db.Workspaces
+            .Where(w => w.WorkspaceId == workspaceId && w.AgentSkillsEnabled != enabled)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.AgentSkillsEnabled, enabled), cancellationToken);
     }
 
     private async Task<OperationResult> SetFileOwnedSwitchAsync(
@@ -972,6 +991,48 @@ internal static class WorkspaceRepositoryFileAccess
         if (!data.Success)
             return (false, false, null, data.ErrorMessage ?? $"Could not write {filePath}.");
         return (data.Written, false, data.CurrentSha256, null);
+    }
+
+    /// <summary>
+    /// Compare and delete: deletes the file only while it still has <paramref name="expectedSha256"/>. <c>Deleted</c> is
+    /// false with no conflict when the file was already gone; a conflict deletes nothing and returns the current hash.
+    /// No content is sent, so a Worker without delete support refuses the request instead of emptying the file.
+    /// </summary>
+    public static async Task<(bool Deleted, bool Conflict, string? CurrentSha256, string? Error)> DeleteConditionalAsync(
+        IWorkerBridge workerBridge,
+        WorkerWorkspaceArgs args,
+        string filePath,
+        string expectedSha256,
+        CancellationToken cancellationToken)
+    {
+        var workspaceRepositoryName = args.WorkspaceRepositoryName
+            ?? throw new InvalidOperationException("The Workspace has no Workspace repository.");
+
+        var response = await workerBridge.SendCommandAsync(
+            WorkerHubMethods.WriteRepositoryFile,
+            new
+            {
+                workspaceName = args.WorkspaceFolderName,
+                workspaceRoot = args.WorkspaceRoot,
+                workspaceRepositoryName,
+                repositoryName = workspaceRepositoryName,
+                filePath,
+                expectedSha256,
+                delete = true,
+            },
+            cancellationToken);
+
+        if (!response.Success)
+            return (false, false, null, response.Error ?? $"Could not delete {filePath}.");
+
+        var data = WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
+        if (data is null)
+            return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
+        if (data.Conflict)
+            return (false, true, data.CurrentSha256, null);
+        if (!data.Success)
+            return (false, false, null, data.ErrorMessage ?? $"Could not delete {filePath}.");
+        return (data.Written, false, null, null);
     }
 
     internal sealed class WriteRepositoryFileWorkerResponse

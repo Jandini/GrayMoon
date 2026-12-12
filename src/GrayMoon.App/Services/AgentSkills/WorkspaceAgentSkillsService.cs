@@ -30,6 +30,12 @@ public enum AgentSkillFileOutcome
 
     /// <summary>The Worker could not write it.</summary>
     Failed,
+
+    /// <summary>GrayMoon's file was removed (or was already gone) when the skills were turned off.</summary>
+    Removed,
+
+    /// <summary>The Worker could not remove it; it stays recorded as GrayMoon's.</summary>
+    RemoveFailed,
 }
 
 public sealed record AgentSkillFileResult(string Path, AgentSkillFileOutcome Outcome, string? Detail = null);
@@ -44,10 +50,11 @@ public sealed record AgentSkillsInstallReport(string? Skipped, string? Error, IR
     /// <summary>One line per file a person should know about (kept, deleted or failed), for the Settings message.</summary>
     public IReadOnlyList<string> Notices() =>
         Files.Where(f => f.Outcome is AgentSkillFileOutcome.KeptChanged or AgentSkillFileOutcome.KeptUnowned
-                             or AgentSkillFileOutcome.Deleted or AgentSkillFileOutcome.Failed)
+                             or AgentSkillFileOutcome.Deleted or AgentSkillFileOutcome.Failed or AgentSkillFileOutcome.RemoveFailed)
             .Select(f => f.Outcome switch
             {
                 AgentSkillFileOutcome.KeptChanged => $"GrayMoon skill {f.Path} was changed in the repository; your version was kept.",
+                AgentSkillFileOutcome.RemoveFailed => $"GrayMoon skill {f.Path} could not be removed: {f.Detail}",
                 AgentSkillFileOutcome.KeptUnowned => $"{f.Path} already exists and is not GrayMoon's; it was kept.",
                 AgentSkillFileOutcome.Deleted => $"GrayMoon skill {f.Path} was deleted; it was not put back.",
                 _ => $"GrayMoon skill {f.Path} could not be written: {f.Detail}",
@@ -57,7 +64,7 @@ public sealed record AgentSkillsInstallReport(string? Skipped, string? Error, IR
 }
 
 /// <summary>
-/// Installs and updates GrayMoon's own agent skills (plan 6.2) in the Workspace repository root checkout, through
+/// Installs, updates and removes GrayMoon's own agent skills (plan 6.2) in the Workspace repository root checkout, through
 /// the Worker's compare-and-swap file write. A file is created only where nothing is, and replaced only while it
 /// still has the bytes GrayMoon wrote; a changed, deleted or foreign file is kept and reported. The ownership
 /// manifest is written last, only when it changes. Nothing is staged or committed: the files show in Git Changes.
@@ -79,18 +86,9 @@ public sealed class WorkspaceAgentSkillsService(
     {
         try
         {
-            if (workerBridge.GetUnavailableReason() is { } unavailable)
-                return AgentSkillsInstallReport.Skip(unavailable);
-
-            var contextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
-            if (coordinator.IsWorkspaceStructurallyBusy(workspaceId) || coordinator.IsContextBusy(contextId))
-                return AgentSkillsInstallReport.Skip(BusyMessage);
-
-            var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
-            if (args.WorkspaceRepositoryName is null)
-                return AgentSkillsInstallReport.Skip(WorkspaceManifestService.McpNeedsWorkspaceRepositoryMessage);
-            if (await IsOnTagAsync(workspaceId, contextId, cancellationToken))
-                return AgentSkillsInstallReport.Skip(TagMessage);
+            var (args, skip) = await PrepareAsync(workspaceId, cancellationToken);
+            if (skip is not null)
+                return AgentSkillsInstallReport.Skip(skip);
 
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, AgentSkillsManifest.FilePath, cancellationToken);
             if (read.Error is not null)
@@ -165,6 +163,114 @@ public sealed class WorkspaceAgentSkillsService(
             logger.LogWarning(ex, "Installing the GrayMoon skills failed. WorkspaceId={WorkspaceId}", workspaceId);
             return AgentSkillsInstallReport.Fail("The GrayMoon skills could not be installed: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Removes GrayMoon's skills (the "AI agent skills" switch turned off): each file the manifest records is deleted
+    /// only while it still has the bytes GrayMoon wrote. A file a person changed is kept and is no longer GrayMoon's.
+    /// The manifest is deleted when nothing is left in it, otherwise rewritten. Nothing is staged or committed.
+    /// </summary>
+    public async Task<AgentSkillsInstallReport> RemoveAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var (args, skip) = await PrepareAsync(workspaceId, cancellationToken);
+            if (skip is not null)
+                return AgentSkillsInstallReport.Skip(skip);
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, AgentSkillsManifest.FilePath, cancellationToken);
+            if (read.Error is not null)
+                return AgentSkillsInstallReport.Fail(read.Error);
+            if (!read.Found)
+                return new AgentSkillsInstallReport(null, null, []);
+            var (manifest, parseError) = AgentSkillsManifest.Parse(read.Content);
+            if (manifest is null)
+                return AgentSkillsInstallReport.Fail(parseError!);
+
+            var kept = new List<AgentSkillsManifestEntry>();
+            var results = new List<AgentSkillFileResult>();
+            foreach (var entry in manifest.Entries)
+            {
+                var delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
+                    workerBridge, args, entry.Path, entry.Sha256, cancellationToken);
+                if (delete.Conflict && delete.CurrentSha256 is { } currentSha
+                    && await HasRecordedTextAsync(args, entry, cancellationToken))
+                {
+                    // Only the line endings differ (a checkout with core.autocrlf): nobody changed it. Delete it while it
+                    // still has the bytes just seen, so a change made meanwhile is still kept.
+                    delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
+                        workerBridge, args, entry.Path, currentSha, cancellationToken);
+                }
+
+                if (delete.Error is not null)
+                {
+                    kept.Add(entry);
+                    results.Add(new(entry.Path, AgentSkillFileOutcome.RemoveFailed, delete.Error));
+                }
+                else if (delete.Conflict)
+                {
+                    // A person changed it: it is theirs now, so it leaves the manifest.
+                    results.Add(new(entry.Path, AgentSkillFileOutcome.KeptChanged));
+                }
+                else
+                {
+                    results.Add(new(entry.Path, AgentSkillFileOutcome.Removed));
+                }
+            }
+
+            var existingSha = AgentSkillBundle.Hash(read.Content!);
+            string? manifestError;
+            if (kept.Count == 0 && !manifest.HasForeignEntries)
+            {
+                var deleted = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
+                    workerBridge, args, AgentSkillsManifest.FilePath, existingSha, cancellationToken);
+                manifestError = deleted.Error ?? (deleted.Conflict ? "it changed meanwhile" : null);
+            }
+            else
+            {
+                var content = manifest.Serialize(manifest.Bundle ?? AgentSkillBundle.Version, kept);
+                var written = string.Equals(content, read.Content, StringComparison.Ordinal)
+                    ? (Written: false, Conflict: false, CurrentSha256: (string?)null, Error: (string?)null)
+                    : await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+                        workerBridge, args, AgentSkillsManifest.FilePath, content, existingSha, cancellationToken);
+                manifestError = written.Error ?? (written.Conflict ? "it changed meanwhile" : null);
+            }
+
+            return new AgentSkillsInstallReport(null,
+                manifestError is null ? null : $"{AgentSkillsManifest.FilePath} could not be updated ({manifestError}).",
+                results);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Removing the GrayMoon skills failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return AgentSkillsInstallReport.Fail("The GrayMoon skills could not be removed: " + ex.Message);
+        }
+    }
+
+    /// <summary>True when the file's text with LF line endings has the hash GrayMoon recorded.</summary>
+    private async Task<bool> HasRecordedTextAsync(WorkerWorkspaceArgs args, AgentSkillsManifestEntry entry, CancellationToken cancellationToken)
+    {
+        var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, entry.Path, cancellationToken);
+        return read is { Found: true, Content: { } content }
+               && AgentSkillBundle.Hash(content.Replace("\r\n", "\n", StringComparison.Ordinal)) == entry.Sha256;
+    }
+
+    /// <summary>The Worker arguments of the Workspace repository root checkout, or why no skill file may be touched now.</summary>
+    private async Task<(WorkerWorkspaceArgs Args, string? Skip)> PrepareAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        if (workerBridge.GetUnavailableReason() is { } unavailable)
+            return (default!, unavailable);
+
+        var contextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        if (coordinator.IsWorkspaceStructurallyBusy(workspaceId) || coordinator.IsContextBusy(contextId))
+            return (default!, BusyMessage);
+
+        var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
+        if (args.WorkspaceRepositoryName is null)
+            return (args, WorkspaceManifestService.McpNeedsWorkspaceRepositoryMessage);
+        if (await IsOnTagAsync(workspaceId, contextId, cancellationToken))
+            return (args, TagMessage);
+        return (args, null);
     }
 
     private async Task<bool> IsOnTagAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)

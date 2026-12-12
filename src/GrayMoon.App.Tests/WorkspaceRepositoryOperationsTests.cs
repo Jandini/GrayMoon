@@ -1250,6 +1250,9 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<GrayMoon.Application.OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
         Task.FromResult(GrayMoon.Application.OperationResult.Ok());
 
+    public Task<GrayMoon.Application.OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        Task.FromResult(GrayMoon.Application.OperationResult.Ok());
+
     public Task<(GrayMoon.Common.Manifest.WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         inner?.ReadAiAsync(workspaceId, cancellationToken) ?? Task.FromResult<(GrayMoon.Common.Manifest.WorkspaceManifestAi?, string?)>((null, null));
 

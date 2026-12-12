@@ -333,6 +333,6 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
         if (command.Connection!.State != System.Data.ConnectionState.Open)
             await command.Connection.OpenAsync();
         Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
-        Assert.Equal(30, Migrations.StrictSteps.Max(s => s.Version));
+        Assert.Contains(Migrations.StrictSteps, s => s.Version == 30);
     }
 }

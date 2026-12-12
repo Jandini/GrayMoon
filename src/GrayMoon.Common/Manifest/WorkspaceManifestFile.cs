@@ -162,7 +162,8 @@ public sealed class WorkspaceManifestFile : IWorkspaceManifestFile
                 parsed.CodeGraph,
                 versionFiles,
                 ai,
-                parsed.Mcp);
+                parsed.Mcp,
+                parsed.AgentSkills);
             return true;
         }
         catch (JsonException ex)

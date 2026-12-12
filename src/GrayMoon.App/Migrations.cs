@@ -62,6 +62,7 @@ public static partial class Migrations
         (28, "Repository catalog freshness", dbContext => MigrateCatalogFreshnessAsync(dbContext)),
         (29, "Operation journal, holds and approvals", dbContext => MigrateOperationJournalAsync(dbContext)),
         (30, "Integration authorizations", dbContext => MigrateIntegrationAuthorizationsAsync(dbContext)),
+        (31, "Agent skills switch", dbContext => MigrateAgentSkillsSwitchAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -101,10 +102,11 @@ public static partial class Migrations
             // The same reason: strict step 24 repeats this idempotently.
             await AddEffectiveVersionEvidenceKeyColumnAsync(conn);
             // Older strict steps load Workspaces and Feature contexts through EF, whose model has these columns;
-            // strict steps 26 and 27 repeat them idempotently and record the version.
+            // strict steps 26, 27, 28 and 31 repeat them idempotently and record the version.
             await MigrateMcpAccessAsync(dbContext, logger);
             await MigrateContextStateRevisionAsync(dbContext, logger);
             await MigrateCatalogFreshnessAsync(dbContext, logger);
+            await MigrateAgentSkillsSwitchAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

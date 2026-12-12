@@ -32,4 +32,12 @@ public sealed class WriteRepositoryFileRequest : WorkspaceCommandRequest, IRepos
     /// <summary>Compare and swap: the file is created only when it does not exist; otherwise the response is a conflict.</summary>
     [JsonPropertyName("mustNotExist")]
     public bool MustNotExist { get; set; }
+
+    /// <summary>
+    /// Compare and delete: the file is deleted, instead of written, only while its bytes still have
+    /// <see cref="ExpectedSha256"/> (required); <see cref="Content"/> is not used. A missing file is a success with
+    /// nothing written; other bytes are a conflict. Folders left empty below the repository root are removed.
+    /// </summary>
+    [JsonPropertyName("delete")]
+    public bool Delete { get; set; }
 }

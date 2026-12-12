@@ -29,6 +29,11 @@ namespace GrayMoon.Common.Manifest;
 /// of the AI clients it knows (<c>.mcp.json</c>, <c>.codex/config.toml</c>, <c>.cursor/mcp.json</c>) and lets an agent grant reach this Workspace. Owned by the file like
 /// <see cref="CodeGraph"/>: GrayMoon keeps it on rewrite and drift detection ignores it. Null (absent) means off.
 /// </param>
+/// <param name="AgentSkills">
+/// <c>agentSkills</c>: whether GrayMoon installs and updates its own agent skills (<c>.agents/skills</c>,
+/// <c>.claude/skills</c>) while <see cref="Mcp"/> is on. False keeps only the bare MCP entries. Owned by the file like
+/// <see cref="Mcp"/>. Null (absent) means true, so a Workspace set up before the switch existed keeps its skills.
+/// </param>
 public sealed record WorkspaceManifest(
     [property: JsonPropertyName("version")] int SchemaVersion,
     WorkspaceManifestWorkspace Workspace,
@@ -47,7 +52,11 @@ public sealed record WorkspaceManifest(
     [property: JsonPropertyName("mcp")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [property: JsonConverter(typeof(McpBooleanJsonConverter))]
-    bool? Mcp = null);
+    bool? Mcp = null,
+    [property: JsonPropertyName("agentSkills")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [property: JsonConverter(typeof(AgentSkillsBooleanJsonConverter))]
+    bool? AgentSkills = null);
 
 /// <summary>
 /// The <c>ai</c> section. <c>providers</c> lists provider ids (<c>claude</c>, <c>codex</c>, <c>cursor</c>) each with an
@@ -94,6 +103,9 @@ public sealed class LenientBooleanJsonConverter() : LenientBooleanJsonConverterB
 
 /// <summary>The lenient boolean of <c>mcp</c>.</summary>
 public sealed class McpBooleanJsonConverter() : LenientBooleanJsonConverterBase("mcp");
+
+/// <summary>The lenient boolean of <c>agentSkills</c>.</summary>
+public sealed class AgentSkillsBooleanJsonConverter() : LenientBooleanJsonConverterBase("agentSkills");
 
 /// <summary>The lenient boolean of <c>reference</c>, on the workspace object and on a repository entry.</summary>
 public sealed class ReferenceBooleanJsonConverter() : LenientBooleanJsonConverterBase("reference");
