@@ -29,6 +29,7 @@ public static class McpHosting
 
         // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();
+        services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();
         services.AddScoped<DesktopMcpTokenClient>();
         services.AddScoped<IMcpTool, WorkspaceListTool>();
@@ -58,6 +59,7 @@ public static class McpHosting
         services.AddScoped<IMcpTool, PullRequestCreateTool>();
         services.AddScoped<IMcpTool, RepositoryAddTool>();
         services.AddScoped<IMcpTool, WorkspaceUpdateTool>();
+        services.AddScoped<IMcpTool, WorkspaceUpdateAndPushTool>();
         services.AddScoped<IMcpTool, GitEvidenceTool>();
         services.AddScoped<IMcpTool, WorkspacePrepareTool>();
         services.AddScoped<IMcpTool, FeatureRemovePlanTool>();
@@ -78,6 +80,8 @@ public static class McpHosting
             .AddMcpServer(options =>
             {
                 options.ServerInfo = new Implementation { Name = McpClients.ServerName, Title = "GrayMoon", Version = version };
+                // MCP first: the guidance travels with the server, so it reaches a client that has no GrayMoon skill.
+                options.ServerInstructions = McpServerInstructions.Text;
                 options.Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = false } };
                 options.ScopeRequests = true;
             })

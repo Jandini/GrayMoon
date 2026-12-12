@@ -60,6 +60,11 @@ public sealed class AgentSkillsManifest
         if (root is null)
             return (null, $"{FilePath} is not a JSON object; GrayMoon changed no skill file. Fix or delete it.");
 
+        // The file is in the repository and anyone can edit it. A schema this App does not know is never rewritten:
+        // a newer GrayMoon wrote it, or it was changed by hand, and either way its entries cannot be trusted here.
+        if (root["version"] is { } version && !(version is JsonValue v && v.TryGetValue<int>(out var schema) && schema == SchemaVersion))
+            return (null, $"{FilePath} has a version this GrayMoon does not know; GrayMoon changed no skill file. Update GrayMoon, or delete the file.");
+
         int? bundle = root["bundle"] is JsonValue b && b.TryGetValue<int>(out var number) ? number : null;
         var known = AgentSkillBundle.Files().ToDictionary(f => f.Path, StringComparer.Ordinal);
         var entries = new List<AgentSkillsManifestEntry>();

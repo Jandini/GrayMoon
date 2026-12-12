@@ -52,7 +52,7 @@ public sealed partial class AgentSkillsTests
             Assert.DoesNotContain('\r', template.Content);
             Assert.All(template.Content, c => Assert.True(c < 128, $"{template.Name}: non-ASCII character"));
             // A size budget (an estimate: about 4 characters a token), so a skill stays a short guide.
-            Assert.True(template.Content.Length <= 3600, $"{template.Name}: {template.Content.Length} characters");
+            Assert.True(template.Content.Length <= 1600, $"{template.Name}: {template.Content.Length} characters");
             Assert.DoesNotMatch(@"gmcp_|Bearer [A-Za-z0-9]|[A-Za-z0-9+/]{40,}", template.Content);
 
             foreach (Match tool in ToolName().Matches(template.Content))
@@ -229,6 +229,9 @@ public sealed partial class AgentSkillsTests
     [Theory]
     [InlineData("not json")]
     [InlineData("[]")]
+    // A schema version this release does not know (a newer GrayMoon, or a hand edit) is never rewritten.
+    [InlineData("{ \"version\": 2, \"bundle\": 1, \"files\": [] }")]
+    [InlineData("{ \"version\": \"1\", \"files\": [] }")]
     public async Task An_unreadable_manifest_writes_nothing(string manifest)
     {
         await using var h = await CreateAsync();

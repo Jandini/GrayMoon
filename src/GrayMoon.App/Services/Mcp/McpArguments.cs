@@ -28,4 +28,12 @@ public sealed class McpArguments(IDictionary<string, JsonElement>? values)
 
     public IReadOnlyList<string>? StringListOrNull(string name) =>
         Has(name) ? _values[name].EnumerateArray().Select(e => e.GetString()!).ToList() : null;
+
+    /// <summary>The items of an object array, each read like a set of arguments. Null when the argument is absent.</summary>
+    public IReadOnlyList<McpArguments>? ObjectListOrNull(string name) =>
+        Has(name)
+            ? _values[name].EnumerateArray()
+                .Select(e => new McpArguments(e.EnumerateObject().ToDictionary(p => p.Name, p => p.Value)))
+                .ToList()
+            : null;
 }

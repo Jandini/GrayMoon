@@ -9,7 +9,24 @@ internal static class McpToolArguments
         McpProperty.Integer("workspaceId", "Workspace id from gm_workspace_list.", required: true);
 
     public static McpProperty ContextId { get; } =
-        McpProperty.Integer("contextId", "Feature context id (gm_feature_list); omit for the main checkouts.");
+        McpProperty.Integer("contextId", "Context id (.graymoon/context.json, gm_feature_list). Omit only for the main checkouts.");
+
+    /// <summary>
+    /// The context a mutation names. Like <see cref="ResolveContextAsync"/>, but a call without <c>contextId</c> is
+    /// refused while the Workspace has Features: work meant for a Feature must never land in the main checkouts
+    /// because an id was left out. A Workspace without Features has one context, so nothing is ambiguous there.
+    /// </summary>
+    public static async Task<(McpContextRef? Context, CallToolResult? Refusal)> ResolveMutationContextAsync(
+        McpWorkspaceAccess access, McpArguments arguments, CancellationToken cancellationToken)
+    {
+        var (context, refusal) = await ResolveContextAsync(access, arguments, cancellationToken);
+        if (refusal is not null || arguments.Has("contextId") || !await access.HasFeaturesAsync(context!.Workspace.WorkspaceId, cancellationToken))
+            return (context, refusal);
+
+        return (null, McpResult.Refused("ContextRequired", McpNextAction.ListFeatures,
+            $"This workspace has Features, so a change needs contextId. Pass {context.ContextId} for the main checkouts, or the Feature's id from .graymoon/context.json or gm_feature_list.",
+            new { workspaceContextId = context.ContextId }));
+    }
 
     public static McpProperty Limit(int defaultValue, int max) =>
         McpProperty.Integer("limit", $"Most items to return (default {defaultValue}, at most {max}).", minimum: 1, maximum: max);

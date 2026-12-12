@@ -1,24 +1,17 @@
 ﻿---
 name: graymoon-dependencies
-description: Understand and update package dependencies between GrayMoon repositories in dependency order. Use for impact questions, version mismatches, or when the user asks to update dependencies.
+description: Understand and update package dependencies between GrayMoon repositories in dependency order. Use for impact questions, version mismatches, or when the user asks to update dependencies or to update and push.
 metadata:
-  graymoon-bundle: "1"
+  graymoon-bundle: "2"
 ---
 # Dependencies
 
-Repositories are sorted into dependency levels: level 1 depends on nothing, a higher level depends on lower ones.
+GrayMoon knows the dependency order of the repositories; do not work it out from project files.
 
-## Read first
+- `gm_workspace_dependencies` gives the levels. With `repositoryId` it gives what that repository depends on and everything that depends on it.
+- `gm_workspace_update` updates package references and version files level by level and commits each level. It never pushes. Never edit versions by hand to match another repository.
+- When the user asks to update and push, call `gm_workspace_update_push` once. GrayMoon updates, commits, pushes and waits for packages per level. Do not chain update, commit and push yourself.
+- A refusal `DefaultBranchCommits` lists repositories on their default branch: ask the user before passing `allowDefaultBranch: true`.
+- A `Blocked` result that says a person must continue with a normal push is final for you: tell the user.
 
-- `gm_workspace_dependencies` with `workspaceId` and `contextId` gives levels, what a repository depends on, and what depends on it.
-- `gm_workspace_status` shows repositories whose dependencies do not match.
-
-## Update
-
-`gm_workspace_update` updates the package versions consumers use, level by level, and commits each level. It needs commit access. It does not push. Package restore happens only when asked (`gm_workspace_restore`).
-
-## Rules
-
-- Do not edit version numbers in project files by hand when GrayMoon can update them.
-- Do not publish or push just because a branch exists; publishing is a separate, explicit step (graymoon-publish).
-- A read only or tag-pinned repository is never updated; it is reported as skipped.
+Both tools exist only in .NET Dependency workspaces and need the commit permission.

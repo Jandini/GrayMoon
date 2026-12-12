@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.Application.Documents;
 using GrayMoon.Common.Git;
@@ -270,23 +271,82 @@ public sealed class McpReadToolTests
     }
 
     [Fact]
-    public async Task Changes_details_pages_paths_in_order_and_reports_not_ready_for_a_never_scanned_repository()
+    public async Task Changes_details_pages_paths_in_order_and_reports_not_ready_for_a_repository_no_scan_could_read()
     {
         await using var server = await McpTestServer.StartAsync();
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
+        // The single repositoryId of the earlier tool list is still accepted.
         var (_, page1) = McpResultReader.Read(await CallAsync(client, "gm_changes_details", new { workspaceId = seed.WorkspaceId, repositoryId = seed.RepositoryIds[1], limit = 1 }));
         Assert.Equal(2, page1.GetProperty("total").GetInt32());
-        var first = Assert.Single(page1.GetProperty("files").EnumerateArray());
+        var repository = Assert.Single(page1.GetProperty("repositories").EnumerateArray());
+        Assert.Equal(seed.RepositoryIds[1], repository.GetProperty("repositoryId").GetInt32());
+        var first = Assert.Single(repository.GetProperty("files").EnumerateArray());
         Assert.Equal("src/a.cs", first.GetProperty("path").GetString());
         Assert.Equal("added", first.GetProperty("staged").GetString());
         var (_, page2) = McpResultReader.Read(await CallAsync(client, "gm_changes_details",
             new { workspaceId = seed.WorkspaceId, repositoryId = seed.RepositoryIds[1], limit = 1, cursor = page1.GetProperty("nextCursor").GetString() }));
-        Assert.Equal("src/b.cs", Assert.Single(page2.GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
+        Assert.Equal("src/b.cs", Assert.Single(page2.GetProperty("repositories")[0].GetProperty("files").EnumerateArray()).GetProperty("path").GetString());
 
-        var (status, _) = McpResultReader.Read(await CallAsync(client, "gm_changes_details", new { workspaceId = seed.WorkspaceId, repositoryId = seed.RepositoryIds[2] }));
+        // Never scanned: GrayMoon asks for a local scan itself. This one stores nothing, so the answer stays "not ready".
+        var (status, notReady) = McpResultReader.Read(await CallAsync(client, "gm_changes_details", new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[2] } }));
         Assert.Equal("result=not_ready coverage=unknown", status);
+        Assert.Equal("NotScanned", notReady.GetProperty("reason").GetString());
+        Assert.Contains(server.Scanner.Scans, scan => scan.RepositoryIds is not null && scan.RepositoryIds.SequenceEqual([seed.RepositoryIds[2]]));
+    }
+
+    [Fact]
+    public async Task Changes_details_without_repositories_covers_the_whole_context_and_never_calls_an_unscanned_one_clean()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_details", new { workspaceId = seed.WorkspaceId }));
+
+        Assert.Equal("result=matches coverage=partial", status);
+        Assert.Equal(2, payload.GetProperty("total").GetInt32());
+        Assert.Equal([seed.RepositoryIds[1]], payload.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
+        Assert.Equal([seed.RepositoryIds[2]], Ids(payload, "unknown"));
+    }
+
+    [Fact]
+    public async Task Changes_summary_scans_a_never_scanned_repository_itself_and_refresh_reads_local_git_without_a_sync()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        var scanned = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+        server.Scanner.OnScan = async (contextId, repositoryIds) =>
+        {
+            // What the Worker's status scan stores for the third repository, which had no status row.
+            await using var db = await server.CreateDbAsync();
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.RepositoryId == seed.RepositoryIds[2]);
+            if (!await db.WorkspaceGitContextRepositoryStatuses.AnyAsync(x => x.WorkspaceFeatureContextId == contextId && x.WorkspaceRepositoryId == link.WorkspaceRepositoryId))
+            {
+                db.WorkspaceGitContextRepositoryStatuses.Add(new WorkspaceGitContextRepositoryStatus
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, WorkerScannedAt = scanned, PersistedAt = scanned, ChangedCount = 3,
+                });
+                await db.SaveChangesAsync();
+            }
+        };
+        await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: McpCapabilities.Read));
+
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
+
+        Assert.Equal("result=matches coverage=complete", status);
+        Assert.Equal([seed.RepositoryIds[1], seed.RepositoryIds[2]], Ids(payload, "repositories").Order());
+        Assert.Equal("local_git", payload.GetProperty("source").GetString());
+        var only = Assert.Single(server.Scanner.Scans);
+        Assert.Equal([seed.RepositoryIds[2]], only.RepositoryIds!);
+
+        // Nothing is unknown now, so a plain read touches no Worker; refresh asks for the named repositories only.
+        var (_, stored) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
+        Assert.Equal("stored", stored.GetProperty("source").GetString());
+        Assert.Single(server.Scanner.Scans);
+        await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, refresh = true, repositoryIds = new[] { seed.RepositoryIds[0] } });
+        Assert.Equal([seed.RepositoryIds[0]], server.Scanner.Scans[1].RepositoryIds!);
     }
 
     [Fact]

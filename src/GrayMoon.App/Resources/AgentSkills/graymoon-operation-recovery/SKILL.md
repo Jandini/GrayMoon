@@ -1,28 +1,16 @@
 ﻿---
 name: graymoon-operation-recovery
-description: Follow, recover and stop GrayMoon operations, and handle a person's abort, a hold, or an unknown or partial result without unsafe retries. Use when a GrayMoon call returned an operationId, was interrupted, or said ask_user.
+description: Follow GrayMoon operations and handle an interrupted call, a partial or unknown result, a hold or an abort without unsafe retries. Use when a GrayMoon call returned an operationId or said ask_user.
 metadata:
-  graymoon-bundle: "1"
+  graymoon-bundle: "2"
 ---
-# Operations, aborts and recovery
+# Operations and recovery
 
-Every GrayMoon change runs as an operation with an `operationId`. It keeps running if you disconnect.
+Every change returns a receipt with an `operationId`, an outcome and a `nextAction`.
 
-## Follow
-
-- `gm_operation_status` with the `operationId` (and `waitMs` to wait for a change) gives the current state.
-- `gm_operation_details` gives per repository results. `gm_operation_list` lists your recent operations.
-- If you were disconnected, ask for the same `operationId`. Never send the mutation again blindly; a retry with the same `idempotencyKey` returns the same operation instead of running it twice.
-
-## Stop
-
-`gm_operation_cancel` asks your own operation to stop. It shows cancelling until the work returns.
-
-## A person stepped in
-
-If the result says the operation was cancelled by a person, or `nextAction=ask_user`, or a call is refused as held: summarize what is known to have happened and ask the user whether the stop was deliberate. Start no further changes in that Feature or Workspace until the user resumes AI work in GrayMoon. Reading is still allowed. Never get around a hold with another client, another token, or Git.
-
-## Unknown and partial results
-
-- `Unknown`: GrayMoon could not confirm the effect (for example a lost reply or a restart). Never assume nothing happened: read `gm_operation_details`, refresh the affected repositories (`gm_workspace_refresh`) and check before doing anything again.
-- `Partial`: some targets succeeded. Do not repeat the ones that did; act only on what is still outstanding.
+- Still running: `gm_operation_status` with `waitMs` waits for it. The operation continues when your request is dropped; ask for its status, do not start it again. `gm_operation_list` finds an id you lost.
+- `Partial`: `gm_operation_details` shows each repository. Fix and repeat only the failed ones.
+- `Unknown` after a push, merge or pull request: the remote may have changed. Read state again (`gm_workspace_refresh`, `gm_pull_request_list`) before deciding; never blindly repeat it.
+- Pass the same `idempotencyKey` when you must retry the same call.
+- `gm_operation_cancel` asks an operation to stop; wait for its final state.
+- `ask_user`, a hold, or an operation a person aborted: stop and tell the user. Do not continue with another tool or with git.

@@ -72,7 +72,7 @@ public sealed class PushPlanTool(McpWorkspaceAccess access, IDbContextFactory<Ap
     public McpToolDefinition Definition { get; } = new(
         "gm_push_plan",
         "Push plan",
-        "Repositories of a context with commits to push (branch, head commit, outgoing count, dependency level) and those GrayMoon leaves out, with a planId for gm_push_execute. Changes nothing.",
+        "What a push of a context would send: repositories with commits to push in dependency order and those left out, with a planId for gm_push_execute. Changes nothing; stored state.",
         McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId),
         McpCapabilities.RemotePush,
         ReadOnly: true);
@@ -98,7 +98,7 @@ public sealed class PushPlanTool(McpWorkspaceAccess access, IDbContextFactory<Ap
                     outgoing = r.Outgoing, newBranch = r.HasUpstream == false ? true : (bool?)null, level = r.Level,
                 }),
                 skipped = plan.Skipped.Count == 0 ? null : plan.Skipped.Select(s => new { repositoryId = s.RepositoryId, reason = s.Reason.ToString(), message = s.Message }),
-                note = "From GrayMoon's stored state; refresh first if it may be old.",
+                note = "From stored state. If commits were made outside GrayMoon or the remotes may have moved, run gm_workspace_refresh first.",
             });
     }
 }
@@ -120,7 +120,7 @@ public sealed class PushExecuteTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_push_execute",
         "Push",
-        "Push the repositories of a plan from gm_push_plan. Refused without pushing when anything in the plan changed since; never force-pushes.",
+        "Push the repositories of a reviewed gm_push_plan, instead of git push each: in dependency order, waiting for each level's packages where the workspace publishes them. Pushes nothing when the plan changed or packages cannot be verified. Never force-pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -134,7 +134,7 @@ public sealed class PushExecuteTool(
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)

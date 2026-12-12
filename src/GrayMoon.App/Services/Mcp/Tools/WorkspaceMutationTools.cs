@@ -59,7 +59,7 @@ public sealed class WorkspaceRefreshTool(McpWorkspaceAccess access, McpOperation
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_refresh",
         "Refresh workspace",
-        "Sync a context: clone repositories that are missing, fetch, and refresh the stored branch, version and sync state. Never pulls or pushes. Optionally only some repositories.",
+        "Fetch all or some repositories of a context in one operation, instead of git fetch each: clones what is missing and re-reads branch, version, ahead/behind and dependency levels. Never pulls or pushes. For local file changes use gm_changes_summary refresh.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -72,7 +72,7 @@ public sealed class WorkspaceRefreshTool(McpWorkspaceAccess access, McpOperation
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
@@ -115,7 +115,7 @@ public sealed class WorkspacePullTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_pull",
         "Pull repositories",
-        "Fetch and pull the named repositories with a merge, as Pull in GrayMoon does, without pushing. A merge conflict is aborted and reported. Push is a separate tool.",
+        "Pull many repositories of a context in one operation, instead of git pull each: fetch and merge; read only repositories fast-forward only. A conflict is aborted and reported. Never pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -128,7 +128,7 @@ public sealed class WorkspacePullTool(McpWorkspaceAccess access, McpOperations o
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")!;
@@ -175,7 +175,7 @@ public sealed class WorkspaceRestoreTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_restore",
         "Restore packages",
-        "Run dotnet restore in every repository of a context, as the Restore action does. Only for .NET Dependency workspaces.",
+        "Run dotnet restore in every repository of a context. .NET Dependency workspaces only.",
         McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
@@ -183,7 +183,7 @@ public sealed class WorkspaceRestoreTool(
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         if (!(await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesPackageRestore)
@@ -212,7 +212,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a git worktree of every repository on a new branch named after it, from the workspace's current branches. Local only; nothing is pushed.",
+        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use instead of git worktree add or checkout -b each. Local only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
@@ -266,7 +266,7 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_repair",
         "Repair feature",
-        "Recreate the missing worktrees of a Feature, as Repair does. Removes nothing.",
+        "Recreate the missing worktrees of a Feature (needs_repair in gm_feature_list). Removes nothing.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.Integer("contextId", "Feature context id from gm_feature_list.", required: true),

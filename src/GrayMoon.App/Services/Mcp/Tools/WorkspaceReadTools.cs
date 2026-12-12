@@ -17,7 +17,7 @@ public sealed class WorkspaceGetTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_get",
         "Get workspace",
-        "Get one workspace: profile, what GrayMoon does for it, its contexts and whether the GrayMoon Worker is available.",
+        "One workspace: profile, what GrayMoon does for it, context counts, Worker availability and what this client may do.",
         McpSchema.Object(McpToolArguments.WorkspaceId),
         McpCapabilities.Read,
         ReadOnly: true);
@@ -50,26 +50,15 @@ public sealed class WorkspaceGetTool(
                 versioning = capabilities.VersioningMode.ToString(),
                 ci = capabilities.CiProvider.ToString(),
             },
-            uses = Uses(capabilities),
+            uses = McpAccessInfo.Uses(capabilities),
             repositoryCount,
             workspaceContextId = special?.WorkspaceFeatureContextId,
             workspaceStateRevision = special?.StateRevision,
             featureCount = contexts.Count(c => c.Kind == WorkspaceFeatureContextKind.Feature),
             worker = workerUnavailable is null ? "available" : "unavailable",
             workerReason = workerUnavailable,
+            access = McpAccessInfo.Of(call.Caller),
         });
-    }
-
-    private static IReadOnlyList<string> Uses(WorkspaceCapabilities c)
-    {
-        var uses = new List<string>();
-        if (c.DiscoversDotNetProjects) uses.Add("dotnet_projects");
-        if (c.UsesDependencyGraph) uses.Add("dependency_graph");
-        if (c.UsesNuGetPackages) uses.Add("nuget_packages");
-        if (c.UsesGitVersion) uses.Add("gitversion");
-        else if (c.UsesRepositoryVersioning) uses.Add("repository_versioning");
-        if (c.UsesGitHubActions) uses.Add("github_actions");
-        return uses;
     }
 }
 
@@ -79,7 +68,7 @@ public sealed class FeatureListTool(McpWorkspaceAccess access, IDbContextFactory
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_list",
         "List features",
-        "List a workspace's contexts: its own checkouts (kind workspace) and each Feature with its state and repository count.",
+        "A workspace's contexts: the main checkouts (kind workspace) and each Feature with its contextId, state and repository count.",
         McpSchema.Object(McpToolArguments.WorkspaceId),
         McpCapabilities.Read,
         ReadOnly: true);
@@ -136,7 +125,8 @@ public sealed class FeatureListTool(McpWorkspaceAccess access, IDbContextFactory
 /// <c>gm_workspace_status</c>: the stored state of a context's repositories. By default only the repositories that
 /// need attention; <c>sinceRevision</c> answers "unchanged" without a list when nothing was written since.
 /// </summary>
-public sealed class WorkspaceStatusTool(McpWorkspaceAccess access, McpContextReads reads) : IMcpTool
+public sealed class WorkspaceStatusTool(
+    McpWorkspaceAccess access, McpContextReads reads, IWorkspaceCapabilitiesResolver capabilitiesResolver, IWorkerBridge workerBridge) : IMcpTool
 {
     private const int DefaultLimit = 25;
     private const int MaxLimit = 100;
@@ -144,7 +134,7 @@ public sealed class WorkspaceStatusTool(McpWorkspaceAccess access, McpContextRea
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_status",
         "Workspace status",
-        "Stored state of a context's repositories (branch, sync, commits ahead/behind, changes, PR). Default: only repositories needing attention. Pass sinceRevision to get just 'unchanged' when nothing changed.",
+        "Start here. A whole context in one call, instead of git status, branch and log per repository: workspace, context, profile and your permissions, then per repository branch, sync, ahead/behind, change counts, version, level and PR. Stored state; default only repositories needing attention; sinceRevision answers just 'unchanged'.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -180,8 +170,15 @@ public sealed class WorkspaceStatusTool(McpWorkspaceAccess access, McpContextRea
         var next = offset + page.Count < selected.Count ? McpToolArguments.EncodeCursor(scope, offset + page.Count) : null;
 
         var state = rows.Count == 0 ? McpQueryState.EmptyScope : selected.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches;
+        // The first page also says where the agent is and what it may do, so finding the context costs no extra call.
+        var profile = offset == 0 ? await capabilitiesResolver.GetAsync(context.Workspace.WorkspaceId, cancellationToken) : null;
         return McpResult.Query(state, McpCoverage.Complete, new
         {
+            workspace = offset == 0 ? context.Workspace.Name : null,
+            context = offset == 0 ? (context.IsWorkspace ? "workspace" : "feature " + context.FeatureName) : null,
+            uses = profile is null ? null : McpAccessInfo.Uses(profile),
+            worker = offset == 0 && workerBridge.GetUnavailableReason() is not null ? "unavailable" : null,
+            access = offset == 0 ? McpAccessInfo.Of(call.Caller).Granted : null,
             contextId = context.ContextId,
             stateRevision = context.StateRevision,
             scopeCount = rows.Count,

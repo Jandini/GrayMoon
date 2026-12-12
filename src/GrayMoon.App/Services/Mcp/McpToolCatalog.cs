@@ -7,13 +7,16 @@ namespace GrayMoon.App.Services.Mcp;
 /// <summary>
 /// The tools/list and tools/call handlers. The catalog is the fixed, ordered list of registered <see cref="IMcpTool"/>
 /// services, filtered by the caller's grant: a tool the grant lacks the capability for is neither listed nor
-/// callable. The list carries a long <c>ttlMs</c> and <c>cacheScope: private</c> (design section 13.1), because it
-/// changes only with a GrayMoon release and differs per grant.
+/// run. The list carries <c>ttlMs</c> and <c>cacheScope: private</c> (design section 13.1), because it differs per
+/// grant and changes with a GrayMoon release or when a person changes what the client may do.
 /// </summary>
 public static class McpToolCatalog
 {
-    /// <summary>The catalog changes only with a release; a day is long enough and survives a client restart.</summary>
-    public static readonly TimeSpan ListTimeToLive = TimeSpan.FromHours(24);
+    /// <summary>
+    /// How long a client may keep the list. An hour, not a day: a person who widens a client's access in Settings
+    /// should see the new tools in a long-running client without restarting it. Every call checks the grant anyway.
+    /// </summary>
+    public static readonly TimeSpan ListTimeToLive = TimeSpan.FromHours(1);
 
     public static ValueTask<ListToolsResult> ListToolsAsync(RequestContext<ListToolsRequestParams> context, CancellationToken cancellationToken)
     {
@@ -35,8 +38,17 @@ public static class McpToolCatalog
         var caller = RequireCaller(context);
         var name = context.Params?.Name;
         var tool = Tools(context).FirstOrDefault(t => string.Equals(t.Definition.Name, name, StringComparison.Ordinal));
-        if (tool is null || !caller.Has(tool.Definition.Capability))
+        if (tool is null)
             throw new McpProtocolException($"Unknown tool: '{name}'.", McpErrorCode.InvalidParams);
+
+        // Not listed for this grant, and never run for it. The answer names the missing permission and where a person
+        // changes it, so an agent that knows the tool from elsewhere asks the user instead of guessing.
+        if (!caller.Has(tool.Definition.Capability))
+        {
+            var missing = McpCapabilityPresets.MissingFor(caller, tool.Definition.Capability);
+            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
+                McpCapabilityPresets.MissingMessage(tool.Definition.Name, missing), new { missing });
+        }
 
         var error = tool.Definition.Input.Validate(context.Params!.Arguments);
         if (error is not null)

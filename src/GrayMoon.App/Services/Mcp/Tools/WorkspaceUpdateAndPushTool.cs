@@ -1,0 +1,116 @@
+using System.Collections.Concurrent;
+using GrayMoon.App.Services.Jobs;
+using GrayMoon.Application;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
+using GrayMoon.Application.Workspaces;
+using ModelContextProtocol.Protocol;
+
+namespace GrayMoon.App.Services.Mcp.Tools;
+
+/// <summary>
+/// <c>gm_workspace_update_push</c>: the combined Update and Push of a context, through the one application entry point
+/// the Repositories page uses (<see cref="IWorkspaceUpdateAndPushOperations.ExecuteAsync"/>). The tool chains nothing
+/// itself: GrayMoon updates each dependency level, commits it, pushes it and waits for its packages while it carries on
+/// with the next. It commits and pushes, so it needs both capabilities.
+/// Two things stay with a person, as on the page. Dependency commits on a default branch are refused until the caller
+/// passes <c>allowDefaultBranch</c> after asking, and the run is refused again when another repository moved onto its
+/// default branch since. A push that cannot be synchronized ends the run with the update committed and nothing more
+/// pushed: the normal push that would follow is approved by a person in GrayMoon, never by this tool.
+/// </summary>
+public sealed class WorkspaceUpdateAndPushTool(
+    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities) : IMcpTool
+{
+    public const McpCapabilities Needed = McpCapabilities.Commit | McpCapabilities.RemotePush;
+
+    public static OperationDescriptor Intent { get; } = new("workspace.update-push", OperationRisk.Remote, Structural: true, "Updating and pushing...");
+
+    public McpToolDefinition Definition { get; } = new(
+        "gm_workspace_update_push",
+        "Update and Push",
+        "GrayMoon's complete Update and Push in one operation: per dependency level it updates versions, commits, pushes and waits for the packages before dependents. Use when asked to update and push; never chain it yourself. .NET Dependency workspaces only.",
+        McpSchema.Object(
+            McpToolArguments.WorkspaceId,
+            McpToolArguments.ContextId,
+            McpProperty.Integer("maxLevel", "Only levels up to this one.", minimum: 1, maximum: 1000),
+            McpProperty.String("commitMessage", "Commit message; default: GrayMoon's.", maxLength: 5000),
+            McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed."),
+            McpOperationArguments.IdempotencyKey,
+            McpOperationArguments.WaitMs),
+        Needed,
+        ReadOnly: false,
+        Idempotent: false,
+        OpenWorld: true);
+
+    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    {
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
+        if (refusal is not null)
+            return refusal;
+        var workspaceId = context!.Workspace.WorkspaceId;
+        var profile = await capabilities.GetAsync(workspaceId, cancellationToken);
+        if (!profile.UsesDependencyAwareUpdate || !profile.UsesDependencyAwarePush)
+            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile has no Update and Push. Push with gm_push_plan and gm_push_execute.");
+        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
+            return noWorker;
+
+        var contextId = new WorkspaceFeatureContextId(context.ContextId);
+        var maxLevel = call.Arguments.IntOrNull("maxLevel");
+
+        // The page warns a person before dependency commits land on a default branch; here the agent has to ask them.
+        UpdateAndPushDefaultBranchReview review;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            review = await scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>()
+                .GetDefaultBranchReviewAsync(workspaceId, contextId, maxLevel, cancellationToken);
+        }
+
+        if (review.Targets.Count > 0 && call.Arguments.BoolOrNull("allowDefaultBranch") != true)
+        {
+            return McpResult.Refused("DefaultBranchCommits", McpNextAction.AskUser,
+                "Update and Push would commit dependency updates on the default branch of these repositories. Ask the user; pass allowDefaultBranch: true only when they agree.",
+                new { repositories = review.Targets.Select(t => new { repositoryId = t.RepositoryId, name = t.RepositoryName, branch = t.DefaultBranchName }) });
+        }
+
+        var commitMessage = call.Arguments.StringOrNull("commitMessage") is { } m && !string.IsNullOrWhiteSpace(m) ? m : null;
+        var command = new StartUpdateAndPush(workspaceId, contextId, maxLevel, commitMessage, IncludeDepsInCommitMessage: true, RestorePackages: false,
+            Origin: "mcp", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds);
+        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var repositoryErrors = new ConcurrentDictionary<int, string>();
+            var levelErrors = new ConcurrentDictionary<int, string>();
+            var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>().ExecuteAsync(
+                command,
+                new UpdateAndPushObserver(op.ReportProgress, (id, error) => repositoryErrors[id] = error, (level, error) => levelErrors[level] = error),
+                ct);
+            return ToReport(result, repositoryErrors, levelErrors);
+        }, cancellationToken);
+    }
+
+    internal static OperationOutcomeReport ToReport(
+        UpdateAndPushExecutionResult result, IReadOnlyDictionary<int, string> repositoryErrors, IReadOnlyDictionary<int, string> levelErrors)
+    {
+        var updated = result.Update?.SyncedRepoIds ?? new HashSet<int>();
+        var targets = updated.Order().Where(id => !repositoryErrors.ContainsKey(id))
+            .Select(id => new OperationTargetResult($"repository {id}", OperationOutcomeStatus.Succeeded, "dependencies updated and committed"))
+            .Concat(repositoryErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"repository {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
+            .Concat(levelErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"level {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
+            .Concat(result.Skipped.Select(s => new OperationTargetResult(s.RepositoryName, OperationOutcomeStatus.Skipped, s.Message)))
+            .ToList();
+        var changedSomething = updated.Count > 0 || result.PushedRepoCount > 0;
+        return result.Status switch
+        {
+            UpdateAndPushStatus.Completed => new OperationOutcomeReport(OperationOutcomeStatus.Succeeded,
+                $"{result.Summary} Updated {updated.Count} repositories, pushed {result.PushedRepoCount}.", targets),
+            UpdateAndPushStatus.NothingToPush => new OperationOutcomeReport(OperationOutcomeStatus.Succeeded, result.Summary, targets),
+            // The update is committed locally; the push that would follow is not synchronized and is a person's decision.
+            UpdateAndPushStatus.ApprovalRequired => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
+                $"The dependency update is committed, and nothing was pushed: {result.Summary} Only a person can continue with a normal push, in GrayMoon. Do not push another way.",
+                targets),
+            UpdateAndPushStatus.Rejected => new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Summary + " Nothing was changed.", targets),
+            _ => new OperationOutcomeReport(changedSomething ? OperationOutcomeStatus.Partial : OperationOutcomeStatus.Failed,
+                $"{result.Summary} Updated {updated.Count} repositories, pushed {result.PushedRepoCount}. Read gm_workspace_status before doing anything again.", targets),
+        };
+    }
+}

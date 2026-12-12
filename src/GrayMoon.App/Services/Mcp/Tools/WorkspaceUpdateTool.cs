@@ -21,7 +21,7 @@ public sealed class WorkspaceUpdateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_update",
         "Update dependencies",
-        "Update package references and version files to the workspace's own versions, level by level, and commit each level, as GrayMoon's Update does. Never pushes. Only for .NET Dependency workspaces.",
+        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level. Never edit versions or order repositories yourself. Never pushes. .NET Dependency workspaces only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -36,7 +36,7 @@ public sealed class WorkspaceUpdateTool(
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         if (!(await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesDependencyAwareUpdate)

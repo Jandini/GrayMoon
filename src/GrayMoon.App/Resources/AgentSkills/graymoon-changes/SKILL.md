@@ -1,25 +1,15 @@
 ﻿---
 name: graymoon-changes
-description: Review and commit file changes in GrayMoon-managed repositories. Use when summarizing what changed, staging files, or committing because the user asked.
+description: Review, stage and commit file changes across GrayMoon repositories in one call each. Use when summarizing what changed, staging files, or committing because the user asked.
 metadata:
-  graymoon-bundle: "1"
+  graymoon-bundle: "2"
 ---
-# Changes and commits
+# Changes, staging and commits
 
-## Review
+One call covers many repositories; do not loop over them with git.
 
-- `gm_changes_summary` with `workspaceId` and `contextId` lists changed files per repository from GrayMoon's stored state, staged and unstaged.
-- `gm_changes_details` for one repository or file when you need more.
-- `gm_git_evidence` gives a bounded, redacted view of a diff for writing a commit message or pull request text.
+1. `gm_changes_summary` (add `refresh: true` after you edited files) shows which repositories have changes. `gm_changes_details` lists the files of some or all of them.
+2. `gm_changes_stage` takes `repositories: [{repositoryId, paths}]`. Use the paths `gm_changes_details` returned. Pass `wholeRepository: true` only when the user wants everything in that repository staged. `gm_changes_unstage` is the reverse.
+3. `gm_changes_commit` only when the user asked to commit: one shared `message`, or one per repository. It commits what is staged; `stageAll` only on request. It never pushes.
 
-## Commit only when asked
-
-1. Stage exactly the files the user wants: `gm_changes_stage` with the repository and the paths GrayMoon reported. `gm_changes_unstage` takes them back.
-2. `gm_changes_commit` with the repository and your message commits what is staged.
-3. Report the receipt: what was committed where.
-
-Never stage or commit on your own initiative, and never use `git add` or `git commit` for these repositories while GrayMoon is available. A commit does not push; publishing is a separate step (see graymoon-publish).
-
-## Read only and pinned repositories
-
-A read only repository or one checked out on a tag is never committed. GrayMoon refuses it and says why; tell the user instead of working around it.
+The whole batch is checked first: one bad entry changes nothing. The receipt lists each repository's result; on `Partial`, report what failed and do not repeat the ones that succeeded.
