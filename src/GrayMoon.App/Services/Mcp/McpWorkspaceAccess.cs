@@ -40,6 +40,14 @@ public sealed class McpWorkspaceAccess(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>True when the Workspace has at least one Feature, so "no contextId" no longer names one obvious target.</summary>
+    public async Task<bool> HasFeaturesAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.WorkspaceFeatureContexts.AsNoTracking()
+            .AnyAsync(c => c.WorkspaceId == workspaceId && c.Kind == WorkspaceFeatureContextKind.Feature, cancellationToken);
+    }
+
     /// <summary>
     /// The context <paramref name="contextId"/> of an accessible Workspace, or its special Workspace context when
     /// <paramref name="contextId"/> is null. Null when the Workspace is not accessible or the context is not one of its

@@ -12,10 +12,10 @@ internal static class McpOperationArguments
         McpProperty.String("operationId", "Operation id from the receipt of a mutation tool.", required: true, maxLength: 64);
 
     public static McpProperty WaitMs { get; } =
-        McpProperty.Integer("waitMs", "Milliseconds to wait for the operation to settle or change (default 5000).", minimum: 0, maximum: 15000);
+        McpProperty.Integer("waitMs", "Milliseconds to wait for it to settle or change (default 5000).", minimum: 0, maximum: 15000);
 
     public static McpProperty IdempotencyKey { get; } =
-        McpProperty.String("idempotencyKey", "Retry key: the same key and arguments return the first operation, never a second one.", maxLength: 100);
+        McpProperty.String("idempotencyKey", "Retry key: the same key and arguments return the first operation.", maxLength: 100);
 
     public static CallToolResult NotFound(string id) =>
         McpResult.Refused("OperationNotFound", McpNextAction.None, $"Operation {id} was not found or was not started by this client.");
@@ -31,7 +31,7 @@ public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAc
     public McpToolDefinition Definition { get; } = new(
         "gm_operation_status",
         "Operation status",
-        "State, outcome and per-target counts of an operation this client started. Waits up to waitMs for it to settle, or for a change after afterSequence.",
+        "Follow an operation this client started: state, outcome, per-target counts, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence.",
         McpSchema.Object(
             McpOperationArguments.OperationId,
             McpOperationArguments.WaitMs,

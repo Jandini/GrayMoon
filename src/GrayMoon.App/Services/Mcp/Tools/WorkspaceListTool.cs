@@ -14,7 +14,7 @@ public sealed class WorkspaceListTool(McpWorkspaceAccess access, IDbContextFacto
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_list",
         "List workspaces",
-        "List the GrayMoon workspaces open to AI agents, with ids, repository and feature counts and the workspace context id.",
+        "The workspaces open to AI agents (ids, counts, main context id) and what this client may do. Needed only without .graymoon/context.json.",
         McpSchema.Empty,
         McpCapabilities.Read,
         ReadOnly: true);
@@ -47,10 +47,10 @@ public sealed class WorkspaceListTool(McpWorkspaceAccess access, IDbContextFacto
         return McpResult.Query(
             items.Count == 0 ? McpQueryState.EmptyScope : McpQueryState.Matches,
             McpCoverage.Complete,
-            new Payload(items.Count, items));
+            new Payload(items.Count, items, McpAccessInfo.Of(call.Caller)));
     }
 
-    private sealed record Payload(int Count, IReadOnlyList<Item> Workspaces);
+    private sealed record Payload(int Count, IReadOnlyList<Item> Workspaces, McpAccessInfo Access);
 
     private sealed record Item(int Id, string Name, bool? IsDefault, int RepositoryCount, int? WorkspaceContextId, int FeatureCount);
 }

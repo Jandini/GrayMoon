@@ -12,10 +12,12 @@ namespace GrayMoon.App.Services.Mcp;
 public sealed class McpSchema
 {
     private readonly IReadOnlyList<McpProperty> _properties;
+    private readonly IReadOnlyList<McpProperty> _legacy;
 
-    private McpSchema(IReadOnlyList<McpProperty> properties)
+    private McpSchema(IReadOnlyList<McpProperty> properties, IReadOnlyList<McpProperty>? legacy = null)
     {
         _properties = properties;
+        _legacy = legacy ?? [];
         Json = BuildJson(properties);
     }
 
@@ -28,17 +30,24 @@ public sealed class McpSchema
 
     public IReadOnlyList<McpProperty> Properties => _properties;
 
+    /// <summary>
+    /// The same schema, also accepting arguments of an earlier release of the tool. They are validated like any other
+    /// argument but not advertised, so a client that still holds an older tool list keeps working and a new client
+    /// pays no tokens for them.
+    /// </summary>
+    public McpSchema AcceptingLegacy(params McpProperty[] legacy) => new(_properties, legacy);
+
     /// <summary>Validates <paramref name="arguments"/>; returns the error text, or null when they are valid.</summary>
     public string? Validate(IDictionary<string, JsonElement>? arguments)
     {
         arguments ??= new Dictionary<string, JsonElement>();
         foreach (var name in arguments.Keys)
         {
-            if (!_properties.Any(p => p.Name == name))
+            if (!_properties.Any(p => p.Name == name) && !_legacy.Any(p => p.Name == name))
                 return $"Unknown argument '{name}'.";
         }
 
-        foreach (var property in _properties)
+        foreach (var property in _properties.Concat(_legacy))
         {
             if (!arguments.TryGetValue(property.Name, out var value) || value.ValueKind == JsonValueKind.Null)
             {
@@ -79,7 +88,7 @@ public sealed class McpSchema
 /// <summary>One property of a <see cref="McpSchema"/>. Build with the static factories.</summary>
 public sealed class McpProperty
 {
-    private enum Kind { Integer, String, Boolean, IntegerArray, StringArray }
+    private enum Kind { Integer, String, Boolean, IntegerArray, StringArray, ObjectArray }
 
     private readonly Kind _kind;
     private readonly long _minimum;
@@ -87,10 +96,12 @@ public sealed class McpProperty
     private readonly int _maxLength;
     private readonly int _maxItems;
     private readonly IReadOnlyList<string>? _enum;
+    private readonly McpSchema? _item;
 
     private McpProperty(string name, string description, bool required, Kind kind, long minimum = 0, long maximum = 0,
-        int maxLength = 0, int maxItems = 0, IReadOnlyList<string>? values = null)
+        int maxLength = 0, int maxItems = 0, IReadOnlyList<string>? values = null, McpSchema? item = null)
     {
+        _item = item;
         Name = name;
         Description = description;
         Required = required;
@@ -124,6 +135,10 @@ public sealed class McpProperty
     public static McpProperty StringArray(string name, string description, int maxItems, int maxLength = 200, bool required = false) =>
         new(name, description, required, Kind.StringArray, maxLength: maxLength, maxItems: maxItems);
 
+    /// <summary>An array of objects, each validated against <paramref name="item"/>: the per-repository part of a batch.</summary>
+    public static McpProperty ObjectArray(string name, string description, int maxItems, McpSchema item, bool required = false) =>
+        new(name, description, required, Kind.ObjectArray, maxItems: maxItems, item: item);
+
     internal JsonObject ToJson()
     {
         var json = new JsonObject();
@@ -155,6 +170,11 @@ public sealed class McpProperty
             case Kind.StringArray:
                 json["type"] = "array";
                 json["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = _maxLength };
+                json["maxItems"] = _maxItems;
+                break;
+            case Kind.ObjectArray:
+                json["type"] = "array";
+                json["items"] = JsonNode.Parse(_item!.Json.GetRawText());
                 json["maxItems"] = _maxItems;
                 break;
         }
@@ -201,6 +221,20 @@ public sealed class McpProperty
                     {
                         return string.Create(CultureInfo.InvariantCulture, $"must hold strings of at most {_maxLength} characters.");
                     }
+                }
+
+                return null;
+            case Kind.ObjectArray:
+                if (value.ValueKind != JsonValueKind.Array)
+                    return "must be an array.";
+                if (value.GetArrayLength() > _maxItems)
+                    return string.Create(CultureInfo.InvariantCulture, $"must have at most {_maxItems} items.");
+                foreach (var item in value.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                        return "must hold objects.";
+                    if (_item!.Validate(item.EnumerateObject().ToDictionary(p => p.Name, p => p.Value)) is { } itemError)
+                        return "has an invalid item: " + itemError;
                 }
 
                 return null;

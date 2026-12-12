@@ -46,6 +46,7 @@ internal sealed class McpTestServer : IAsyncDisposable
     public ManualClock Clock { get; }
     public FakeWorkerBridge Worker { get; private init; } = null!;
     public FakeDocumentsOperations Documents { get; private init; } = null!;
+    public FakeGitChangesScanner Scanner { get; private init; } = null!;
     public IServiceProvider Services => _app.Services;
     public McpGrantStore Grants => Services.GetRequiredService<McpGrantStore>();
     public McpAccessState Access => Services.GetRequiredService<McpAccessState>();
@@ -71,6 +72,8 @@ internal sealed class McpTestServer : IAsyncDisposable
         var documents = new FakeDocumentsOperations();
         builder.Services.AddSingleton<IWorkerBridge>(worker);
         builder.Services.AddSingleton<IWorkspaceDocumentsOperations>(documents);
+        var scanner = new FakeGitChangesScanner();
+        builder.Services.AddSingleton<GrayMoon.App.Services.GitChanges.IGitChangesWorkspaceScanner>(scanner);
         builder.Services.AddSingleton<IWorkspaceCapabilitiesResolver, WorkspaceCapabilitiesResolver>();
         builder.Services.AddSingleton<GrayMoon.Application.Repositories.Policy.IWorkspaceRepositoryOperationPolicy, GrayMoon.App.Services.Policy.WorkspaceRepositoryOperationPolicyService>();
         builder.Services.AddScoped<WorkspaceFileVersionConfigRepository>();
@@ -99,6 +102,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         {
             Worker = worker,
             Documents = documents,
+            Scanner = scanner,
         };
     }
 
@@ -201,5 +205,32 @@ internal static class McpResultReader
         Assert.True(newline > 0, "A result has a status line and a JSON payload.");
         using var document = JsonDocument.Parse(text[(newline + 1)..]);
         return (text[..newline], document.RootElement.Clone());
+    }
+}
+
+/// <summary>
+/// The Git Changes scanner of the test server: records each local scan the change tools ask for and runs
+/// <see cref="OnScan"/>, where a test stores what the Worker would have found. It never reaches a Worker.
+/// </summary>
+internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.IGitChangesWorkspaceScanner
+{
+    public List<(int ContextId, IReadOnlyCollection<int>? RepositoryIds)> Scans { get; } = [];
+
+    public Func<int, IReadOnlyCollection<int>?, Task>? OnScan { get; set; }
+
+    public Task ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
+        Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null, bool includeLineStats = false,
+        int? repositoryId = null, bool persistImmediately = false) =>
+        RunAsync(contextId, repositoryId is { } id ? [id] : null);
+
+    public Task ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
+        CancellationToken cancellationToken, bool persistImmediately = false) =>
+        RunAsync(contextId, repositoryIds);
+
+    private Task RunAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds)
+    {
+        lock (Scans)
+            Scans.Add((contextId.Value, repositoryIds));
+        return OnScan?.Invoke(contextId.Value, repositoryIds) ?? Task.CompletedTask;
     }
 }

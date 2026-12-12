@@ -7,14 +7,22 @@ using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
 
-/// <summary><c>gm_changes_summary</c>: per repository, how many files are staged, changed and conflicted, from the stored Git Changes projection.</summary>
-public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextReads reads) : IMcpTool
+/// <summary>
+/// <c>gm_changes_summary</c>: per repository, how many files are staged, changed and conflicted. The ordinary answer
+/// is the stored Git Changes projection; <c>refresh</c> reads the local Git status first, and a repository that was
+/// never scanned is scanned before it is reported. Nothing here fetches.
+/// </summary>
+public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_summary",
         "Changes summary",
-        "Uncommitted changes per repository of a context (staged, changed, conflicted counts) from the stored Git status. Repositories never scanned are reported as unknown, not clean.",
-        McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId),
+        "Uncommitted changes of a whole context in one call, instead of git status each: staged, changed and conflicted counts. Stored state; refresh: true reads local Git first (no fetch), e.g. after editing. Unscanned repositories are unknown, never clean.",
+        McpSchema.Object(
+            McpToolArguments.WorkspaceId,
+            McpToolArguments.ContextId,
+            McpProperty.Boolean("refresh", "True to read local Git now (no fetch)."),
+            McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for all of the context.", maxItems: 200)),
         McpCapabilities.Read,
         ReadOnly: true);
 
@@ -24,7 +32,23 @@ public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextRead
         if (refusal is not null)
             return refusal;
 
-        var rows = await reads.LoadAsync(context!, null, cancellationToken);
+        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
+        if (repositoryIds is { Count: 0 })
+            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for every repository.");
+
+        var rows = await reads.LoadAsync(context!, repositoryIds?.ToList(), cancellationToken);
+        var refreshed = false;
+        if (call.Arguments.BoolOrNull("refresh") == true)
+            refreshed = await scan.ScanAsync(context!, repositoryIds?.ToList(), cancellationToken);
+        else if (rows.Where(r => r.Changes is null).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never)
+            refreshed = await scan.ScanAsync(context!, never, cancellationToken);
+        if (refreshed)
+        {
+            // The scan moved the context's revision, so the context is read again with the rows.
+            context = await access.GetContextAsync(context!.Workspace.WorkspaceId, context.ContextId, cancellationToken) ?? context;
+            rows = await reads.LoadAsync(context, repositoryIds?.ToList(), cancellationToken);
+        }
+
         var unknown = rows.Where(r => r.Changes is null).Select(r => new { id = r.RepositoryId, name = r.Name }).ToList();
         var failed = rows.Where(r => r.Changes?.LastErrorCode is not null)
             .Select(r => new { id = r.RepositoryId, name = r.Name, error = r.Changes!.LastErrorMessage ?? r.Changes.LastErrorCode })
@@ -40,6 +64,7 @@ public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextRead
                 conflicts = r.Changes.ConflictCount,
             })
             .ToList();
+        var scanned = rows.Where(r => r.Changes is not null).Select(r => r.Changes!.WorkerScannedAt).ToList();
 
         var coverage = unknown.Count == 0 && failed.Count == 0 ? McpCoverage.Complete : McpCoverage.Partial;
         var state = rows.Count == 0 ? McpQueryState.EmptyScope : changed.Count > 0 ? McpQueryState.Matches
@@ -49,15 +74,22 @@ public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextRead
             contextId = context!.ContextId,
             stateRevision = context.StateRevision,
             scopeCount = rows.Count,
+            // Local Git state only. The oldest read among the repositories: everything listed is at least this fresh.
+            source = refreshed ? "local_git" : "stored",
+            oldestScanAt = scanned.Count == 0 ? (DateTimeOffset?)null : scanned.Min(),
             repositories = changed,
             unknown = unknown.Count == 0 ? null : unknown,
             failed = failed.Count == 0 ? null : failed,
+            nextAction = unknown.Count == 0 ? null : scan.UnavailableHint,
         });
     }
 }
 
-/// <summary><c>gm_changes_details</c>: the changed paths of one repository of a context, paged, from the stored projection.</summary>
-public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextReads reads, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
+/// <summary>
+/// <c>gm_changes_details</c>: the changed paths of one, several or all repositories of a context, paged across them,
+/// from the stored projection. A repository that was never scanned is scanned first.
+/// </summary>
+public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
 {
     private const int DefaultLimit = 100;
     private const int MaxLimit = 500;
@@ -65,13 +97,14 @@ public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextRead
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_details",
         "Changes details",
-        "Changed files of one repository of a context (path, staged and worktree change kind, conflict), from the stored Git status, paged.",
+        "Changed files of one, several or all repositories of a context (path, staged and worktree kind, conflict), grouped by repository, paged. Gives the paths gm_changes_stage takes. Stored local status.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
-            McpProperty.Integer("repositoryId", "Repository id.", required: true),
+            McpProperty.IntegerArray("repositoryIds", "Only these repositories; default: all with changes.", maxItems: McpChangesMutation.MaxRepositories),
             McpToolArguments.Limit(DefaultLimit, MaxLimit),
-            McpToolArguments.Cursor),
+            McpToolArguments.Cursor)
+            .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
         McpCapabilities.Read,
         ReadOnly: true);
 
@@ -81,53 +114,83 @@ public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextRead
         if (refusal is not null)
             return refusal;
 
-        var repositoryId = call.Arguments.Int("repositoryId");
-        var row = (await reads.LoadAsync(context!, [repositoryId], cancellationToken)).FirstOrDefault();
-        if (row is null)
-            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments, $"Repository {repositoryId} is not in this context.");
-        if (row.Changes is null)
+        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")?.ToList();
+        if (call.Arguments.IntOrNull("repositoryId") is { } single)
+            repositoryIds = [.. repositoryIds ?? [], single];
+        if (repositoryIds is { Count: 0 })
+            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for every repository with changes.");
+
+        var rows = await reads.LoadAsync(context!, repositoryIds, cancellationToken);
+        if (repositoryIds is not null && repositoryIds.Except(rows.Select(r => r.RepositoryId)).ToList() is { Count: > 0 } missing)
+        {
+            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
+                $"Not in this context: {string.Join(", ", missing)}.", new { repositoryIds = missing });
+        }
+
+        if (rows.Where(r => r.Changes is null).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never
+            && await scan.ScanAsync(context!, never, cancellationToken))
+        {
+            context = await access.GetContextAsync(context!.Workspace.WorkspaceId, context.ContextId, cancellationToken) ?? context;
+            rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
+        }
+
+        var unknown = rows.Where(r => r.Changes is null).Select(r => new { id = r.RepositoryId, name = r.Name }).ToList();
+        var known = rows.Where(r => r.Changes is not null).OrderBy(r => r.WorkspaceRepositoryId).ToList();
+        if (known.Count == 0 && unknown.Count > 0)
         {
             return McpResult.Query(McpQueryState.NotReady, McpCoverage.Unknown,
-                new { contextId = context!.ContextId, repositoryId, reason = "NotScanned", nextAction = "ask_user_to_open_changes" });
+                new { contextId = context!.ContextId, reason = "NotScanned", unknown, nextAction = scan.UnavailableHint });
         }
 
         var limit = call.Arguments.IntOrNull("limit") ?? DefaultLimit;
-        var scope = $"changes:{context!.ContextId}:{repositoryId}:{context.StateRevision}";
+        var scope = $"changes:{context!.ContextId}:{(repositoryIds is null ? "all" : string.Join(",", repositoryIds.Order()))}:{context.StateRevision}";
         if (McpToolArguments.DecodeCursor(call.Arguments.StringOrNull("cursor"), scope) is not int offset)
             return McpToolArguments.StaleCursor();
 
+        var linkIds = known.Select(r => r.WorkspaceRepositoryId).ToList();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var entries = db.WorkspaceGitContextChangeEntries.AsNoTracking()
-            .Where(e => e.WorkspaceFeatureContextId == context.ContextId && e.WorkspaceRepositoryId == row.WorkspaceRepositoryId);
+            .Where(e => e.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(e.WorkspaceRepositoryId));
         var total = await entries.CountAsync(cancellationToken);
         var page = await entries
-            .OrderBy(e => e.Path)
+            .OrderBy(e => e.WorkspaceRepositoryId)
+            .ThenBy(e => e.Path)
             .Skip(offset)
             .Take(limit)
-            .Select(e => new { e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted })
+            .Select(e => new { e.WorkspaceRepositoryId, e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted })
             .ToListAsync(cancellationToken);
         var next = offset + page.Count < total ? McpToolArguments.EncodeCursor(scope, offset + page.Count) : null;
 
+        var complete = unknown.Count == 0 && known.All(r => r.Changes!.LastErrorCode is null);
         return McpResult.Query(
-            total == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
-            row.Changes.LastErrorCode is null ? McpCoverage.Complete : McpCoverage.Partial,
+            total == 0 ? (complete ? McpQueryState.NoMatch : McpQueryState.Incomplete) : McpQueryState.Matches,
+            complete ? McpCoverage.Complete : McpCoverage.Partial,
             new
             {
                 contextId = context.ContextId,
                 stateRevision = context.StateRevision,
-                repositoryId,
-                name = row.Name,
-                scannedAt = row.Changes.WorkerScannedAt,
                 total,
-                files = page.Select(e => new
+                repositories = page.GroupBy(e => e.WorkspaceRepositoryId).Select(g =>
                 {
-                    path = e.Path,
-                    from = e.OriginalPath,
-                    staged = Kind(e.IndexChange),
-                    worktree = Kind(e.WorktreeChange),
-                    untracked = e.IsTracked ? (bool?)null : true,
-                    conflicted = e.IsConflicted ? true : (bool?)null,
+                    var row = known.First(r => r.WorkspaceRepositoryId == g.Key);
+                    return new
+                    {
+                        repositoryId = row.RepositoryId,
+                        name = row.Name,
+                        scannedAt = row.Changes!.WorkerScannedAt,
+                        error = row.Changes.LastErrorMessage ?? row.Changes.LastErrorCode,
+                        files = g.Select(e => new
+                        {
+                            path = e.Path,
+                            from = e.OriginalPath,
+                            staged = Kind(e.IndexChange),
+                            worktree = Kind(e.WorktreeChange),
+                            untracked = e.IsTracked ? (bool?)null : true,
+                            conflicted = e.IsConflicted ? true : (bool?)null,
+                        }),
+                    };
                 }),
+                unknown = unknown.Count == 0 ? null : unknown,
                 nextCursor = next,
             });
     }

@@ -192,7 +192,7 @@ public sealed class WorkspaceDependenciesTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_dependencies",
         "Workspace dependencies",
-        "Repository dependency levels of a context; with repositoryId, what that repository depends on and everything that depends on it (transitively). includeEdges lists edges (capped at 200).",
+        "GrayMoon's dependency order: the levels of a context's repositories; with repositoryId, what it depends on and everything depending on it (transitively). includeEdges lists edges (capped at 200).",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -299,7 +299,7 @@ public sealed class PullRequestListTool(McpWorkspaceAccess access, McpContextRea
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_list",
         "List pull requests",
-        "The pull request GrayMoon has stored for each repository of a context (one per repository, for its current branch), as last checked.",
+        "The stored pull request of every repository of a context in one call (one each, for its current branch), as last checked.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

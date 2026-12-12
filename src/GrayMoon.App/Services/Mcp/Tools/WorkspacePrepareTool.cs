@@ -21,14 +21,14 @@ public sealed class WorkspacePrepareTool(McpWorkspaceAccess access, McpOperation
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_prepare",
         "Prepare workspace",
-        "Fetch, then create a new branch from the fresh remote base in the selected repositories of a context, as Prepare Workspace does; optionally update dependencies and commit. A failed fetch creates nothing. Never pushes.",
+        "Prepare a context for new work in one operation, instead of git fetch and checkout -b each: fetch, then create the branch from the fresh remote base in all or selected repositories; optionally update dependencies and commit. Never pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.String("branchName", "The new branch.", required: true, maxLength: 250),
             McpProperty.String("baseBranch", "Base branch. Omit for the default branch of each repository.", maxLength: 250),
             McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for every repository of the context.", maxItems: 200),
-            McpProperty.Boolean("updateDependencies", "Also update dependencies and commit (needs the commit capability)."),
+            McpProperty.Boolean("updateDependencies", "Also update dependencies and commit (needs the commit permission)."),
             McpProperty.String("commitMessage", "Commit message of the update; omit for the default.", maxLength: 5000),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
@@ -39,7 +39,7 @@ public sealed class WorkspacePrepareTool(McpWorkspaceAccess access, McpOperation
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
+        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
         var branchName = call.Arguments.StringOrNull("branchName")!.Trim();
@@ -47,7 +47,7 @@ public sealed class WorkspacePrepareTool(McpWorkspaceAccess access, McpOperation
             return McpResult.Refused("BranchNameInvalid", McpNextAction.FixArguments, "The branch name is empty or not a branch name.");
         var update = call.Arguments.BoolOrNull("updateDependencies") == true;
         if (update && !call.Caller.Has(McpCapabilities.Commit))
-            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, "updateDependencies commits; this grant may not commit. Ask the user to allow commits for this client in GrayMoon.");
+            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage("updateDependencies", ["commit"]), new { missing = new[] { "commit" } });
         var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
         if (repositoryIds is { Count: 0 })
             return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for every repository.");

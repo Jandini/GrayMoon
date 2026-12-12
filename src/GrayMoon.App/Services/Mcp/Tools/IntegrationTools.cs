@@ -21,7 +21,8 @@ internal static class Integration
         caller.Has(Needed)
             ? null
             : McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                "Integration merges, commits and pushes; this grant may not do all of them. Ask the user to allow it in GrayMoon, Settings, AI agents.");
+                McpCapabilityPresets.MissingMessage("Integration (it merges, commits and pushes)", McpCapabilityPresets.MissingFor(caller, Needed)),
+                new { missing = McpCapabilityPresets.MissingFor(caller, Needed) });
 
     public static McpProperty FeatureContextId { get; } = McpProperty.Integer("contextId", "Context id of the Feature.", required: true);
 }
@@ -36,7 +37,7 @@ public sealed class IntegrationPlanTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_integration_plan",
         "Plan integration",
-        "Plan merging the pull requests of a Feature in dependency order, updating and pushing dependents between waves, and request one authorization from a person in GrayMoon. Changes nothing.",
+        "Plan integrating a Feature's pull requests in dependency waves, instead of merging one by one, and request one authorization from a person in GrayMoon. Changes nothing.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             Integration.FeatureContextId,
@@ -131,7 +132,7 @@ public sealed class IntegrationExecuteTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_integration_execute",
         "Run integration",
-        "Run an integration a person authorized (from gm_integration_plan). Returns an operation receipt; follow it with gm_operation_status.",
+        "Run an integration a person authorized: GrayMoon merges each wave at its reviewed head, then updates and pushes the dependents before the next. Deletes nothing. Follow the receipt with gm_operation_status.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             Integration.FeatureContextId,
