@@ -2,8 +2,8 @@
    person, and the standard grid card for Recent. Tile accents use the house status colors (app.css
    .action-badge-*): amber waits for you, blue runs, red is held, purple needs review, green is allowed. */
 
-/* Recent on the left and a side panel on the right that opens while something runs or waits for a person: the grid
-   slides left to make room and takes the width back when the panel closes. Below 1100px the panel opens above it. */
+/* A side panel on the left that opens while something runs or waits for a person, and Recent on its right: the grid
+   slides right to make room and takes the width back when the panel closes. Below 1100px the panel opens above it. */
 .ai-ops-layout {
     flex: 1 1 auto;
     min-height: 0;
@@ -16,20 +16,19 @@
 }
 
 .ai-ops-side {
-    order: 2;
     flex: 0 0 0;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
     opacity: 0;
-    transform: translateX(1rem);
+    transform: translateX(-1rem);
     transition: flex-basis 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), margin 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
         max-height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s ease-out, transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .ai-ops-side--open {
     flex-basis: 26rem;
-    margin-left: 1rem;
+    margin-right: 1rem;
     opacity: 1;
     transform: none;
 }
@@ -40,7 +39,6 @@
     }
 
     .ai-ops-side {
-        order: 0;
         flex: none;
         max-height: 0;
         transform: none;
