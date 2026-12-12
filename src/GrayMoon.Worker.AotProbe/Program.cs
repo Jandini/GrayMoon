@@ -152,7 +152,8 @@ internal static class Program
             var result = coordinator.ReconcileAsync(documentsRoot, null, CancellationToken.None).GetAwaiter().GetResult();
             return $"{before} {result.Outcome} rebuilt={result.Rebuilt} documents={result.DocumentCount}";
         }, "missing success rebuilt=True documents=4");
-        Check("a foreign file in the cache folder is a conflict and is kept", () =>
+        // The cache shares its folder: a file that is not one of its own is no conflict and is never touched.
+        Check("a foreign file in the cache folder is left alone and the scan still succeeds", () =>
         {
             var foreign = Path.Combine(documentsRoot, ".graymoon", "mine.txt");
             File.WriteAllText(foreign, "user file");
@@ -160,7 +161,7 @@ internal static class Program
             var kept = File.Exists(foreign);
             File.Delete(foreign);
             return $"{result.Outcome} kept={kept}";
-        }, "conflict kept=True");
+        }, "success kept=True");
         Check("no handle is left: the folder deletes", () =>
         {
             Directory.Delete(documentsRoot, recursive: true);

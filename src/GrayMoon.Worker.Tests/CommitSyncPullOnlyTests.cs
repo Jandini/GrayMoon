@@ -258,6 +258,10 @@ public sealed class CommitSyncPullOnlyTests : IDisposable
     public async Task A_pull_without_push_merges_a_diverged_branch_and_pushes_nothing()
     {
         var repo = GitScenarios.CloneBehindRemote(_root);
+        // GrayMoon runs a plain "git pull" and leaves the choice between merge and rebase to the user's Git
+        // configuration. Git for Windows ships with pull.rebase=false; a host with no such setting (the Linux CI
+        // runner) refuses a diverged pull, so the test states the choice it is about.
+        GitConfigTestSupport.Git(repo, "config pull.rebase false");
         File.WriteAllText(Path.Combine(repo, "local.txt"), "mine\n");
         GitConfigTestSupport.Git(repo, "add -A");
         GitConfigTestSupport.Git(repo, "commit -q -m local");
