@@ -64,6 +64,8 @@ public static class McpHosting
         services.AddScoped<IMcpTool, WorkspacePrepareTool>();
         services.AddScoped<IMcpTool, FeatureRemovePlanTool>();
         services.AddScoped<IMcpTool, FeatureRemoveTool>();
+        services.AddScoped<IMcpTool, ReturnToDefaultPlanTool>();
+        services.AddScoped<IMcpTool, ReturnToDefaultTool>();
         services.AddScoped<IMcpTool, PullRequestMergeTool>();
         services.AddScoped<IMcpTool, IntegrationPlanTool>();
         services.AddScoped<IMcpTool, IntegrationExecuteTool>();

@@ -40,6 +40,8 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// additionalProperties false) and the tools a full grant has, so the limits below hold the measured values and
     /// docs/mcp/benchmark-report.md records the deviation. The MCP-first revision added gm_workspace_update_push and
     /// the per-repository arrays of the batch tools: measured median 253, p95 410, full catalog 9,666 (37 tools).
+    /// gm_return_to_default_plan and gm_return_to_default (the selection, the remote choice and the approval) add about
+    /// 610: measured median 254, p95 410, full catalog 10,278 (39 tools).
     /// </summary>
     [Theory]
     [InlineData(McpCapabilities.Default)]
@@ -68,7 +70,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         Assert.True((client.ServerInstructions?.Length ?? 0) <= 800, "instructions over 200 est. tokens");
         Assert.True(median <= 260, $"median {median}");
         Assert.True(p95 <= 425, $"p95 {p95}");
-        Assert.True(total <= 9800, $"catalog {total}");
+        Assert.True(total <= 10300, $"catalog {total}");
     }
 
     [Fact]

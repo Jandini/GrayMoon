@@ -96,7 +96,8 @@ public sealed class WorkspacePullRequestService(
         IReadOnlyList<int> repositoryIds,
         bool force = false,
         CancellationToken cancellationToken = default,
-        bool backgroundPoll = false)
+        bool backgroundPoll = false,
+        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (repositoryIds.Count == 0) return outcomes;
@@ -172,7 +173,14 @@ public sealed class WorkspacePullRequestService(
         {
             outcomes[result.Wr.RepositoryId] = result.Outcome;
             if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
+            {
                 mutations.Add((result.Wr.WorkspaceRepositoryId, result.Prs));
+                // As for a Feature context: the commit the cloned repository's own merged pull request merged.
+                if (mergedHeadShaByRepositoryId != null
+                    && result.Prs.Own?.IsMerged == true
+                    && !string.IsNullOrWhiteSpace(result.Prs.Own.HeadSha))
+                    mergedHeadShaByRepositoryId[result.Wr.RepositoryId] = result.Prs.Own.HeadSha;
+            }
         }
 
         await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken);
