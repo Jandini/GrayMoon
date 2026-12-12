@@ -129,7 +129,8 @@ public sealed partial class AgentSkillsTests
                 if (current is null)
                     return new WorkerCommandResponse(true, new { success = true, written = false }, null);
                 if (currentSha != expected)
-                    return new WorkerCommandResponse(true, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, null);
+                    // As the real Worker answers a conflict: a failed command that still carries the result.
+                    return new WorkerCommandResponse(false, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, "Command failed.");
                 harness.Files.Remove(path);
                 harness.Deletes.Add(path);
                 return new WorkerCommandResponse(true, new { success = true, written = true }, null);
@@ -140,7 +141,7 @@ public sealed partial class AgentSkillsTests
             if ((mustNotExist && current is not null) || (expected is not null && currentSha != expected))
             {
                 var same = currentSha == AgentSkillBundle.Hash(content);
-                return new WorkerCommandResponse(true, new { success = same, conflict = !same, written = false, currentSha256 = currentSha }, null);
+                return new WorkerCommandResponse(same, new { success = same, conflict = !same, written = false, currentSha256 = currentSha }, same ? null : "Command failed.");
             }
 
             harness.Files[path] = content;
@@ -331,6 +332,36 @@ public sealed partial class AgentSkillsTests
         var again = await h.Service.InstallAsync(h.Workspace.WorkspaceId);
         Assert.Equal(AgentSkillFileOutcome.KeptUnowned, again.Files.Single(f => f.Path == ClaudeChanges).Outcome);
         Assert.Equal("a person's edit\n", h.Files[ClaudeChanges]);
+    }
+
+    [Fact]
+    public async Task Removing_deletes_files_that_a_checkout_only_gave_Windows_line_endings()
+    {
+        await using var h = await CreateAsync();
+        await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+        foreach (var path in h.Files.Keys.ToList())
+            h.Files[path] = h.Files[path].ReplaceLineEndings("\r\n");
+
+        var report = await h.Service.RemoveAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Error);
+        Assert.All(report.Files, f => Assert.Equal(AgentSkillFileOutcome.Removed, f.Outcome));
+        Assert.Empty(h.Files);
+    }
+
+    [Fact]
+    public async Task A_new_bundle_updates_a_file_that_a_checkout_only_gave_Windows_line_endings()
+    {
+        await using var h = await CreateAsync();
+        const string old = "older GrayMoon skill\n";
+        h.Files[WorkspaceSkill] = old.ReplaceLineEndings("\r\n");
+        h.Files[AgentSkillsManifest.FilePath] = AgentSkillsManifest.Empty().Serialize(0,
+            [new AgentSkillsManifestEntry(WorkspaceSkill, File(WorkspaceSkill).Template, File(WorkspaceSkill).Projection, AgentSkillBundle.Hash(old))]);
+
+        var report = await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+
+        Assert.Equal(AgentSkillFileOutcome.Updated, report.Files.Single(f => f.Path == WorkspaceSkill).Outcome);
+        Assert.Equal(File(WorkspaceSkill).Content, h.Files[WorkspaceSkill]);
     }
 
     [Fact]

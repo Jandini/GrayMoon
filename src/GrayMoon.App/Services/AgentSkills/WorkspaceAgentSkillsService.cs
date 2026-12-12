@@ -114,6 +114,14 @@ public sealed class WorkspaceAgentSkillsService(
 
                 var write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
                     workerBridge, args, file.Path, file.Content, expectedSha256: previous?.Sha256, cancellationToken);
+                if (write.Conflict && previous is not null && write.CurrentSha256 is { } currentSha
+                    && await HasRecordedTextAsync(args, previous, cancellationToken))
+                {
+                    // Only the line endings differ, as in RemoveAsync: nobody changed it, so update it.
+                    write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+                        workerBridge, args, file.Path, file.Content, expectedSha256: currentSha, cancellationToken);
+                }
+
                 var entry = new AgentSkillsManifestEntry(file.Path, file.Template, file.Projection, file.Sha256);
                 if (write.Error is not null)
                 {

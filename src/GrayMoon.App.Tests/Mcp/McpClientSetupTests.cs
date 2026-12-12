@@ -191,7 +191,7 @@ public sealed class McpClientSetupTests
                     return new WorkerCommandResponse(true, new { success = true, written = false }, null);
                 var currentSha = GrayMoon.App.Services.AgentSkills.AgentSkillBundle.Hash(current);
                 if (currentSha != json.GetProperty("expectedSha256").GetString())
-                    return new WorkerCommandResponse(true, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, null);
+                    return new WorkerCommandResponse(false, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, "Command failed.");
                 harness.Files.Remove(path);
                 return new WorkerCommandResponse(true, new { success = true, written = true }, null);
             }
@@ -205,7 +205,7 @@ public sealed class McpClientSetupTests
             if ((mustNotExist && existing is not null) || (expected is not null && existingSha != expected))
             {
                 var same = existing == newContent;
-                return new WorkerCommandResponse(true, new { success = same, conflict = !same, written = false, currentSha256 = existingSha }, null);
+                return new WorkerCommandResponse(same, new { success = same, conflict = !same, written = false, currentSha256 = existingSha }, same ? null : "Command failed.");
             }
 
             harness.Files[path] = newContent;

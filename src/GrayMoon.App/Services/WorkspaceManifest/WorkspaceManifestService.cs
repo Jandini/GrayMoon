@@ -980,14 +980,16 @@ internal static class WorkspaceRepositoryFileAccess
             },
             cancellationToken);
 
+        // A conflict comes back as a failed command that still carries the result, so read it before the failure.
+        var data = response.Data is null
+            ? null
+            : WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
+        if (data is { Conflict: true })
+            return (false, true, data.CurrentSha256, null);
         if (!response.Success)
             return (false, false, null, response.Error ?? $"Could not write {filePath}.");
-
-        var data = WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
         if (data is null)
             return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
-        if (data.Conflict)
-            return (false, true, data.CurrentSha256, null);
         if (!data.Success)
             return (false, false, null, data.ErrorMessage ?? $"Could not write {filePath}.");
         return (data.Written, false, data.CurrentSha256, null);
@@ -1022,14 +1024,15 @@ internal static class WorkspaceRepositoryFileAccess
             },
             cancellationToken);
 
+        var data = response.Data is null
+            ? null
+            : WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
+        if (data is { Conflict: true })
+            return (false, true, data.CurrentSha256, null);
         if (!response.Success)
             return (false, false, null, response.Error ?? $"Could not delete {filePath}.");
-
-        var data = WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
         if (data is null)
             return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
-        if (data.Conflict)
-            return (false, true, data.CurrentSha256, null);
         if (!data.Success)
             return (false, false, null, data.ErrorMessage ?? $"Could not delete {filePath}.");
         return (data.Written, false, null, null);
