@@ -148,6 +148,12 @@ article.content {
     gap: 0.35rem;
 }
 
+/* Set by js/top-bar-title-fit.js while the workspace name would overlap the GitHub icon and version.
+   visibility (not display) keeps their place, so the Worker badge does not move. */
+.header-version.header-version--hidden {
+    visibility: hidden;
+}
+
 .header-github-link,
 .header-github-link i {
     color: #858585 !important;

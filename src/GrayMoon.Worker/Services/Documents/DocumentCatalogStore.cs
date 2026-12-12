@@ -43,12 +43,19 @@ public static class DocumentCatalogStore
 
     private const int BusyTimeoutMilliseconds = 3000;
 
-    private static readonly HashSet<string> OwnedFileNames = new(StringComparer.OrdinalIgnoreCase)
-    {
+    /// <summary>The only names the cache writes or deletes in its folder. Anything else there is never touched.</summary>
+    private static readonly string[] CacheFileNames =
+    [
         DocumentCatalogPaths.IgnoreFileName,
         DocumentCatalogPaths.DatabaseFileName,
         DocumentCatalogPaths.JournalFileName,
-    };
+    ];
+
+    /// <summary>"SQLite format 3" and a NUL: the first 16 bytes of every SQLite database.</summary>
+    private static ReadOnlySpan<byte> SqliteHeaderMagic => "SQLite format 3\0"u8;
+
+    /// <summary>Where the header keeps <c>PRAGMA application_id</c>: 4 bytes, big-endian.</summary>
+    private const int ApplicationIdOffset = 68;
 
     private static int _providerReady;
 
@@ -63,8 +70,10 @@ public static class DocumentCatalogStore
     }
 
     /// <summary>
-    /// Null when the cache path is free or holds GrayMoon's cache; otherwise why it is not ours. A file, a link, or
-    /// a folder with anything but the cache's own files is a conflict.
+    /// Null when the cache can be kept at its path; otherwise why not. Only what the cache writes or deletes is
+    /// checked: a file or a link at the folder's path, a folder at one of the cache's file names, and a
+    /// <c>documents.db</c> that is another program's SQLite database. Other files in the folder (GrayMoon's agent
+    /// <c>context.json</c>, or anyone's) are never read, written or deleted, so they are no conflict.
     /// </summary>
     public static string? GetConflict(string contextRoot)
     {
@@ -77,13 +86,42 @@ public static class DocumentCatalogStore
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             return $"{folder} is a link; the documents index is not written through a link.";
 
-        foreach (var entry in info.EnumerateFileSystemInfos())
+        foreach (var name in CacheFileNames)
         {
-            if (entry is DirectoryInfo || !OwnedFileNames.Contains(entry.Name))
-                return $"{folder} holds {entry.Name}, which is not part of the documents index.";
+            var path = Path.Combine(folder, name);
+            if (Directory.Exists(path))
+                return $"A folder named {name} is in the way: {path}";
         }
 
+        var database = DocumentCatalogPaths.DatabaseFile(contextRoot);
+        if (IsForeignSqliteDatabase(database))
+            return $"{database} is another program's database; the documents index does not replace it.";
+
         return null;
+    }
+
+    /// <summary>
+    /// True for a SQLite database whose application id is not the catalog's. Read from the file header, without
+    /// SQLite, so a busy database is no conflict. A file that is missing, unreadable, too short or not SQLite at all
+    /// is not foreign: it is a damaged catalog (or one interrupted before its first commit), and the next scan
+    /// replaces it.
+    /// </summary>
+    private static bool IsForeignSqliteDatabase(string file)
+    {
+        Span<byte> header = stackalloc byte[ApplicationIdOffset + 4];
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) < header.Length)
+                return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return header[..SqliteHeaderMagic.Length].SequenceEqual(SqliteHeaderMagic)
+            && System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[ApplicationIdOffset..]) != ApplicationId;
     }
 
     /// <summary>The state of the cache, without writing anything.</summary>
@@ -106,7 +144,7 @@ public static class DocumentCatalogStore
         }
         catch (SqliteException)
         {
-            // Not a database, or a damaged one, inside a folder that is ours: the next scan replaces it.
+            // Not a database, or a damaged one (GetConflict found no other program's database): the next scan replaces it.
             return DocumentCatalogCondition.Missing;
         }
     }
