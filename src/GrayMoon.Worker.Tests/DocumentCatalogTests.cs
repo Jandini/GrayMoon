@@ -327,26 +327,84 @@ public sealed class DocumentCatalogStoreTests : IDisposable
         Assert.Equal([new DocumentCatalogRow("a.md", 500)], DocumentCatalogStore.ReadPage(_root.Path, null, 100).Rows);
     }
 
-    [Fact]
-    public void A_folder_that_is_not_the_cache_is_a_conflict_and_is_left_alone()
+    [Theory]
+    [InlineData("context.json")]
+    [InlineData("notes.txt")]
+    public void Other_files_in_the_folder_are_no_conflict_and_are_left_alone(string name)
     {
+        // GrayMoon's agent context.json shares the folder with the cache; any other file must not break it either.
         var folder = DocumentCatalogPaths.CacheFolder(_root.Path);
-        Directory.CreateDirectory(folder);
-        var theirs = Path.Combine(folder, "notes.txt");
+        Directory.CreateDirectory(Path.Combine(folder, "their-folder"));
+        var theirs = Path.Combine(folder, name);
         File.WriteAllText(theirs, "someone else's file");
 
-        Assert.Equal(DocumentCatalogCondition.Conflict, DocumentCatalogStore.GetCondition(_root.Path));
-        Assert.NotNull(DocumentCatalogStore.GetConflict(_root.Path));
-        Assert.Throws<InvalidOperationException>(() => Publish([("a.md", 10)]));
+        Assert.Null(DocumentCatalogStore.GetConflict(_root.Path));
+        Assert.Equal(DocumentCatalogCondition.Missing, DocumentCatalogStore.GetCondition(_root.Path));
+        Publish([("a.md", 10)]);
+        Assert.Equal(DocumentCatalogCondition.Ready, DocumentCatalogStore.GetCondition(_root.Path));
+
+        // A rebuild deletes only the cache's own files.
+        File.WriteAllText(DocumentCatalogPaths.DatabaseFile(_root.Path), "damaged");
+        Assert.True(Publish([("b.md", 20)]).Rebuilt);
+        Assert.Equal(["b.md"], _root.CatalogPaths());
         Assert.Equal("someone else's file", File.ReadAllText(theirs));
-        Assert.False(File.Exists(DocumentCatalogPaths.DatabaseFile(_root.Path)));
+        Assert.True(Directory.Exists(Path.Combine(folder, "their-folder")));
     }
 
     [Fact]
-    public void A_damaged_database_in_our_folder_is_missing_and_the_next_publish_replaces_it()
+    public void Another_programs_database_is_a_conflict_and_is_left_alone()
+    {
+        var folder = DocumentCatalogPaths.CacheFolder(_root.Path);
+        Directory.CreateDirectory(folder);
+        var file = DocumentCatalogPaths.DatabaseFile(_root.Path);
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ToString();
+        DocumentCatalogStore.EnsureProvider();
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE theirs (value TEXT); INSERT INTO theirs VALUES ('kept');";
+            command.ExecuteNonQuery();
+        }
+
+        var before = File.ReadAllBytes(file);
+
+        Assert.Equal(DocumentCatalogCondition.Conflict, DocumentCatalogStore.GetCondition(_root.Path));
+        Assert.Contains("another program's database", DocumentCatalogStore.GetConflict(_root.Path));
+        Assert.Throws<InvalidOperationException>(() => Publish([("a.md", 10)]));
+        Assert.Equal(before, File.ReadAllBytes(file));
+    }
+
+    [Fact]
+    public void A_folder_at_a_cache_file_name_is_a_conflict_and_is_left_alone()
+    {
+        var blocking = Path.Combine(DocumentCatalogPaths.CacheFolder(_root.Path), DocumentCatalogPaths.DatabaseFileName);
+        Directory.CreateDirectory(blocking);
+
+        Assert.Equal(DocumentCatalogCondition.Conflict, DocumentCatalogStore.GetCondition(_root.Path));
+        Assert.Throws<InvalidOperationException>(() => Publish([("a.md", 10)]));
+        Assert.True(Directory.Exists(blocking));
+    }
+
+    [Fact]
+    public void A_file_at_the_cache_folder_path_is_a_conflict_and_is_left_alone()
+    {
+        var blocking = DocumentCatalogPaths.CacheFolder(_root.Path);
+        File.WriteAllText(blocking, "theirs");
+
+        Assert.Equal(DocumentCatalogCondition.Conflict, DocumentCatalogStore.GetCondition(_root.Path));
+        Assert.Throws<InvalidOperationException>(() => Publish([("a.md", 10)]));
+        Assert.Equal("theirs", File.ReadAllText(blocking));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("short")]
+    [InlineData("this is not a database, and it is long enough to be read as a header")]
+    public void A_damaged_database_is_missing_and_the_next_publish_replaces_it(string content)
     {
         Publish([("a.md", 10)]);
-        File.WriteAllText(DocumentCatalogPaths.DatabaseFile(_root.Path), "this is not a database, and it is long enough to be read as a header");
+        File.WriteAllText(DocumentCatalogPaths.DatabaseFile(_root.Path), content);
 
         Assert.Equal(DocumentCatalogCondition.Missing, DocumentCatalogStore.GetCondition(_root.Path));
 
@@ -445,8 +503,7 @@ public sealed class DocumentCatalogCoordinatorTests : IDisposable
     public async Task A_conflicting_folder_stops_the_scan_and_stays_untouched()
     {
         _root.Write("a.md");
-        var theirs = Path.Combine(DocumentCatalogPaths.CacheFolder(_root.Path), "keep.txt");
-        Directory.CreateDirectory(Path.GetDirectoryName(theirs)!);
+        var theirs = DocumentCatalogPaths.CacheFolder(_root.Path);
         File.WriteAllText(theirs, "theirs");
         var coordinator = Coordinator();
 
@@ -455,6 +512,20 @@ public sealed class DocumentCatalogCoordinatorTests : IDisposable
         Assert.Equal(DocumentCatalogOutcomes.Conflict, result.Outcome);
         Assert.Equal(DocumentCatalogOutcomes.Conflict, coordinator.ReadPage(_root.Path, null, 100).State);
         Assert.Equal("theirs", File.ReadAllText(theirs));
+    }
+
+    [Fact]
+    public async Task The_agent_context_file_does_not_stop_the_scan()
+    {
+        _root.Write("a.md");
+        var context = _root.Write(".graymoon/context.json", "{\"workspaceId\":1}");
+        var coordinator = Coordinator();
+
+        var result = await coordinator.ReconcileAsync(_root.Path, null, CancellationToken.None);
+
+        Assert.Equal(DocumentCatalogOutcomes.Success, result.Outcome);
+        Assert.Equal(["a.md"], _root.CatalogPaths());
+        Assert.Equal("{\"workspaceId\":1}", File.ReadAllText(context));
     }
 
     [Fact]
