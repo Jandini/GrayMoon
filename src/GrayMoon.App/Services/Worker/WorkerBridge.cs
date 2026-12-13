@@ -29,7 +29,8 @@ public sealed class WorkerBridge(
     WorkerCommandCancelSender cancelSender,
     IOptions<WorkerBridgeOptions> options,
     ILogger<WorkerBridge> logger,
-    TimeProvider? timeProvider = null) : IWorkerBridge
+    TimeProvider? timeProvider = null,
+    WorkerCommandActivity? activity = null) : IWorkerBridge
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -82,6 +83,9 @@ public sealed class WorkerBridge(
         var isSelfUpdate = command == WorkerHubMethods.SelfUpdate;
         if (isSelfUpdate)
             connectionTracker.BeginSelfUpdate();
+
+        // Counted until the method returns, so the Worker badge shows activity for every command the App waits on.
+        using var inFlight = activity?.Begin();
 
         var requestId = Guid.NewGuid().ToString("N");
         var operationId = GrayMoonOperationContext.Current;

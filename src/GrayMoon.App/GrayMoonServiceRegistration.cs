@@ -88,6 +88,7 @@ public static class GrayMoonServiceRegistration
         services.AddHostedService<WorkerUpdateDesktopNotifier>();
         services.AddSingleton<WorkerQueueStateService>();
         services.AddSingleton<AppBackgroundWorkStateService>();
+        services.AddSingleton<WorkerCommandActivity>();
         services.AddSingleton<WorkerCommandCancelSender>();
         services.AddSingleton<OverlayCommandTerminalService>();
         services.AddScoped<IToastService, ToastService>();

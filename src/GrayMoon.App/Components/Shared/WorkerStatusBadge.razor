@@ -7,6 +7,7 @@
 @inject WorkerConnectionTracker WorkerConnectionTracker
 @inject WorkerQueueStateService WorkerQueueStateService
 @inject AppBackgroundWorkStateService AppBackgroundWork
+@inject WorkerCommandActivity WorkerCommands
 @inject OperationCoordinator Operations
 @inject IWorkerBridge WorkerBridge
 @inject NavigationManager NavigationManager
@@ -57,6 +58,7 @@ else
         WorkerConnectionTracker.OnStateChanged(OnWorkerStateChanged);
         WorkerQueueStateService.OnQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.OnStateChanged(OnQueueStateChanged);
+        WorkerCommands.OnChanged(OnQueueStateChanged);
         Operations.Changed += OnOperationChanged;
         _aiRunning = ReadAiRunning();
     }
@@ -116,14 +118,18 @@ else
     private bool AiRunning => !IsUpdating && State == WorkerConnectionState.Online && ReadAiRunning();
 
     /// <summary>
-    /// The dot pulses while AI work runs, while the Worker or GrayMoon has work queued, and while installing or
-    /// connecting; it is steady when the Worker is online with nothing to do, and still when it is offline.
+    /// The dot pulses while AI work runs, while the Worker runs a command for the App or has work queued, while
+    /// GrayMoon has work queued, and while installing or connecting; it is steady when the Worker is online with
+    /// nothing to do, and still when it is offline.
     /// </summary>
     private string DotAnimation =>
         IsUpdating
         || State == WorkerConnectionState.Connecting
         || (State == WorkerConnectionState.Online
-            && (AiRunning || WorkerQueueStateService.GetTotalPendingCount() > 0 || AppBackgroundWork.GetTotalPendingCount() > 0))
+            && (AiRunning
+                || WorkerCommands.IsBusy
+                || WorkerQueueStateService.GetTotalPendingCount() > 0
+                || AppBackgroundWork.GetTotalPendingCount() > 0))
             ? "gm-status-pill__dot--pulse"
             : string.Empty;
 
@@ -153,6 +159,7 @@ else
         WorkerConnectionTracker.RemoveStateChanged(OnWorkerStateChanged);
         WorkerQueueStateService.RemoveQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.RemoveStateChanged(OnQueueStateChanged);
+        WorkerCommands.RemoveChanged(OnQueueStateChanged);
         Operations.Changed -= OnOperationChanged;
     }
 }
