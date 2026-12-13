@@ -343,7 +343,7 @@ public sealed class ReturnToDefaultPlanTool(
             approval.ApprovalId,
             approval.ExpiresAt,
             payload,
-            message = "Ask the user to review and approve this in GrayMoon, AI Operations. Then call gm_return_to_default with the same selection and the approvalId. Without it, gm_return_to_default returns only the safe repositories.",
+            message = "Ask the user to review and approve this in GrayMoon, AI Operations. Then call gm_return_to_default with the same selection and the approvalId: it waits for the decision. Without it, gm_return_to_default returns only the safe repositories.",
         });
     }
 }
@@ -361,7 +361,8 @@ public sealed class ReturnToDefaultTool(
     IServiceScopeFactory scopeFactory,
     IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkerBridge worker,
-    TimeProvider clock) : IMcpTool
+    TimeProvider clock,
+    McpApprovalWait approvalWait) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default",
@@ -389,7 +390,7 @@ public sealed class ReturnToDefaultTool(
                     McpCapabilityPresets.MissingMessage("Returning repositories that need review", missing), new { missing });
             }
 
-            if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, McpReturnToDefault.Intent.Intent, cancellationToken) is { } notApproved)
+            if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, McpReturnToDefault.Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
                 return notApproved;
         }
 

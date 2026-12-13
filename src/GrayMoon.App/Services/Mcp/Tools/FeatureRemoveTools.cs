@@ -98,7 +98,7 @@ public sealed class FeatureRemovePlanTool(
             plan.PullRequestStatusUnknown,
             Repositories = repositories,
             Effects = "Removes the worktrees and the local Feature branches without force. Nothing is discarded, unlocked or force deleted, and no remote branch is deleted: a repository git refuses is kept with its reason.",
-            Message = "Ask the user to approve this removal in GrayMoon, then call gm_feature_remove with the approvalId.",
+            Message = "Show this to the user and tell them to approve the removal in GrayMoon, AI Operations, then call gm_feature_remove with the approvalId: it waits for the decision.",
         });
     }
 }
@@ -117,7 +117,8 @@ public sealed class FeatureRemoveTool(
     IServiceProvider rootServices,
     IWorkerBridge worker,
     TimeProvider clock,
-    IHostApplicationLifetime lifetime) : IMcpTool
+    IHostApplicationLifetime lifetime,
+    McpApprovalWait approvalWait) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_remove",
@@ -143,7 +144,7 @@ public sealed class FeatureRemoveTool(
         if (context!.IsWorkspace)
             return McpResult.Refused("NotAFeature", McpNextAction.ListContexts, "The Workspace context cannot be removed.");
         var approvalId = call.Arguments.StringOrNull("approvalId")!;
-        if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, FeatureRemoval.Intent.Intent, cancellationToken) is { } notApproved)
+        if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, FeatureRemoval.Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
             return notApproved;
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;

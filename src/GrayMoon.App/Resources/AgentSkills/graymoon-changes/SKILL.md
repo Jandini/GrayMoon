@@ -2,7 +2,7 @@
 name: graymoon-changes
 description: Review, stage and commit file changes across GrayMoon repositories in one call each. Use when summarizing what changed, staging files, or committing because the user asked.
 metadata:
-  graymoon-bundle: "3"
+  graymoon-bundle: "4"
 ---
 # Changes, staging and commits
 

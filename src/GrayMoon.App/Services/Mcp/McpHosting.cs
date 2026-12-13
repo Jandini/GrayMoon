@@ -19,6 +19,7 @@ public static class McpHosting
     {
         services.AddSingleton<McpAccessState>();
         services.AddSingleton<McpGrantStore>();
+        services.AddSingleton(new McpApprovalWait());
         // GrayMoon's own agent skills in the Workspace repository (plan 6.2).
         services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
 

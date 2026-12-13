@@ -27,7 +27,7 @@ public sealed class McpIntegrationToolTests
     ]);
 
     private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureId, int WorkspaceContextId, List<IntegrationRun> Runs)> StartAsync(
-        Func<Task>? beforeWave = null, List<string?>? checks = null, IntegrationPlan? plan = null)
+        Func<Task>? beforeWave = null, List<string?>? checks = null, IntegrationPlan? plan = null, TimeSpan? approvalWait = null)
     {
         var runs = new List<IntegrationRun>();
         var (integration, _) = McpFake<IWorkspaceIntegrationOperations>.Create(new()
@@ -40,7 +40,12 @@ public sealed class McpIntegrationToolTests
                 return RunAsync(run);
             },
         });
-        var server = await McpTestServer.StartAsync(s => s.AddScoped(_ => integration));
+        var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddScoped(_ => integration);
+            if (approvalWait is { } wait)
+                s.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(wait));
+        });
         server.Worker.IsWorkerConnected = true;
         var (workspaceId, workspaceContextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
@@ -61,6 +66,27 @@ public sealed class McpIntegrationToolTests
             checks?.Add(active);
             return new IntegrationRunResult(active is null ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Blocked, active ?? "2 pull requests were merged in 2 waves.", [], 2);
         }
+    }
+
+    [Fact]
+    public async Task An_execute_called_before_the_person_decided_waits_for_the_authorization_and_then_runs()
+    {
+        var (server, workspaceId, contextId, _, runs) = await StartAsync(approvalWait: TimeSpan.FromSeconds(30));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+        var authorizationId = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId, method = "squash" }))
+            .Payload.GetProperty("authorizationId").GetString()!;
+
+        var call = Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId, waitMs = 15000 });
+        await Task.Delay(200);
+        Assert.False(call.IsCompleted);
+        Assert.Empty(runs);
+
+        Assert.True(await server.Services.GetRequiredService<IntegrationAuthorizationStore>().ApproveAsync(authorizationId));
+
+        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Single(runs);
     }
 
     [Fact]

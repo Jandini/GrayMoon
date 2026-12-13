@@ -37,7 +37,8 @@ public enum ApprovalUseResult
 public sealed class OperationApprovalStore(
     IDbContextFactory<AppDbContext> dbContextFactory,
     OperationHoldStore holds,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<OperationApprovalStore>? logger = null)
 {
     public static readonly TimeSpan DefaultLifetime = TimeSpan.FromMinutes(30);
     internal const int SummaryLimit = 4000;
@@ -72,8 +73,42 @@ public sealed class OperationApprovalStore(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         db.OperationApprovals.Add(row);
         await db.SaveChangesAsync(cancellationToken);
+        logger?.LogInformation("AI approval {ApprovalId} requested: {Intent}, grant {GrantId}, workspace {WorkspaceId}, context {ContextId}. {Summary}",
+            row.ApprovalId, intent, grantId, scope.WorkspaceId, scope.ContextId?.Value, row.Summary);
         Changed?.Invoke();
         return ToApproval(row);
+    }
+
+    /// <summary>
+    /// The approval once a person decided it (or it expired), or as it still is after <paramref name="wait"/>. A
+    /// decision only changes a row, so this is what lets a waiting MCP call go on by itself.
+    /// </summary>
+    public async Task<OperationApproval?> WaitForDecisionAsync(string approvalId, TimeSpan wait, CancellationToken cancellationToken = default)
+    {
+        var deadline = timeProvider.GetUtcNow() + wait;
+        while (true)
+        {
+            // Subscribed before the read, so a decision made between the read and the wait is not missed.
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged() => changed.TrySetResult();
+            Changed += OnChanged;
+            try
+            {
+                var current = await GetAsync(approvalId, cancellationToken);
+                var remaining = deadline - timeProvider.GetUtcNow();
+                if (current is not { State: ApprovalState.Pending } || remaining <= TimeSpan.Zero)
+                    return current;
+
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                await Task.WhenAny(changed.Task, Task.Delay(remaining, timeProvider, timeout.Token));
+                await timeout.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                Changed -= OnChanged;
+            }
+        }
     }
 
     public async Task<OperationApproval?> GetAsync(string approvalId, CancellationToken cancellationToken = default)
@@ -151,6 +186,7 @@ public sealed class OperationApprovalStore(
                 .SetProperty(a => a.ConsumedAt, now), cancellationToken);
         if (won != 1)
             return ApprovalUseResult.Consumed;
+        logger?.LogInformation("AI approval {ApprovalId} used: {Intent}, grant {GrantId}", approvalId, intent, grantId);
         Changed?.Invoke();
         return ApprovalUseResult.Granted;
     }
@@ -169,9 +205,12 @@ public sealed class OperationApprovalStore(
             return false;
         }
 
+        var decidedAt = timeProvider.GetUtcNow().UtcDateTime;
         row.State = (int)decision;
-        row.DecidedAt = timeProvider.GetUtcNow().UtcDateTime;
+        row.DecidedAt = decidedAt;
         await db.SaveChangesAsync(cancellationToken);
+        logger?.LogInformation("AI approval {ApprovalId} {Decision} by a person: {Intent}, grant {GrantId}, {WaitedSeconds:0} s after the request",
+            approvalId, decision == ApprovalState.Approved ? "approved" : "denied", row.Intent, row.McpGrantId, (decidedAt - row.RequestedAt).TotalSeconds);
 
         if (decision == ApprovalState.Denied)
         {

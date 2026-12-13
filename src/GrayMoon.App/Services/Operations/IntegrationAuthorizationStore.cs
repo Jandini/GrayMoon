@@ -57,7 +57,8 @@ public enum IntegrationStartResult
 public sealed class IntegrationAuthorizationStore(
     IDbContextFactory<AppDbContext> dbContextFactory,
     OperationHoldStore holds,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<IntegrationAuthorizationStore>? logger = null)
 {
     /// <summary>How long a request waits for a person.</summary>
     public static readonly TimeSpan RequestLifetime = TimeSpan.FromMinutes(30);
@@ -94,8 +95,42 @@ public sealed class IntegrationAuthorizationStore(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         db.IntegrationAuthorizations.Add(row);
         await db.SaveChangesAsync(cancellationToken);
+        logger?.LogInformation("Integration authorization {AuthorizationId} requested: grant {GrantId}, workspace {WorkspaceId}, context {ContextId}. {Summary}",
+            row.AuthorizationId, grantId, workspaceId, contextId.Value, row.Summary);
         Changed?.Invoke();
         return ToAuthorization(row);
+    }
+
+    /// <summary>
+    /// The authorization once a person decided it (or it expired), or as it still is after <paramref name="wait"/>. A
+    /// decision only changes a row, so this is what lets a waiting MCP call go on by itself.
+    /// </summary>
+    public async Task<IntegrationAuthorization?> WaitForDecisionAsync(string authorizationId, TimeSpan wait, CancellationToken cancellationToken = default)
+    {
+        var deadline = timeProvider.GetUtcNow() + wait;
+        while (true)
+        {
+            // Subscribed before the read, so a decision made between the read and the wait is not missed.
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged() => changed.TrySetResult();
+            Changed += OnChanged;
+            try
+            {
+                var current = await GetAsync(authorizationId, cancellationToken);
+                var remaining = deadline - timeProvider.GetUtcNow();
+                if (current is not { State: IntegrationAuthorizationState.Pending } || remaining <= TimeSpan.Zero)
+                    return current;
+
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                await Task.WhenAny(changed.Task, Task.Delay(remaining, timeProvider, timeout.Token));
+                await timeout.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                Changed -= OnChanged;
+            }
+        }
     }
 
     public async Task<IntegrationAuthorization?> GetAsync(string authorizationId, CancellationToken cancellationToken = default)
@@ -141,7 +176,11 @@ public sealed class IntegrationAuthorizationStore(
                 .SetProperty(a => a.DecidedAt, now)
                 .SetProperty(a => a.ExpiresAt, now + RunLifetime), cancellationToken) == 1;
         if (approved)
+        {
+            logger?.LogInformation("Integration authorization {AuthorizationId} approved by a person", authorizationId);
             Changed?.Invoke();
+        }
+
         return approved;
     }
 
@@ -181,6 +220,7 @@ public sealed class IntegrationAuthorizationStore(
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.State, (int)IntegrationAuthorizationState.Running), cancellationToken);
         if (won != 1)
             return IntegrationStartResult.Used;
+        logger?.LogInformation("Integration authorization {AuthorizationId} started its run: grant {GrantId}", authorizationId, grantId);
         Changed?.Invoke();
         return IntegrationStartResult.Started;
     }
@@ -223,6 +263,7 @@ public sealed class IntegrationAuthorizationStore(
         row.State = (int)to;
         row.DecidedAt = Now;
         await db.SaveChangesAsync(cancellationToken);
+        logger?.LogInformation("Integration authorization {AuthorizationId} {Decision} by a person", authorizationId, to.ToString().ToLowerInvariant());
         Changed?.Invoke();
         return row;
     }

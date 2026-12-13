@@ -87,6 +87,8 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton<GrayMoon.App.Services.Jobs.OperationCoordinator>();
         builder.Services.AddGrayMoonMcpCore();
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
+        // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
+        builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();

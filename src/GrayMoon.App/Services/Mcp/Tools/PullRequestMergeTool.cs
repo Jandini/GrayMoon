@@ -11,8 +11,9 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// <summary>
 /// <c>gm_pull_request_merge</c>: a standalone merge of one open pull request, an irreversible remote action, so it
 /// needs the destructive capability and a person's one-time approval of that exact merge (pull request, expected head
-/// and method). The first call, without <c>approvalId</c>, requests the approval; the second, with it, merges through
-/// the existing facade, which hands the expected head to the provider: a head that moved is refused there. No merge
+/// and method). The first call, without <c>approvalId</c>, requests the approval and waits a bounded time for the
+/// decision (<see cref="McpApprovalWait"/>): approved in time, it merges in that call; otherwise a call with the
+/// <c>approvalId</c> waits again and merges. The merge goes through the existing facade, which hands the expected head to the provider: a head that moved is refused there. No merge
 /// is retried by GrayMoon. Policy is the page's: a read-only repository is refused.
 /// </summary>
 public sealed partial class PullRequestMergeTool(
@@ -21,14 +22,15 @@ public sealed partial class PullRequestMergeTool(
     McpOperations operations,
     OperationApprovalStore approvals,
     IServiceScopeFactory scopeFactory,
-    TimeProvider clock) : IMcpTool
+    TimeProvider clock,
+    McpApprovalWait approvalWait) : IMcpTool
 {
     public static OperationDescriptor Intent { get; } = new("pull-request.merge", OperationRisk.Destructive, Structural: false, "Merging pull request...");
 
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_merge",
         "Merge pull request",
-        "Merge one named pull request at an exact head (a whole Feature or Workspace: gm_integration_plan). Without approvalId: requests approval from a person in GrayMoon and changes nothing. With the approved approvalId and the same arguments: merges; a head that moved is refused by the provider.",
+        "Merge one named pull request at an exact head (a whole Feature or Workspace: gm_integration_plan). Asks a person to approve in GrayMoon and waits: once approved it merges. Still awaiting: call again with the same arguments and the approvalId. A moved head is refused by the provider.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -82,22 +84,33 @@ public sealed partial class PullRequestMergeTool(
         {
             var summary = $"Merge pull request {number} of {row.Name} ({method.ToString().ToLowerInvariant()}) at {sha[..12]}.";
             var approval = await approvals.RequestAsync(call.Caller.GrantId, Intent.Intent, scope, arguments, evidence, summary, cancellationToken);
-            return McpResult.ApprovalRequested(approval.ApprovalId, new
-            {
-                approval.ApprovalId,
-                approval.ExpiresAt,
-                Repository = row.Name,
-                PullRequest = number,
-                ExpectedHead = sha,
-                Method = method.ToString().ToLowerInvariant(),
-                row.PullRequest.Mergeable,
-                row.PullRequest.MergeableState,
-                Message = "Ask the user to approve this merge in GrayMoon, then call again with the same arguments and the approvalId.",
-            });
-        }
 
-        if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, Intent.Intent, cancellationToken) is { } notApproved)
+            // The person's approval reaches no agent by itself, so the request waits for it and then merges in this call.
+            var decided = await approvals.WaitForDecisionAsync(approval.ApprovalId, approvalWait.Wait, cancellationToken) ?? approval;
+            if (decided.State == ApprovalState.Denied)
+                return McpResult.Refused("ApprovalDenied", McpNextAction.AskUser, "A person denied this in GrayMoon. Do not retry; ask the user.");
+            if (decided.State != ApprovalState.Approved)
+            {
+                return McpResult.ApprovalRequested(approval.ApprovalId, new
+                {
+                    approval.ApprovalId,
+                    approval.ExpiresAt,
+                    Repository = row.Name,
+                    PullRequest = number,
+                    ExpectedHead = sha,
+                    Method = method.ToString().ToLowerInvariant(),
+                    row.PullRequest.Mergeable,
+                    row.PullRequest.MergeableState,
+                    Message = "Tell the user to approve this merge in GrayMoon, AI Operations, then call again with the same arguments and the approvalId: that call waits for the decision and merges.",
+                });
+            }
+
+            approvalId = approval.ApprovalId;
+        }
+        else if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
+        {
             return notApproved;
+        }
 
         var workspaceId = context.Workspace.WorkspaceId;
         return await operations.StartAsync(McpMutationStarts.Start(call, Intent, scope), async (op, ct) =>

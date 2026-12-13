@@ -27,7 +27,7 @@ public sealed class McpDestructiveToolTests
 
     // ---- gm_pull_request_merge ----
 
-    private static async Task<(McpTestServer Server, int WorkspaceId, int RepositoryId, List<object?[]> Merges)> StartMergeAsync()
+    private static async Task<(McpTestServer Server, int WorkspaceId, int RepositoryId, List<object?[]> Merges)> StartMergeAsync(TimeSpan? approvalWait = null)
     {
         var merges = new List<object?[]>();
         var (pullRequests, _) = McpFake<IWorkspacePullRequestOperations>.Create(new()
@@ -38,7 +38,12 @@ public sealed class McpDestructiveToolTests
                 return Task.FromResult(new MergeResult(true, null));
             },
         });
-        var server = await McpTestServer.StartAsync(s => s.AddScoped(_ => pullRequests));
+        var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddScoped(_ => pullRequests);
+            if (approvalWait is { } wait)
+                s.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(wait));
+        });
         var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
         var link = db.WorkspaceRepositories.Single(l => l.WorkspaceId == workspaceId);
@@ -84,6 +89,58 @@ public sealed class McpDestructiveToolTests
             new { workspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = Head, method = "squash", approvalId })).Payload;
         Assert.Equal("ApprovalUsed", again.GetProperty("reason").GetString());
         Assert.Single(merges);
+    }
+
+    // The 2026-12-13 session: the request returned at once, the person approved, and nothing told the agent, so the
+    // pull request was never merged. The request now waits for the decision and merges by itself.
+    [Fact]
+    public async Task A_merge_request_that_is_approved_while_it_waits_merges_in_the_same_call()
+    {
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(TimeSpan.FromSeconds(30));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge));
+        var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
+
+        var call = Call(client, "gm_pull_request_merge",
+            new { workspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = Head, method = "squash", waitMs = 15000 });
+        var approvalId = await PendingApprovalIdAsync(approvals);
+        Assert.False(call.IsCompleted);
+        Assert.Empty(merges);
+
+        Assert.True(await approvals.ApproveAsync(approvalId));
+
+        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Single(merges);
+    }
+
+    [Fact]
+    public async Task A_merge_request_that_is_denied_while_it_waits_merges_nothing()
+    {
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(TimeSpan.FromSeconds(30));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge));
+        var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
+
+        var call = Call(client, "gm_pull_request_merge",
+            new { workspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = Head, method = "squash" });
+        Assert.True(await approvals.DenyAsync(await PendingApprovalIdAsync(approvals), "user_ui"));
+
+        var denied = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("ApprovalDenied", denied.GetProperty("reason").GetString());
+        Assert.Empty(merges);
+    }
+
+    private static async Task<string> PendingApprovalIdAsync(OperationApprovalStore approvals)
+    {
+        for (var attempt = 0; attempt < 600; attempt++)
+        {
+            if ((await approvals.ListPendingAsync()).FirstOrDefault() is { } pending)
+                return pending.ApprovalId;
+            await Task.Delay(50);
+        }
+
+        throw new TimeoutException("The merge call did not request an approval.");
     }
 
     [Fact]
@@ -153,7 +210,7 @@ public sealed class McpDestructiveToolTests
         }],
     };
 
-    private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureContextId, GatedRemovalQueue Queue, Func<RemoveFeaturePlan>[] Plan, int WorkspaceContextId)> StartRemovalAsync()
+    private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureContextId, GatedRemovalQueue Queue, Func<RemoveFeaturePlan>[] Plan, int WorkspaceContextId)> StartRemovalAsync(TimeSpan? approvalWait = null)
     {
         var queue = new GatedRemovalQueue();
         Func<RemoveFeaturePlan>[] plan = [() => Plan(Head)];
@@ -165,6 +222,8 @@ public sealed class McpDestructiveToolTests
         {
             s.AddScoped(_ => features);
             s.AddSingleton<IFeatureRemovalQueue>(queue);
+            if (approvalWait is { } wait)
+                s.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(wait));
         });
         server.Worker.IsWorkerConnected = true;
         var (workspaceId, workspaceContextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
@@ -208,6 +267,28 @@ public sealed class McpDestructiveToolTests
 
         var settled = McpResultReader.Read(await Call(client, "gm_operation_status", new { operationId, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task A_removal_called_before_the_person_decided_waits_for_the_approval_and_then_runs()
+    {
+        var (server, workspaceId, contextId, queue, _, _) = await StartRemovalAsync(TimeSpan.FromSeconds(30));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge));
+        var approvalId = McpResultReader.Read(await Call(client, "gm_feature_remove_plan", new { workspaceId, contextId })).Payload.GetProperty("approvalId").GetString()!;
+
+        var call = Call(client, "gm_feature_remove", new { workspaceId, contextId, approvalId, waitMs = 0 });
+        await Task.Delay(200);
+        Assert.False(call.IsCompleted);
+        Assert.Empty(queue.Enqueued);
+
+        Assert.True(await ApproveAsync(server, approvalId));
+
+        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.NotNull(receipt.GetProperty("operationId").GetString());
+        await queue.Enqueue.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Single(queue.Enqueued);
+        queue.Complete(workspaceId, new WorkspaceFeatureContextId(contextId), new OperationResult(true));
     }
 
     [Fact]

@@ -114,7 +114,7 @@ public sealed class IntegrationPlanTool(
             Targets = targets,
             Effects = Integration.Effects(plan.IsWorkspaceContext),
             Lifetime = $"The person's authorization lasts {IntegrationAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
-            Message = "Ask the user to authorize this integration in GrayMoon, then call gm_integration_execute with the authorizationId.",
+            Message = "Show this to the user and tell them to authorize the integration in GrayMoon, AI Operations, then call gm_integration_execute with the authorizationId: it waits for the decision.",
         });
     }
 }
@@ -130,7 +130,8 @@ public sealed class IntegrationExecuteTool(
     IntegrationAuthorizationStore authorizations,
     IServiceScopeFactory scopeFactory,
     IWorkerBridge worker,
-    McpGrantStore grants) : IMcpTool
+    McpGrantStore grants,
+    McpApprovalWait approvalWait) : IMcpTool
 {
     /// <summary>
     /// Checked before every wave: the authorization is still running, the client still has its access with every
@@ -155,7 +156,7 @@ public sealed class IntegrationExecuteTool(
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
-            McpProperty.String("authorizationId", "The authorization id from gm_integration_plan, once a person authorized it.", required: true, maxLength: 64),
+            McpProperty.String("authorizationId", "The authorization id from gm_integration_plan. Waits for the person's decision.", required: true, maxLength: 64),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.Destructive,
@@ -177,10 +178,14 @@ public sealed class IntegrationExecuteTool(
         if (authorization is null || authorization.GrantId != call.Caller.GrantId
             || authorization.WorkspaceId != context!.Workspace.WorkspaceId || authorization.ContextId != context.ContextId)
             return McpResult.Refused("AuthorizationNotFound", McpNextAction.FixArguments, "No integration authorization with this id was made for this client and context.");
+
+        // The person's decision reaches no agent by itself, so a call made before it waits for it.
+        if (authorization.State == IntegrationAuthorizationState.Pending && approvalWait.Wait > TimeSpan.Zero)
+            authorization = await authorizations.WaitForDecisionAsync(authorizationId, approvalWait.Wait, cancellationToken) ?? authorization;
         switch (authorization.State)
         {
             case IntegrationAuthorizationState.Pending:
-                return McpResult.Refused("AuthorizationPending", McpNextAction.AskUser, "A person has not authorized this integration yet. Ask the user to authorize it in GrayMoon, AI Operations.");
+                return McpResult.Refused("AuthorizationPending", McpNextAction.Wait, McpApprovalGate.PendingMessage);
             case IntegrationAuthorizationState.Denied:
                 return McpResult.Refused("ApprovalDenied", McpNextAction.AskUser, "A person denied this integration. Do not retry; ask the user.");
             case IntegrationAuthorizationState.Expired:
