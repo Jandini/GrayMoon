@@ -38,6 +38,12 @@
                                 Switch Branch
                             </button>
                         </li>
+                        @if (HasReferenceRepos)
+                        {
+                            <li class="nav-item ms-auto align-self-center ps-3" role="presentation">
+                                <span class="text-muted small text-nowrap">Read only repositories are not affected</span>
+                            </li>
+                        }
                     </ul>
 
                     @if (activeTab == "newbranch")
@@ -177,17 +183,12 @@
                 </div>
                 <div class="modal-footer">
                     <div class="d-flex gap-2 align-items-center me-auto">
-                        @if (HasReferenceRepos)
-                        {
-                            <span class="text-muted small text-nowrap">Read only repositories are not affected</span>
-                        }
                         @if (HasTaggedRepos)
                         {
                             <div class="form-check mb-0">
-                                <input class="form-check-input form-check-input-gray" type="checkbox" id="branch-modal-skip-tags"
-                                       style="@(!skipReposOnTags ? "opacity: 0.4;" : "")"
+                                <input class="form-check-input form-check-input-gray branch-modal-skip-tags" type="checkbox" id="branch-modal-skip-tags"
                                        @bind="skipReposOnTags" />
-                                <label class="form-check-label" for="branch-modal-skip-tags"
+                                <label class="form-check-label text-nowrap" for="branch-modal-skip-tags"
                                        title="Repositories checked out on a tag will not be affected">
                                     Skip repos on tags
                                 </label>
