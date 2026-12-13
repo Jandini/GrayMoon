@@ -34,6 +34,8 @@
     <!-- GrayMoon's own agent skills (AgentSkillBundle). The logical name keeps the skill folder. -->
     <EmbeddedResource Include="Resources\AgentSkills\*\SKILL.md" LogicalName="AgentSkills/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="Resources\uninstall-worker.ps1" />
+    <!-- The moon the MCP server advertises in serverInfo.icons (McpServerIcons); copies of GrayMoon.Desktop's res\moon_32/64.png. -->
+    <EmbeddedResource Include="Resources\Mcp\moon-*.png" LogicalName="Mcp/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!--

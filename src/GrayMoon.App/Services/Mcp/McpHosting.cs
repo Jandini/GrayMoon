@@ -81,7 +81,7 @@ public static class McpHosting
         services
             .AddMcpServer(options =>
             {
-                options.ServerInfo = new Implementation { Name = McpClients.ServerName, Title = "GrayMoon", Version = version };
+                options.ServerInfo = new Implementation { Name = McpClients.ServerName, Title = "GrayMoon", Version = version, Icons = McpServerIcons.All };
                 // MCP first: the guidance travels with the server, so it reaches a client that has no GrayMoon skill.
                 options.ServerInstructions = McpServerInstructions.Text;
                 options.Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = false } };

@@ -129,6 +129,38 @@ public sealed class McpEndpointTests
     }
 
     [Fact]
+    public void Server_icons_are_the_embedded_moon_pngs()
+    {
+        Assert.Equal(["32x32", "64x64"], McpServerIcons.All.Select(i => i.Sizes![0]));
+        Assert.All(McpServerIcons.All, i => Assert.StartsWith("data:image/png;base64,iVBORw0KGgo", i.Source));
+    }
+
+    [Fact]
+    public async Task Initialize_carries_the_moon_as_inline_png_icons()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var token = await server.GrantAsync();
+        using var http = server.CreateHttpClient();
+        var request = McpTestServer.JsonRpcPost(server.Endpoint, token, "initialize");
+        request.Content = new StringContent(
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}""",
+            System.Text.Encoding.UTF8, "application/json");
+
+        using var response = await http.SendAsync(request);
+        var icons = ReadSseResult(await response.Content.ReadAsStringAsync()).GetProperty("serverInfo").GetProperty("icons");
+
+        Assert.Equal(["32x32", "64x64"], icons.EnumerateArray().Select(i => i.GetProperty("sizes")[0].GetString()));
+        foreach (var icon in icons.EnumerateArray())
+        {
+            Assert.Equal("image/png", icon.GetProperty("mimeType").GetString());
+            var source = icon.GetProperty("src").GetString()!;
+            Assert.StartsWith("data:image/png;base64,", source);
+            var png = Convert.FromBase64String(source["data:image/png;base64,".Length..]);
+            Assert.Equal([0x89, (byte)'P', (byte)'N', (byte)'G'], png[..4]);
+        }
+    }
+
+    [Fact]
     public async Task Discover_carries_a_long_time_to_live()
     {
         await using var server = await McpTestServer.StartAsync();
