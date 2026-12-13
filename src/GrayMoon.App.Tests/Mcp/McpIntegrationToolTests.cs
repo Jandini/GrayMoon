@@ -26,12 +26,13 @@ public sealed class McpIntegrationToolTests
         new IntegrationTarget(3, "example-docs", 1, null, null, IntegrationTargetState.NoWork, "no open pull request"),
     ]);
 
-    private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureId, int WorkspaceContextId, List<IntegrationRun> Runs)> StartAsync(Func<Task>? beforeWave = null, List<string?>? checks = null)
+    private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureId, int WorkspaceContextId, List<IntegrationRun> Runs)> StartAsync(
+        Func<Task>? beforeWave = null, List<string?>? checks = null, IntegrationPlan? plan = null)
     {
         var runs = new List<IntegrationRun>();
         var (integration, _) = McpFake<IWorkspaceIntegrationOperations>.Create(new()
         {
-            ["PlanAsync"] = _ => Task.FromResult(Plan),
+            ["PlanAsync"] = _ => Task.FromResult(plan ?? Plan),
             ["RunAsync"] = args =>
             {
                 var run = (IntegrationRun)args[0]!;
@@ -134,19 +135,58 @@ public sealed class McpIntegrationToolTests
     }
 
     [Fact]
-    public async Task Integration_needs_commit_push_and_destructive_and_a_Feature()
+    public async Task Integration_needs_commit_push_and_destructive()
     {
-        var (server, workspaceId, contextId, workspaceContextId, runs) = await StartAsync();
+        var (server, workspaceId, contextId, _, runs) = await StartAsync();
         await using var owned = server;
         await using var mergeOnly = await server.ConnectAsync(await server.GrantAsync("cursor", McpCapabilities.Read | McpCapabilities.Destructive));
 
         var refused = McpResultReader.Read(await Call(mergeOnly, "gm_integration_plan", new { workspaceId, contextId, method = "merge" })).Payload;
 
         Assert.Equal("CapabilityRequired", refused.GetProperty("reason").GetString());
-        await using var full = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
-        var notFeature = McpResultReader.Read(await Call(full, "gm_integration_plan", new { workspaceId, contextId = workspaceContextId, method = "merge" })).Payload;
-        Assert.Equal("NotAFeature", notFeature.GetProperty("reason").GetString());
         Assert.Empty(runs);
+    }
+
+    [Fact]
+    public async Task The_main_checkouts_are_planned_and_the_person_is_told_that_checkouts_return_to_default()
+    {
+        var (server, workspaceId, _, workspaceContextId, runs) = await StartAsync(plan: Plan with
+        {
+            IsWorkspaceContext = true,
+            Targets = [.. Plan.Targets.Select(t => t with { Branch = "feature-one", DefaultBranch = "main" })],
+        });
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+
+        var (status, plan) = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId = workspaceContextId, method = "squash" }));
+
+        Assert.Contains("state=awaiting_approval", status);
+        Assert.Contains("return to the default branch", plan.GetProperty("effects").GetString());
+        var authorizationId = plan.GetProperty("authorizationId").GetString()!;
+        var authorization = await server.Services.GetRequiredService<IntegrationAuthorizationStore>().GetAsync(authorizationId);
+        Assert.Contains("the main checkouts", authorization!.Summary);
+        Assert.Contains("returns to its default branch", authorization.Summary);
+        Assert.Empty(runs);
+    }
+
+    [Fact]
+    public async Task A_plan_with_a_repository_that_needs_a_pull_request_requests_no_authorization()
+    {
+        var (server, workspaceId, contextId, _, _) = await StartAsync(plan: new IntegrationPlan(null,
+        [
+            new IntegrationTarget(1, "example-core", 1, 11, new string('a', 40), IntegrationTargetState.Pending, null, "feature-one", "main"),
+            new IntegrationTarget(2, "example-client", 2, null, new string('c', 40), IntegrationTargetState.NeedsPullRequest,
+                "1 commits beyond main on feature-one and no open pull request; open one and plan again", "feature-one", "main"),
+        ]));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+
+        var refused = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId, method = "merge" })).Payload;
+
+        Assert.Equal("NeedsPullRequest", refused.GetProperty("reason").GetString());
+        Assert.Contains("example-client", refused.GetProperty("message").GetString());
+        await using var db = await server.CreateDbAsync();
+        Assert.Empty(db.IntegrationAuthorizations);
     }
 
     [Fact]

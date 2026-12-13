@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -19,12 +20,25 @@ public sealed record IntegrationRepositoryFacts(
     int? OutgoingCommits,
     int? PullRequestNumber,
     string? PullRequestState,
-    bool PullRequestMerged);
+    bool PullRequestMerged,
+    string? BranchName = null,
+    string? DefaultBranchName = null,
+    int? AheadOfDefault = null);
 
 public sealed record IntegrationContextFacts(bool IsFeature, IReadOnlyList<IntegrationRepositoryFacts> Repositories);
 
 /// <summary>The provider's current view of one pull request, read just before its merge.</summary>
 public sealed record IntegrationPullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
+
+/// <summary>
+/// One repository the integration asked to return to the default branch. <paramref name="Settled"/> is true when it is
+/// on the default branch now (or was), or the policy leaves it out (read only, on a tag); false when it was not safe to
+/// return without a person or the return failed, and <paramref name="Message"/> says why.
+/// </summary>
+public sealed record IntegrationReturnOutcome(int RepositoryId, string Name, bool Settled, string Message);
+
+/// <param name="Error">Set when the repositories could not be read at all; then nothing was returned.</param>
+public sealed record IntegrationReturnResult(string? Error, IReadOnlyList<IntegrationReturnOutcome> Repositories);
 
 /// <summary>The existing services the integration composes; a seam so the engine is tested without GitHub or a Worker.</summary>
 public interface IIntegrationSteps
@@ -39,6 +53,13 @@ public interface IIntegrationSteps
     Task<string?> RefreshAfterMergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> mergedRepositoryIds, CancellationToken cancellationToken);
 
     Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Workspace context only: reads the repositories again (fetch and pull request refresh) and returns to the default
+    /// branch those that Return to Default for AI agents rates safe (no commit can be lost). A risky one is never forced
+    /// and no remote branch is deleted; the outcome names each repository.
+    /// </summary>
+    Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
 }
 
 /// <summary>The real steps over the existing facades and the pull request service.</summary>
@@ -56,32 +77,49 @@ public sealed class IntegrationSteps(
             .SingleOrDefaultAsync(c => c.WorkspaceFeatureContextId == contextId.Value && c.WorkspaceId == workspaceId, cancellationToken);
         if (context is null)
             return null;
-        if (context.Kind != WorkspaceFeatureContextKind.Feature)
-            return new IntegrationContextFacts(false, []);
+        var isFeature = context.Kind == WorkspaceFeatureContextKind.Feature;
 
-        var members = await db.WorkspaceFeatureRepositories.AsNoTracking()
-            .Where(r => r.WorkspaceFeatureContextId == contextId.Value && r.State != WorkspaceFeatureRepositoryState.Removed)
-            .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.IsReferenceSnapshot, cancellationToken);
+        // A Feature reads its members (read only = a detached snapshot) and its own pull request table; the Workspace
+        // context reads every linked repository and the Workspace pull request rows, as the rest of the MCP reads do.
+        Dictionary<int, bool> members;
+        if (isFeature)
+        {
+            members = await db.WorkspaceFeatureRepositories.AsNoTracking()
+                .Where(r => r.WorkspaceFeatureContextId == contextId.Value && r.State != WorkspaceFeatureRepositoryState.Removed)
+                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.IsReferenceSnapshot, cancellationToken);
+        }
+        else
+        {
+            members = await db.WorkspaceRepositories.AsNoTracking()
+                .Where(l => l.WorkspaceId == workspaceId)
+                .ToDictionaryAsync(l => l.WorkspaceRepositoryId, l => l.IsReference, cancellationToken);
+        }
+
         var memberIds = members.Keys.ToList();
         var links = await db.WorkspaceRepositories.AsNoTracking()
             .Where(l => l.WorkspaceId == workspaceId && memberIds.Contains(l.WorkspaceRepositoryId))
-            .Select(l => new { l.WorkspaceRepositoryId, l.RepositoryId, l.Repository!.RepositoryName })
+            .Select(l => new { l.WorkspaceRepositoryId, l.RepositoryId, l.Repository!.RepositoryName, l.DefaultBranchName })
             .ToListAsync(cancellationToken);
         var states = await db.WorkspaceRepositoryContextStates.AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(s.WorkspaceRepositoryId))
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
-        var prs = await db.WorkspaceRepositoryContextPullRequests.AsNoTracking()
-            .Where(p => p.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(p.WorkspaceRepositoryId))
-            .ToDictionaryAsync(p => p.WorkspaceRepositoryId, cancellationToken);
+        Dictionary<int, (int? Number, string? State, bool Merged)> prs = isFeature
+            ? await db.WorkspaceRepositoryContextPullRequests.AsNoTracking()
+                .Where(p => p.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(p.WorkspaceRepositoryId))
+                .ToDictionaryAsync(p => p.WorkspaceRepositoryId, p => (p.PullRequestNumber, p.State, p.MergedAt != null), cancellationToken)
+            : await db.WorkspaceRepositoryPullRequests.AsNoTracking()
+                .Where(p => memberIds.Contains(p.WorkspaceRepositoryId))
+                .ToDictionaryAsync(p => p.WorkspaceRepositoryId, p => (p.PullRequestNumber, p.State, p.MergedAt != null), cancellationToken);
 
-        return new IntegrationContextFacts(true, links.Select(l =>
+        return new IntegrationContextFacts(isFeature, links.Select(l =>
         {
             var state = states.GetValueOrDefault(l.WorkspaceRepositoryId);
-            var pr = prs.GetValueOrDefault(l.WorkspaceRepositoryId);
+            var pr = prs.TryGetValue(l.WorkspaceRepositoryId, out var row) ? row : default;
             return new IntegrationRepositoryFacts(
                 l.RepositoryId, l.RepositoryName, state?.DependencyLevel, members[l.WorkspaceRepositoryId],
                 state?.HeadCommit, state?.BranchHasUpstream, state?.OutgoingCommits,
-                pr?.PullRequestNumber, pr?.State, pr?.MergedAt is not null);
+                pr.Number, pr.State, pr.Merged,
+                state?.BranchName, l.DefaultBranchName, state?.DefaultBranchAheadCommits);
         }).ToList());
     }
 
@@ -98,11 +136,21 @@ public sealed class IntegrationSteps(
     {
         await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
         {
-            var branches = await db.WorkspaceRepositoryContextStates.AsNoTracking()
-                .Where(s => s.WorkspaceFeatureContextId == contextId.Value && mergedRepositoryIds.Contains(s.WorkspaceRepository!.RepositoryId))
-                .Select(s => new { s.WorkspaceRepository!.RepositoryId, s.BranchName })
-                .ToDictionaryAsync(s => s.RepositoryId, s => s.BranchName, cancellationToken);
-            await pullRequests.RefreshContextPullRequestsAsync(workspaceId, contextId.Value, branches, force: true, cancellationToken);
+            var isFeature = await db.WorkspaceFeatureContexts.AsNoTracking()
+                .AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value && c.Kind == WorkspaceFeatureContextKind.Feature, cancellationToken);
+            if (isFeature)
+            {
+                var branches = await db.WorkspaceRepositoryContextStates.AsNoTracking()
+                    .Where(s => s.WorkspaceFeatureContextId == contextId.Value && mergedRepositoryIds.Contains(s.WorkspaceRepository!.RepositoryId))
+                    .Select(s => new { s.WorkspaceRepository!.RepositoryId, s.BranchName })
+                    .ToDictionaryAsync(s => s.RepositoryId, s => s.BranchName, cancellationToken);
+                await pullRequests.RefreshContextPullRequestsAsync(workspaceId, contextId.Value, branches, force: true, cancellationToken);
+            }
+            else
+            {
+                // The Workspace context keeps its pull requests on the Workspace rows, read for the branch now checked out.
+                await pullRequests.RefreshPullRequestsAsync(workspaceId, mergedRepositoryIds.ToList(), force: true, cancellationToken);
+            }
         }
 
         var errors = new Dictionary<int, string>();
@@ -117,4 +165,44 @@ public sealed class IntegrationSteps(
             new StartUpdateAndPush(workspaceId, contextId, MaxLevel: null, CommitMessage: null, IncludeDepsInCommitMessage: true, RestorePackages: false, Origin: "integration"),
             new UpdateAndPushObserver(ReportProgress: m => progress?.Report(new OperationProgress(m))),
             cancellationToken);
+
+    public async Task<IntegrationReturnResult> ReturnToDefaultAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    {
+        var plan = await sync.AnalyzeReturnToDefaultAsync(workspaceId, contextId, repositoryIds.ToList(), progress, cancellationToken);
+        if (plan.AnalysisFailed)
+            return new IntegrationReturnResult(plan.AnalysisError ?? "The repositories could not be read.", []);
+
+        // The same safety rules as gm_return_to_default: the integration's authorization covers safe returns only.
+        var entries = McpReturnToDefault.Classify(plan, deleteRemoteBranches: false);
+        var outcomes = new List<IntegrationReturnOutcome>();
+        foreach (var e in entries)
+        {
+            var name = e.Repository.RepositoryName;
+            switch (e.Kind)
+            {
+                case McpReturnToDefault.Kind.AlreadyOnDefault:
+                    outcomes.Add(new(e.Repository.RepositoryId, name, true, "Already on the default branch."));
+                    break;
+                case McpReturnToDefault.Kind.Skipped:
+                    outcomes.Add(new(e.Repository.RepositoryId, name, true, e.Repository.IsReference ? "Read only; left untouched." : "On a tag; left untouched."));
+                    break;
+                case McpReturnToDefault.Kind.NeedsReview:
+                    outcomes.Add(new(e.Repository.RepositoryId, name, false, "Not safe to return without a person: " + string.Join(", ", e.Risks) + "."));
+                    break;
+            }
+        }
+
+        var safe = entries.Where(e => e.Kind == McpReturnToDefault.Kind.Safe).ToList();
+        if (safe.Count > 0)
+        {
+            foreach (var (repositoryId, result) in await McpReturnToDefault.ExecuteAsync(sync, workspaceId, contextId, safe, progress, cancellationToken))
+                outcomes.Add(new(repositoryId, result.Target, result.Status is OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.Skipped, result.Message ?? ""));
+        }
+
+        // A repository the analysis did not answer for was not returned; it is never read as settled.
+        foreach (var id in repositoryIds.Where(id => outcomes.All(o => o.RepositoryId != id)))
+            outcomes.Add(new(id, $"repository {id}", false, "Its state could not be read, so it was not returned."));
+        return new IntegrationReturnResult(null, outcomes);
+    }
 }

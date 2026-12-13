@@ -217,15 +217,23 @@ public static class McpReturnToDefault
 
     /// <summary>Runs the returns, one call per remote and force choice. Force only where <see cref="Entry.Force"/> says so.</summary>
     public static async Task<List<OperationTargetResult>> ExecuteAsync(
-        IWorkspaceSyncOperations sync, McpContextRef context, IReadOnlyList<Entry> run, IProgress<OperationProgress> progress, CancellationToken cancellationToken)
+        IWorkspaceSyncOperations sync, McpContextRef context, IReadOnlyList<Entry> run, IProgress<OperationProgress> progress, CancellationToken cancellationToken) =>
+        [.. (await ExecuteAsync(sync, context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), run, progress, cancellationToken)).Select(r => r.Result)];
+
+    /// <summary>
+    /// The same returns for a caller that has no <see cref="McpContextRef"/> (the integration run, which already holds
+    /// the Workspace's structural lock), with each result keyed by repository id.
+    /// </summary>
+    public static async Task<List<(int RepositoryId, OperationTargetResult Result)>> ExecuteAsync(
+        IWorkspaceSyncOperations sync, int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<Entry> run, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
-        var targets = new List<OperationTargetResult>();
+        var targets = new List<(int RepositoryId, OperationTargetResult Result)>();
         foreach (var group in run.GroupBy(e => (e.DeleteRemote, e.Force)).OrderBy(g => g.Key.DeleteRemote).ThenBy(g => g.Key.Force))
         {
             var entries = group.ToList();
             var result = await sync.ExecuteReturnToDefaultAsync(
-                context.Workspace.WorkspaceId,
-                new WorkspaceFeatureContextId(context.ContextId),
+                workspaceId,
+                contextId,
                 entries.Select(e => e.Repository.RepositoryId).ToList(),
                 new ReturnToDefaultOptions(DeleteRemoteBranch: group.Key.DeleteRemote, AllowForceDeleteLocalBranch: group.Key.Force, CloseOpenPullRequest: false),
                 progress,
@@ -236,18 +244,19 @@ public static class McpReturnToDefault
             foreach (var e in entries)
             {
                 var name = e.Repository.RepositoryName;
-                if (errors.TryGetValue(e.Repository.RepositoryId, out var error))
-                    targets.Add(new OperationTargetResult(name, OperationOutcomeStatus.Failed, error));
-                else if (skipped.TryGetValue(e.Repository.RepositoryId, out var skip))
-                    targets.Add(new OperationTargetResult(name, OperationOutcomeStatus.Skipped, skip.Message));
+                var id = e.Repository.RepositoryId;
+                if (errors.TryGetValue(id, out var error))
+                    targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Failed, error)));
+                else if (skipped.TryGetValue(id, out var skip))
+                    targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Skipped, skip.Message)));
                 else if (!result.Success && errors.Count == 0)
-                    targets.Add(new OperationTargetResult(name, OperationOutcomeStatus.Failed, result.Error ?? "Return to default failed."));
+                    targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Failed, result.Error ?? "Return to default failed.")));
                 else
                 {
                     var warning = warnings.FirstOrDefault(w => w.Contains(name, StringComparison.OrdinalIgnoreCase));
                     var kept = !e.DeleteRemote && e.Repository.HasUpstream ? " The remote branch was kept." : "";
-                    targets.Add(new OperationTargetResult(name, OperationOutcomeStatus.Succeeded,
-                        (warning ?? $"On {e.Repository.DefaultBranch ?? "the default branch"}; branch {e.Repository.CurrentBranch} deleted locally.") + kept));
+                    targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Succeeded,
+                        (warning ?? $"On {e.Repository.DefaultBranch ?? "the default branch"}; branch {e.Repository.CurrentBranch} deleted locally.") + kept)));
                 }
             }
         }

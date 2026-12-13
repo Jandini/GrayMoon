@@ -22,22 +22,55 @@ public sealed class IntegrationEngineTests
     private const int WorkspaceId = 3;
     private static readonly WorkspaceFeatureContextId Feature = new(21);
 
-    /// <summary>A Feature with three repositories in a chain: 1 (level 1) - 2 (level 2) - 3 (level 3).</summary>
+    private const string Branch = "feature-one";
+
+    /// <summary>A Feature with three repositories in a chain on <see cref="Branch"/>: 1 (level 1) - 2 (level 2) - 3 (level 3).</summary>
     private sealed class FakeSteps : IIntegrationSteps
     {
         public bool IsFeature { get; init; } = true;
         public Dictionary<int, IntegrationRepositoryFacts> Repos { get; } = new()
         {
-            [1] = new(1, "example-core", 1, false, Sha('a'), true, 0, 11, "open", false),
-            [2] = new(2, "example-api", 2, false, Sha('b'), true, 0, 12, "open", false),
-            [3] = new(3, "example-web", 3, false, Sha('c'), true, 0, 13, "open", false),
+            [1] = new(1, "example-core", 1, false, Sha('a'), true, 0, 11, "open", false, Branch, "main", 1),
+            [2] = new(2, "example-api", 2, false, Sha('b'), true, 0, 12, "open", false, Branch, "main", 1),
+            [3] = new(3, "example-web", 3, false, Sha('c'), true, 0, 13, "open", false, Branch, "main", 1),
         };
         public Dictionary<int, string> LiveHeads { get; } = new() { [1] = Sha('a'), [2] = Sha('b'), [3] = Sha('c') };
         public List<(int Repo, string Head)> Merges { get; } = [];
         public List<string> Log { get; } = [];
         public Func<int, Exception?> MergeThrows { get; set; } = _ => null;
 
+        /// <summary>Repositories the return refuses as not safe (a person's review), with the reason.</summary>
+        public Dictionary<int, string> NotSafeToReturn { get; } = [];
+
         public static string Sha(char c) => new(c, 40);
+
+        /// <summary>A repository on <see cref="Branch"/> without a pull request and without commits of its own.</summary>
+        public void AddUnchanged(int id, string name, int level)
+        {
+            Repos[id] = new(id, name, level, false, Sha((char)('k' + id)), true, 0, null, null, false, Branch, "main", 0);
+            LiveHeads[id] = Repos[id].HeadCommit!;
+        }
+
+        /// <summary>The Workspace context's return: safe repositories check out main; the others stay as they are.</summary>
+        public Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add($"return {string.Join(",", repositoryIds.OrderBy(id => id))}");
+            var outcomes = new List<IntegrationReturnOutcome>();
+            foreach (var id in repositoryIds)
+            {
+                var r = Repos[id];
+                if (NotSafeToReturn.TryGetValue(id, out var why))
+                {
+                    outcomes.Add(new(id, r.Name, false, "Not safe to return without a person: " + why + "."));
+                    continue;
+                }
+
+                Repos[id] = r with { BranchName = "main", AheadOfDefault = 0 };
+                outcomes.Add(new(id, r.Name, true, "On main; branch deleted locally."));
+            }
+
+            return Task.FromResult(new IntegrationReturnResult(null, outcomes));
+        }
 
         public Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
             Task.FromResult<IntegrationContextFacts?>(new(IsFeature, Repos.Values.ToList()));
@@ -67,10 +100,11 @@ public sealed class IntegrationEngineTests
         public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
             Log.Add("update-and-push");
-            foreach (var r in Repos.Values.Where(r => !r.PullRequestMerged).ToList())
+            var mergedLevel = Repos.Values.Where(r => r.PullRequestMerged).Max(r => r.Level ?? 0);
+            foreach (var r in Repos.Values.Where(r => !r.PullRequestMerged && r.BranchName != "main" && r.Level > mergedLevel).ToList())
             {
                 var moved = Sha((char)(r.HeadCommit![0] + 3));
-                Repos[r.RepositoryId] = r with { HeadCommit = moved };
+                Repos[r.RepositoryId] = r with { HeadCommit = moved, AheadOfDefault = (r.AheadOfDefault ?? 0) + 1 };
                 LiveHeads[r.RepositoryId] = moved;
             }
 
@@ -158,6 +192,47 @@ public sealed class IntegrationEngineTests
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Targets.Single(t => t.Target == "example-web").Status);
     }
 
+    /// <summary>
+    /// Regression (gap 3): a repository without a pull request that depends on a merged one gets a dependency commit from
+    /// the Update and Push after the wave. The run used to merge on and report Succeeded, leaving that repository's
+    /// default branch on the old versions; it now stops before the next wave and names the repository.
+    /// </summary>
+    [Fact]
+    public async Task A_repository_that_gains_commits_without_a_pull_request_stops_the_run_before_the_next_wave()
+    {
+        var steps = new FakeSteps();
+        steps.AddUnchanged(4, "example-client", 2);
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        var client = result.Targets.Single(t => t.Target == "example-client");
+        Assert.Equal(OperationOutcomeStatus.Blocked, client.Status);
+        Assert.Contains("no open pull request", client.Message);
+        Assert.Contains("example-client", result.Summary);
+    }
+
+    [Fact]
+    public async Task A_plan_with_commits_that_have_no_pull_request_on_the_integrated_branch_cannot_run()
+    {
+        var steps = new FakeSteps();
+        steps.AddUnchanged(4, "example-client", 2);
+        steps.Repos[4] = steps.Repos[4] with { AheadOfDefault = 2 };
+        // Commits on another branch, or a branch with nothing beyond main, are not this integration's business.
+        steps.Repos[5] = new(5, "example-tools", 1, false, FakeSteps.Sha('t'), true, 0, null, null, false, "spike", "main", 3);
+        steps.AddUnchanged(6, "example-docs", 1);
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+
+        Assert.False(plan.CanRun);
+        var client = plan.Targets.Single(t => t.RepositoryId == 4);
+        Assert.Equal(IntegrationTargetState.NeedsPullRequest, client.State);
+        Assert.Contains("2 commits", client.Reason);
+        Assert.Equal(IntegrationTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 5).State);
+        Assert.Equal(IntegrationTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 6).State);
+    }
+
     [Fact]
     public async Task The_wave_limit_stops_the_run()
     {
@@ -170,16 +245,69 @@ public sealed class IntegrationEngineTests
     }
 
     [Fact]
-    public async Task The_Workspace_context_is_refused_and_nothing_is_merged()
+    public async Task In_the_Workspace_context_each_wave_returns_to_default_before_its_dependents_update_and_the_rest_return_at_the_end()
     {
         var steps = new FakeSteps { IsFeature = false };
+        steps.AddUnchanged(4, "example-docs", 1);
 
         var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
         var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
 
-        Assert.Equal(WorkspaceIntegrationOperations.WorkspaceContextRefusal, plan.Refusal);
-        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
-        Assert.Empty(steps.Merges);
+        Assert.True(plan.IsWorkspaceContext);
+        Assert.True(plan.CanRun);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
+        Assert.Equal(
+            ["merge 1", "return 1", "refresh", "update-and-push", "merge 2", "return 2", "refresh", "update-and-push", "merge 3", "return 3", "refresh", "return 4"],
+            steps.Log);
+        Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
+        Assert.Contains("Every repository is back on its default branch", result.Summary);
+        Assert.Contains("Back on the default branch", result.Targets.Single(t => t.Target == "example-core").Message);
+    }
+
+    [Fact]
+    public async Task In_the_Workspace_context_a_merged_repository_that_is_not_safe_to_return_stops_its_dependents()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.NotSafeToReturn[1] = "2 files with uncommitted changes";
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.DoesNotContain("update-and-push", steps.Log);
+        var core = result.Targets.Single(t => t.Target == "example-core");
+        Assert.Equal(OperationOutcomeStatus.Blocked, core.Status);
+        Assert.Contains("uncommitted changes", core.Message);
+        Assert.Equal("feature-one", steps.Repos[1].BranchName);
+    }
+
+    [Fact]
+    public async Task In_the_Workspace_context_a_repository_that_is_not_safe_to_return_at_the_end_stays_and_is_reported()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.AddUnchanged(4, "example-docs", 1);
+        steps.NotSafeToReturn[4] = "the branch has no upstream, so its commits may exist only here";
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Targets.Single(t => t.Target == "example-docs").Status);
+        Assert.Equal(Branch, steps.Repos[4].BranchName);
+        Assert.Contains("example-docs", result.Summary);
+    }
+
+    [Fact]
+    public async Task In_a_Feature_nothing_returns_to_default()
+    {
+        var steps = new FakeSteps();
+        steps.AddUnchanged(4, "example-docs", 1);
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.DoesNotContain(steps.Log, l => l.StartsWith("return", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -228,6 +356,9 @@ public sealed class IntegrationEngineTests
 
         public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
             _inner.UpdateAndPushAsync(workspaceId, contextId, progress, cancellationToken);
+
+        public Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
+            _inner.ReturnToDefaultAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
     }
 }
 

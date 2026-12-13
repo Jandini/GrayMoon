@@ -141,7 +141,7 @@ Four orchestrators coordinate multi-step workflows across repositories:
 - `PushOrchestrator` - synchronized push: pushes level-by-level, waits for NuGet availability between levels so downstream consumers get the correct package version before their push starts.
 - `PrepareWorkspaceOrchestrator` - automates branch creation, optional dependency update, commit, and push across selected repositories in one workflow. It fetches the selected repositories first (`IPrepareWorkspacePhases.FetchBasesAsync`); a failed fetch creates no branch.
 
-`IWorkspaceIntegrationOperations` (`src/GrayMoon.Application/Integration/`, engine in `src/GrayMoon.App/Services/Integration/`) composes the existing services into the dependency-aware integration of a Feature's pull requests (merge a wave, refresh, Update and Push, next wave) behind the `IIntegrationSteps` seam; it is reached only from MCP so far and runs under a person's `IntegrationAuthorizationStore` authorization.
+`IWorkspaceIntegrationOperations` (`src/GrayMoon.Application/Integration/`, engine in `src/GrayMoon.App/Services/Integration/`) composes the existing services into the dependency-aware integration of the pull requests of a Feature or of the main checkouts (merge a wave, in the main checkouts return the merged repositories to default, refresh, Update and Push, next wave; at the end the rest of the branch returns to default) behind the `IIntegrationSteps` seam; it is reached only from MCP so far and runs under a person's `IntegrationAuthorizationStore` authorization.
 
 ### Application facades and workspace lock
 
