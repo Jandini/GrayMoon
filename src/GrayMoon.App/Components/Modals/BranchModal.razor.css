@@ -1,6 +1,12 @@
 /* Branch Modal - width a bit narrower than modal-lg */
 .branch-modal-dialog {
-    max-width: 600px;
+    max-width: 680px;
+}
+
+/* Unchecked "Skip repos on tags" is gray, as in Prepare Workspace. */
+.form-check-input.branch-modal-skip-tags:not(:checked) {
+    background-color: #6c757d;
+    border-color: #6c757d;
 }
 
 /* Let the Based-on list paint over the footer instead of being clipped. */
