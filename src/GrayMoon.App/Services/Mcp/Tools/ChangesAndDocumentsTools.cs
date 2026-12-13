@@ -8,21 +8,32 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// <c>gm_changes_summary</c>: per repository, how many files are staged, changed and conflicted. The ordinary answer
-/// is the stored Git Changes projection; <c>refresh</c> reads the local Git status first, and a repository that was
-/// never scanned is scanned before it is reported. Nothing here fetches.
+/// <c>gm_changes_summary</c>: the uncommitted changes of a context. The ordinary answer is compact: per repository,
+/// how many files are staged, changed and conflicted. <c>detail: files</c> lists the changed paths instead (staged and
+/// worktree kind, conflict), grouped by repository and paged; they are the paths <c>gm_changes_stage</c> takes.
+/// Both read the stored Git Changes projection; <c>refresh</c> reads the local Git status first, and a repository that
+/// was never scanned is scanned before it is reported. Nothing here fetches. A repository without a scan is
+/// "unknown", never clean, and a named repository is always accounted for: changed, clean, unknown, failed or not in
+/// the context.
 /// </summary>
-public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan) : IMcpTool
+public sealed class ChangesSummaryTool(
+    McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
 {
+    private const int DefaultLimit = 100;
+    private const int MaxLimit = 500;
+
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_summary",
-        "Changes summary",
-        "Uncommitted changes of a whole context in one call, instead of git status each: staged, changed and conflicted counts. Stored state; refresh: true reads local Git first (no fetch), e.g. after editing. Unscanned repositories are unknown, never clean.",
+        "Changes",
+        "What did I edit: the uncommitted changes of a whole context in one call, instead of git status each. Default: staged, changed and conflicted counts per repository. detail: files lists the changed files (the paths gm_changes_stage takes), paged. Stored state; refresh: true reads local Git first (no fetch), e.g. after editing. Unscanned repositories are unknown, never clean.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
-            McpProperty.Boolean("refresh", "True to read local Git now (no fetch)."),
-            McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for all of the context.", maxItems: 200)),
+            McpProperty.Enum("detail", "counts (default): counts per repository; files: each changed file with its staged and worktree state.", ["counts", "files"]),
+            McpProperty.Boolean("refresh", "True to read local Git now (no fetch). Not with cursor."),
+            McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for all of the context.", maxItems: 200),
+            McpProperty.Integer("limit", $"detail files: most files to return (default {DefaultLimit}, at most {MaxLimit}).", minimum: 1, maximum: MaxLimit),
+            McpProperty.String("cursor", "detail files: cursor from the previous page of the same query.", maxLength: 200)),
         McpCapabilities.Read,
         ReadOnly: true);
 
@@ -32,24 +43,62 @@ public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextRead
         if (refusal is not null)
             return refusal;
 
-        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
+        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")?.ToList();
         if (repositoryIds is { Count: 0 })
             return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for every repository.");
 
-        var rows = await reads.LoadAsync(context!, repositoryIds?.ToList(), cancellationToken);
+        var files = call.Arguments.StringOrNull("detail") == "files";
+        var refresh = call.Arguments.BoolOrNull("refresh") == true;
+        if (!files && (call.Arguments.Has("limit") || call.Arguments.Has("cursor")))
+        {
+            return McpResult.Refused("DetailRequired", McpNextAction.FixArguments,
+                "limit and cursor page the file list. Pass detail: \"files\" with them, or leave them out for the counts.");
+        }
+
+        if (refresh && call.Arguments.Has("cursor"))
+        {
+            return McpResult.Refused("RefreshWithCursor", McpNextAction.FixArguments,
+                "refresh starts a new read, which no earlier cursor belongs to. Leave out cursor, or leave out refresh to continue paging.");
+        }
+
+        var rows = await reads.LoadAsync(context!, repositoryIds, cancellationToken);
+        var notFound = repositoryIds?.Except(rows.Select(r => r.RepositoryId)).ToList() ?? [];
+        // The file view names paths a caller goes on to stage, so a repository that is not in the context stops it.
+        if (files && notFound.Count > 0)
+        {
+            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
+                $"Not in this context: {string.Join(", ", notFound)}.", new { repositoryIds = notFound });
+        }
+
         var refreshed = false;
-        if (call.Arguments.BoolOrNull("refresh") == true)
-            refreshed = await scan.ScanAsync(context!, repositoryIds?.ToList(), cancellationToken);
+        if (refresh)
+            refreshed = await scan.ScanAsync(context!, repositoryIds, cancellationToken);
         else if (rows.Where(r => r.Changes is null).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never)
             refreshed = await scan.ScanAsync(context!, never, cancellationToken);
         if (refreshed)
         {
             // The scan moved the context's revision, so the context is read again with the rows.
             context = await access.GetContextAsync(context!.Workspace.WorkspaceId, context.ContextId, cancellationToken) ?? context;
-            rows = await reads.LoadAsync(context, repositoryIds?.ToList(), cancellationToken);
+            rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
         }
 
-        var unknown = rows.Where(r => r.Changes is null).Select(r => new { id = r.RepositoryId, name = r.Name }).ToList();
+        var unknown = rows.Where(r => r.Changes is null).Select(r => new Named(r.RepositoryId, r.Name)).ToList();
+        // Only a selection is told which of its repositories are clean: for a whole context that is every other one.
+        var clean = repositoryIds is null
+            ? null
+            : rows.Where(r => r.Changes is { LastErrorCode: null } c && c.StagedCount + c.ChangedCount + c.ConflictCount == 0)
+                .Select(r => new Named(r.RepositoryId, r.Name)).ToList();
+        var source = refreshed ? "local_git" : "stored";
+        return files
+            ? await FilesAsync(call, context!, rows, repositoryIds, unknown, clean, source, cancellationToken)
+            : Counts(context!, rows, unknown, clean, notFound, source);
+    }
+
+    private sealed record Named(int Id, string Name);
+
+    private CallToolResult Counts(
+        McpContextRef context, IReadOnlyList<McpRepositoryRow> rows, List<Named> unknown, List<Named>? clean, List<int> notFound, string source)
+    {
         var failed = rows.Where(r => r.Changes?.LastErrorCode is not null)
             .Select(r => new { id = r.RepositoryId, name = r.Name, error = r.Changes!.LastErrorMessage ?? r.Changes.LastErrorCode })
             .ToList();
@@ -71,79 +120,35 @@ public sealed class ChangesSummaryTool(McpWorkspaceAccess access, McpContextRead
             : coverage == McpCoverage.Complete ? McpQueryState.NoMatch : McpQueryState.Incomplete;
         return McpResult.Query(state, coverage, new
         {
-            contextId = context!.ContextId,
+            contextId = context.ContextId,
             stateRevision = context.StateRevision,
             scopeCount = rows.Count,
             // Local Git state only. The oldest read among the repositories: everything listed is at least this fresh.
-            source = refreshed ? "local_git" : "stored",
+            source,
             oldestScanAt = scanned.Count == 0 ? (DateTimeOffset?)null : scanned.Min(),
             repositories = changed,
+            clean = clean is { Count: > 0 } ? clean : null,
             unknown = unknown.Count == 0 ? null : unknown,
             failed = failed.Count == 0 ? null : failed,
+            notFound = notFound.Count == 0 ? null : notFound,
             nextAction = unknown.Count == 0 ? null : scan.UnavailableHint,
         });
     }
-}
 
-/// <summary>
-/// <c>gm_changes_details</c>: the changed paths of one, several or all repositories of a context, paged across them,
-/// from the stored projection. A repository that was never scanned is scanned first.
-/// </summary>
-public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
-{
-    private const int DefaultLimit = 100;
-    private const int MaxLimit = 500;
-
-    public McpToolDefinition Definition { get; } = new(
-        "gm_changes_details",
-        "Changes details",
-        "Changed files of one, several or all repositories of a context (path, staged and worktree kind, conflict), grouped by repository, paged. Gives the paths gm_changes_stage takes. Stored local status.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpToolArguments.ContextId,
-            McpProperty.IntegerArray("repositoryIds", "Only these repositories; default: all with changes.", maxItems: McpChangesMutation.MaxRepositories),
-            McpToolArguments.Limit(DefaultLimit, MaxLimit),
-            McpToolArguments.Cursor)
-            .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
-        McpCapabilities.Read,
-        ReadOnly: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    private async Task<CallToolResult> FilesAsync(
+        McpToolCall call, McpContextRef context, IReadOnlyList<McpRepositoryRow> rows, List<int>? repositoryIds, List<Named> unknown,
+        List<Named>? clean, string source, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-
-        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")?.ToList();
-        if (call.Arguments.IntOrNull("repositoryId") is { } single)
-            repositoryIds = [.. repositoryIds ?? [], single];
-        if (repositoryIds is { Count: 0 })
-            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for every repository with changes.");
-
-        var rows = await reads.LoadAsync(context!, repositoryIds, cancellationToken);
-        if (repositoryIds is not null && repositoryIds.Except(rows.Select(r => r.RepositoryId)).ToList() is { Count: > 0 } missing)
-        {
-            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
-                $"Not in this context: {string.Join(", ", missing)}.", new { repositoryIds = missing });
-        }
-
-        if (rows.Where(r => r.Changes is null).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never
-            && await scan.ScanAsync(context!, never, cancellationToken))
-        {
-            context = await access.GetContextAsync(context!.Workspace.WorkspaceId, context.ContextId, cancellationToken) ?? context;
-            rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
-        }
-
-        var unknown = rows.Where(r => r.Changes is null).Select(r => new { id = r.RepositoryId, name = r.Name }).ToList();
         var known = rows.Where(r => r.Changes is not null).OrderBy(r => r.WorkspaceRepositoryId).ToList();
         if (known.Count == 0 && unknown.Count > 0)
         {
             return McpResult.Query(McpQueryState.NotReady, McpCoverage.Unknown,
-                new { contextId = context!.ContextId, reason = "NotScanned", unknown, nextAction = scan.UnavailableHint });
+                new { contextId = context.ContextId, reason = "NotScanned", unknown, nextAction = scan.UnavailableHint });
         }
 
         var limit = call.Arguments.IntOrNull("limit") ?? DefaultLimit;
-        var scope = $"changes:{context!.ContextId}:{(repositoryIds is null ? "all" : string.Join(",", repositoryIds.Order()))}:{context.StateRevision}";
+        // Bound to the context, the selection and the revision: a cursor of another one of them is refused.
+        var scope = $"changes:{context.ContextId}:{(repositoryIds is null ? "all" : string.Join(",", repositoryIds.Order()))}:{context.StateRevision}";
         if (McpToolArguments.DecodeCursor(call.Arguments.StringOrNull("cursor"), scope) is not int offset)
             return McpToolArguments.StaleCursor();
 
@@ -169,6 +174,7 @@ public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextRead
             {
                 contextId = context.ContextId,
                 stateRevision = context.StateRevision,
+                source,
                 total,
                 repositories = page.GroupBy(e => e.WorkspaceRepositoryId).Select(g =>
                 {
@@ -190,6 +196,7 @@ public sealed class ChangesDetailsTool(McpWorkspaceAccess access, McpContextRead
                         }),
                     };
                 }),
+                clean = clean is { Count: > 0 } ? clean : null,
                 unknown = unknown.Count == 0 ? null : unknown,
                 nextCursor = next,
             });
@@ -327,7 +334,7 @@ internal static class McpDocumentStates
             DocumentStates.Missing => (McpQueryState.NotReady, "CatalogNotBuilt", "ask_user_to_open_documents"),
             DocumentStates.Unavailable => (McpQueryState.Unavailable, "WorkerUnavailable", "start_worker"),
             DocumentStates.Busy => (McpQueryState.NotReady, "Busy", "wait"),
-            DocumentStates.RemovalInProgress => (McpQueryState.Unavailable, "ContextBeingRemoved", "list_features"),
+            DocumentStates.RemovalInProgress => (McpQueryState.Unavailable, "ContextBeingRemoved", "list_contexts"),
             DocumentStates.RootMissing => (McpQueryState.Unavailable, "ContextFolderMissing", "ask_user"),
             _ => (McpQueryState.Unavailable, "DocumentsFailed", "ask_user"),
         };

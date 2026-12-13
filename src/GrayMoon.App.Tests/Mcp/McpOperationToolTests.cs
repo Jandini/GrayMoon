@@ -298,7 +298,7 @@ public sealed class McpOperationToolTests
     }
 
     [Fact]
-    public async Task List_and_details_show_only_this_grant_s_operations()
+    public async Task List_and_target_results_show_only_this_grant_s_operations()
     {
         await using var f = await StartAsync();
         await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude"));
@@ -310,9 +310,14 @@ public sealed class McpOperationToolTests
         Assert.Equal(id, Assert.Single(list.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());
         Assert.Empty(McpResultReader.Read(await Call(other, "gm_operation_list", new { })).Payload.GetProperty("operations").EnumerateArray());
 
-        var details = McpResultReader.Read(await Call(owner, "gm_operation_details", new { operationId = id })).Payload;
+        var details = McpResultReader.Read(await Call(owner, "gm_operation_status", new { operationId = id, targets = "all" })).Payload;
         Assert.Equal("Succeeded", Assert.Single(details.GetProperty("targets").EnumerateArray()).GetProperty("status").GetString());
-        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_details", new { operationId = id })));
+        Assert.Equal(1, details.GetProperty("targetsTotal").GetInt32());
+        Assert.Equal("settled", details.GetProperty("state").GetString());
+        var problems = McpResultReader.Read(await Call(owner, "gm_operation_status", new { operationId = id, targets = "problems" })).Payload;
+        Assert.Equal(0, problems.GetProperty("targetsTotal").GetInt32());
+        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_status", new { operationId = id, targets = "all" })));
+        Assert.Equal("TargetsRequired", Reason(await Call(owner, "gm_operation_status", new { operationId = id, limit = 5 })));
     }
 
     [Fact]

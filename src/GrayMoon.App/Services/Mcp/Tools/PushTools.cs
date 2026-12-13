@@ -22,6 +22,18 @@ public static class McpPushPlans
 {
     public static OperationDescriptor Push { get; } = new("workspace.push", OperationRisk.Remote, Structural: true, "Pushing...");
 
+    /// <summary>
+    /// The optional selection of both push tools. The plan id is a hash of the planned repositories, so an execute
+    /// that names another selection than the plan it quotes builds another id and pushes nothing.
+    /// </summary>
+    public static McpProperty RepositoryIds { get; } = McpProperty.IntegerArray(
+        "repositoryIds", "Only these repositories. Omit for every repository with commits to push.", maxItems: 200);
+
+    public static CallToolResult? RefuseEmptySelection(IReadOnlyList<int>? repositoryIds) =>
+        repositoryIds is { Count: 0 }
+            ? McpResult.Refused("EmptySelection", McpNextAction.FixArguments, "repositoryIds is empty: name at least one repository, or omit it for all. Nothing was pushed.")
+            : null;
+
     public sealed record Entry(int RepositoryId, string Name, string? Branch, string? HeadCommit, int? Outgoing, bool? HasUpstream, int? Level);
 
     public sealed record Plan(string PlanId, IReadOnlyList<Entry> Repositories, IReadOnlyList<RepositorySkip> Skipped);
@@ -72,8 +84,8 @@ public sealed class PushPlanTool(McpWorkspaceAccess access, IDbContextFactory<Ap
     public McpToolDefinition Definition { get; } = new(
         "gm_push_plan",
         "Push plan",
-        "What a push of a context would send: repositories with commits to push in dependency order and those left out, with a planId for gm_push_execute. Changes nothing; stored state.",
-        McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId),
+        "Publish commits that already exist: what a push of a context, or of repositoryIds only, would send in dependency order, what is left out, and a planId for gm_push_execute. Changes nothing; stored state.",
+        McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpPushPlans.RepositoryIds),
         McpCapabilities.RemotePush,
         ReadOnly: true);
 
@@ -83,7 +95,23 @@ public sealed class PushPlanTool(McpWorkspaceAccess access, IDbContextFactory<Ap
         if (refusal is not null)
             return refusal;
 
-        var plan = await McpPushPlans.BuildAsync(dbContextFactory, policy, context!, null, cancellationToken);
+        var selection = call.Arguments.IntListOrNull("repositoryIds");
+        if (McpPushPlans.RefuseEmptySelection(selection) is { } empty)
+            return empty;
+
+        var plan = await McpPushPlans.BuildAsync(dbContextFactory, policy, context!, selection, cancellationToken);
+        // A selection never hides the rest: what else has commits to push is named, and so is a selected repository
+        // that has nothing to push, so the plan is never read as "this is everything" or "all of these go out".
+        IReadOnlyList<McpPushPlans.Entry> notSelected = [];
+        IReadOnlyList<int> nothingToPush = [];
+        if (selection is not null)
+        {
+            var whole = await McpPushPlans.BuildAsync(dbContextFactory, policy, context!, null, cancellationToken);
+            notSelected = whole.Repositories.Where(r => !selection.Contains(r.RepositoryId)).ToList();
+            var accounted = plan.Repositories.Select(r => r.RepositoryId).Concat(plan.Skipped.Select(s => s.RepositoryId)).ToHashSet();
+            nothingToPush = selection.Where(id => !accounted.Contains(id)).ToList();
+        }
+
         return McpResult.Query(
             plan.Repositories.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
             McpCoverage.Complete,
@@ -98,6 +126,8 @@ public sealed class PushPlanTool(McpWorkspaceAccess access, IDbContextFactory<Ap
                     outgoing = r.Outgoing, newBranch = r.HasUpstream == false ? true : (bool?)null, level = r.Level,
                 }),
                 skipped = plan.Skipped.Count == 0 ? null : plan.Skipped.Select(s => new { repositoryId = s.RepositoryId, reason = s.Reason.ToString(), message = s.Message }),
+                notSelected = notSelected.Count == 0 ? null : notSelected.Select(r => new { repositoryId = r.RepositoryId, name = r.Name }),
+                nothingToPush = nothingToPush.Count == 0 ? null : nothingToPush,
                 note = "From stored state. If commits were made outside GrayMoon or the remotes may have moved, run gm_workspace_refresh first.",
             });
     }
@@ -120,11 +150,12 @@ public sealed class PushExecuteTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_push_execute",
         "Push",
-        "Push the repositories of a reviewed gm_push_plan, instead of git push each: in dependency order, waiting for each level's packages where the workspace publishes them. Pushes nothing when the plan changed or packages cannot be verified. Never force-pushes.",
+        "Push exactly the repositories of a reviewed gm_push_plan, instead of git push each: in dependency order, waiting for each level's packages where the workspace publishes them. Pushes nothing when the plan changed or packages cannot be verified. Never force-pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.String("planId", "planId from gm_push_plan.", required: true, maxLength: 40),
+            McpProperty.IntegerArray("repositoryIds", "The same repositoryIds the plan was made with, if any.", maxItems: 200),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.RemotePush,
@@ -141,14 +172,17 @@ public sealed class PushExecuteTool(
             return noWorker;
 
         var planId = call.Arguments.StringOrNull("planId")!;
+        var selection = call.Arguments.IntListOrNull("repositoryIds");
+        if (McpPushPlans.RefuseEmptySelection(selection) is { } empty)
+            return empty;
         var synchronized = (await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesDependencyAwarePush;
         return await operations.StartAsync(McpMutationStarts.Start(call, McpPushPlans.Push, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var policy = scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>();
-            var current = await McpPushPlans.BuildAsync(dbContextFactory, policy, context, null, ct);
+            var current = await McpPushPlans.BuildAsync(dbContextFactory, policy, context, selection, ct);
             if (!string.Equals(current.PlanId, planId, StringComparison.Ordinal))
-                return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, "ChangedSinceReview: the repositories to push changed since the plan. Nothing was pushed. Read gm_push_plan again.");
+                return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, "ChangedSinceReview: the repositories to push changed since the plan, or repositoryIds is not the plan's. Nothing was pushed. Read gm_push_plan again.");
             if (current.Repositories.Count == 0)
                 return OperationOutcomeReport.NoChange("Nothing to push.");
 

@@ -1,0 +1,285 @@
+{
+  "variant": "A",
+  "unit": "UTF-8 bytes",
+  "catalog": {
+    "Read only": {
+      "tools": 17,
+      "toolsListBytes": 14940,
+      "names": [
+        "gm_workspace_list",
+        "gm_workspace_get",
+        "gm_feature_list",
+        "gm_workspace_status",
+        "gm_repository_details",
+        "gm_repository_search",
+        "gm_workspace_dependencies",
+        "gm_changes_summary",
+        "gm_changes_details",
+        "gm_documents_search",
+        "gm_documents_read",
+        "gm_pull_request_list",
+        "gm_operation_status",
+        "gm_operation_list",
+        "gm_operation_details",
+        "gm_operation_cancel",
+        "gm_git_evidence"
+      ]
+    },
+    "Change local files": {
+      "tools": 28,
+      "toolsListBytes": 28004,
+      "names": [
+        "gm_workspace_list",
+        "gm_workspace_get",
+        "gm_feature_list",
+        "gm_workspace_status",
+        "gm_repository_details",
+        "gm_repository_search",
+        "gm_workspace_dependencies",
+        "gm_changes_summary",
+        "gm_changes_details",
+        "gm_documents_search",
+        "gm_documents_read",
+        "gm_pull_request_list",
+        "gm_operation_status",
+        "gm_operation_list",
+        "gm_operation_details",
+        "gm_operation_cancel",
+        "gm_changes_stage",
+        "gm_changes_unstage",
+        "gm_workspace_refresh",
+        "gm_workspace_pull",
+        "gm_workspace_restore",
+        "gm_repository_add",
+        "gm_git_evidence",
+        "gm_workspace_prepare",
+        "gm_return_to_default_plan",
+        "gm_return_to_default",
+        "gm_feature_create",
+        "gm_feature_repair"
+      ]
+    },
+    "Change and commit": {
+      "tools": 30,
+      "toolsListBytes": 30919,
+      "names": [
+        "gm_workspace_list",
+        "gm_workspace_get",
+        "gm_feature_list",
+        "gm_workspace_status",
+        "gm_repository_details",
+        "gm_repository_search",
+        "gm_workspace_dependencies",
+        "gm_changes_summary",
+        "gm_changes_details",
+        "gm_documents_search",
+        "gm_documents_read",
+        "gm_pull_request_list",
+        "gm_operation_status",
+        "gm_operation_list",
+        "gm_operation_details",
+        "gm_operation_cancel",
+        "gm_changes_stage",
+        "gm_changes_unstage",
+        "gm_changes_commit",
+        "gm_workspace_refresh",
+        "gm_workspace_pull",
+        "gm_workspace_restore",
+        "gm_repository_add",
+        "gm_workspace_update",
+        "gm_git_evidence",
+        "gm_workspace_prepare",
+        "gm_return_to_default_plan",
+        "gm_return_to_default",
+        "gm_feature_create",
+        "gm_feature_repair"
+      ]
+    },
+    "Commit and push": {
+      "tools": 34,
+      "toolsListBytes": 35785,
+      "names": [
+        "gm_workspace_list",
+        "gm_workspace_get",
+        "gm_feature_list",
+        "gm_workspace_status",
+        "gm_repository_details",
+        "gm_repository_search",
+        "gm_workspace_dependencies",
+        "gm_changes_summary",
+        "gm_changes_details",
+        "gm_documents_search",
+        "gm_documents_read",
+        "gm_pull_request_list",
+        "gm_operation_status",
+        "gm_operation_list",
+        "gm_operation_details",
+        "gm_operation_cancel",
+        "gm_changes_stage",
+        "gm_changes_unstage",
+        "gm_changes_commit",
+        "gm_workspace_refresh",
+        "gm_workspace_pull",
+        "gm_workspace_restore",
+        "gm_push_plan",
+        "gm_push_execute",
+        "gm_pull_request_create",
+        "gm_repository_add",
+        "gm_workspace_update",
+        "gm_workspace_update_push",
+        "gm_git_evidence",
+        "gm_workspace_prepare",
+        "gm_return_to_default_plan",
+        "gm_return_to_default",
+        "gm_feature_create",
+        "gm_feature_repair"
+      ]
+    },
+    "Commit, push and ask to merge": {
+      "tools": 39,
+      "toolsListBytes": 41177,
+      "names": [
+        "gm_workspace_list",
+        "gm_workspace_get",
+        "gm_feature_list",
+        "gm_workspace_status",
+        "gm_repository_details",
+        "gm_repository_search",
+        "gm_workspace_dependencies",
+        "gm_changes_summary",
+        "gm_changes_details",
+        "gm_documents_search",
+        "gm_documents_read",
+        "gm_pull_request_list",
+        "gm_operation_status",
+        "gm_operation_list",
+        "gm_operation_details",
+        "gm_operation_cancel",
+        "gm_changes_stage",
+        "gm_changes_unstage",
+        "gm_changes_commit",
+        "gm_workspace_refresh",
+        "gm_workspace_pull",
+        "gm_workspace_restore",
+        "gm_push_plan",
+        "gm_push_execute",
+        "gm_pull_request_create",
+        "gm_repository_add",
+        "gm_workspace_update",
+        "gm_workspace_update_push",
+        "gm_git_evidence",
+        "gm_workspace_prepare",
+        "gm_feature_remove_plan",
+        "gm_feature_remove",
+        "gm_return_to_default_plan",
+        "gm_return_to_default",
+        "gm_pull_request_merge",
+        "gm_integration_plan",
+        "gm_integration_execute",
+        "gm_feature_create",
+        "gm_feature_repair"
+      ]
+    }
+  },
+  "instructionsBytes": 743,
+  "skillsBytes": 8928,
+  "skillsDisabledBytes": 0,
+  "transcripts": {
+    "1": {
+      "find_contexts": {
+        "calls": 2,
+        "requestBytes": 99,
+        "responseBytes": 550,
+        "tools": "gm_workspace_list \u003E gm_feature_list"
+      },
+      "attention_then_recheck": {
+        "calls": 2,
+        "requestBytes": 166,
+        "responseBytes": 545,
+        "tools": "gm_workspace_status \u003E gm_workspace_status"
+      },
+      "one_repository": {
+        "calls": 1,
+        "requestBytes": 96,
+        "responseBytes": 439,
+        "tools": "gm_repository_details"
+      },
+      "edited_files_after_refresh": {
+        "calls": 2,
+        "requestBytes": 161,
+        "responseBytes": 526,
+        "tools": "gm_changes_summary \u003E gm_changes_details"
+      },
+      "commit_batch_then_find_failures": {
+        "calls": 3,
+        "requestBytes": 321,
+        "responseBytes": 1253,
+        "tools": "gm_changes_commit \u003E gm_operation_status \u003E gm_operation_details"
+      }
+    },
+    "5": {
+      "find_contexts": {
+        "calls": 2,
+        "requestBytes": 99,
+        "responseBytes": 550,
+        "tools": "gm_workspace_list \u003E gm_feature_list"
+      },
+      "attention_then_recheck": {
+        "calls": 2,
+        "requestBytes": 166,
+        "responseBytes": 1477,
+        "tools": "gm_workspace_status \u003E gm_workspace_status"
+      },
+      "one_repository": {
+        "calls": 1,
+        "requestBytes": 96,
+        "responseBytes": 439,
+        "tools": "gm_repository_details"
+      },
+      "edited_files_after_refresh": {
+        "calls": 2,
+        "requestBytes": 161,
+        "responseBytes": 1611,
+        "tools": "gm_changes_summary \u003E gm_changes_details"
+      },
+      "commit_batch_then_find_failures": {
+        "calls": 3,
+        "requestBytes": 397,
+        "responseBytes": 2267,
+        "tools": "gm_changes_commit \u003E gm_operation_status \u003E gm_operation_details"
+      }
+    },
+    "41": {
+      "find_contexts": {
+        "calls": 2,
+        "requestBytes": 99,
+        "responseBytes": 552,
+        "tools": "gm_workspace_list \u003E gm_feature_list"
+      },
+      "attention_then_recheck": {
+        "calls": 2,
+        "requestBytes": 166,
+        "responseBytes": 2881,
+        "tools": "gm_workspace_status \u003E gm_workspace_status"
+      },
+      "one_repository": {
+        "calls": 1,
+        "requestBytes": 97,
+        "responseBytes": 443,
+        "tools": "gm_repository_details"
+      },
+      "edited_files_after_refresh": {
+        "calls": 2,
+        "requestBytes": 161,
+        "responseBytes": 3246,
+        "tools": "gm_changes_summary \u003E gm_changes_details"
+      },
+      "commit_batch_then_find_failures": {
+        "calls": 3,
+        "requestBytes": 513,
+        "responseBytes": 3967,
+        "tools": "gm_changes_commit \u003E gm_operation_status \u003E gm_operation_details"
+      }
+    }
+  }
+}

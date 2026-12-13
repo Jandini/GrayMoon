@@ -21,7 +21,7 @@ public sealed class WorkspacePrepareTool(McpWorkspaceAccess access, McpOperation
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_prepare",
         "Prepare workspace",
-        "Prepare a context for new work in one operation, instead of git fetch and checkout -b each: fetch, then create the branch from the fresh remote base in all or selected repositories; optionally update dependencies and commit. Never pushes.",
+        "Prepare a context for new work in one operation, instead of git fetch and checkout -b each: fetch, then create the branch from the fresh remote base in all or selected repositories; optionally update dependencies and commit. Works in the checkouts of that context; isolated worktrees are gm_feature_create. Never pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

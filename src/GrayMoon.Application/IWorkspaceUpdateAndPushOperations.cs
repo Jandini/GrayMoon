@@ -53,7 +53,16 @@ public sealed record UpdateAndPushDefaultBranchReview(
 public sealed record UpdateAndPushObserver(
     Action<string>? ReportProgress = null,
     Action<int, string>? SetRepositoryError = null,
-    Action<int, string>? SetLevelError = null);
+    Action<int, string>? SetLevelError = null,
+    Action<UpdateAndPushLevelProgress>? ReportLevel = null);
+
+/// <summary>
+/// What a lane of the pipelined run did at one dependency level. <see cref="Pushed"/> false: the update lane finished
+/// the level, committed <see cref="RepositoryIds"/> and handed the level to the push lane. True: the push lane pushed
+/// <see cref="RepositoryIds"/>, so they are on the remote whatever happens to this or a later level. Raised by the
+/// pipeline only; the sequential fallback reports its push through the result.
+/// </summary>
+public sealed record UpdateAndPushLevelProgress(bool Pushed, int Level, IReadOnlyList<int> RepositoryIds);
 
 /// <summary>
 /// A request to the combined operation. <see cref="ContextId"/> is captured once by the caller when the user starts

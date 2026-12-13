@@ -276,7 +276,7 @@ public sealed class ReturnToDefaultPlanTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default_plan",
         "Plan return to default",
-        "Fetch and review returning Workspace repositories to default: lists each as safe (no commit can be lost) or needs_review, and requests a person's review of the risky ones. Deletes nothing.",
+        "Fetch and review returning the main checkouts to default (a Feature is removed instead, gm_feature_remove_plan): lists each as safe (no commit can be lost) or needs_review, and requests a person's review of the risky ones. Deletes nothing.",
         McpSchema.Object([.. McpReturnToDefault.SelectionArguments]),
         McpCapabilities.LocalMutation,
         ReadOnly: false,

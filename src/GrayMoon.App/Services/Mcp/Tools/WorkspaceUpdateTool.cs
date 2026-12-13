@@ -21,7 +21,7 @@ public sealed class WorkspaceUpdateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_update",
         "Update dependencies",
-        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level. Never edit versions or order repositories yourself. Never pushes. .NET Dependency workspaces only.",
+        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level. Never edit versions or order repositories yourself. Never pushes; to publish too, call gm_workspace_update_push instead. .NET Dependency workspaces only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

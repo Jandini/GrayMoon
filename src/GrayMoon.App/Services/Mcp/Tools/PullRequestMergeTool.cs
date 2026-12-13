@@ -28,7 +28,7 @@ public sealed partial class PullRequestMergeTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_merge",
         "Merge pull request",
-        "Merge one open pull request at an exact head. Without approvalId: requests approval from a person in GrayMoon and changes nothing. With the approved approvalId and the same arguments: merges; a head that moved is refused by the provider.",
+        "Merge one named pull request at an exact head (a whole Feature or Workspace: gm_integration_plan). Without approvalId: requests approval from a person in GrayMoon and changes nothing. With the approved approvalId and the same arguments: merges; a head that moved is refused by the provider.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

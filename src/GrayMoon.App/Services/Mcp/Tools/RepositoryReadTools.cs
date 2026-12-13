@@ -6,74 +6,6 @@ using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
 
-/// <summary><c>gm_repository_details</c>: the stored state of named repositories of a context.</summary>
-public sealed class RepositoryDetailsTool(McpWorkspaceAccess access, McpContextReads reads) : IMcpTool
-{
-    private const int MaxIds = 20;
-
-    public McpToolDefinition Definition { get; } = new(
-        "gm_repository_details",
-        "Repository details",
-        "Stored state of up to 20 repositories of a context, by repository id. Ids that are not in the context are listed as notFound.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpToolArguments.ContextId,
-            McpProperty.IntegerArray("repositoryIds", "Repository ids (from gm_workspace_status or gm_repository_search).", MaxIds, required: true)),
-        McpCapabilities.Read,
-        ReadOnly: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
-    {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-
-        var ids = call.Arguments.IntListOrNull("repositoryIds")!;
-        if (ids.Count == 0)
-            return McpResult.Refused("EmptySelection", McpNextAction.FixArguments, "repositoryIds is empty: name at least one repository.");
-
-        var rows = await reads.LoadAsync(context!, ids, cancellationToken);
-        var found = rows.Select(r => r.RepositoryId).ToHashSet();
-        var notFound = ids.Where(id => !found.Contains(id)).ToList();
-        return McpResult.Query(
-            rows.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
-            McpCoverage.Complete,
-            new
-            {
-                contextId = context!.ContextId,
-                stateRevision = context.StateRevision,
-                repositories = rows.Select(r => new
-                {
-                    state = McpContextReads.Project(r),
-                    owner = r.Owner,
-                    defaultBranch = r.DefaultBranch,
-                    aheadOfDefault = r.State?.DefaultBranchAheadCommits,
-                    gitVersion = r.State?.GitVersion,
-                    effectiveVersion = r.State?.EffectiveVersion,
-                    dependencies = r.State?.Dependencies,
-                    unmatchedDependencies = r.State?.UnmatchedDeps,
-                    outOfDateFileLines = r.State?.OutOfDateFileLines,
-                    changesScannedAt = r.Changes?.WorkerScannedAt,
-                    changesError = r.Changes?.LastErrorMessage,
-                    inProgress = r.Changes is null ? null : InProgress(r.Changes),
-                    pullRequest = r.PullRequest is null ? null : new
-                    {
-                        number = r.PullRequest.Number,
-                        state = r.PullRequest.State,
-                        mergeable = r.PullRequest.Mergeable,
-                        mergeableState = r.PullRequest.MergeableState,
-                        url = r.PullRequest.Url,
-                        checkedAt = r.PullRequest.LastCheckedAt,
-                    },
-                }),
-                notFound = notFound.Count == 0 ? null : notFound,
-            });
-    }
-
-    private static string? InProgress(Models.WorkspaceGitContextRepositoryStatus s) =>
-        s.IsMerging ? "merge" : s.IsRebasing ? "rebase" : s.IsCherryPicking ? "cherry_pick" : null;
-}
-
 /// <summary>
 /// <c>gm_repository_search</c>: searches GrayMoon's repository catalog (the repositories its connectors listed) by name,
 /// for a workspace the agent may use. Exact name first, then prefix, then substring. The answer says whether the
@@ -192,7 +124,7 @@ public sealed class WorkspaceDependenciesTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_dependencies",
         "Workspace dependencies",
-        "GrayMoon's dependency order: the levels of a context's repositories; with repositoryId, what it depends on and everything depending on it (transitively). includeEdges lists edges (capped at 200).",
+        "Which repositories depend on which: the dependency levels of a context; with repositoryId, what it depends on and every repository downstream of it (transitively). includeEdges lists edges (capped at 200).",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

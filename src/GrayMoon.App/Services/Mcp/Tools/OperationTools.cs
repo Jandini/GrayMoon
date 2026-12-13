@@ -24,29 +24,76 @@ internal static class McpOperationArguments
 /// <summary>
 /// <c>gm_operation_status</c>: the receipt of an operation this client started, from the live operation or, once it
 /// settled long ago or GrayMoon restarted, from the journal. Waits up to <c>waitMs</c> for it to settle, or with
-/// <c>afterSequence</c> for any change; an unchanged result says so.
+/// <c>afterSequence</c> for any change; an unchanged result says so. The receipt always carries the counts by status
+/// and the first targets. <c>targets</c> asks for the per-target results themselves, all of them or only the ones
+/// that are not a success, paged with <c>limit</c> and <c>cursor</c>, in the same answer as the receipt.
 /// </summary>
 public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAccess access) : IMcpTool
 {
+    private const int DefaultLimit = 50;
+    private const int MaxLimit = 200;
+
     public McpToolDefinition Definition { get; } = new(
         "gm_operation_status",
         "Operation status",
-        "Follow an operation this client started: state, outcome, per-target counts, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence.",
+        "Follow an operation this client started: state, outcome, progress, per-target counts and first results, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence. targets returns every per-repository result, or only the problems, paged.",
         McpSchema.Object(
             McpOperationArguments.OperationId,
             McpOperationArguments.WaitMs,
-            McpProperty.Integer("afterSequence", "Sequence from the previous receipt; return as soon as anything changed after it.", minimum: 0, maximum: long.MaxValue)),
+            McpProperty.Integer("afterSequence", "Sequence from the previous receipt; return as soon as anything changed after it.", minimum: 0, maximum: long.MaxValue),
+            McpProperty.Enum("targets", "Return per-target results (target, status, message), paged: all, or problems (failed, blocked, partial, unknown, cancelled).", ["all", "problems"]),
+            McpProperty.Integer("limit", $"With targets: most results to return (default {DefaultLimit}, at most {MaxLimit}).", minimum: 1, maximum: MaxLimit),
+            McpProperty.String("cursor", "With targets: cursor from the previous page. Never waits.", maxLength: 200)),
         McpCapabilities.Read,
         ReadOnly: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
         var id = call.Arguments.StringOrNull("operationId")!;
-        return await operations.ReceiptAsync(
-                   call.Caller, new OperationId(id), call.Arguments.LongOrNull("afterSequence"),
-                   McpOperations.WaitOf(call.Arguments), replayed: false, cancellationToken, access)
-               ?? McpOperationArguments.NotFound(id);
+        var selection = call.Arguments.StringOrNull("targets");
+        var cursor = call.Arguments.StringOrNull("cursor");
+        if (selection is null && (cursor is not null || call.Arguments.Has("limit")))
+        {
+            return McpResult.Refused("TargetsRequired", McpNextAction.FixArguments,
+                "limit and cursor page the target results. Pass targets: \"all\" or \"problems\" with them, or leave them out.");
+        }
+
+        if (cursor is not null && call.Arguments.Has("afterSequence"))
+        {
+            return McpResult.Refused("CursorWithAfterSequence", McpNextAction.FixArguments,
+                "cursor continues a page of results already read; afterSequence waits for new ones. Use one of them.");
+        }
+
+        // A next page is read from what is there now: waiting would change the list the cursor belongs to.
+        var wait = cursor is null ? McpOperations.WaitOf(call.Arguments) : TimeSpan.Zero;
+        var view = await operations.ViewAsync(call.Caller, new OperationId(id), call.Arguments.LongOrNull("afterSequence"), wait, cancellationToken, access);
+        if (view is null)
+            return McpOperationArguments.NotFound(id);
+
+        var receipt = view.Receipt with { Unchanged = view.Unchanged ? true : null };
+        if (selection is null)
+            return McpOperations.ToResult(receipt);
+
+        var selected = selection == "problems" ? view.Targets.Where(IsProblem).ToList() : view.Targets;
+        // Bound to the operation, the selection and what the list was: a running operation adds targets, and a cursor
+        // taken before that is refused instead of skipping or repeating one.
+        var scope = $"targets:{id}:{selection}:{receipt.State}:{view.Targets.Count}";
+        if (McpToolArguments.DecodeCursor(cursor, scope) is not int offset)
+            return McpToolArguments.StaleCursor();
+
+        var page = selected.Skip(offset).Take(call.Arguments.IntOrNull("limit") ?? DefaultLimit).Select(McpReceiptTarget.From).ToList();
+        return McpOperations.ToResult(receipt with
+        {
+            Targets = page,
+            TargetsTruncated = null,
+            TargetsTotal = selected.Count,
+            NextCursor = offset + page.Count < selected.Count ? McpToolArguments.EncodeCursor(scope, offset + page.Count) : null,
+        });
     }
+
+    /// <summary>Everything that is not a success, a no-op or a deliberate skip: what a person or the agent has to look at.</summary>
+    private static bool IsProblem(OperationTargetResult target) =>
+        target.Status is not (OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp or OperationOutcomeStatus.Skipped);
 }
 
 /// <summary><c>gm_operation_list</c>: the operations this client started, newest first, from the journal.</summary>
@@ -57,7 +104,7 @@ public sealed class OperationListTool(OperationJournal journal, McpWorkspaceAcce
     public McpToolDefinition Definition { get; } = new(
         "gm_operation_list",
         "Operation list",
-        "Operations this client started, newest first: id, intent, state and outcome. Optionally one workspace, or only those not settled.",
+        "Find an operation after a lost reply, timeout or restart: the operations this client started, newest first, with id, intent, state and outcome. Optionally one workspace, or only those not settled.",
         McpSchema.Object(
             McpProperty.Integer("workspaceId", "Only this workspace."),
             McpProperty.Boolean("unresolvedOnly", "Only operations still running or needing review."),
@@ -102,63 +149,6 @@ public sealed class OperationListTool(OperationJournal journal, McpWorkspaceAcce
                     acceptedAt = i.AcceptedAt,
                 }),
                 nextCursor = next is { } n ? McpToolArguments.EncodeCursor(scope, n) : null,
-            });
-    }
-}
-
-/// <summary><c>gm_operation_details</c>: every target result of an operation this client started, paged.</summary>
-public sealed class OperationDetailsTool(OperationCoordinator coordinator, OperationJournal journal, McpWorkspaceAccess access) : IMcpTool
-{
-    private const int DefaultLimit = 50;
-
-    public McpToolDefinition Definition { get; } = new(
-        "gm_operation_details",
-        "Operation details",
-        "Per-target results (repository, status, message) of an operation this client started, paged.",
-        McpSchema.Object(McpOperationArguments.OperationId, McpToolArguments.Limit(DefaultLimit, 200), McpToolArguments.Cursor),
-        McpCapabilities.Read,
-        ReadOnly: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
-    {
-        var id = new OperationId(call.Arguments.StringOrNull("operationId")!);
-        var snapshot = coordinator.Get(id);
-        McpReceipt receipt;
-        IReadOnlyList<OperationTargetResult> targets;
-        if (snapshot is not null && OperationJournal.GrantIdOf(snapshot.Actor) == call.Caller.GrantId)
-        {
-            receipt = McpReceipt.From(snapshot);
-            targets = snapshot.Targets;
-        }
-        else if (snapshot is null && await journal.GetAsync(id, cancellationToken) is { } view && view.GrantId == call.Caller.GrantId)
-        {
-            receipt = McpReceipt.From(view);
-            targets = view.Targets;
-        }
-        else
-        {
-            return McpOperationArguments.NotFound(id.Value);
-        }
-
-        if (await access.GetAsync(receipt.WorkspaceId, cancellationToken) is null)
-            return McpOperationArguments.NotFound(id.Value);
-
-        var scope = $"details:{id.Value}:{receipt.State}:{targets.Count}";
-        if (McpToolArguments.DecodeCursor(call.Arguments.StringOrNull("cursor"), scope) is not int offset)
-            return McpToolArguments.StaleCursor();
-        var limit = call.Arguments.IntOrNull("limit") ?? DefaultLimit;
-        var page = targets.Skip(offset).Take(limit).Select(McpReceiptTarget.From).ToList();
-        return McpResult.Query(
-            targets.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
-            McpCoverage.Complete,
-            new
-            {
-                operationId = id.Value,
-                state = receipt.State,
-                outcome = receipt.Outcome,
-                total = targets.Count,
-                targets = page,
-                nextCursor = offset + page.Count < targets.Count ? McpToolArguments.EncodeCursor(scope, offset + page.Count) : null,
             });
     }
 }

@@ -640,7 +640,8 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         public Task<UpdateAndPushResult> UpdateAndPushAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken, Action<string> reportOverlay,
             Action<int, string> setRepositoryError, Action<int, string> setLevelError, string? commitMessage = null,
-            bool includeDepsInCommitMessage = true, int? maxLevel = null, bool restorePackages = true, string? runId = null)
+            bool includeDepsInCommitMessage = true, int? maxLevel = null, bool restorePackages = true, string? runId = null,
+            Action<UpdateAndPushLevelProgress>? onLevel = null)
         {
             calls.Add("UpdateAndPush");
             PipelineCalls.Add(new PipelineCall(contextId, maxLevel, commitMessage, includeDepsInCommitMessage, restorePackages, runId));

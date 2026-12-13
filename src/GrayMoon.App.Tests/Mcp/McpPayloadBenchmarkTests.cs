@@ -42,6 +42,9 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// the per-repository arrays of the batch tools: measured median 253, p95 410, full catalog 9,666 (37 tools).
     /// gm_return_to_default_plan and gm_return_to_default (the selection, the remote choice and the approval) add about
     /// 610: measured median 254, p95 410, full catalog 10,278 (39 tools).
+    /// The read consolidation took four small tools out and put their arguments on four others, so the catalog holds
+    /// its total while one tool is larger on average: measured median 267, p95 434, full catalog 10,287 (35 tools).
+    /// McpCatalogExperimentTests compares the same catalogs in bytes against the stored earlier variants.
     /// </summary>
     [Theory]
     [InlineData(McpCapabilities.Default)]
@@ -68,8 +71,8 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         }
 
         Assert.True((client.ServerInstructions?.Length ?? 0) <= 800, "instructions over 200 est. tokens");
-        Assert.True(median <= 260, $"median {median}");
-        Assert.True(p95 <= 425, $"p95 {p95}");
+        Assert.True(median <= 270, $"median {median}");
+        Assert.True(p95 <= 440, $"p95 {p95}");
         Assert.True(total <= 10300, $"catalog {total}");
     }
 

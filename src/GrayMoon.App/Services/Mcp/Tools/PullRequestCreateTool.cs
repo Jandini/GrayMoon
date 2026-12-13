@@ -22,7 +22,7 @@ public sealed class PullRequestCreateTool(
     McpOperations operations,
     IServiceScopeFactory scopeFactory) : IMcpTool
 {
-    public const int MaxPullRequests = 20;
+    public const int MaxPullRequests = 50;
 
     public static OperationDescriptor Intent { get; } = new("pull-request.create", OperationRisk.Remote, Structural: true, "Creating pull requests...");
 
@@ -34,7 +34,7 @@ public sealed class PullRequestCreateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_create",
         "Create pull requests",
-        "Open pull requests for one or many repositories of a context in one operation, instead of gh pr create each, from the pushed branch the context has checked out. A repository with an open pull request is skipped, so a retry is safe.",
+        "Open pull requests for one or many repositories of a context in one operation, instead of gh pr create each, each with its own title, body and base, from the pushed branch the context has checked out. A repository with an open pull request is skipped, so a retry is safe. Merges nothing.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

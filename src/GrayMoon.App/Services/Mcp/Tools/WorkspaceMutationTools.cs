@@ -175,7 +175,7 @@ public sealed class WorkspaceRestoreTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_restore",
         "Restore packages",
-        "Run dotnet restore in every repository of a context. .NET Dependency workspaces only.",
+        "Run dotnet restore in every repository of a context; fetches and changes no branch. .NET Dependency workspaces only.",
         McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
@@ -212,7 +212,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use instead of git worktree add or checkout -b each. Local only.",
+        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Local only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
@@ -266,10 +266,10 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_repair",
         "Repair feature",
-        "Recreate the missing worktrees of a Feature (needs_repair in gm_feature_list). Removes nothing.",
+        "Recreate only the missing worktrees of a Feature whose state is needs_repair (gm_workspace_get includeContexts). Removes nothing; not a substitute for gm_workspace_prepare.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
-            McpProperty.Integer("contextId", "Feature context id from gm_feature_list.", required: true),
+            McpProperty.Integer("contextId", "Feature context id.", required: true),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
@@ -281,7 +281,7 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
         if (refusal is not null)
             return refusal;
         if (context!.IsWorkspace)
-            return McpResult.Refused("NotAFeature", McpNextAction.ListFeatures, "Repair works on a Feature context, not the workspace's own checkouts.");
+            return McpResult.Refused("NotAFeature", McpNextAction.ListContexts, "Repair works on a Feature context, not the workspace's own checkouts.");
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 

@@ -286,6 +286,13 @@ public sealed partial class WorkspacePushService(
         /// <summary>Repositories pushed by the levels already finished; the CI watch reads it while the next level waits.</summary>
         public List<PushRepoPayload> PushedRepos { get; } = [];
 
+        /// <summary>
+        /// Told, as soon as a level's push returned, which of its repositories were pushed. Unlike
+        /// <see cref="PushedRepos"/> it also names the ones pushed in a level that then failed (another repository's
+        /// push, or the restore). Only the push lane of Update and Push sets it.
+        /// </summary>
+        public Action<int, IReadOnlyList<int>>? OnLevelPushed { get; init; }
+
         /// <summary>Feature name when the context is a Feature; otherwise Workspace. Diagnostic only.</summary>
         public string FeatureLabel { get; init; } = "Unknown";
 
@@ -650,6 +657,14 @@ public sealed partial class WorkspacePushService(
             return false;
         }
         await UpdateCommitCountsAndUpstreamAfterPushAsync(workspaceId, contextId, reposAtLevel, cancellationToken);
+        if (run.OnLevelPushed is { } onLevelPushed)
+        {
+            var failedIds = levelFailures.Select(failure => failure.RepoId).ToHashSet();
+            var pushedIds = reposAtLevel.Select(repo => repo.RepoId).Where(id => !failedIds.Contains(id)).ToList();
+            if (pushedIds.Count > 0)
+                onLevelPushed(level, pushedIds);
+        }
+
         if (levelFailures.Count > 0)
         {
             _logger.LogWarning(
@@ -848,7 +863,8 @@ public sealed partial class WorkspacePushService(
         bool restorePackages = true,
         string? runId = null,
         CancellationToken cancellationToken = default,
-        Action<IReadOnlyList<RepositorySkip>>? onSkipped = null)
+        Action<IReadOnlyList<RepositorySkip>>? onSkipped = null,
+        Action<int, IReadOnlyList<int>>? onLevelPushed = null)
     {
         runId = GrayMoon.Abstractions.Logging.GrayMoonOperationContext.EnsureId(runId);
         if (!_workerBridge.IsWorkerConnected)
@@ -900,7 +916,8 @@ public sealed partial class WorkspacePushService(
             onLevelError,
             OnAppSideComplete: null)
         {
-            FeatureLabel = await ResolveFeatureLabelAsync(workspaceId, contextId, cancellationToken)
+            FeatureLabel = await ResolveFeatureLabelAsync(workspaceId, contextId, cancellationToken),
+            OnLevelPushed = onLevelPushed,
         };
 
         _logger.LogInformation("[PushOrchestrator {RunId}] Workspace {WorkspaceId}: push lane starting.", runId, workspaceId);

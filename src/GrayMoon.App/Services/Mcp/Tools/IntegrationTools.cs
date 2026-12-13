@@ -68,7 +68,7 @@ public sealed class IntegrationPlanTool(
         await using (var services = scopeFactory.CreateAsyncScope())
             plan = await services.ServiceProvider.GetRequiredService<IWorkspaceIntegrationOperations>().PlanAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
         if (plan.Refusal is not null)
-            return McpResult.Refused("PlanUnavailable", McpNextAction.ListFeatures, plan.Refusal);
+            return McpResult.Refused("PlanUnavailable", McpNextAction.ListContexts, plan.Refusal);
 
         var targets = plan.Targets.Select(t => new
         {

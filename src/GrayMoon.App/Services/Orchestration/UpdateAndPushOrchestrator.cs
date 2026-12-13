@@ -40,7 +40,8 @@ public sealed class UpdateAndPushOrchestrator(
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         bool restorePackages = true,
-        string? runId = null)
+        string? runId = null,
+        Action<UpdateAndPushLevelProgress>? onLevel = null)
     {
         runId = GrayMoon.Abstractions.Logging.GrayMoonOperationContext.EnsureId(runId);
         if (!await workspacePushService.CanRunPushLaneAsync(workspaceId, contextId, maxLevel, cancellationToken))
@@ -86,7 +87,8 @@ public sealed class UpdateAndPushOrchestrator(
                     restorePackages,
                     runId,
                     cancellationToken,
-                    onSkipped: skipped => Volatile.Write(ref pushSkipped, skipped));
+                    onSkipped: skipped => Volatile.Write(ref pushSkipped, skipped),
+                    onLevelPushed: (level, repositoryIds) => onLevel?.Invoke(new UpdateAndPushLevelProgress(true, level, repositoryIds)));
             }
             finally
             {
@@ -126,6 +128,7 @@ public sealed class UpdateAndPushOrchestrator(
 
                     handedLevels.Add(completion.Level);
                     channel.Writer.TryWrite(completion);
+                    onLevel?.Invoke(new UpdateAndPushLevelProgress(false, completion.Level, completion.CommittedRepoIds.Order().ToList()));
                     return Task.CompletedTask;
                 });
         }

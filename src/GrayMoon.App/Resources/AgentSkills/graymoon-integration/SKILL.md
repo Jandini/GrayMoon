@@ -2,7 +2,7 @@
 name: graymoon-integration
 description: Merge the pull requests of a GrayMoon Feature or of the main checkouts, one at a time or all in dependency order, under a person's approval. Use when the user wants a pull request merged or everything integrated back to the default branch.
 metadata:
-  graymoon-bundle: "2"
+  graymoon-bundle: "3"
 ---
 # Merging and integration
 

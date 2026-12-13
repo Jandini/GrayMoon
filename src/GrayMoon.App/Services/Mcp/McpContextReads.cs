@@ -113,6 +113,24 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         row.PullRequest?.Number,
         row.PullRequest?.State);
 
+    /// <summary>The further stored facts a targeted read adds to <see cref="Project"/>. Unknown facts are null and omitted.</summary>
+    public static McpRepositoryDetails Details(McpRepositoryRow row) => new(
+        row.Owner,
+        row.DefaultBranch,
+        row.State?.DefaultBranchAheadCommits,
+        row.State?.GitVersion,
+        row.State?.EffectiveVersion,
+        row.State?.Dependencies,
+        row.State?.UnmatchedDeps,
+        row.State?.OutOfDateFileLines,
+        row.Changes?.WorkerScannedAt,
+        row.Changes?.LastErrorMessage,
+        row.Changes is null ? null
+            : row.Changes.IsMerging ? "merge" : row.Changes.IsRebasing ? "rebase" : row.Changes.IsCherryPicking ? "cherry_pick" : null,
+        row.PullRequest is null ? null : new McpPullRequestDetails(
+            row.PullRequest.Number, row.PullRequest.State, row.PullRequest.Mergeable, row.PullRequest.MergeableState,
+            row.PullRequest.Url, row.PullRequest.LastCheckedAt));
+
     /// <summary>True when the repository needs the user's or the agent's attention: anything not settled or not known.</summary>
     public static bool NeedsAttention(McpRepositoryRow row) =>
         row.State is null
@@ -154,4 +172,24 @@ public sealed record McpRepositoryState(
     McpChangeCounts? Changes,
     string ChangesState,
     int? PullRequest,
-    string? PullRequestState);
+    string? PullRequestState)
+{
+    /// <summary>Set only by a targeted read (<c>repositoryIds</c>).</summary>
+    public McpRepositoryDetails? Details { get; init; }
+}
+
+public sealed record McpPullRequestDetails(int? Number, string? State, bool? Mergeable, string? MergeableState, string? Url, DateTime CheckedAt);
+
+public sealed record McpRepositoryDetails(
+    string? Owner,
+    string? DefaultBranch,
+    int? AheadOfDefault,
+    string? GitVersion,
+    string? EffectiveVersion,
+    int? Dependencies,
+    int? UnmatchedDependencies,
+    int? OutOfDateFileLines,
+    DateTimeOffset? ChangesScannedAt,
+    string? ChangesError,
+    string? InProgress,
+    McpPullRequestDetails? PullRequest);

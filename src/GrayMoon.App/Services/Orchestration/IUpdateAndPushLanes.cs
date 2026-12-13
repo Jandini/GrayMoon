@@ -39,6 +39,7 @@ public interface IPushLane
         int? maxLevel,
         CancellationToken cancellationToken);
 
+    /// <param name="onLevelPushed">Called once a level's push returned, with the level and the ids of the repositories that were pushed (not the ones that failed): they are on the remote whatever happens next.</param>
     /// <param name="onSkipped">Called once, before the first level, with the repositories the policy leaves out of the push (read only, on a tag), so the run can name them.</param>
     Task<int> RunPushLaneAsync(
         int workspaceId,
@@ -50,5 +51,6 @@ public interface IPushLane
         bool restorePackages = true,
         string? runId = null,
         CancellationToken cancellationToken = default,
-        Action<IReadOnlyList<RepositorySkip>>? onSkipped = null);
+        Action<IReadOnlyList<RepositorySkip>>? onSkipped = null,
+        Action<int, IReadOnlyList<int>>? onLevelPushed = null);
 }

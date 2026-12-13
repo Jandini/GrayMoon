@@ -41,7 +41,8 @@ public interface IWorkspaceUpdateOperations
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         bool restorePackages = true,
-        string? runId = null);
+        string? runId = null,
+        Action<UpdateAndPushLevelProgress>? onLevel = null);
 
     Task<int> RestorePackagesAsync(
         int workspaceId,

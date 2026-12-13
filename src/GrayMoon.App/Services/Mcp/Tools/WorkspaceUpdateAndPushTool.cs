@@ -17,9 +17,13 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// passes <c>allowDefaultBranch</c> after asking, and the run is refused again when another repository moved onto its
 /// default branch since. A push that cannot be synchronized ends the run with the update committed and nothing more
 /// pushed: the normal push that would follow is approved by a person in GrayMoon, never by this tool.
+/// The receipt keeps the two lanes apart. While it runs, <c>progress</c> says how far the update and the push each are,
+/// and every repository shows as a target the moment it is pushed, so an interrupted or failed run still names what
+/// reached the remote. A run that did not complete also lists what was committed but not pushed.
 /// </summary>
 public sealed class WorkspaceUpdateAndPushTool(
-    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities) : IMcpTool
+    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities,
+    McpContextReads reads) : IMcpTool
 {
     public const McpCapabilities Needed = McpCapabilities.Commit | McpCapabilities.RemotePush;
 
@@ -28,7 +32,7 @@ public sealed class WorkspaceUpdateAndPushTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_update_push",
         "Update and Push",
-        "GrayMoon's complete Update and Push in one operation: per dependency level it updates versions, commits, pushes and waits for the packages before dependents. Use when asked to update and push; never chain it yourself. .NET Dependency workspaces only.",
+        "GrayMoon's complete Update and Push in one operation: per dependency level it updates versions, commits, pushes and waits for the packages before dependents. Call it once when asked to update and push; never chain update, commit and push yourself. The receipt names each pushed repository. .NET Dependency workspaces only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -75,34 +79,128 @@ public sealed class WorkspaceUpdateAndPushTool(
         var commitMessage = call.Arguments.StringOrNull("commitMessage") is { } m && !string.IsNullOrWhiteSpace(m) ? m : null;
         var command = new StartUpdateAndPush(workspaceId, contextId, maxLevel, commitMessage, IncludeDepsInCommitMessage: true, RestorePackages: false,
             Origin: "mcp", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds);
+        var names = (await reads.LoadAsync(context, null, cancellationToken)).ToDictionary(r => r.RepositoryId, r => r.Name);
         return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(workspaceId)), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var repositoryErrors = new ConcurrentDictionary<int, string>();
             var levelErrors = new ConcurrentDictionary<int, string>();
+            var lanes = new LaneProgress(names);
             var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>().ExecuteAsync(
                 command,
-                new UpdateAndPushObserver(op.ReportProgress, (id, error) => repositoryErrors[id] = error, (level, error) => levelErrors[level] = error),
+                new UpdateAndPushObserver(
+                    message => op.ReportProgress(lanes.Describe(message)),
+                    (id, error) => repositoryErrors[id] = error,
+                    (level, error) => levelErrors[level] = error,
+                    level =>
+                    {
+                        // A pushed repository is a fact on the remote: it becomes a target now, not when the run ends.
+                        foreach (var target in lanes.Record(level))
+                            op.ReportTarget(target);
+                        op.ReportProgress(lanes.Describe(null));
+                    }),
                 ct);
-            return ToReport(result, repositoryErrors, levelErrors);
+            return ToReport(result, repositoryErrors, levelErrors, lanes);
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// What the two lanes of one run reported, level by level: the adapter's only memory of which repository was
+    /// committed and which was pushed. It never guesses: a repository is pushed only when the push lane said so.
+    /// </summary>
+    internal sealed class LaneProgress(IReadOnlyDictionary<int, string> names)
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<int, int> _committedLevelByRepository = [];
+        private readonly Dictionary<int, int> _pushedLevelByRepository = [];
+        private int _updatedThroughLevel;
+        private int _pushedThroughLevel;
+        private string? _lastMessage;
+
+        public string NameOf(int repositoryId) => names.GetValueOrDefault(repositoryId) ?? $"repository {repositoryId}";
+
+        public int PushedCount { get { lock (_gate) return _pushedLevelByRepository.Count; } }
+
+        /// <summary>Records one level report and returns the targets it adds: one for each repository just pushed.</summary>
+        public IReadOnlyList<OperationTargetResult> Record(UpdateAndPushLevelProgress level)
+        {
+            lock (_gate)
+            {
+                if (!level.Pushed)
+                {
+                    _updatedThroughLevel = Math.Max(_updatedThroughLevel, level.Level);
+                    foreach (var id in level.RepositoryIds)
+                        _committedLevelByRepository[id] = level.Level;
+                    return [];
+                }
+
+                _pushedThroughLevel = Math.Max(_pushedThroughLevel, level.Level);
+                var added = new List<OperationTargetResult>();
+                foreach (var id in level.RepositoryIds)
+                {
+                    if (_pushedLevelByRepository.TryAdd(id, level.Level))
+                        added.Add(new OperationTargetResult(NameOf(id), OperationOutcomeStatus.Succeeded, $"pushed (level {level.Level})"));
+                }
+
+                return added;
+            }
+        }
+
+        /// <summary>The progress line: where each lane is, then the latest message of whichever lane spoke.</summary>
+        public string Describe(string? message)
+        {
+            lock (_gate)
+            {
+                _lastMessage = string.IsNullOrWhiteSpace(message) ? _lastMessage : message.Trim();
+                if (_updatedThroughLevel == 0 && _pushedLevelByRepository.Count == 0)
+                    return _lastMessage ?? string.Empty;
+                var lanes = $"update: committed through level {_updatedThroughLevel}; push: {_pushedLevelByRepository.Count} pushed"
+                            + (_pushedThroughLevel > 0 ? $" through level {_pushedThroughLevel}" : string.Empty);
+                return _lastMessage is null ? lanes : $"{lanes}. {_lastMessage}";
+            }
+        }
+
+        /// <summary>Repositories the update committed that no push report named, with their level, lowest level first.</summary>
+        public IReadOnlyList<(int RepositoryId, int Level)> CommittedNotPushed()
+        {
+            lock (_gate)
+            {
+                return _committedLevelByRepository
+                    .Where(c => !_pushedLevelByRepository.ContainsKey(c.Key))
+                    .OrderBy(c => c.Value).ThenBy(c => c.Key)
+                    .Select(c => (c.Key, c.Value))
+                    .ToList();
+            }
+        }
+    }
+
     internal static OperationOutcomeReport ToReport(
-        UpdateAndPushExecutionResult result, IReadOnlyDictionary<int, string> repositoryErrors, IReadOnlyDictionary<int, string> levelErrors)
+        UpdateAndPushExecutionResult result, IReadOnlyDictionary<int, string> repositoryErrors, IReadOnlyDictionary<int, string> levelErrors,
+        LaneProgress lanes)
     {
         var updated = result.Update?.SyncedRepoIds ?? new HashSet<int>();
+        // The pushed repositories are already targets (reported as they were pushed); these are the rest of the account.
         var targets = updated.Order().Where(id => !repositoryErrors.ContainsKey(id))
-            .Select(id => new OperationTargetResult($"repository {id}", OperationOutcomeStatus.Succeeded, "dependencies updated and committed"))
-            .Concat(repositoryErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"repository {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
+            .Select(id => new OperationTargetResult(lanes.NameOf(id), OperationOutcomeStatus.Succeeded, "dependencies updated and committed"))
+            .Concat(repositoryErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult(lanes.NameOf(e.Key), OperationOutcomeStatus.Failed, e.Value)))
             .Concat(levelErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"level {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
             .Concat(result.Skipped.Select(s => new OperationTargetResult(s.RepositoryName, OperationOutcomeStatus.Skipped, s.Message)))
             .ToList();
-        var changedSomething = updated.Count > 0 || result.PushedRepoCount > 0;
+        // Only a run that did not complete has commits nothing pushed. They are named so nobody has to work them out,
+        // and so a later push is planned for them instead of the whole run being started again.
+        if (result.Status is UpdateAndPushStatus.PushFailed or UpdateAndPushStatus.UpdateFailed)
+        {
+            targets.AddRange(lanes.CommittedNotPushed().Select(c => new OperationTargetResult(
+                lanes.NameOf(c.RepositoryId), OperationOutcomeStatus.Partial, $"committed locally at level {c.Level}, not pushed")));
+        }
+
+        // The pipeline's own count leaves out a repository pushed in a level that then failed; the lane reports do not.
+        var pushedCount = Math.Max(result.PushedRepoCount, lanes.PushedCount);
+        var changedSomething = updated.Count > 0 || pushedCount > 0;
         return result.Status switch
         {
             UpdateAndPushStatus.Completed => new OperationOutcomeReport(OperationOutcomeStatus.Succeeded,
-                $"{result.Summary} Updated {updated.Count} repositories, pushed {result.PushedRepoCount}.", targets),
+                $"{result.Summary} Updated {updated.Count} repositories, pushed {pushedCount}.", targets),
             UpdateAndPushStatus.NothingToPush => new OperationOutcomeReport(OperationOutcomeStatus.Succeeded, result.Summary, targets),
             // The update is committed locally; the push that would follow is not synchronized and is a person's decision.
             UpdateAndPushStatus.ApprovalRequired => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
@@ -110,7 +208,7 @@ public sealed class WorkspaceUpdateAndPushTool(
                 targets),
             UpdateAndPushStatus.Rejected => new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Summary + " Nothing was changed.", targets),
             _ => new OperationOutcomeReport(changedSomething ? OperationOutcomeStatus.Partial : OperationOutcomeStatus.Failed,
-                $"{result.Summary} Updated {updated.Count} repositories, pushed {result.PushedRepoCount}. Read gm_workspace_status before doing anything again.", targets),
+                $"{result.Summary} Updated {updated.Count} repositories, pushed {pushedCount}: the pushed ones stay pushed. Do not run this again as it is; read gm_workspace_status, then ask the user.", targets),
         };
     }
 }

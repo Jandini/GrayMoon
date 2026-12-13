@@ -62,7 +62,7 @@ public sealed class FeatureRemovePlanTool(
         if (refusal is not null)
             return refusal;
         if (context!.IsWorkspace)
-            return McpResult.Refused("NotAFeature", McpNextAction.ListFeatures, "The Workspace context cannot be removed. Pass a Feature's context id.");
+            return McpResult.Refused("NotAFeature", McpNextAction.ListContexts, "The Workspace context cannot be removed. Pass a Feature's context id.");
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
@@ -141,7 +141,7 @@ public sealed class FeatureRemoveTool(
         if (refusal is not null)
             return refusal;
         if (context!.IsWorkspace)
-            return McpResult.Refused("NotAFeature", McpNextAction.ListFeatures, "The Workspace context cannot be removed.");
+            return McpResult.Refused("NotAFeature", McpNextAction.ListContexts, "The Workspace context cannot be removed.");
         var approvalId = call.Arguments.StringOrNull("approvalId")!;
         if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, FeatureRemoval.Intent.Intent, cancellationToken) is { } notApproved)
             return notApproved;

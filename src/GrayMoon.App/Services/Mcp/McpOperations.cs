@@ -130,7 +130,17 @@ public sealed class McpOperations
     /// </summary>
     public async Task<CallToolResult?> ReceiptAsync(
         McpCaller caller, OperationId id, long? afterSequence, TimeSpan wait, bool replayed, CancellationToken requestToken,
-        McpWorkspaceAccess? access = null)
+        McpWorkspaceAccess? access = null) =>
+        await ViewAsync(caller, id, afterSequence, wait, requestToken, access) is { } view
+            ? ToResult(view.Receipt with { Replayed = replayed ? true : null, Unchanged = view.Unchanged ? true : null })
+            : null;
+
+    /// <summary>
+    /// What <see cref="ReceiptAsync"/> answers from: the receipt, every target result behind it, and whether nothing
+    /// changed after <paramref name="afterSequence"/>. Same ownership rule and the same wait.
+    /// </summary>
+    public async Task<McpOperationView?> ViewAsync(
+        McpCaller caller, OperationId id, long? afterSequence, TimeSpan wait, CancellationToken requestToken, McpWorkspaceAccess? access = null)
     {
         var snapshot = _coordinator.Get(id);
         if (snapshot is not null)
@@ -157,7 +167,7 @@ public sealed class McpOperations
             }
 
             var unchanged = afterSequence is { } after && snapshot.Sequence <= after && !snapshot.State.IsFinished();
-            return Receipt(McpReceipt.From(snapshot), replayed, unchanged);
+            return new McpOperationView(McpReceipt.From(snapshot), snapshot.Targets, unchanged);
         }
 
         var view = await _journal.GetAsync(id, requestToken);
@@ -165,7 +175,7 @@ public sealed class McpOperations
             return null;
         if (access is not null && await access.GetAsync(view.Scope.WorkspaceId, requestToken) is null)
             return null;
-        return Receipt(McpReceipt.From(view), replayed, unchanged: false);
+        return new McpOperationView(McpReceipt.From(view), view.Targets, Unchanged: false);
     }
 
     private CallToolResult Refusal(AdmissionResult admission, OperationScope scope)
@@ -197,22 +207,19 @@ public sealed class McpOperations
         }
     }
 
-    private static CallToolResult Receipt(McpReceipt receipt, bool replayed, bool unchanged)
+    /// <summary>The tool result of a receipt: the status line, then the receipt as compact JSON.</summary>
+    public static CallToolResult ToResult(McpReceipt receipt) => new()
     {
-        var payload = receipt with { Replayed = replayed ? true : null, Unchanged = unchanged ? true : null };
-        return new CallToolResult
-        {
-            Content =
-            [
-                new TextContentBlock
-                {
-                    Text = $"operationId={receipt.OperationId} state={receipt.State} outcome={receipt.Outcome ?? "-"} nextAction={receipt.NextAction}"
-                           + "\n" + McpResult.Serialize(payload),
-                },
-            ],
-            IsError = false,
-        };
-    }
+        Content =
+        [
+            new TextContentBlock
+            {
+                Text = $"operationId={receipt.OperationId} state={receipt.State} outcome={receipt.Outcome ?? "-"} nextAction={receipt.NextAction}"
+                       + "\n" + McpResult.Serialize(receipt),
+            },
+        ],
+        IsError = false,
+    };
 
     private void OnOperationChanged(OperationSnapshot snapshot)
     {
@@ -222,6 +229,9 @@ public sealed class McpOperations
             _inFlight.TryRemove(entry.Key, out _);
     }
 }
+
+/// <summary>A receipt with every target result behind it, for the tool that pages them.</summary>
+public sealed record McpOperationView(McpReceipt Receipt, IReadOnlyList<OperationTargetResult> Targets, bool Unchanged);
 
 /// <summary>
 /// The operation receipt an agent reads (design section 4): state, outcome, who cancelled, per-target counts and the
@@ -245,8 +255,14 @@ public sealed record McpReceipt(
     DateTimeOffset? SettledAt,
     string NextAction)
 {
-    /// <summary>The targets a receipt carries; <c>gm_operation_details</c> pages the rest.</summary>
+    /// <summary>The targets a receipt carries; <c>gm_operation_status</c> with <c>targets</c> pages all of them.</summary>
     public const int TargetsShown = 20;
+
+    /// <summary>How many targets the asked selection has, when <c>targets</c> was asked for.</summary>
+    public int? TargetsTotal { get; init; }
+
+    /// <summary>The cursor of the next page of targets, when there is one.</summary>
+    public string? NextCursor { get; init; }
 
     public bool? Replayed { get; init; }
 

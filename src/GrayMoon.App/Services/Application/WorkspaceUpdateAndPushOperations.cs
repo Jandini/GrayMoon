@@ -160,7 +160,8 @@ public sealed class WorkspaceUpdateAndPushOperations(
         {
             var pipeline = await updateOperations.UpdateAndPushAsync(
                 workspaceId, contextId, cancellationToken, report, repoError, levelError,
-                start.CommitMessage, start.IncludeDepsInCommitMessage, start.MaxLevel, start.RestorePackages, runId);
+                start.CommitMessage, start.IncludeDepsInCommitMessage, start.MaxLevel, start.RestorePackages, runId,
+                onLevel: observer?.ReportLevel);
 
             if (pipeline.Pipelined)
                 return FromPipeline(start, runId, pipeline);

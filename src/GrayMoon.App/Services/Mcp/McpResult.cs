@@ -86,7 +86,7 @@ public enum McpNextAction
 {
     None,
     ListWorkspaces,
-    ListFeatures,
+    ListContexts,
     FixArguments,
     RefineQuery,
     RefreshWorkspace,

@@ -35,7 +35,7 @@ internal static class McpChangesMutation
         MaxRepositories,
         McpSchema.Object(
             ItemRepositoryId,
-            McpProperty.StringArray("paths", "Files, as gm_changes_details returned them.", MaxPaths, maxLength: 1024),
+            McpProperty.StringArray("paths", "Files, as gm_changes_summary detail files returned them.", MaxPaths, maxLength: 1024),
             McpProperty.Boolean("wholeRepository", "True for every change of the repository. Never assumed.")));
 
     public static McpProperty CommitSelections { get; } = McpProperty.ObjectArray(
@@ -105,7 +105,7 @@ internal static class McpChangesMutation
             if (whole == (paths is { Count: > 0 }))
             {
                 return (null, McpResult.Refused("ScopeRequired", McpNextAction.FixArguments,
-                    $"Repository {row.RepositoryId}: give either paths (from gm_changes_details) or wholeRepository: true, not both and not neither."));
+                    $"Repository {row.RepositoryId}: give either paths (from gm_changes_summary with detail files) or wholeRepository: true, not both and not neither."));
             }
 
             selections.Add(new Selection(row, whole ? GitChangeOperationScope.Repository : GitChangeOperationScope.ExplicitPaths, paths ?? [], null));
@@ -117,7 +117,7 @@ internal static class McpChangesMutation
         return unknown.Count == 0
             ? (selections, null)
             : (null, McpResult.Refused("PathNotChanged", McpNextAction.FixArguments,
-                "These paths are not changed files in the current local Git status. Nothing was changed. Read gm_changes_details again.",
+                "These paths are not changed files in the current local Git status. Nothing was changed. Read gm_changes_summary with detail files and refresh again.",
                 new { repositories = unknown.Select(u => new { repositoryId = u.RepositoryId, paths = u.Paths }) }));
     }
 
