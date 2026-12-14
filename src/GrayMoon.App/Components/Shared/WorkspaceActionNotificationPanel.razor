@@ -4,6 +4,7 @@
 @using GrayMoon.App.Repositories
 @using GrayMoon.App.Services.Queries
 @using GrayMoon.Application.Features
+@using GrayMoon.Application.Operations
 @using GrayMoon.Application.Workspaces
 @using Microsoft.AspNetCore.SignalR.Client
 @inject WorkspacePendingActionsService PendingActionsService
@@ -14,6 +15,7 @@
 @inject WorkerNoticeService WorkerNotice
 @inject MessageCornerService Corner
 @inject ILogger<WorkspaceActionNotificationPanel> Logger
+@inject OperationCoordinator Operations
 
 @{
     var currentPath = new Uri(NavigationManager.Uri).AbsolutePath.ToLowerInvariant();
@@ -21,6 +23,7 @@
     var visible = PendingActionsService.Notifications
         .Where(n => n.WorkspaceId != suppressedId)
         .Where(n => !IsWorkspaceJobRunning(n.WorkspaceId))
+        .Where(n => !IsAiWorking(n.WorkspaceId))
         .ToList();
     _visibleCount = visible.Count;
 }
@@ -492,6 +495,39 @@
         PendingActionsService.Changed += OnServiceChanged;
         JobService.Changed += OnServiceChanged;
         NavigationManager.LocationChanged += OnLocationChanged;
+        Operations.Changed += OnOperationChanged;
+    }
+
+    // Workspaces where an AI operation ran at the last render trigger: a progress line of a run already known
+    // re-renders nothing. Raised on the coordinator's threads, so guarded by a lock.
+    private readonly HashSet<int> _aiWorkspaces = [];
+
+    /// <summary>
+    /// An AI agent at work in the Workspace: its cards stay hidden, as during a person's own job, so "Push Updated" and
+    /// the dependency cards do not pop up between the agent's levels or when the person changes page.
+    /// </summary>
+    private bool IsAiWorking(int workspaceId) =>
+        AgentActivity.IsAgentWorking(Operations.ListAllActive(), workspaceId);
+
+    private void OnOperationChanged(OperationSnapshot snapshot)
+    {
+        var workspaceId = snapshot.Scope.WorkspaceId;
+        if (_disposed || !AgentActivity.IsAgentOperationIn(snapshot, workspaceId))
+            return;
+        if (!snapshot.State.IsFinished())
+        {
+            bool added;
+            lock (_aiWorkspaces)
+                added = _aiWorkspaces.Add(workspaceId);
+            if (added)
+                _ = InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        // The agent is done: what is left to do comes from the state it leaves, read now.
+        lock (_aiWorkspaces)
+            _aiWorkspaces.Remove(workspaceId);
+        _ = RefreshWorkspaceAsync(workspaceId);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -581,6 +617,11 @@
         if (segments.Length < 2 || !string.Equals(segments[0], "workspaces", StringComparison.OrdinalIgnoreCase)
             || !int.TryParse(segments[1], out var workspaceId))
             return;
+        await RefreshWorkspaceAsync(workspaceId);
+    }
+
+    private async Task RefreshWorkspaceAsync(int workspaceId)
+    {
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
@@ -601,6 +642,7 @@
         PendingActionsService.Changed -= OnServiceChanged;
         JobService.Changed -= OnServiceChanged;
         NavigationManager.LocationChanged -= OnLocationChanged;
+        Operations.Changed -= OnOperationChanged;
         WorkspaceSyncHubConnectionHelper.DisposeFireAndForget(_hubConnection);
     }
 

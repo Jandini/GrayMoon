@@ -69,8 +69,7 @@
             <div class="ai-ops-attention">
                 @if (DecisionCount > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0)
                 {
-                    <section aria-labelledby="ai-ops-needs-you">
-                        <h3 id="ai-ops-needs-you" class="ai-ops-group-title">Needs you</h3>
+                    <section aria-label="Waiting for you">
                         <div class="ai-ops-tiles">
                             @foreach (var approval in Tiles.Approvals)
                             {
@@ -122,6 +121,14 @@
                                             <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : "Integration " + AuthorizationState(authorization.State))</div>
                                             <div class="ai-op-tile__title">Integrate pull requests</div>
                                         </div>
+                                        @if (!pending)
+                                        {
+                                            <div class="ai-op-tile__actions">
+                                                <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
+                                                        title="Stops the run before its next merge"
+                                                        @onclick="() => DecideAsync(() => Controls.RevokeIntegrationAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
+                                            </div>
+                                        }
                                     </div>
                                     <div class="ai-op-tile__meta">
                                         @if (TilePlace(authorization.WorkspaceId, authorization.ContextId) is { } authorizationPlace)
@@ -139,12 +146,10 @@
                                     <p class="ai-op-tile__note">@(pending
                                         ? $"Approving allows one run of up to {authorization.MaxWaves} waves for 4 hours; you can revoke it at any time."
                                         : "Revoking stops before the next merge.")</p>
+                                    @if (pending)
+                                    {
                                     <div class="ai-op-tile__footer">
-                                        @if (!pending)
-                                        {
-                                            <button type="button" class="btn btn-outline-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.RevokeIntegrationAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
-                                        }
-                                        else if (confirming == authorization.AuthorizationId)
+                                        @if (confirming == authorization.AuthorizationId)
                                         {
                                             <span class="ai-op-tile__confirm">Approve this integration?</span>
                                             <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => confirming = null">Cancel</button>
@@ -156,6 +161,7 @@
                                             <button type="button" class="btn btn-primary text-nowrap" disabled="@busy" @onclick="() => confirming = authorization.AuthorizationId">Approve...</button>
                                         }
                                     </div>
+                                    }
                                 </article>
                             }
 

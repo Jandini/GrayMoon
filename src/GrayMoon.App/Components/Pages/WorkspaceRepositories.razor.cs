@@ -87,6 +87,7 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         WorkerQueueStateService.OnQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.OnStateChanged(OnQueueStateChanged);
         JobService.Changed += OnJobServiceChanged;
+        Operations.Changed += OnOperationChanged;
     }
 
     private async Task ResolveSelectedContextAsync()
@@ -498,6 +499,7 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         WorkerQueueStateService.RemoveQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.RemoveStateChanged(OnQueueStateChanged);
         JobService.Changed -= OnJobServiceChanged;
+        Operations.Changed -= OnOperationChanged;
         lock (_refreshDebounceLock)
         {
             _refreshDebounceCts?.Cancel();

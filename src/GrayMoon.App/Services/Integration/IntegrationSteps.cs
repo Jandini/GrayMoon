@@ -1,10 +1,12 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.GitHub;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
+using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Integration;
@@ -30,6 +32,25 @@ public sealed record IntegrationContextFacts(bool IsFeature, IReadOnlyList<Integ
 /// <summary>The provider's current view of one pull request, read just before its merge.</summary>
 public sealed record IntegrationPullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
 
+/// <summary>What the CI of a pull request's head commit says before its merge.</summary>
+public enum IntegrationChecksState
+{
+    /// <summary>The Workspace has no GitHub Actions: CI does not gate the merge.</summary>
+    NotGated,
+
+    /// <summary>No check runs on the head, and no workflow has ever run on the branch: the branch has no CI.</summary>
+    NoChecks,
+
+    /// <summary>No check runs on the head yet, but workflows run on the branch: its CI has not started.</summary>
+    NotStarted,
+
+    Pending,
+    Passed,
+    Failed,
+}
+
+public sealed record IntegrationChecks(IntegrationChecksState State, string Detail);
+
 /// <summary>
 /// One repository the integration asked to return to the default branch. <paramref name="Settled"/> is true when it is
 /// on the default branch now (or was), or the policy leaves it out (read only, on a tag); false when it was not safe to
@@ -46,6 +67,13 @@ public interface IIntegrationSteps
     Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
 
     Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The CI of <paramref name="headSha"/> (check runs of the commit) in a Workspace that uses GitHub Actions. A commit
+    /// without check runs is <see cref="IntegrationChecksState.NotStarted"/> while any workflow has run on
+    /// <paramref name="branch"/>, else <see cref="IntegrationChecksState.NoChecks"/>. Null when GitHub did not answer.
+    /// </summary>
+    Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken);
 
     Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken);
 
@@ -73,7 +101,9 @@ public sealed class IntegrationSteps(
     WorkspacePullRequestService pullRequests,
     IWorkspacePullRequestOperations pullRequestOperations,
     IWorkspaceSyncOperations sync,
-    IWorkspaceUpdateAndPushOperations updateAndPush) : IIntegrationSteps
+    IWorkspaceUpdateAndPushOperations updateAndPush,
+    IWorkspaceCapabilitiesResolver capabilities,
+    GitHubActionsService actions) : IIntegrationSteps
 {
     public async Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
@@ -132,6 +162,49 @@ public sealed class IntegrationSteps(
     {
         var snapshot = await pullRequests.GetMergeSnapshotAsync(workspaceId, repositoryId, number, cancellationToken);
         return snapshot is null ? null : new IntegrationPullRequestLive(snapshot.HeadSha, snapshot.Mergeable, snapshot.MergeableState);
+    }
+
+    public async Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
+    {
+        if (!(await capabilities.GetAsync(workspaceId, cancellationToken)).UsesGitHubActions)
+            return new IntegrationChecks(IntegrationChecksState.NotGated, "the Workspace does not use GitHub Actions");
+
+        var review = await pullRequests.GetMergeReviewDetailsAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
+        if (review is null)
+            return null;
+        var c = review.Checks;
+        var counts = $"{c.Passed} passed, {c.Failed} failed, {c.Pending} running";
+        switch (c.State)
+        {
+            case ChecksState.Failed:
+                return new IntegrationChecks(IntegrationChecksState.Failed, counts);
+            case ChecksState.Pending:
+                return new IntegrationChecks(IntegrationChecksState.Pending, counts);
+            case ChecksState.Passed:
+                return new IntegrationChecks(IntegrationChecksState.Passed, counts);
+        }
+
+        // No check run on the commit: either its CI has not started yet, or the branch has no CI at all.
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var repository = await db.Repositories.AsNoTracking().Include(r => r.Connector)
+            .SingleOrDefaultAsync(r => r.RepositoryId == repositoryId, cancellationToken);
+        if (repository?.Connector is null || string.IsNullOrWhiteSpace(branch))
+            return null;
+        var statuses = await actions.GetWorkflowStatusesForBranchAsync(new GitHubRepositoryEntry
+        {
+            RepositoryId = repository.RepositoryId,
+            ConnectorName = repository.Connector.ConnectorName,
+            OrgName = repository.OrgName,
+            RepositoryName = repository.RepositoryName,
+            CloneUrl = repository.CloneUrl,
+            Visibility = repository.Visibility,
+            Archived = repository.Archived,
+        }, branch, cancellationToken);
+        if (statuses is null)
+            return null;
+        return statuses.Any(s => !string.Equals(s.Status, "none", StringComparison.OrdinalIgnoreCase))
+            ? new IntegrationChecks(IntegrationChecksState.NotStarted, $"no check run on the commit yet; workflows run on {branch}")
+            : new IntegrationChecks(IntegrationChecksState.NoChecks, $"no workflow runs on {branch}");
     }
 
     public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>

@@ -27,8 +27,8 @@ internal static class Integration
 
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
     public static string Effects(bool isWorkspaceContext) => isWorkspaceContext
-        ? "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits for the checks of the pull requests and merges each only at its pushed head with a clean mergeable state, then the merged repositories return to the default branch (checkout, pull, local branch deleted). When nothing is left to merge, every other repository still on the integrated branch returns to the default branch too. A return runs only where no commit can be lost; any other stops the run for a person. No remote branch is deleted by GrayMoon; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
-        : "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits for the checks and merges each pull request only at its pushed head with a clean mergeable state, then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
+        ? "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the integration), then the merged repositories return to the default branch (checkout, pull, local branch deleted). When nothing is left to merge, every other repository still on the integrated branch returns to the default branch too. A return runs only where no commit can be lost; any other stops the run for a person. No remote branch is deleted by GrayMoon; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
+        : "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the integration), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
 }
 
 /// <summary>
@@ -139,7 +139,7 @@ public sealed class IntegrationPlanTool(
             Targets = targets,
             Effects = Integration.Effects(plan.IsWorkspaceContext),
             Lifetime = $"The person's authorization lasts {IntegrationAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
-            Message = "Show this to the user and tell them to authorize the integration in GrayMoon, AI Operations, then call gm_integration_execute with the authorizationId: it waits for the decision.",
+            Message = "Show the waves to the user and tell them to authorize the integration once in GrayMoon, AI Operations. Call gm_integration_execute with the authorizationId now: the run waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.",
         });
     }
 }
@@ -155,8 +155,7 @@ public sealed class IntegrationExecuteTool(
     IntegrationAuthorizationStore authorizations,
     IServiceScopeFactory scopeFactory,
     IWorkerBridge worker,
-    McpGrantStore grants,
-    McpApprovalWait approvalWait) : IMcpTool
+    McpGrantStore grants) : IMcpTool
 {
     /// <summary>
     /// Checked before every wave: the authorization is still running, the client still has its access with every
@@ -204,20 +203,18 @@ public sealed class IntegrationExecuteTool(
             || authorization.WorkspaceId != context!.Workspace.WorkspaceId || authorization.ContextId != context.ContextId)
             return McpResult.Refused("AuthorizationNotFound", McpNextAction.FixArguments, "No integration authorization with this id was made for this client and context.");
 
-        // The person's decision reaches no agent by itself, so a call made before it waits for it.
-        if (authorization.State == IntegrationAuthorizationState.Pending && approvalWait.Wait > TimeSpan.Zero)
-            authorization = await authorizations.WaitForDecisionAsync(authorizationId, approvalWait.Wait, cancellationToken) ?? authorization;
+        // A pending authorization does not hold the call: the run starts now and waits for the person's decision itself,
+        // so the agent follows one operation instead of a tool call that a client may cancel before the person decides.
+        // A Running one is that run: the same key returns its receipt.
         switch (authorization.State)
         {
-            case IntegrationAuthorizationState.Pending:
-                return McpResult.Refused("AuthorizationPending", McpNextAction.Wait, McpApprovalGate.PendingMessage);
             case IntegrationAuthorizationState.Denied:
                 return McpResult.Refused("ApprovalDenied", McpNextAction.AskUser, "A person denied this integration. Do not retry; ask the user.");
             case IntegrationAuthorizationState.Expired:
                 return McpResult.Refused("AuthorizationExpired", McpNextAction.FixArguments, "The authorization expired. Plan again.");
             case IntegrationAuthorizationState.Revoked:
                 return McpResult.Refused("AuthorizationRevoked", McpNextAction.AskUser, "A person revoked this authorization.");
-            case IntegrationAuthorizationState.Running or IntegrationAuthorizationState.Closed:
+            case IntegrationAuthorizationState.Closed:
                 return McpResult.Refused("AuthorizationUsed", McpNextAction.CheckOperation, "This authorization already started a run. An authorization starts one run.");
         }
 
@@ -226,10 +223,32 @@ public sealed class IntegrationExecuteTool(
 
         var workspaceId = context.Workspace.WorkspaceId;
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
-        return await operations.StartAsync(McpMutationStarts.Start(call, Integration.Intent, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        // One operation per authorization, whatever key or wait a call passes: calling again follows the same run.
+        var start = McpMutationStarts.Start(call, Integration.Intent, OperationScope.Structural(workspaceId)) with
         {
-            if (await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct) != IntegrationStartResult.Started)
-                return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, "The authorization is no longer approved. Nothing was merged.");
+            IdempotencyKey = $"authorization:{authorizationId}",
+            ArgumentsFingerprint = McpApprovalGate.Hash([Integration.Intent.Intent, context.ContextId.ToString(System.Globalization.CultureInfo.InvariantCulture), authorizationId]),
+        };
+        return await operations.StartAsync(start, async (op, ct) =>
+        {
+            var started = await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct);
+            if (started == IntegrationStartResult.Pending)
+            {
+                op.ReportProgress("Waiting for a person to authorize the integration in GrayMoon, AI Operations.");
+                await authorizations.WaitForDecisionAsync(authorizationId, IntegrationAuthorizationStore.RequestLifetime, ct);
+                started = await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct);
+            }
+
+            if (started != IntegrationStartResult.Started)
+            {
+                return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, started switch
+                {
+                    IntegrationStartResult.Denied => "A person denied this integration. Nothing was merged; do not retry, ask the user.",
+                    IntegrationStartResult.Pending or IntegrationStartResult.Expired => "Nobody authorized the integration in time. Nothing was merged; plan again when the user asks.",
+                    IntegrationStartResult.Revoked => "A person revoked this authorization. Nothing was merged.",
+                    _ => "The authorization is no longer approved. Nothing was merged.",
+                });
+            }
             try
             {
                 await using var services = scopeFactory.CreateAsyncScope();

@@ -89,6 +89,53 @@ public sealed class McpIntegrationToolTests
         Assert.Single(runs);
     }
 
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): the call waited for the person inside the tool call, the client cancelled it
+    /// after 28 s, and the approval given at 58 s reached no one. The run now starts at once and waits for the decision
+    /// itself; every call for the same authorization follows that one run, so nothing is lost when a call ends.
+    /// </summary>
+    [Fact]
+    public async Task Calls_made_before_the_decision_follow_one_run_that_starts_when_the_person_authorizes()
+    {
+        var (server, workspaceId, contextId, _, runs) = await StartAsync();
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+        var authorizationId = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId, method = "squash" }))
+            .Payload.GetProperty("authorizationId").GetString()!;
+
+        var first = Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId, waitMs = 15000 });
+        var second = Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId, waitMs = 15000, idempotencyKey = "other-key" });
+        await Task.Delay(200);
+        Assert.Empty(runs);
+
+        Assert.True(await server.Services.GetRequiredService<IntegrationAuthorizationStore>().ApproveAsync(authorizationId));
+
+        var a = McpResultReader.Read(await first.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        var b = McpResultReader.Read(await second.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("Succeeded", a.GetProperty("outcome").GetString());
+        Assert.Equal(a.GetProperty("operationId").GetString(), b.GetProperty("operationId").GetString());
+        Assert.Single(runs);
+    }
+
+    [Fact]
+    public async Task A_denial_while_the_run_waits_ends_it_with_nothing_merged()
+    {
+        var (server, workspaceId, contextId, _, runs) = await StartAsync();
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+        var authorizationId = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId, method = "squash" }))
+            .Payload.GetProperty("authorizationId").GetString()!;
+
+        var call = Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId, waitMs = 15000 });
+        await Task.Delay(200);
+        Assert.True(await server.Services.GetRequiredService<IntegrationAuthorizationStore>().DenyAsync(authorizationId, "user_ui"));
+
+        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("Blocked", receipt.GetProperty("outcome").GetString());
+        Assert.Contains("denied", receipt.GetProperty("summary").GetString());
+        Assert.Empty(runs);
+    }
+
     [Fact]
     public async Task One_authorization_starts_one_run_with_the_frozen_scope_for_its_own_client_only()
     {
@@ -100,13 +147,10 @@ public sealed class McpIntegrationToolTests
         var (status, plan) = McpResultReader.Read(await Call(client, "gm_integration_plan", new { workspaceId, contextId, method = "squash" }));
         Assert.Contains("state=awaiting_approval", status);
         var authorizationId = plan.GetProperty("authorizationId").GetString()!;
-        var pending = McpResultReader.Read(await Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId })).Payload;
-        Assert.Equal("AuthorizationPending", pending.GetProperty("reason").GetString());
-
-        Assert.True(await server.Services.GetRequiredService<IntegrationAuthorizationStore>().ApproveAsync(authorizationId));
         var foreign = McpResultReader.Read(await Call(other, "gm_integration_execute", new { workspaceId, contextId, authorizationId })).Payload;
         Assert.Equal("AuthorizationNotFound", foreign.GetProperty("reason").GetString());
 
+        Assert.True(await server.Services.GetRequiredService<IntegrationAuthorizationStore>().ApproveAsync(authorizationId));
         Assert.Empty(runs);
 
         var receipt = McpResultReader.Read(await Call(client, "gm_integration_execute", new { workspaceId, contextId, authorizationId, waitMs = 15000 })).Payload;

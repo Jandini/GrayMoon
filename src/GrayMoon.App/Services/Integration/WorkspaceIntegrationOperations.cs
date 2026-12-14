@@ -174,29 +174,38 @@ public sealed class WorkspaceIntegrationOperations(
             var current = plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)
                 && t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked && t.Level == level).ToList();
             progress.Report($"Wave {wave}: level {level}, {current.Count} pull requests");
-            var mergedNow = new List<int>();
-            var stopped = false;
+            // A level is merged whole or not at all as far as GrayMoon can tell: nothing of it merges while one of its
+            // pull requests cannot be merged, and every one of them must pass its CI first.
+            var blocked = current.Where(t => t.State == IntegrationTargetState.Blocked).ToList();
+            if (blocked.Count > 0)
+            {
+                foreach (var t in blocked)
+                    results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Blocked, t.Reason);
+                return Stop(OperationOutcomeStatus.Blocked,
+                    $"Level {level}: {string.Join(", ", blocked.Select(t => t.RepositoryName))} cannot be merged; nothing of the level was merged and the integration stopped.", wave - 1);
+            }
+
             foreach (var target in current)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (target.State == IntegrationTargetState.Blocked)
-                {
-                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, target.Reason);
-                    stopped = true;
-                    continue;
-                }
-
-                if (await run.CheckAuthorization(cancellationToken) is { } notAuthorized)
-                    return Stop(OperationOutcomeStatus.Blocked, notAuthorized, wave);
-
-                var ready = await WaitUntilReadyAsync(run.WorkspaceId, target, cancellationToken);
+                progress.Report($"Wave {wave}: waiting for {target.RepositoryName} pull request {target.PullRequestNumber} (checks and mergeability)");
+                var ready = await WaitUntilReadyAsync(run.WorkspaceId, target, progress, cancellationToken);
                 if (ready is not null)
                 {
                     results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, ready);
-                    stopped = true;
-                    continue;
+                    return Stop(OperationOutcomeStatus.Blocked,
+                        $"Level {level}: {target.RepositoryName} pull request {target.PullRequestNumber} cannot be merged: {ready} Nothing of the level was merged and the integration stopped.", wave - 1);
                 }
+            }
 
+            var mergedNow = new List<int>();
+            foreach (var target in current)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (await run.CheckAuthorization(cancellationToken) is { } notAuthorized)
+                    return Stop(OperationOutcomeStatus.Blocked, notAuthorized, wave);
+
+                // Tried even when GitHub reports the pull request blocked (a required review): the person's token may be
+                // allowed to override it. GitHub decides; a refusal stops the whole integration.
                 MergeResult result;
                 try
                 {
@@ -211,21 +220,20 @@ public sealed class WorkspaceIntegrationOperations(
                     return new(OperationOutcomeStatus.Unknown, "A merge has an unknown outcome; the workflow stopped and sends nothing again.", results.Values.ToList(), wave);
                 }
 
-                if (result.Success)
-                {
-                    merged++;
-                    mergedNow.Add(target.RepositoryId);
-                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Succeeded, $"Pull request {target.PullRequestNumber} merged at {Short(target.HeadCommit)}.");
-                }
-                else
+                if (!result.Success)
                 {
                     results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Failed, result.Message ?? "The provider did not merge it.");
-                    stopped = true;
+                    var left = mergedNow.Count == 0
+                        ? ""
+                        : $" {string.Join(", ", mergedNow.Select(id => results[id].Target))} of this level merged and stay on the branch until a person returns them (Return to Default).";
+                    return Stop(OperationOutcomeStatus.Blocked,
+                        $"GitHub did not merge {target.RepositoryName} pull request {target.PullRequestNumber}: {result.Message ?? "no reason given"}. The integration stopped.{left}", wave);
                 }
-            }
 
-            if (stopped)
-                return Stop(OperationOutcomeStatus.Blocked, $"Wave {wave} did not merge completely; the workflow stopped before any dependent pull request.", wave);
+                merged++;
+                mergedNow.Add(target.RepositoryId);
+                results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Succeeded, $"Pull request {target.PullRequestNumber} merged at {Short(target.HeadCommit)}.");
+            }
 
             // The Workspace context: a merged producer's version is the default branch's, which its checkout must be on
             // before the dependents are updated.
@@ -307,11 +315,16 @@ public sealed class WorkspaceIntegrationOperations(
         }
     }
 
-    /// <summary>Null when the pull request is ready at the expected head; otherwise why it is not (after waiting for a pending state).</summary>
-    private async Task<string?> WaitUntilReadyAsync(int workspaceId, IntegrationTarget target, CancellationToken cancellationToken)
+    /// <summary>
+    /// Null when the pull request can be tried: the provider's head is the pushed head, it has no conflict, and its CI
+    /// passed (or the Workspace or branch has no CI). A pending state is waited for on the App's clock; a conflict, a
+    /// failed check or the timeout is the reason it cannot. Reviews are not judged here: the merge itself is tried.
+    /// </summary>
+    private async Task<string?> WaitUntilReadyAsync(int workspaceId, IntegrationTarget target, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
         var deadline = clock.GetUtcNow() + _timing.ReadinessTimeout;
         string last = "no answer from the provider";
+        string? reported = null;
         while (true)
         {
             var live = await steps.ReadPullRequestAsync(workspaceId, target.RepositoryId, target.PullRequestNumber!.Value, cancellationToken);
@@ -321,15 +334,36 @@ public sealed class WorkspaceIntegrationOperations(
                 if (!string.Equals(live.HeadSha, target.HeadCommit, StringComparison.OrdinalIgnoreCase))
                     last = $"the pull request's head {Short(live.HeadSha)} is not the pushed head {Short(target.HeadCommit)}";
                 else if (state is "dirty" or "behind" or "draft" || live.Mergeable == false)
-                    return $"not mergeable ({state ?? "conflicts"}); nothing is overridden";
-                else if (state is "clean" or "has_hooks" && live.Mergeable == true)
-                    return null;
+                    return $"not mergeable ({state ?? "conflicts"}); nothing is overridden.";
+                else if (live.Mergeable is null)
+                    last = "GitHub is still computing whether it can be merged";
                 else
-                    last = $"waiting for checks or reviews ({state ?? "unknown"})";
+                {
+                    var checks = await steps.ReadChecksAsync(workspaceId, target.RepositoryId, target.PullRequestNumber.Value, target.HeadCommit!, target.Branch, cancellationToken);
+                    switch (checks?.State)
+                    {
+                        case IntegrationChecksState.Failed:
+                            return $"CI failed on {Short(target.HeadCommit)} ({checks.Detail}).";
+                        case IntegrationChecksState.Passed or IntegrationChecksState.NoChecks or IntegrationChecksState.NotGated:
+                            return null;
+                        case null:
+                            last = "GitHub did not answer for the checks";
+                            break;
+                        default:
+                            last = $"waiting for CI on {Short(target.HeadCommit)} ({checks.Detail})";
+                            break;
+                    }
+                }
+            }
+
+            if (last != reported)
+            {
+                progress.Report($"{target.RepositoryName}: {last}");
+                reported = last;
             }
 
             if (clock.GetUtcNow() >= deadline)
-                return $"not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes: {last}";
+                return $"not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes: {last}.";
             await Task.Delay(_timing.Poll, clock, cancellationToken);
         }
     }

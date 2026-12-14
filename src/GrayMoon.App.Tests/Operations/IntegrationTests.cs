@@ -75,8 +75,26 @@ public sealed class IntegrationEngineTests
         public Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
             Task.FromResult<IntegrationContextFacts?>(new(IsFeature, Repos.Values.ToList()));
 
+        /// <summary>GitHub's mergeable state per repository (default clean).</summary>
+        public Dictionary<int, string> MergeableStates { get; } = [];
+
+        /// <summary>The CI answers per repository, one per read; the last one repeats (default Passed).</summary>
+        public Dictionary<int, Queue<IntegrationChecksState>> Checks { get; } = [];
+
+        /// <summary>Repositories GitHub refuses to merge, with its message.</summary>
+        public Dictionary<int, string> MergeRefusals { get; } = [];
+
         public Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken) =>
-            Task.FromResult<IntegrationPullRequestLive?>(new(LiveHeads[repositoryId], true, "clean"));
+            Task.FromResult<IntegrationPullRequestLive?>(new(LiveHeads[repositoryId], true, MergeableStates.GetValueOrDefault(repositoryId, "clean")));
+
+        public Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
+        {
+            var state = IntegrationChecksState.Passed;
+            if (Checks.TryGetValue(repositoryId, out var answers))
+                state = answers.Count > 1 ? answers.Dequeue() : answers.Peek();
+            Log.Add($"checks {repositoryId} {state}");
+            return Task.FromResult<IntegrationChecks?>(new(state, "1 passed, 0 failed, 0 running"));
+        }
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
         {
@@ -86,6 +104,8 @@ public sealed class IntegrationEngineTests
                 throw ex;
             if (expectedHead != LiveHeads[repositoryId])
                 return Task.FromResult(new MergeResult(false, "Head branch was modified."));
+            if (MergeRefusals.TryGetValue(repositoryId, out var refusal))
+                return Task.FromResult(new MergeResult(false, refusal));
             Repos[repositoryId] = Repos[repositoryId] with { PullRequestMerged = true };
             return Task.FromResult(new MergeResult(true, null));
         }
@@ -127,8 +147,8 @@ public sealed class IntegrationEngineTests
     private static WorkspaceIntegrationOperations Engine(FakeSteps steps, ManualClock? clock = null) =>
         new(steps, clock ?? new ManualClock(), NullLogger<WorkspaceIntegrationOperations>.Instance, new IntegrationTiming(TimeSpan.FromSeconds(1), TimeSpan.Zero));
 
-    private static IntegrationRun Run(Func<CancellationToken, Task<string?>>? check = null, int maxWaves = 10) =>
-        new(WorkspaceId, Feature, new HashSet<int> { 1, 2, 3 }, MergeMethod.Squash, maxWaves, check ?? (_ => Task.FromResult<string?>(null)));
+    private static IntegrationRun Run(Func<CancellationToken, Task<string?>>? check = null, int maxWaves = 10, int[]? repositoryIds = null) =>
+        new(WorkspaceId, Feature, (repositoryIds ?? [1, 2, 3]).ToHashSet(), MergeMethod.Squash, maxWaves, check ?? (_ => Task.FromResult<string?>(null)));
 
     [Fact]
     public async Task One_authorization_merges_three_waves_in_order_at_each_new_pushed_head()
@@ -144,7 +164,7 @@ public sealed class IntegrationEngineTests
         // 2 and 3 merged at the heads their own level's Update and Push produced, never at the reviewed heads.
         Assert.Equal(FakeSteps.Sha('e'), steps.Merges[1].Head);
         Assert.Equal(FakeSteps.Sha('f'), steps.Merges[2].Head);
-        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "update-and-push 3", "merge 3", "refresh"], steps.Log);
+        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "update-and-push 3", "merge 3", "refresh"], steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         Assert.Equal(3, checks);
     }
 
@@ -179,7 +199,7 @@ public sealed class IntegrationEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
         Assert.Equal([(2, FakeSteps.Sha('e'))], steps.Merges);
-        Assert.Equal(["update-and-push 2", "merge 2", "return 2", "refresh"], steps.Log);
+        Assert.Equal(["update-and-push 2", "merge 2", "return 2", "refresh"], steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         Assert.Contains("wave limit", result.Summary);
     }
 
@@ -197,7 +217,7 @@ public sealed class IntegrationEngineTests
         Assert.Empty(steps.Merges);
         Assert.Contains("level 2", result.Summary);
         Assert.Contains("example-tools", result.Summary);
-        Assert.Equal(["update-and-push 2"], steps.Log);
+        Assert.Equal(["update-and-push 2"], steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -323,7 +343,7 @@ public sealed class IntegrationEngineTests
         Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
         Assert.Equal(
             ["update-and-push 1", "merge 1", "return 1", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 4"],
-            steps.Log);
+            steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
         Assert.Contains("Every repository is back on its default branch", result.Summary);
         Assert.Contains("Back on the default branch", result.Targets.Single(t => t.Target == "example-core").Message);
@@ -339,7 +359,7 @@ public sealed class IntegrationEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
         Assert.Equal([1], steps.Merges.Select(m => m.Repo));
-        Assert.DoesNotContain("update-and-push 2", steps.Log);
+        Assert.DoesNotContain("update-and-push 2", steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         var core = result.Targets.Single(t => t.Target == "example-core");
         Assert.Equal(OperationOutcomeStatus.Blocked, core.Status);
         Assert.Contains("uncommitted changes", core.Message);
@@ -372,6 +392,79 @@ public sealed class IntegrationEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.DoesNotContain(steps.Log, l => l.StartsWith("return", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): the run merged as soon as GitHub said "clean", which a pull request without
+    /// required checks is while its CI still runs, and waited out a red CI. Every pull request of a level now needs its
+    /// CI green before any of the level merges; a red one stops the integration with nothing of the level merged.
+    /// </summary>
+    [Fact]
+    public async Task A_failed_CI_stops_the_integration_before_anything_of_its_level_merges()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.Repos[4] = new(4, "example-cli", 2, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        steps.Checks[4] = new([IntegrationChecksState.Failed]);
+
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: [1, 2, 3, 4]), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Contains("CI failed", result.Targets.Single(t => t.Target == "example-cli").Message);
+        Assert.Contains("Nothing of the level was merged", result.Summary);
+    }
+
+    [Fact]
+    public async Task Running_CI_is_waited_for_and_the_level_merges_when_it_is_green()
+    {
+        var steps = new FakeSteps();
+        steps.Checks[1] = new([IntegrationChecksState.NotStarted, IntegrationChecksState.Pending, IntegrationChecksState.Passed]);
+        var clock = new ManualClock();
+        var engine = new WorkspaceIntegrationOperations(steps, clock, NullLogger<WorkspaceIntegrationOperations>.Instance,
+            new IntegrationTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+
+        var run = engine.RunAsync(Run(maxWaves: 1), null, CancellationToken.None);
+        while (!run.IsCompleted)
+        {
+            clock.Advance(TimeSpan.FromSeconds(15));
+            await Task.WhenAny(run, Task.Delay(10));
+        }
+
+        await run;
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Equal(["checks 1 NotStarted", "checks 1 Pending", "checks 1 Passed", "merge 1"], steps.Log.Where(l => l.StartsWith("checks", StringComparison.Ordinal) || l.StartsWith("merge", StringComparison.Ordinal)));
+    }
+
+    /// <summary>A required review makes GitHub report "blocked", but the person's token may override it: the merge is tried.</summary>
+    [Fact]
+    public async Task A_pull_request_blocked_by_a_review_is_tried_and_merges_when_GitHub_allows_it()
+    {
+        var steps = new FakeSteps();
+        steps.MergeableStates[1] = "blocked";
+
+        var result = await Engine(steps).RunAsync(Run(maxWaves: 1), null, CancellationToken.None);
+
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Targets.Single().Status);
+    }
+
+    [Fact]
+    public async Task A_merge_GitHub_refuses_stops_the_whole_integration_at_once()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[4] = new(4, "example-tools", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        steps.MergeableStates[1] = "blocked";
+        steps.MergeRefusals[1] = "At least 1 approving review is required by reviewers with write access.";
+
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: [1, 2, 3, 4]), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Contains("approving review is required", result.Summary);
+        Assert.DoesNotContain(steps.Log, l => l is "merge 4" or "update-and-push 2");
+        Assert.Equal(OperationOutcomeStatus.Failed, result.Targets.Single(t => t.Target == "example-core").Status);
     }
 
     [Fact]
@@ -411,6 +504,9 @@ public sealed class IntegrationEngineTests
             FirstRead.TrySetResult();
             return Task.FromResult<IntegrationPullRequestLive?>(new(_inner.LiveHeads[repositoryId], Clean ? true : null, Clean ? "clean" : "blocked"));
         }
+
+        public Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
+            _inner.ReadChecksAsync(workspaceId, repositoryId, number, headSha, branch, cancellationToken);
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
             _inner.MergeAsync(workspaceId, contextId, repositoryId, number, method, expectedHead, cancellationToken);
@@ -558,7 +654,7 @@ public sealed class IntegrationStepsUpdateAndPushTests
         }
     }
 
-    private static IntegrationSteps Steps(IWorkspaceUpdateAndPushOperations updateAndPush) => new(null!, null!, null!, null!, updateAndPush);
+    private static IntegrationSteps Steps(IWorkspaceUpdateAndPushOperations updateAndPush) => new(null!, null!, null!, null!, updateAndPush, null!, null!);
 
     /// <summary>Regression: the integration ran Update and Push for every level and without the default-branch review.</summary>
     [Fact]

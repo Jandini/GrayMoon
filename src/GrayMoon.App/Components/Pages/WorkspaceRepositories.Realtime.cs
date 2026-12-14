@@ -1,4 +1,7 @@
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Queries;
+using GrayMoon.Application.Operations;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.JSInterop;
 
@@ -7,6 +10,8 @@ namespace GrayMoon.App.Components.Pages;
 public sealed partial class WorkspaceRepositories
 {
     private HubConnection? _hubConnection;
+
+    [Inject] private OperationCoordinator Operations { get; set; } = default!;
     private CancellationTokenSource? _fetchRepositoriesCts;
 
     private async Task OnAfterRenderRealtimeAsync(bool firstRender)
@@ -123,6 +128,22 @@ public sealed partial class WorkspaceRepositories
     }
 
     private void OnQueueStateChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>
+    /// An AI agent's operation in this Workspace: the grid follows it as it goes (debounced, since every step reports
+    /// progress) and reloads as soon as it ends, so what the agent merged, pushed or returned shows at once instead of
+    /// at the next sync event or poll. Raised on the coordinator's threads; the reload loads off the dispatcher and
+    /// applies on it.
+    /// </summary>
+    private void OnOperationChanged(OperationSnapshot snapshot)
+    {
+        if (_disposed || !AgentActivity.IsAgentOperationIn(snapshot, WorkspaceId))
+            return;
+        if (snapshot.State.IsFinished())
+            _ = RefreshFromSync();
+        else
+            _ = RefreshFromSyncDebouncedAsync();
+    }
 
     private void OnJobServiceChanged()
     {
