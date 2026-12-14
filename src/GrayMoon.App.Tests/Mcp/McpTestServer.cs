@@ -51,7 +51,7 @@ internal sealed class McpTestServer : IAsyncDisposable
     public McpGrantStore Grants => Services.GetRequiredService<McpGrantStore>();
     public McpAccessState Access => Services.GetRequiredService<McpAccessState>();
 
-    public static async Task<McpTestServer> StartAsync(Action<IServiceCollection>? configure = null, bool enabled = true)
+    public static async Task<McpTestServer> StartAsync(Action<IServiceCollection>? configure = null, bool enabled = true, bool deferredTools = false)
     {
         var connectionString = $"Data Source=mcp-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         var keepAlive = new SqliteConnection(connectionString);
@@ -89,6 +89,8 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
         // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
         builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
+        // Off as in the product; a test of a deferred tool turns it on.
+        builder.Services.AddSingleton(new McpToolAvailability(deferredTools));
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();
