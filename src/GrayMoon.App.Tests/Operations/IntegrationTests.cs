@@ -96,12 +96,24 @@ public sealed class IntegrationEngineTests
             return Task.FromResult<string?>(null);
         }
 
-        /// <summary>The dependents get a dependency commit and are pushed: their pushed head and the provider's head move together.</summary>
-        public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        /// <summary>What the next Update and Push answers instead of running (a refusal or a failure).</summary>
+        public UpdateAndPushExecutionResult? UpdateAnswer { get; set; }
+
+        /// <summary>
+        /// Update and Push up to <paramref name="maxLevel"/>: every repository of those levels above a merged one that is
+        /// still on the branch gets a dependency commit and is pushed (its pushed head and the provider's head move
+        /// together). Nothing merged yet: nothing to update.
+        /// </summary>
+        public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
-            Log.Add("update-and-push");
-            var mergedLevel = Repos.Values.Where(r => r.PullRequestMerged).Max(r => r.Level ?? 0);
-            foreach (var r in Repos.Values.Where(r => !r.PullRequestMerged && r.BranchName != "main" && r.Level > mergedLevel).ToList())
+            Log.Add($"update-and-push {maxLevel}");
+            if (UpdateAnswer is { } answer)
+                return Task.FromResult(answer);
+            var merged = Repos.Values.Where(r => r.PullRequestMerged).ToList();
+            if (merged.Count == 0)
+                return Task.FromResult(new UpdateAndPushExecutionResult("run", workspaceId, contextId, UpdateAndPushStatus.NothingToPush, "Nothing to push."));
+            var mergedLevel = merged.Max(r => r.Level ?? 0);
+            foreach (var r in Repos.Values.Where(r => !r.PullRequestMerged && r.BranchName != "main" && r.Level > mergedLevel && r.Level <= maxLevel).ToList())
             {
                 var moved = Sha((char)(r.HeadCommit![0] + 3));
                 Repos[r.RepositoryId] = r with { HeadCommit = moved, AheadOfDefault = (r.AheadOfDefault ?? 0) + 1 };
@@ -129,11 +141,63 @@ public sealed class IntegrationEngineTests
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.Equal(3, result.Waves);
         Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
-        // 2 and 3 merged at the heads the Update and Push after the earlier waves produced, never at the reviewed heads.
+        // 2 and 3 merged at the heads their own level's Update and Push produced, never at the reviewed heads.
         Assert.Equal(FakeSteps.Sha('e'), steps.Merges[1].Head);
-        Assert.Equal(FakeSteps.Sha('i'), steps.Merges[2].Head);
-        Assert.Equal(["merge 1", "refresh", "update-and-push", "merge 2", "refresh", "update-and-push", "merge 3", "refresh"], steps.Log);
+        Assert.Equal(FakeSteps.Sha('f'), steps.Merges[2].Head);
+        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "update-and-push 3", "merge 3", "refresh"], steps.Log);
         Assert.Equal(3, checks);
+    }
+
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): Update and Push ran for every level after each wave, so a level above the next one
+    /// was committed and pushed again for every merged level below it (and waited for those packages each time). Each
+    /// level is now updated and pushed once, right before its own merge.
+    /// </summary>
+    [Fact]
+    public async Task Each_level_is_updated_and_pushed_once_right_before_its_merge()
+    {
+        var steps = new FakeSteps();
+
+        await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        // Repository 3 was pushed once (c to f): the old run pushed it after wave 1 and again after wave 2 (c to f to i).
+        Assert.Equal(FakeSteps.Sha('f'), steps.Merges.Single(m => m.Repo == 3).Head);
+        Assert.Equal(["update-and-push 1", "update-and-push 2", "update-and-push 3"], steps.Log.Where(l => l.StartsWith("update", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): with level 1 merged before the run, the run merged level 2 at once, with the pins
+    /// of the integrated branch. Level 2 is now updated and pushed to the merged versions first and merged at that head.
+    /// </summary>
+    [Fact]
+    public async Task A_level_whose_producers_merged_before_the_run_is_updated_and_pushed_before_it_merges()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.Repos[1] = steps.Repos[1] with { PullRequestMerged = true, BranchName = "main", AheadOfDefault = 0 };
+
+        var result = await Engine(steps).RunAsync(Run(maxWaves: 1), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([(2, FakeSteps.Sha('e'))], steps.Merges);
+        Assert.Equal(["update-and-push 2", "merge 2", "return 2", "refresh"], steps.Log);
+        Assert.Contains("wave limit", result.Summary);
+    }
+
+    [Fact]
+    public async Task A_level_whose_Update_and_Push_is_refused_is_not_merged_and_the_merged_levels_stay()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.Repos[1] = steps.Repos[1] with { PullRequestMerged = true, BranchName = "main", AheadOfDefault = 0 };
+        steps.UpdateAnswer = new("", WorkspaceId, Feature, UpdateAndPushStatus.Rejected,
+            "it would commit dependency updates on the default branch of example-tools (main).");
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Contains("level 2", result.Summary);
+        Assert.Contains("example-tools", result.Summary);
+        Assert.Equal(["update-and-push 2"], steps.Log);
     }
 
     [Fact]
@@ -258,7 +322,7 @@ public sealed class IntegrationEngineTests
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
         Assert.Equal(
-            ["merge 1", "return 1", "refresh", "update-and-push", "merge 2", "return 2", "refresh", "update-and-push", "merge 3", "return 3", "refresh", "return 4"],
+            ["update-and-push 1", "merge 1", "return 1", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 4"],
             steps.Log);
         Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
         Assert.Contains("Every repository is back on its default branch", result.Summary);
@@ -275,7 +339,7 @@ public sealed class IntegrationEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
         Assert.Equal([1], steps.Merges.Select(m => m.Repo));
-        Assert.DoesNotContain("update-and-push", steps.Log);
+        Assert.DoesNotContain("update-and-push 2", steps.Log);
         var core = result.Targets.Single(t => t.Target == "example-core");
         Assert.Equal(OperationOutcomeStatus.Blocked, core.Status);
         Assert.Contains("uncommitted changes", core.Message);
@@ -354,8 +418,8 @@ public sealed class IntegrationEngineTests
         public Task<string?> RefreshAfterMergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> mergedRepositoryIds, CancellationToken cancellationToken) =>
             _inner.RefreshAfterMergeAsync(workspaceId, contextId, mergedRepositoryIds, cancellationToken);
 
-        public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
-            _inner.UpdateAndPushAsync(workspaceId, contextId, progress, cancellationToken);
+        public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
+            _inner.UpdateAndPushAsync(workspaceId, contextId, maxLevel, progress, cancellationToken);
 
         public Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
             _inner.ReturnToDefaultAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
@@ -465,5 +529,61 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
             await command.Connection.OpenAsync();
         Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
         Assert.Contains(Migrations.StrictSteps, s => s.Version == 30);
+    }
+}
+
+/// <summary>The integration's Update and Push step: one level, and never a dependency commit on a default branch.</summary>
+public sealed class IntegrationStepsUpdateAndPushTests
+{
+    private static readonly WorkspaceFeatureContextId Workspace = new(85);
+
+    private sealed class FakeUpdateAndPush(IReadOnlyList<UpdateAndPushDefaultBranchTarget> targets) : IWorkspaceUpdateAndPushOperations
+    {
+        public List<StartUpdateAndPush> Started { get; } = [];
+        public int? ReviewedLevel { get; private set; }
+
+        public Task<UpdateAndPushExecutionResult> ExecuteAsync(UpdateAndPushCommand command, UpdateAndPushObserver? observer, CancellationToken cancellationToken)
+        {
+            Started.Add((StartUpdateAndPush)command);
+            return Task.FromResult(new UpdateAndPushExecutionResult("run", command.WorkspaceId, command.ContextId, UpdateAndPushStatus.Completed, "Pushed."));
+        }
+
+        public Task<IReadOnlyList<UpdateAndPushDefaultBranchTarget>> GetDefaultBranchTargetsAsync(int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel, CancellationToken cancellationToken) =>
+            Task.FromResult(targets);
+
+        public Task<UpdateAndPushDefaultBranchReview> GetDefaultBranchReviewAsync(int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel, CancellationToken cancellationToken)
+        {
+            ReviewedLevel = maxLevel;
+            return Task.FromResult(new UpdateAndPushDefaultBranchReview(targets, new HashSet<int> { 7 }));
+        }
+    }
+
+    private static IntegrationSteps Steps(IWorkspaceUpdateAndPushOperations updateAndPush) => new(null!, null!, null!, null!, updateAndPush);
+
+    /// <summary>Regression: the integration ran Update and Push for every level and without the default-branch review.</summary>
+    [Fact]
+    public async Task It_updates_and_pushes_only_up_to_the_wave_level_with_the_reviewed_default_branches()
+    {
+        var updateAndPush = new FakeUpdateAndPush([]);
+
+        var result = await Steps(updateAndPush).UpdateAndPushAsync(14, Workspace, 3, null, CancellationToken.None);
+
+        Assert.Equal(UpdateAndPushStatus.Completed, result.Status);
+        Assert.Equal(3, updateAndPush.ReviewedLevel);
+        var start = Assert.Single(updateAndPush.Started);
+        Assert.Equal(3, start.MaxLevel);
+        Assert.Equal(new HashSet<int> { 7 }, start.ReviewedDefaultBranchRepoIds);
+    }
+
+    [Fact]
+    public async Task A_dependency_commit_on_a_default_branch_is_refused_and_nothing_runs()
+    {
+        var updateAndPush = new FakeUpdateAndPush([new UpdateAndPushDefaultBranchTarget(7, "Edx1.Tools", "main")]);
+
+        var result = await Steps(updateAndPush).UpdateAndPushAsync(14, Workspace, 2, null, CancellationToken.None);
+
+        Assert.Equal(UpdateAndPushStatus.Rejected, result.Status);
+        Assert.Contains("Edx1.Tools (main)", result.Summary);
+        Assert.Empty(updateAndPush.Started);
     }
 }

@@ -1,15 +1,17 @@
 ﻿---
 name: graymoon-integration
-description: Merge the pull requests of a GrayMoon Feature or of the main checkouts, one at a time or all in dependency order, under a person's approval. Use when the user wants a pull request merged or everything integrated back to the default branch.
+description: Merge the pull requests of a GrayMoon Feature or of the main checkouts, all dependency levels or only the next one, under a person's approval. Use when the user wants a pull request merged, says "merge workspace PRs" or "merge level 2", or wants everything on the default branch.
 metadata:
-  graymoon-bundle: "5"
+  graymoon-bundle: "6"
 ---
 # Merging and integration
 
-Merging always needs a person's approval in GrayMoon, and the permission to ask for it. Calls wait for the decision; when one answers pending, call it again instead of stopping.
+A default branch may depend only on default-branch packages, so GrayMoon merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only (pins move to the merged producers' default-branch versions; the push waits for those packages), wait for checks, merge each pull request, return the merged main checkouts to default. Never run these steps yourself.
 
-- **One pull request:** `gm_pull_request_merge` requests the approval, waits and merges. Still awaiting: tell the user and call again with the same arguments and the `approvalId`. It merges only at the head that was approved.
-- **All of them:** `gm_integration_plan` sorts the pull requests into dependency waves and requests one authorization. Tell the user, then `gm_integration_execute` waits for it and merges each wave, then updates and pushes the dependents before the next. Follow it with `gm_operation_status`. In the main checkouts, merged repositories return to the default branch after their wave, and at the end so does the rest of the branch; a Feature is removed afterwards instead.
-- Every repository with commits on the branch needs an open pull request first (`gm_pull_request_create`); otherwise the plan refuses with `NeedsPullRequest`, or the run stops.
+- **"Merge workspace PRs":** `gm_integration_plan`, show the user its waves, then `gm_integration_execute` with the `authorizationId`: it waits for the decision. Follow it with `gm_operation_status`; waits take minutes.
+- **One level ("merge level 2"):** the same with `maxWaves` 1. A wave is always the lowest level still open; merged levels are skipped.
+- The run stops when a level cannot be updated, pushed or merged cleanly. Tell the user why.
+- **One pull request:** `gm_pull_request_merge` asks, waits and merges at the approved head; still awaiting, call again with the `approvalId`. It updates and returns nothing.
+- Each repository with branch commits needs an open pull request first (`gm_pull_request_create`), else the plan refuses.
 
-Do not merge with gh or the provider's website, do not merge or return to default wave by wave yourself, and never ask again for an approval a person rejected.
+Never merge with gh or the website; never ask again after a rejection.

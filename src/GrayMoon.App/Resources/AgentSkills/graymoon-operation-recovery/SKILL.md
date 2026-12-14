@@ -2,7 +2,7 @@
 name: graymoon-operation-recovery
 description: Follow GrayMoon operations and handle an interrupted call, a partial or unknown result, a hold or an abort without unsafe retries. Use when a GrayMoon call returned an operationId or said ask_user.
 metadata:
-  graymoon-bundle: "5"
+  graymoon-bundle: "6"
 ---
 # Operations and recovery
 

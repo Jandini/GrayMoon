@@ -2,7 +2,7 @@
 name: graymoon-workspace
 description: Find the GrayMoon Workspace and context you are in and read the state of all its repositories in one call. Use when a task touches repositories GrayMoon manages or when .graymoon/context.json exists.
 metadata:
-  graymoon-bundle: "5"
+  graymoon-bundle: "6"
 ---
 # Working in a GrayMoon Workspace
 

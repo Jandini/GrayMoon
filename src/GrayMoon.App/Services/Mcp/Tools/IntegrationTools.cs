@@ -27,8 +27,8 @@ internal static class Integration
 
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
     public static string Effects(bool isWorkspaceContext) => isWorkspaceContext
-        ? "Merges the listed pull requests wave by wave, each only at its pushed head with a clean mergeable state. After each wave the merged repositories return to the default branch (checkout, pull, local branch deleted), then Update and Push commits and pushes the dependency updates of the dependents. When nothing is left to merge, every other repository still on the integrated branch returns to the default branch too. A return runs only where no commit can be lost; any other stops the run for a person. No remote branch is deleted by GrayMoon; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not merge completely, or at a repository that gains commits without an open pull request."
-        : "Merges the listed pull requests wave by wave, each only at its pushed head with a clean mergeable state; between waves refreshes the Feature and runs Update and Push, which commits and pushes dependency updates in this Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not merge completely, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
+        ? "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits for the checks of the pull requests and merges each only at its pushed head with a clean mergeable state, then the merged repositories return to the default branch (checkout, pull, local branch deleted). When nothing is left to merge, every other repository still on the integrated branch returns to the default branch too. A return runs only where no commit can be lost; any other stops the run for a person. No remote branch is deleted by GrayMoon; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
+        : "Integrates one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits for the checks and merges each pull request only at its pushed head with a clean mergeable state, then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
 }
 
 /// <summary>
@@ -47,7 +47,7 @@ public sealed class IntegrationPlanTool(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.Enum("method", "How to merge every pull request.", ["merge", "squash", "rebase"], required: true),
-            McpProperty.Integer("maxWaves", "At most this many waves (default 10).", minimum: 1, maximum: 20)),
+            McpProperty.Integer("maxWaves", "Levels to integrate, lowest open first (1 = next level only). Default 10.", minimum: 1, maximum: 20)),
         McpCapabilities.Destructive,
         ReadOnly: false,
         Idempotent: false,
@@ -95,12 +95,27 @@ public sealed class IntegrationPlanTool(
             return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { Message = $"No pull request in {where} is open and pushed; there is nothing to integrate.", Targets = targets });
 
         var scope = plan.Targets.Where(t => t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked).Select(t => t.RepositoryId).ToList();
-        var waves = plan.Targets.Where(t => scope.Contains(t.RepositoryId)).GroupBy(t => t.Level).Count();
-        var summary = $"Integrate {where} of {context.Workspace.Name}: {scope.Count} pull requests in about {waves} waves, {method.ToString().ToLowerInvariant()}, at most {maxWaves} waves.";
+        var byLevel = plan.Targets.Where(t => scope.Contains(t.RepositoryId)).GroupBy(t => t.Level).OrderBy(g => g.Key ?? int.MaxValue).ToList();
+        // A wave is one dependency level: the run does the first maxWaves of them and leaves the rest open.
+        var waves = byLevel.Take(maxWaves).Select((g, i) => new
+        {
+            Wave = i + 1,
+            g.Key,
+            Repositories = g.Select(t => t.RepositoryName).ToList(),
+        }).ToList();
+        var later = byLevel.Skip(maxWaves).Sum(g => g.Count());
+        var levels = waves.Count == 1 ? $"level {waves[0].Key}" : $"levels {waves[0].Key} to {waves[^1].Key}";
+        var summary = $"Integrate {where} of {context.Workspace.Name}, {levels} ({waves.Count} waves, {waves.Sum(w => w.Repositories.Count)} pull requests, {method.ToString().ToLowerInvariant()}).";
+        summary += " Each wave updates and pushes the dependencies of its level, waits for the packages and checks, then merges.";
+        if (later > 0)
+            summary += $" {later} pull requests of higher levels stay open for a later plan.";
         if (plan.IsWorkspaceContext)
         {
             var branches = WorkspaceIntegrationOperations.IntegratedBranches(plan.Targets.Where(t => scope.Contains(t.RepositoryId)));
-            summary += $" Each merged repository returns to its default branch and its local branch is deleted; at the end every other repository still on {string.Join(", ", branches)} returns too, where no commit can be lost.";
+            summary += " Each merged repository returns to its default branch and its local branch is deleted";
+            summary += later > 0
+                ? "."
+                : $"; at the end every other repository still on {string.Join(", ", branches)} returns too, where no commit can be lost.";
         }
         var authorization = await authorizations.RequestAsync(call.Caller.GrantId, context.Workspace.WorkspaceId, contextId, scope, method, maxWaves,
             Integration.Fingerprint(plan), summary, cancellationToken);
@@ -111,6 +126,16 @@ public sealed class IntegrationPlanTool(
             authorization.ExpiresAt,
             Method = method.ToString().ToLowerInvariant(),
             MaxWaves = maxWaves,
+            Waves = waves.Select(w => new
+            {
+                w.Wave,
+                Level = w.Key,
+                Steps = plan.IsWorkspaceContext
+                    ? "update and push this level (waits for the packages of the merged levels), wait for checks, merge, return to default"
+                    : "update and push this level (waits for the packages of the merged levels), wait for checks, merge",
+                w.Repositories,
+            }).ToList(),
+            LaterPullRequests = later,
             Targets = targets,
             Effects = Integration.Effects(plan.IsWorkspaceContext),
             Lifetime = $"The person's authorization lasts {IntegrationAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
@@ -152,7 +177,7 @@ public sealed class IntegrationExecuteTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_integration_execute",
         "Run integration",
-        "Run an authorized integration: merges each wave at its reviewed head, updates and pushes the dependents; main checkouts return to default where safe. Follow with gm_operation_status.",
+        "Run an authorized integration, one level per wave: update and push it, wait for checks, merge, return main checkouts to default. Follow with gm_operation_status.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

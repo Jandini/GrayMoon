@@ -14,11 +14,13 @@ public sealed record IntegrationTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 
 /// <summary>
 /// The integration engine (<see cref="IWorkspaceIntegrationOperations"/>). Per wave: the lowest dependency level that
-/// still has an open pull request in scope. Each merge needs the context's pushed head (upstream set, nothing
-/// outgoing) to equal the provider's head and a clean mergeable state; a pending state is waited for on the App's
-/// clock, a conflict or a moved head blocks. A merge whose reply is lost is Unknown and never sent again. In the
-/// Workspace context the merged repositories then return to the default branch (safe returns only). After a wave the
-/// context is refreshed and Update and Push runs; the next wave reads everything again. The run stops at the first
+/// still has an open pull request in scope. The wave first runs Update and Push up to that level only, so its pull
+/// requests carry the versions their merged producers have on the default branch (the push waits for those packages),
+/// then reads the context again. Each merge needs the context's pushed head (upstream set, nothing
+/// outgoing) to equal the provider's head and a clean mergeable state; a pending state (checks of the new push) is
+/// waited for on the App's clock, a conflict or a moved head blocks. A merge whose reply is lost is Unknown and never
+/// sent again. In the Workspace context the merged repositories then return to the default branch (safe returns only),
+/// and the context is refreshed; the next wave reads everything again. The run stops at the first
 /// wave that does not merge (or return) completely, at a repository that needs a pull request, at the wave limit, or
 /// when the authorization is no longer active. When nothing is left to merge in the Workspace context, every other
 /// repository still on the integrated branch returns to the default branch.
@@ -135,7 +137,42 @@ public sealed class WorkspaceIntegrationOperations(
                 return Stop(OperationOutcomeStatus.Blocked, $"Stopped at the wave limit ({run.MaxWaves}); {open.Count} pull requests are still open.", wave - 1);
 
             var level = open.Min(t => t.Level ?? int.MaxValue);
-            var current = open.Where(t => (t.Level ?? int.MaxValue) == level).ToList();
+            if (level == int.MaxValue)
+            {
+                foreach (var t in open)
+                    results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Blocked, t.Reason);
+                return Stop(OperationOutcomeStatus.Blocked, "The dependency level of the remaining pull requests is unknown; nothing more is merged.", wave - 1);
+            }
+
+            // Before its merge a level gets the dependencies its producers now have on the default branch, and only that
+            // level: Update and Push up to it commits and pushes the new pins after their packages exist, so its pull
+            // requests merge with default-branch dependencies only and the levels above are not pushed again and again.
+            progress.Report($"Wave {wave}: updating and pushing level {level}");
+            var update = await steps.UpdateAndPushAsync(run.WorkspaceId, run.ContextId, level, progress, cancellationToken);
+            if (update.Status is not (UpdateAndPushStatus.Completed or UpdateAndPushStatus.NothingToPush))
+            {
+                var why = update.Status == UpdateAndPushStatus.ApprovalRequired
+                    ? "The push needs a person's approval for a normal push; a person decides in GrayMoon."
+                    : update.Summary;
+                return Stop(OperationOutcomeStatus.Blocked, $"Update and Push of level {level} before wave {wave} did not complete, so it was not merged: {why}", wave - 1);
+            }
+
+            // The push moved heads: the wave merges at what is pushed now, read again.
+            plan = await PlanAsync(run.WorkspaceId, run.ContextId, integratedBranches, cancellationToken);
+            if (plan.Refusal is not null)
+                return Stop(OperationOutcomeStatus.Blocked, plan.Refusal, wave - 1);
+            missing = plan.Targets.Where(t => t.State == IntegrationTargetState.NeedsPullRequest).ToList();
+            if (missing.Count > 0)
+            {
+                foreach (var t in missing)
+                    results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Blocked, t.Reason);
+                return Stop(OperationOutcomeStatus.Blocked,
+                    $"{string.Join(", ", missing.Select(t => t.RepositoryName))} gained commits beyond the default branch from the Update and Push of level {level} but has no open pull request, so they would never reach it. "
+                    + "Nothing more is merged; open the pull requests and plan again.", wave - 1);
+            }
+
+            var current = plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)
+                && t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked && t.Level == level).ToList();
             progress.Report($"Wave {wave}: level {level}, {current.Count} pull requests");
             var mergedNow = new List<int>();
             var stopped = false;
@@ -231,19 +268,6 @@ public sealed class WorkspaceIntegrationOperations(
             progress.Report($"Wave {wave}: refreshing after the merge");
             if (await steps.RefreshAfterMergeAsync(run.WorkspaceId, run.ContextId, mergedNow, cancellationToken) is { } refreshError)
                 return Stop(OperationOutcomeStatus.Blocked, refreshError, wave);
-
-            if (open.Any(t => (t.Level ?? int.MaxValue) > level))
-            {
-                progress.Report($"Wave {wave}: updating and pushing the dependents");
-                var update = await steps.UpdateAndPushAsync(run.WorkspaceId, run.ContextId, progress, cancellationToken);
-                if (update.Status is not (UpdateAndPushStatus.Completed or UpdateAndPushStatus.NothingToPush))
-                {
-                    var why = update.Status == UpdateAndPushStatus.ApprovalRequired
-                        ? "The push needs a person's approval for a normal push; a person decides in GrayMoon."
-                        : update.Summary;
-                    return Stop(OperationOutcomeStatus.Blocked, $"Update and Push after wave {wave} did not complete: {why}", wave);
-                }
-            }
         }
 
         // The Workspace context, nothing left to merge: every repository still on an integrated branch (no pull request,

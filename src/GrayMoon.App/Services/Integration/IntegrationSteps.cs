@@ -52,7 +52,12 @@ public interface IIntegrationSteps
     /// <summary>After a wave: the context's pull requests and a Sync, so merged producers use the default tip version. Null or an error.</summary>
     Task<string?> RefreshAfterMergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> mergedRepositoryIds, CancellationToken cancellationToken);
 
-    Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+    /// <summary>
+    /// Before a wave: Update and Push of the levels up to <paramref name="maxLevel"/> (the wave's level), which waits for
+    /// the producers' packages before it pushes. Refused (<see cref="UpdateAndPushStatus.Rejected"/>, nothing changed)
+    /// when it would commit on a repository's default branch: the integration's authorization does not cover that.
+    /// </summary>
+    Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
 
     /// <summary>
     /// Workspace context only: reads the repositories again (fetch and pull request refresh) and returns to the default
@@ -160,11 +165,23 @@ public sealed class IntegrationSteps(
         return errors.Count == 0 ? null : $"The refresh after the merge failed for {errors.Count} repositories: {errors.First().Value}";
     }
 
-    public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
-        updateAndPush.ExecuteAsync(
-            new StartUpdateAndPush(workspaceId, contextId, MaxLevel: null, CommitMessage: null, IncludeDepsInCommitMessage: true, RestorePackages: false, Origin: "integration"),
+    public async Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    {
+        // The same rule as gm_workspace_update_push: dependency commits on a default branch are a person's decision.
+        var review = await updateAndPush.GetDefaultBranchReviewAsync(workspaceId, contextId, maxLevel, cancellationToken);
+        if (review.Targets.Count > 0)
+        {
+            return new UpdateAndPushExecutionResult("", workspaceId, contextId, UpdateAndPushStatus.Rejected,
+                $"it would commit dependency updates on the default branch of {string.Join(", ", review.Targets.Select(t => $"{t.RepositoryName} ({t.DefaultBranchName})"))}. "
+                + "Nothing was changed; a person decides (Update and Push in GrayMoon, or open a pull request for it) and plans again.");
+        }
+
+        return await updateAndPush.ExecuteAsync(
+            new StartUpdateAndPush(workspaceId, contextId, maxLevel, CommitMessage: null, IncludeDepsInCommitMessage: true, RestorePackages: false,
+                Origin: "integration", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds),
             new UpdateAndPushObserver(ReportProgress: m => progress?.Report(new OperationProgress(m))),
             cancellationToken);
+    }
 
     public async Task<IntegrationReturnResult> ReturnToDefaultAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
