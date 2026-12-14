@@ -13,11 +13,10 @@ public static class McpServerInstructions
 {
     public const string Text =
         "GrayMoon runs Git across the repositories of a Workspace and its Features. "
-        + "Use gm_ tools, not git, gh or scripts, for status, changes, commits, branches, dependency updates, pushes, pull requests and integration. "
-        + "Take workspaceId and contextId from .graymoon/context.json, else gm_workspace_list, then gm_workspace_get (includeContexts). "
-        + "Call the one tool that does the whole job, once for all repositories: GrayMoon orders them by dependency and waits for packages. Never loop or chain steps. "
-        + "A change returns a receipt: follow it with gm_operation_status, find a lost one with gm_operation_list, never repeat an uncertain change. "
-        + "On a refusal, missing permission, hold, approval or missing tool, ask the user. "
-        + "Commit, push or merge only when asked. "
-        + "Edit, build and test with your own tools.";
+        + "Work on a whole Workspace or Feature goes through one gm_ tool call: never loop, chain or order repositories yourself. "
+        + "In one repository you may use git to read, and to commit after gm_workspace_status shows it is not readOnly; else warn the user. "
+        + "Push, pull requests, merge and branches always go through gm_ tools. Tell the user about uncommitted changes. "
+        + "Ids are in .graymoon/context.json, else gm_workspace_list, gm_workspace_get. "
+        + "Follow a receipt with gm_operation_status; never repeat an uncertain change. "
+        + "On a refusal, hold, approval or missing tool, ask the user. Commit, push or merge only when asked.";
 }

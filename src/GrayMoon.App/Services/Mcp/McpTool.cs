@@ -4,6 +4,10 @@ using ModelContextProtocol.Server;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>The fixed description of one MCP tool. The SDK never generates a schema or a result for it.</summary>
+/// <param name="Deferred">
+/// Built and tested, but not offered: the tool is neither listed nor run until a GrayMoon release removes the mark.
+/// The catalog keeps only batch tools and those they need (see <see cref="McpToolCatalog"/>).
+/// </param>
 public sealed record McpToolDefinition(
     string Name,
     string Title,
@@ -13,7 +17,8 @@ public sealed record McpToolDefinition(
     bool ReadOnly,
     bool Destructive = false,
     bool Idempotent = true,
-    bool OpenWorld = false)
+    bool OpenWorld = false,
+    bool Deferred = false)
 {
     public Tool ToProtocol() => new()
     {

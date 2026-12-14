@@ -27,7 +27,8 @@ public sealed class RepositorySearchTool(McpWorkspaceAccess access, IDbContextFa
             McpProperty.Boolean("inWorkspace", "true: only repositories in the workspace; false: only those not in it. Omit for both."),
             McpToolArguments.Limit(DefaultLimit, MaxLimit)),
         McpCapabilities.Read,
-        ReadOnly: true);
+        ReadOnly: true,
+        Deferred: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -237,7 +238,8 @@ public sealed class PullRequestListTool(McpWorkspaceAccess access, McpContextRea
             McpToolArguments.ContextId,
             McpProperty.Enum("state", "Only pull requests in this state (default any).", ["open", "merged", "closed", "any"])),
         McpCapabilities.Read,
-        ReadOnly: true);
+        ReadOnly: true,
+        Deferred: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {

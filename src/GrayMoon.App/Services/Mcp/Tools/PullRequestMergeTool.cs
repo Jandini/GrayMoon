@@ -72,7 +72,7 @@ public sealed partial class PullRequestMergeTool(
             return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments, $"Repository {repositoryId} is not in this context.");
         if (row.PullRequest?.Number != number)
             return McpResult.Refused("PullRequestNotFound", McpNextAction.RefreshWorkspace,
-                $"GrayMoon has no pull request {number} stored for {row.Name} in this context. Refresh, then check gm_pull_request_list.");
+                $"GrayMoon has no pull request {number} stored for {row.Name} in this context. Refresh, then check gm_workspace_status.");
         if (!string.Equals(row.PullRequest.State, "open", StringComparison.OrdinalIgnoreCase) || row.PullRequest.MergedAt is not null)
             return McpResult.Refused("PullRequestNotOpen", McpNextAction.None, $"Pull request {number} of {row.Name} is not open.");
 

@@ -5,6 +5,12 @@ using ModelContextProtocol.Server;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>
+/// Whether tools marked <see cref="McpToolDefinition.Deferred"/> are offered. Never in the product: only tests of
+/// those tools turn it on, through dependency injection. There is no setting or configuration key for it.
+/// </summary>
+public sealed record McpToolAvailability(bool IncludeDeferred);
+
+/// <summary>
 /// The tools/list and tools/call handlers. The catalog is the fixed, ordered list of registered <see cref="IMcpTool"/>
 /// services, filtered by the caller's grant: a tool the grant lacks the capability for is neither listed nor
 /// run. The list carries <c>ttlMs</c> and <c>cacheScope: private</c> (design section 13.1), because it differs per
@@ -59,9 +65,12 @@ public static class McpToolCatalog
         return await tool.CallAsync(call, cancellationToken);
     }
 
-    /// <summary>The registered tools in their fixed order.</summary>
-    public static IReadOnlyList<IMcpTool> Tools(IServiceProvider services) =>
-        services.GetServices<IMcpTool>().ToList();
+    /// <summary>The offered tools in their fixed order: every registered tool that is not <see cref="McpToolDefinition.Deferred"/>.</summary>
+    public static IReadOnlyList<IMcpTool> Tools(IServiceProvider services)
+    {
+        var includeDeferred = services.GetService<McpToolAvailability>()?.IncludeDeferred == true;
+        return services.GetServices<IMcpTool>().Where(t => includeDeferred || !t.Definition.Deferred).ToList();
+    }
 
     private static IReadOnlyList<IMcpTool> Tools(MessageContext context) =>
         Tools(context.Services ?? throw new InvalidOperationException("The MCP request has no service scope."));

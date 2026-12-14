@@ -28,7 +28,8 @@ public sealed class RepositoryAddTool(McpWorkspaceAccess access, McpOperations o
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
-        Idempotent: true);
+        Idempotent: true,
+        Deferred: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {

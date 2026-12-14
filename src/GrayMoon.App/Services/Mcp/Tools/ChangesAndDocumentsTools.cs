@@ -25,7 +25,7 @@ public sealed class ChangesSummaryTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_summary",
         "Changes",
-        "What did I edit: the uncommitted changes of a whole context in one call, instead of git status each. Default: staged, changed and conflicted counts per repository. detail: files lists the changed files (the paths gm_changes_stage takes), paged. Stored state; refresh: true reads local Git first (no fetch), e.g. after editing. Unscanned repositories are unknown, never clean.",
+        "What did I edit: the uncommitted changes of a whole context in one call, instead of git status each. Default: staged, changed and conflicted counts per repository. detail: files lists the changed files, paged. Stored state; refresh: true reads local Git first (no fetch), e.g. after editing. Unscanned repositories are unknown, never clean.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -225,7 +225,8 @@ public sealed class DocumentsSearchTool(McpWorkspaceAccess access, IWorkspaceDoc
             McpProperty.String("query", "Part of the file name or folder path. Omit to list the newest documents.", maxLength: 200),
             McpToolArguments.Limit(DefaultLimit, MaxLimit)),
         McpCapabilities.Read,
-        ReadOnly: true);
+        ReadOnly: true,
+        Deferred: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -283,7 +284,8 @@ public sealed class DocumentsReadTool(McpWorkspaceAccess access, IWorkspaceDocum
             McpToolArguments.ContextId,
             McpProperty.String("path", "Relative path exactly as gm_documents_search returned it.", required: true, maxLength: 1024)),
         McpCapabilities.Read,
-        ReadOnly: true);
+        ReadOnly: true,
+        Deferred: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {

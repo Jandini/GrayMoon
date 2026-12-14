@@ -246,7 +246,8 @@ public sealed class ChangesStageTool(
         "Stage changes in one or many repositories of a context in one operation, instead of git add each: named files, or a whole repository only when you say so. Local only.",
         Schema("stage"),
         McpCapabilities.LocalMutation,
-        ReadOnly: false);
+        ReadOnly: false,
+        Deferred: true);
 }
 
 public sealed class ChangesUnstageTool(
@@ -261,7 +262,8 @@ public sealed class ChangesUnstageTool(
         "Unstage files in one or many repositories of a context in one operation. The edits stay in the working tree.",
         Schema("unstage"),
         McpCapabilities.LocalMutation,
-        ReadOnly: false);
+        ReadOnly: false,
+        Deferred: true);
 }
 
 /// <summary>
