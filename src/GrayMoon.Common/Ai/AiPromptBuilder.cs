@@ -119,8 +119,8 @@ public static class AiPromptBuilder
 
         const string closing = "\nWrite the JSON object now.";
         // Everything outside fixedText, history and excerpts is accounted for here: the envelope, and the coverage line
-        // (at most about 220 characters), so the finished prompt can never exceed the budget.
-        const int coverageReserve = 260;
+        // (at most about 280 characters), so the finished prompt can never exceed the budget.
+        const int coverageReserve = 320;
         var available = budget.MaxChars - systemPrompt.Length - schema.Length - EvidenceOpen.Length - EvidenceClose.Length - closing.Length - 1 - coverageReserve;
         // Facts and headers may use at most this share; a pull request keeps another share for its history, and the rest
         // is kept for excerpts.
@@ -176,7 +176,16 @@ public static class AiPromptBuilder
             .Append(changedFiles).Append(" changed files, ").Append(listed).Append(" listed, ")
             .Append(shownFiles).Append(" with excerpts");
         if (isPullRequest)
+        {
             coverage.Append(", ").Append(historyCommits).Append(historyCommits == 1 ? " commit" : " commits").Append(" in history (").Append(historyShown).Append(" lines shown)");
+            var dependencyCommits = ordered.Sum(r => r.DependencyCommitsLeftOut);
+            if (dependencyCommits > 0)
+            {
+                coverage.Append(", ").Append(dependencyCommits).Append(" dependency update ").Append(dependencyCommits == 1 ? "commit" : "commits")
+                    .Append(" (").Append(DependencyUpdateCommits.SubjectPrefix).Append(") left out");
+            }
+        }
+
         coverage
             .Append(isPartial ? "; evidence is partial, describe what is shown and do not claim completeness" : "")
             .Append('\n');

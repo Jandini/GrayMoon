@@ -237,6 +237,49 @@ public sealed class GitEvidenceCollectorTests : IDisposable
     }
 
     [Fact]
+    public async Task Pull_request_history_reads_dependency_updates_apart_so_they_never_take_the_room_of_the_work()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/text");
+        Commit("src/Text.cs", "1\n", "Expand text decoding");
+        Commit("src/App.csproj", "v1\n", "chore(deps): update package versions");
+        Commit("src/Text.cs", "1\n2\n", "Add code page tests");
+        Commit("src/App.csproj", "v2\n", "chore(deps): update versions (1)");
+        Commit("src/App.csproj", "v3\n", "Chore(Deps): Update package versions");
+        Commit("src/Text.cs", "1\n2\n3\n", "Mention chore(deps) in a subject that is not one");
+
+        var evidence = await PullRequestEvidence("feature/text", "main", new GitEvidenceLimits { MaxHistoryCommits = 3 });
+
+        Assert.True(evidence.Success, evidence.ErrorMessage);
+        Assert.Equal(6, evidence.CommitCount);
+        // Three commits of work fit a cap of three: the dependency updates did not push any of them out.
+        Assert.Equal(["Expand text decoding", "Add code page tests", "Mention chore(deps) in a subject that is not one"], evidence.Commits.Select(c => c.Subject));
+        Assert.Equal(0, evidence.CommitsOmitted);
+        Assert.Equal(
+            ["chore(deps): update package versions", "chore(deps): update versions (1)", "Chore(Deps): Update package versions"],
+            evidence.DependencyCommits.Select(c => c.Subject));
+        Assert.Equal(0, evidence.DependencyCommitsOmitted);
+    }
+
+    [Fact]
+    public async Task Pull_request_dependency_updates_are_selected_even_when_git_is_set_to_extended_patterns()
+    {
+        // With grep.patternType=extended, "^chore(deps)" would be a group that matches "choredeps" and never "chore(deps)".
+        _repo.RunGit("config", "grep.patternType", "extended");
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/x");
+        Commit("src/A.cs", "a\n", "Add A");
+        Commit("src/App.csproj", "v1\n", "chore(deps): update package versions");
+
+        var evidence = await PullRequestEvidence("feature/x", "main");
+
+        Assert.Equal("Add A", Assert.Single(evidence.Commits).Subject);
+        Assert.Equal("chore(deps): update package versions", Assert.Single(evidence.DependencyCommits).Subject);
+    }
+
+    [Fact]
     public async Task Pull_request_excludes_target_only_commits_after_the_parent_advanced()
     {
         _repo.CommitInitial("base.txt", "base\n");

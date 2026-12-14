@@ -127,7 +127,9 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
 
         var commitRange = $"{evidence.BaseOid}..{evidence.HeadOid}";
         var countTask = GitAsync(repositoryPath, ["rev-list", "--count", commitRange], 1_024, cancellationToken);
-        var historyTask = ReadHistoryAsync(repositoryPath, commitRange, limits, cancellationToken);
+        // Dependency updates are read apart from the rest, so they never take the room of the branch's real work under the cap.
+        var historyTask = ReadHistoryAsync(repositoryPath, commitRange, OtherCommits, limits, cancellationToken);
+        var dependencyTask = ReadHistoryAsync(repositoryPath, commitRange, DependencyCommits, limits, cancellationToken);
         // Three-dot semantics, as on GitHub: the source tip against the merge base, so commits that are only on the
         // target (or older parent history) never show up as part of this change.
         string[] range = [evidence.MergeBaseOid, evidence.HeadOid];
@@ -139,6 +141,7 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
             return Fail(evidence, GitEvidenceErrorCodes.NoCommitsAhead, $"{head} has no commits that origin/{target} does not have.");
 
         (evidence.Commits, evidence.CommitsOmitted) = await historyTask;
+        (evidence.DependencyCommits, evidence.DependencyCommitsOmitted) = await dependencyTask;
 
         var inventory = await inventoryTask;
         if (inventory.ExitCode != 0 && !inventory.StdoutTruncated)
@@ -152,19 +155,32 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
     }
 
     /// <summary>
-    /// The branch's commits without merges, oldest first, each with its subject and size; bodies are never read. The log is
-    /// read oldest first so the start of a long branch is never the part that is cut. A branch longer than the cap also
-    /// gets its newest half read separately, and the commits in between are only counted.
+    /// Selects the dependency update commits (<see cref="DependencyUpdateCommits"/>): a message line starting with
+    /// <c>chore(deps)</c>, without case. Basic regular expressions are named explicitly, so a <c>grep.patternType</c> in
+    /// the user's Git configuration cannot turn the parentheses into a group.
+    /// </summary>
+    private static readonly string[] DependencyCommits =
+        ["--basic-regexp", "--regexp-ignore-case", $"--grep={DependencyUpdateCommits.GitGrepPattern}"];
+
+    /// <summary>Every commit that <see cref="DependencyCommits"/> does not select.</summary>
+    private static readonly string[] OtherCommits = [.. DependencyCommits, "--invert-grep"];
+
+    /// <summary>
+    /// The branch's commits without merges that <paramref name="filter"/> selects, oldest first, each with its subject and
+    /// size; bodies are never read. The log is read oldest first so the start of a long branch is never the part that is
+    /// cut. A branch longer than the cap also gets its newest half read separately, and the commits in between are only
+    /// counted.
     /// </summary>
     private async Task<(List<GitEvidenceCommit> Commits, int Omitted)> ReadHistoryAsync(
         string repositoryPath,
         string commitRange,
+        string[] filter,
         GitEvidenceLimits limits,
         CancellationToken cancellationToken)
     {
         var cap = Math.Max(2, limits.MaxHistoryCommits);
         var maxBytes = cap * HistoryBytesPerCommit;
-        string[] log = ["log", "--no-merges", "--no-color", $"--format={GitCommitLogParser.Format}", "--shortstat"];
+        string[] log = ["log", "--no-merges", .. filter, "--no-color", $"--format={GitCommitLogParser.Format}", "--shortstat"];
 
         var oldest = await GitAsync(repositoryPath, [.. log, "--reverse", commitRange], maxBytes, cancellationToken);
         var commits = oldest.ExitCode == 0 || oldest.StdoutTruncated
@@ -175,7 +191,7 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
 
         var half = cap / 2;
         var newestTask = GitAsync(repositoryPath, [.. log, $"-n{cap - half}", commitRange], maxBytes, cancellationToken);
-        var totalTask = GitAsync(repositoryPath, ["rev-list", "--count", "--no-merges", commitRange], 1_024, cancellationToken);
+        var totalTask = GitAsync(repositoryPath, ["rev-list", "--count", "--no-merges", .. filter, commitRange], 1_024, cancellationToken);
         var newest = await newestTask;
         var tail = GitCommitLogParser.Parse(newest.StdoutText, newest.StdoutTruncated);
         tail.Reverse();

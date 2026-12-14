@@ -134,6 +134,7 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
             filesNotListed = Math.Max(0, r.TotalFiles - Math.Min(maxFiles, r.Files.Count)),
             commits = r.Commits.Take(30).Select(c => new { oid = c.Oid, subject = Clean(c.Subject), files = c.FilesChanged }).ToList(),
             commitsNotListed = r.CommitsOmitted + Math.Max(0, r.Commits.Count - 30),
+            dependencyCommitsLeftOut = r.DependencyCommitsLeftOut > 0 ? r.DependencyCommitsLeftOut : (int?)null,
         }).ToList();
 
         return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new

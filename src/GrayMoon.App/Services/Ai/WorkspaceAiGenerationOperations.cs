@@ -250,6 +250,11 @@ public sealed class WorkspaceAiGenerationOperations(
             return GitEvidenceCollection.Fail(AiGenerationErrorKind.NothingToDescribe,
                 kind == GitEvidenceKind.Commit ? "There are no changes to describe in the selected scope." : "The branches have no file changes to describe.");
 
+        // One decision for the whole evidence, for New Pull Request and gm_git_evidence alike: chore(deps) commits are left
+        // out of the history unless no repository has any other commit.
+        if (kind == GitEvidenceKind.PullRequest)
+            DependencyUpdateCommits.Apply(evidence.Repositories);
+
         return new GitEvidenceCollection(evidence.Repositories, null, evidence.ElapsedMs);
     }
 

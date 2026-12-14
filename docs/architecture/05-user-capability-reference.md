@@ -1924,7 +1924,13 @@ resolve provider and model, check availability (the startup GetHostInfo; menus d
 Worker CollectGitEvidence   one request for all repositories, bounded fan-out, never mutates or fetches;
                             PR: also every commit's subject and shortstat, oldest first (git log --reverse
                             --shortstat, no bodies), up to 200 per repository (60 above 10 repositories);
-                            a longer branch keeps its oldest and newest halves and counts the middle
+                            a longer branch keeps its oldest and newest halves and counts the middle;
+                            chore(deps) commits (git log --grep, basic regexp, no case) are read and capped
+                            apart, so they never take the room of the branch's work
+App: dependency updates     PR (New Pull Request and gm_git_evidence alike, DependencyUpdateCommits.Apply): when any
+                            repository has another commit, every chore(deps) commit is left out and counted
+                            (coverage: "N dependency update commits (chore(deps)) left out"); when none has,
+                            they are the history
 CommitHistoryCondenser      PR: folds fixup!/squash!/amend! into their commit, drops reverted pairs, merges a
                             subject committed in several repositories into one line, marks small low-signal
                             commits, redacts subjects, orders by committer time

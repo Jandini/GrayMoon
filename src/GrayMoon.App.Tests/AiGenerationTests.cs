@@ -327,6 +327,53 @@ public sealed class AiGenerationTests
     }
 
     [Fact]
+    public async Task Pull_request_text_and_evidence_leave_out_dependency_updates_when_there_is_other_work()
+    {
+        await using var h = await CreateHarnessAsync();
+        var apiId = h.RepositoryIds["Api"];
+        static object Commit(string subject, long at) => new { oid = $"{at:x40}", committedAt = at, subject, filesChanged = 1, added = 2, deleted = 1 };
+        // Api has real work; Web only has the dependency update that Update and Push committed.
+        h.Evidence = request => EvidenceFor(request, r =>
+        {
+            var id = r.GetProperty("repositoryId").GetInt32();
+            return new
+            {
+                repositoryId = id,
+                repositoryName = r.GetProperty("repositoryName").GetString(),
+                success = true,
+                commitCount = id == apiId ? 3 : 1,
+                totalFiles = 1,
+                totalAdded = 3,
+                files = new[] { new { path = "src/A.cs", change = "Modified", added = 3, deleted = 0, category = "Source", patch = "@@ -1 +1,3 @@\n+a\n+b\n+c\n" } },
+                commits = id == apiId ? new[] { Commit("Expand text decoding", 1) } : [],
+                dependencyCommits = id == apiId
+                    ? new[] { Commit("chore(deps): update package versions", 2), Commit("chore(deps): update versions (1)", 3) }
+                    : [Commit("chore(deps): update package versions", 4)],
+            };
+        });
+        h.Generation = new { success = true, json = """{"title":"Ship it","description":"Summary."}""", errorKind = "None" };
+        var scope = new AiPullRequestScope(h.Workspace.WorkspaceId, Context,
+            [new(apiId, "meta-text", "main"), new(h.RepositoryIds["Web"], "meta-text", "main")]);
+
+        var result = await h.Operations.GeneratePullRequestTextAsync(scope, AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        var prompt = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText).Args.GetProperty("userPrompt").GetString()!;
+        Assert.Contains("- Expand text decoding", prompt);
+        Assert.DoesNotContain("- chore(deps)", prompt);
+        Assert.Contains("3 dependency update commits (chore(deps)) left out", prompt);
+
+        // gm_git_evidence reads the same collection, so it gets the same history.
+        var collection = await h.Operations.CollectEvidenceAsync(
+            GitEvidenceKind.PullRequest, h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.Staged,
+            [new GitEvidenceRepositoryScope { RepositoryId = apiId, HeadBranch = "meta-text", BaseBranch = "main" },
+             new GitEvidenceRepositoryScope { RepositoryId = h.RepositoryIds["Web"], HeadBranch = "meta-text", BaseBranch = "main" }],
+            new GitEvidenceLimits(), CancellationToken.None);
+        Assert.Equal(["Expand text decoding"], collection.Repositories.SelectMany(r => r.Commits).Select(c => c.Subject));
+        Assert.Equal(3, collection.Repositories.Sum(r => r.DependencyCommitsLeftOut));
+    }
+
+    [Fact]
     public async Task One_repository_that_cannot_be_compared_stops_the_whole_generation()
     {
         await using var h = await CreateHarnessAsync();

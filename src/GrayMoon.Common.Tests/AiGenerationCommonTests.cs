@@ -760,4 +760,71 @@ public sealed class CommitHistoryTests
         Assert.Equal(EvidenceRedactor.Placeholder, Assert.Single(history.Entries).Subject);
         Assert.Equal(1, history.RedactedLines);
     }
+
+    private static RepositoryGitEvidence WithDependencyCommits(RepositoryGitEvidence repository, int omitted, params GitEvidenceCommit[] dependencyCommits)
+    {
+        repository.DependencyCommits = [.. dependencyCommits];
+        repository.DependencyCommitsOmitted = omitted;
+        return repository;
+    }
+
+    [Theory]
+    [InlineData("chore(deps): update package versions", true)]
+    [InlineData("chore(deps): update versions (3)", true)]
+    [InlineData("CHORE(DEPS)!: bump everything", true)]
+    [InlineData("chore: tidy up", false)]
+    [InlineData("chore(deps-dev): bump the test tools", false)]
+    [InlineData("Mention chore(deps) in a subject", false)]
+    public void Dependency_update_subjects_are_recognized(string subject, bool expected) =>
+        Assert.Equal(expected, DependencyUpdateCommits.IsDependencyUpdate(subject));
+
+    [Fact]
+    public void Dependency_updates_are_left_out_of_every_repository_when_any_repository_has_other_commits()
+    {
+        // Pins has only dependency updates; the decision is for the whole pull request, not per repository.
+        var text = WithDependencyCommits(Repo("Text", Commit("Expand text decoding", 1)), omitted: 2,
+            Commit("chore(deps): update package versions", 2));
+        var pins = WithDependencyCommits(Repo("Pins"), omitted: 0,
+            Commit("chore(deps): update package versions", 3), Commit("chore(deps): update versions (1)", 4));
+
+        DependencyUpdateCommits.Apply([text, pins]);
+
+        Assert.Equal(["Expand text decoding"], text.Commits.Select(c => c.Subject));
+        Assert.Empty(pins.Commits);
+        Assert.Equal((3, 2), (text.DependencyCommitsLeftOut, pins.DependencyCommitsLeftOut));
+        Assert.All(new[] { text, pins }, r => Assert.Empty(r.DependencyCommits));
+        var history = CommitHistoryCondenser.Condense([text, pins]);
+        Assert.Equal(["Expand text decoding"], history.Entries.Select(e => e.Subject));
+    }
+
+    [Fact]
+    public void Dependency_updates_stay_when_they_are_the_only_commits()
+    {
+        var api = WithDependencyCommits(Repo("Api"), omitted: 5, Commit("chore(deps): update package versions", 1));
+        var web = WithDependencyCommits(Repo("Web"), omitted: 0, Commit("chore(deps): update package versions", 2));
+
+        DependencyUpdateCommits.Apply([api, web]);
+
+        Assert.Equal("chore(deps): update package versions", Assert.Single(api.Commits).Subject);
+        Assert.Equal(5, api.CommitsOmitted);
+        Assert.Equal(0, api.DependencyCommitsLeftOut);
+        Assert.Empty(api.DependencyCommits);
+        var entry = Assert.Single(CommitHistoryCondenser.Condense([api, web]).Entries);
+        Assert.Equal(["Api", "Web"], entry.Repositories);
+    }
+
+    [Fact]
+    public void The_pull_request_prompt_says_how_many_dependency_updates_were_left_out()
+    {
+        var file = new GitEvidenceFile { Path = "src/A.cs", Change = GitEvidenceChange.Modified, Added = 3, Category = GitEvidenceFileCategory.Source, Patch = "@@ -1 +1,3 @@\n+a\n" };
+        var api = WithDependencyCommits(new RepositoryGitEvidence { RepositoryId = 1, RepositoryName = "Api", TotalFiles = 1, Files = [file], Commits = [Commit("Add the cache", 1)] },
+            omitted: 0, Commit("chore(deps): update package versions", 2), Commit("chore(deps): update versions (1)", 3));
+
+        DependencyUpdateCommits.Apply([api]);
+        var prompt = AiPromptBuilder.BuildPullRequest([api], AiPromptBudget.PullRequest);
+
+        Assert.Contains("- Add the cache", prompt.UserPrompt);
+        Assert.DoesNotContain("- chore(deps)", prompt.UserPrompt);
+        Assert.Contains("2 dependency update commits (chore(deps)) left out", prompt.UserPrompt);
+    }
 }

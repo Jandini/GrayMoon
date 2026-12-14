@@ -162,13 +162,31 @@ public sealed class RepositoryGitEvidence
     [JsonPropertyName("commitCount")]
     public int CommitCount { get; set; }
 
-    /// <summary>Pull request: those commits (merges left out), oldest first, capped at <see cref="GitEvidenceLimits.MaxHistoryCommits"/>.</summary>
+    /// <summary>
+    /// Pull request: those commits (merges and dependency updates left out), oldest first, capped at
+    /// <see cref="GitEvidenceLimits.MaxHistoryCommits"/>. After <see cref="DependencyUpdateCommits.Apply"/> it holds the
+    /// dependency updates instead when the evidence has no other commit.
+    /// </summary>
     [JsonPropertyName("commits")]
     public List<GitEvidenceCommit> Commits { get; set; } = [];
 
-    /// <summary>Pull request: commits (merges left out) between the oldest and newest halves of a branch longer than the cap.</summary>
+    /// <summary>Pull request: commits of <see cref="Commits"/>'s kind between the oldest and newest halves of a branch longer than the cap.</summary>
     [JsonPropertyName("commitsOmitted")]
     public int CommitsOmitted { get; set; }
+
+    /// <summary>
+    /// Pull request, from the Worker: the dependency update commits (<see cref="DependencyUpdateCommits"/>), read and capped
+    /// apart from <see cref="Commits"/> so they never take its room. <see cref="DependencyUpdateCommits.Apply"/> empties it.
+    /// </summary>
+    [JsonPropertyName("dependencyCommits")]
+    public List<GitEvidenceCommit> DependencyCommits { get; set; } = [];
+
+    [JsonPropertyName("dependencyCommitsOmitted")]
+    public int DependencyCommitsOmitted { get; set; }
+
+    /// <summary>Set by <see cref="DependencyUpdateCommits.Apply"/>: dependency update commits left out of the history.</summary>
+    [JsonIgnore]
+    public int DependencyCommitsLeftOut { get; set; }
 
     /// <summary>Commit: recent subjects on HEAD, only as a style reference.</summary>
     [JsonPropertyName("recentSubjects")]
