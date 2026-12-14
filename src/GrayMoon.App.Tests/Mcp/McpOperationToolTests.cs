@@ -18,7 +18,7 @@ namespace GrayMoon.App.Tests.Mcp;
 /// <summary>
 /// Step D core: the operation path every MCP mutation tool takes, through real HTTP. A request never owns the work, a
 /// retry with the same key gets the same operation, a person's stop holds AI work, an agent cancels only its own
-/// operations, and the Git Changes tools take only paths GrayMoon reported.
+/// operations, and a commit needs the commit permission.
 /// </summary>
 public sealed class McpOperationToolTests
 {
@@ -74,7 +74,7 @@ public sealed class McpOperationToolTests
     private static async Task<Fixture> StartAsync()
     {
         var changes = new GatedGitChanges();
-        var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
+        var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
         var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);
@@ -102,16 +102,18 @@ public sealed class McpOperationToolTests
         return McpResultReader.Read(result).Payload.GetProperty("reason").GetString()!;
     }
 
-    private object Stage(Fixture f, string key = "k1", int waitMs = 0) =>
-        new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, paths = new[] { "src/a.cs" }, idempotencyKey = key, waitMs };
+    private const McpCapabilities Committer = McpCapabilities.Default | McpCapabilities.Commit;
+
+    private static object Commit(Fixture f, string key = "k1", int waitMs = 0, string message = "Add a") =>
+        new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message, idempotencyKey = key, waitMs };
 
     [Fact]
-    public async Task A_stage_is_admitted_runs_off_the_request_and_settles_into_a_journaled_receipt()
+    public async Task A_commit_is_admitted_runs_off_the_request_and_settles_into_a_journaled_receipt()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
 
-        var accepted = await Call(client, "gm_changes_stage", Stage(f));
+        var accepted = await Call(client, "gm_changes_commit", Commit(f));
         var (status, payload) = McpResultReader.Read(accepted);
         Assert.StartsWith("operationId=", status);
         Assert.Equal("running", payload.GetProperty("state").GetString());
@@ -123,49 +125,32 @@ public sealed class McpOperationToolTests
         Assert.Equal("settled", settled.GetProperty("state").GetString());
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
         Assert.Equal("none", settled.GetProperty("nextAction").GetString());
-        var (kind, scope, paths, _) = Assert.Single(f.Changes.Seen);
-        Assert.Equal(("stage", GitChangeOperationScope.ExplicitPaths), (kind, scope));
-        Assert.Equal(["src/a.cs"], paths);
+        var (kind, _, _, message) = Assert.Single(f.Changes.Seen);
+        Assert.Equal(("commit", "Add a"), (kind, message));
 
         var view = await f.Server.Services.GetRequiredService<OperationJournal>().GetAsync(new OperationId(OperationId(accepted)));
         Assert.Equal(ExecutionState.Settled, view!.State);
-        Assert.Equal("changes.stage", view.Intent);
-    }
-
-    [Fact]
-    public async Task A_path_GrayMoon_did_not_report_and_a_missing_scope_start_nothing()
-    {
-        await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
-
-        Assert.Equal("PathNotChanged", Reason(await Call(client, "gm_changes_stage",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, paths = new[] { "../outside.txt" } })));
-        Assert.Equal("ScopeRequired", Reason(await Call(client, "gm_changes_stage",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId })));
-        Assert.Equal("ScopeRequired", Reason(await Call(client, "gm_changes_stage",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, paths = new[] { "src/a.cs" }, wholeRepository = true })));
-        Assert.Equal(0, f.Changes.Calls);
-        Assert.Empty(f.Coordinator.ListActive(f.WorkspaceId));
+        Assert.Equal("changes.commit", view.Intent);
     }
 
     [Fact]
     public async Task Two_concurrent_calls_with_one_key_start_one_operation_and_another_argument_set_is_refused()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
 
-        var results = await Task.WhenAll(Call(client, "gm_changes_stage", Stage(f)), Call(client, "gm_changes_stage", Stage(f)));
+        var results = await Task.WhenAll(Call(client, "gm_changes_commit", Commit(f)), Call(client, "gm_changes_commit", Commit(f)));
         Assert.Equal(OperationId(results[0]), OperationId(results[1]));
         Assert.Contains(results, r => McpResultReader.Read(r).Payload.TryGetProperty("replayed", out _));
 
-        var other = await Call(client, "gm_changes_stage",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, wholeRepository = true, idempotencyKey = "k1", waitMs = 0 });
+        var other = await Call(client, "gm_changes_commit",
+            Commit(f, message: "Another"));
         Assert.Equal("IdempotencyKeyReused", Reason(other));
 
         f.Changes.Release.SetResult();
         await Call(client, "gm_operation_status", new { operationId = OperationId(results[0]), waitMs = 15000 });
         // After it settled the key is answered from the journal: still the same operation, still one run.
-        Assert.Equal(OperationId(results[0]), OperationId(await Call(client, "gm_changes_stage", Stage(f))));
+        Assert.Equal(OperationId(results[0]), OperationId(await Call(client, "gm_changes_commit", Commit(f))));
         Assert.Equal(1, f.Changes.Calls);
     }
 
@@ -173,10 +158,10 @@ public sealed class McpOperationToolTests
     public async Task A_request_dropped_during_the_wait_leaves_the_operation_running_with_no_cancel()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
         using var drop = new CancellationTokenSource();
 
-        var call = Call(client, "gm_changes_stage", Stage(f, waitMs: 15000), drop.Token);
+        var call = Call(client, "gm_changes_commit", Commit(f, waitMs: 15000), drop.Token);
         await f.Changes.Entered.Task;
         drop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
@@ -194,19 +179,19 @@ public sealed class McpOperationToolTests
     public async Task A_person_s_stop_holds_new_AI_work_but_a_retry_of_the_stopped_request_gets_its_receipt()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
-        var id = OperationId(await Call(client, "gm_changes_stage", Stage(f)));
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
+        var id = OperationId(await Call(client, "gm_changes_commit", Commit(f)));
         await f.Changes.Entered.Task;
 
         Assert.Equal(CancelResult.Requested, f.Coordinator.RequestCancel(new OperationId(id), OperationActor.Human, "not now"));
         f.Changes.Release.SetResult();
 
-        var retry = McpResultReader.Read(await Call(client, "gm_changes_stage", Stage(f, waitMs: 15000))).Payload;
+        var retry = McpResultReader.Read(await Call(client, "gm_changes_commit", Commit(f, waitMs: 15000))).Payload;
         Assert.Equal(id, retry.GetProperty("operationId").GetString());
         Assert.Equal("user_ui", retry.GetProperty("cancel").GetProperty("requestedBy").GetString());
         Assert.Equal("ask_user", retry.GetProperty("nextAction").GetString());
 
-        var fresh = await Call(client, "gm_changes_stage", Stage(f, key: "k2"));
+        var fresh = await Call(client, "gm_changes_commit", Commit(f, key: "k2"));
         Assert.Equal("UserAbortPending", Reason(fresh));
         Assert.Equal("ask_user", McpResultReader.Read(fresh).Payload.GetProperty("nextAction").GetString());
     }
@@ -215,11 +200,11 @@ public sealed class McpOperationToolTests
     public async Task A_denied_approval_hold_is_reported_as_ApprovalDenied()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
         f.Server.Services.GetRequiredService<OperationHoldStore>().Place(
             OperationScope.Context(f.WorkspaceId, new WorkspaceFeatureContextId(f.ContextId)), OperationHoldReason.ApprovalDenied, null, "GrayMoon");
 
-        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_stage", Stage(f))));
+        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_commit", Commit(f))));
         Assert.Equal(0, f.Changes.Calls);
     }
 
@@ -227,9 +212,9 @@ public sealed class McpOperationToolTests
     public async Task An_agent_cancels_its_own_operation_without_a_hold_and_cannot_see_or_cancel_another_grant_s()
     {
         await using var f = await StartAsync();
-        await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude"));
-        await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex"));
-        var id = OperationId(await Call(owner, "gm_changes_stage", Stage(f)));
+        await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Committer));
+        await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Committer));
+        var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f)));
         await f.Changes.Entered.Task;
 
         Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_cancel", new { operationId = id })));
@@ -243,21 +228,21 @@ public sealed class McpOperationToolTests
         await Call(owner, "gm_operation_status", new { operationId = id, waitMs = 15000 });
 
         Assert.Empty(f.Server.Services.GetRequiredService<OperationHoldStore>().ListActive());
-        Assert.NotEqual(true, (await Call(owner, "gm_changes_stage", Stage(f, key: "k2"))).IsError);
+        Assert.NotEqual(true, (await Call(owner, "gm_changes_commit", Commit(f, key: "k2"))).IsError);
     }
 
     [Fact]
     public async Task A_busy_context_is_refused_with_a_description_of_the_holder_and_no_handle()
     {
         await using var f = await StartAsync();
-        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var human = f.Coordinator.TryAdmit(
             new OperationRequest(OperationDescriptors.ChangesCommit, OperationScope.Context(f.WorkspaceId, new WorkspaceFeatureContextId(f.ContextId)), OperationActor.Human),
             async (_, _) => { await release.Task; return OperationOutcomeReport.Succeeded(); });
         Assert.True(human.Admitted);
 
-        var refused = await Call(client, "gm_changes_stage", Stage(f));
+        var refused = await Call(client, "gm_changes_commit", Commit(f));
         Assert.Equal("OperationBusy", Reason(refused));
         var details = McpResultReader.Read(refused).Payload.GetProperty("details");
         Assert.Equal("user_ui", details.GetProperty("startedBy").GetString());
@@ -301,10 +286,10 @@ public sealed class McpOperationToolTests
     public async Task List_and_target_results_show_only_this_grant_s_operations()
     {
         await using var f = await StartAsync();
-        await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude"));
-        await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex"));
+        await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Committer));
+        await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Committer));
         f.Changes.Release.SetResult();
-        var id = OperationId(await Call(owner, "gm_changes_stage", Stage(f, waitMs: 15000)));
+        var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000)));
 
         var list = McpResultReader.Read(await Call(owner, "gm_operation_list", new { workspaceId = f.WorkspaceId })).Payload;
         Assert.Equal(id, Assert.Single(list.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());

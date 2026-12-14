@@ -45,13 +45,12 @@ internal sealed class McpTestServer : IAsyncDisposable
     public Uri Endpoint { get; }
     public ManualClock Clock { get; }
     public FakeWorkerBridge Worker { get; private init; } = null!;
-    public FakeDocumentsOperations Documents { get; private init; } = null!;
     public FakeGitChangesScanner Scanner { get; private init; } = null!;
     public IServiceProvider Services => _app.Services;
     public McpGrantStore Grants => Services.GetRequiredService<McpGrantStore>();
     public McpAccessState Access => Services.GetRequiredService<McpAccessState>();
 
-    public static async Task<McpTestServer> StartAsync(Action<IServiceCollection>? configure = null, bool enabled = true, bool deferredTools = false)
+    public static async Task<McpTestServer> StartAsync(Action<IServiceCollection>? configure = null, bool enabled = true)
     {
         var connectionString = $"Data Source=mcp-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         var keepAlive = new SqliteConnection(connectionString);
@@ -69,9 +68,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddOptions<SecurityOptions>();
         var worker = new FakeWorkerBridge();
-        var documents = new FakeDocumentsOperations();
         builder.Services.AddSingleton<IWorkerBridge>(worker);
-        builder.Services.AddSingleton<IWorkspaceDocumentsOperations>(documents);
         var scanner = new FakeGitChangesScanner();
         builder.Services.AddSingleton<GrayMoon.App.Services.GitChanges.IGitChangesWorkspaceScanner>(scanner);
         builder.Services.AddSingleton<IWorkspaceCapabilitiesResolver, WorkspaceCapabilitiesResolver>();
@@ -89,8 +86,6 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
         // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
         builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
-        // Off as in the product; a test of a deferred tool turns it on.
-        builder.Services.AddSingleton(new McpToolAvailability(deferredTools));
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();
@@ -105,7 +100,6 @@ internal sealed class McpTestServer : IAsyncDisposable
         return new McpTestServer(keepAlive, app, new Uri(address.Replace("[::1]", "127.0.0.1") + McpHosting.Path), clock)
         {
             Worker = worker,
-            Documents = documents,
             Scanner = scanner,
         };
     }

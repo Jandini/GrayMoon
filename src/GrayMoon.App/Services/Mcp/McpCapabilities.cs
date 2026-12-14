@@ -12,7 +12,7 @@ public enum McpCapabilities
     /// <summary>Read tools: workspace, repository, changes, documents, pull request and operation state.</summary>
     Read = 1,
 
-    /// <summary>Local changes that commit nothing and reach no remote: refresh, pull, stage, feature create, prepare a branch, restore.</summary>
+    /// <summary>Local changes that commit nothing and reach no remote: refresh, pull, feature create, prepare a branch, restore.</summary>
     LocalMutation = 2,
 
     /// <summary>Commit: staged changes, and the commits a dependency update makes.</summary>
@@ -42,7 +42,7 @@ public static class McpCapabilityPresets
         new("Read only", McpCapabilities.Read,
             "Reads Workspaces, repositories, changes, documents and pull requests; changes nothing."),
         new("Change local files", McpCapabilities.Default,
-            "Reads, and changes files on this computer: refresh, pull, stage, Features, new branches. Never commits or pushes."),
+            "Reads, and changes files on this computer: refresh, pull, Features, new branches. Never commits or pushes."),
         new("Change and commit", McpCapabilities.Default | McpCapabilities.Commit,
             "Reads, changes files on this computer and commits, including dependency updates. Never pushes."),
         new("Commit and push", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush,

@@ -1,6 +1,6 @@
 # MCP: workspace-level tools
 
-Status: partly built. Built: seven tools are deferred (see "Review of the other tools"), and the server instructions and skills state the rule below. Not built: everything under "Changes needed" 1 to 6 and the other changes proposed in the tool review.
+Status: partly built. Built: seven tools are removed (see "Review of the other tools"), and the server instructions and skills state the rule below. Not built: everything under "Changes needed" 1 to 6 and the other changes proposed in the tool review.
 
 ## Rule
 
@@ -89,33 +89,33 @@ Each change needs a test. The one for this flow: a context with three repositori
 
 ## Review of the other tools
 
-There are 35 tools; 28 are offered. A deferred tool stays built and tested but is neither listed nor run (`McpToolDefinition.Deferred`); remove the mark when it is needed. "Whole context" means the call works without naming repositories.
+There were 35 tools; 28 remain. "Whole context" means the call works without naming repositories.
 
 | Tools | Today | Proposal |
 |---|---|---|
 | `gm_workspace_update`, `_update_push`, `_prepare`, `_refresh`, `_restore`; `gm_return_to_default(_plan)`; `gm_push_plan`/`_execute`; `gm_integration_plan`/`_execute`; `gm_feature_create`/`_repair`/`_remove(_plan)` | Whole context already | Keep |
 | `gm_workspace_pull` | `repositoryIds` required | Make optional: omit = every repository that is behind |
 | `gm_changes_commit` | One item per repository | Accept one `message` and no list = every repository with staged changes (`stageAll` only on request) |
-| `gm_changes_stage`, `_unstage` | One item per repository | Deferred: not batch work. One repository: `git add`. Workspace: commit with `stageAll` |
+| `gm_changes_stage`, `_unstage` | One item per repository | Removed: not batch work. One repository: `git add`. Workspace: commit with `stageAll` |
 | `gm_git_evidence` | `repositoryIds` required | Optional for both purposes |
 | `gm_pull_request_create` | One item per repository | As above |
 | `gm_pull_request_merge` | One pull request | Not batch work, but keep: it holds the person's approval. "Merge the workspace PRs" uses `gm_integration_plan` |
-| `gm_pull_request_list` | Stored pull requests | Deferred: `gm_workspace_status` returns number and state, and the URL in the detail read |
+| `gm_pull_request_list` | Stored pull requests | Removed: `gm_workspace_status` returns number and state, and the URL in the detail read |
 | `gm_workspace_status` | Commits ahead of the default branch appear only in the detail read (`repositoryIds`) | Add `aheadDefault` to the summary, so "what needs a PR" is one call |
 | `gm_workspace_get` | Contexts and profile | Keep for now; could merge into `gm_workspace_status` |
 | `gm_changes_summary` | Whole context | Keep |
 | `gm_workspace_list`, `gm_workspace_dependencies` | GrayMoon knowledge `git` does not have | Keep |
-| `gm_repository_search`, `_add` | Adding repositories to a workspace | Deferred until required |
+| `gm_repository_search`, `_add` | Adding repositories to a workspace | Removed |
 | `gm_operation_status`/`_list`/`_cancel` | Follow and recover operations | Keep |
-| `gm_documents_search`, `_read` | Markdown catalog | Deferred: not batch work |
+| `gm_documents_search`, `_read` | Markdown catalog | Removed: not batch work |
 
-Deferred: documents (2), stage, unstage, pull request list, repository search and add.
+Removed: documents (2), stage, unstage, pull request list, repository search and add.
 
 ## Decided
 
 - A single-repository `git commit` is allowed, never in a read only repository.
 - Uncommitted changes are reported to the user, nothing more.
-- The document tools are deferred.
+- The tools that are not needed are removed, not switched off.
 
 ## Open decisions
 

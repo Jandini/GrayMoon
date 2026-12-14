@@ -42,7 +42,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// the per-repository arrays of the batch tools: measured median 253, p95 410, full catalog 9,666 (37 tools).
     /// gm_return_to_default_plan and gm_return_to_default (the selection, the remote choice and the approval) add about
     /// 610: measured median 254, p95 410, full catalog 10,278 (39 tools).
-    /// Deferring seven small tools left 28 (8,369 total) and raised the median to 293 and p95 to 442; see the report.
+    /// Removing seven small tools left 28 (8,369 total) and raised the median to 293 and p95 to 442; see the report.
     /// The read consolidation took four small tools out and put their arguments on four others, so the catalog holds
     /// its total while one tool is larger on average: measured median 267, p95 434, full catalog 10,287 (35 tools).
     /// McpCatalogExperimentTests compares the same catalogs in bytes against the stored earlier variants.
@@ -66,7 +66,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         foreach (var tool in tools.OrderByDescending(t => JsonSerializer.Serialize(t.ProtocolTool, McpJsonUtilities.DefaultOptions).Length))
         {
             var json = JsonSerializer.Serialize(tool.ProtocolTool, McpJsonUtilities.DefaultOptions);
-            if (tool.Name is "gm_operation_status" or "gm_changes_stage")
+            if (tool.Name is "gm_operation_status" or "gm_changes_commit")
                 output.WriteLine(json);
             output.WriteLine($"  {tool.Name}: est. {Tokens(json)} (description {Tokens(tool.Description ?? string.Empty)}, input schema {Tokens(tool.ProtocolTool.InputSchema.GetRawText())})");
         }
@@ -149,49 +149,5 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         Assert.True(attention.Length * 2 <= naive.Length, "default not at least 50% smaller than the naive state");
         if (repositories <= 28)
             Assert.True(Tokens(all) <= 1500, $"select=all {Tokens(all)}");
-    }
-
-    [Fact]
-    public Task Repository_search_returns_a_bounded_answer_from_a_catalog_of_1000() => SearchAsync(1000);
-
-    [Fact]
-    [Trait("Category", "Long")]
-    public Task Repository_search_returns_a_bounded_answer_from_a_catalog_of_10000() => SearchAsync(10000);
-
-    private async Task SearchAsync(int catalogSize)
-    {
-        await using var server = await McpTestServer.StartAsync(deferredTools: true);
-        var (workspaceId, _) = await server.AddWorkspaceAsync("bench", repositories: 1);
-        await using (var db = await server.CreateDbAsync())
-        {
-            var connectorId = (await db.Connectors.SingleAsync()).ConnectorId;
-            for (var i = 0; i < catalogSize; i++)
-            {
-                db.Repositories.Add(new Repository
-                {
-                    ConnectorId = connectorId, RepositoryName = $"catalog-{i:D5}", OrgName = "example-org", Visibility = "Public",
-                    CloneUrl = $"https://github.com/example-org/catalog-{i:D5}.git",
-                });
-            }
-
-            await db.SaveChangesAsync();
-            await db.Connectors.ExecuteUpdateAsync(s => s.SetProperty(c => c.CatalogCompleteAtUtc, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
-        }
-
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-        var exact = Text(await CallAsync(client, "gm_repository_search", new { workspaceId, query = "catalog-00042" }));
-        var page = Text(await CallAsync(client, "gm_repository_search", new { workspaceId, query = "catalog-001" }));
-        var none = Text(await CallAsync(client, "gm_repository_search", new { workspaceId, query = "nothing-like-this" }));
-        string naive;
-        await using (var db = await server.CreateDbAsync())
-            naive = JsonSerializer.Serialize(await db.Repositories.AsNoTracking().ToListAsync(), Naive);
-        Report($"search exact hit, catalog {catalogSize}", exact);
-        Report($"search 10-result page, catalog {catalogSize}", page);
-        Report($"search no match, catalog {catalogSize}", none);
-        Report($"naive full catalog {catalogSize}", naive);
-
-        Assert.True(Tokens(exact) <= 150, $"exact {Tokens(exact)}");
-        Assert.True(Tokens(page) <= 500, $"page {Tokens(page)}");
-        Assert.StartsWith("result=no_match coverage=complete", none);
     }
 }

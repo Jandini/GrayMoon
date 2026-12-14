@@ -145,68 +145,28 @@ public sealed class McpFirstOrchestrationTests
     }
 
     [Fact]
-    public async Task One_stage_call_covers_several_repositories_as_one_operation_with_a_result_for_each()
+    public async Task A_batch_is_checked_as_a_whole_and_one_bad_entry_commits_nothing_anywhere()
     {
         var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var receipt = Payload(await Call(client, "gm_changes_stage", new
-        {
-            workspaceId = seed.WorkspaceId,
-            repositories = new object[]
-            {
-                new { repositoryId = seed.RepositoryIds[0], paths = new[] { "src/file0.cs" } },
-                new { repositoryId = seed.RepositoryIds[1], wholeRepository = true },
-            },
-            waitMs = 15000,
-        }));
-
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal(2, receipt.GetProperty("targets").GetArrayLength());
-        Assert.Equal(
-            [("stage", seed.RepositoryIds[0], GitChangeOperationScope.ExplicitPaths), ("stage", seed.RepositoryIds[1], GitChangeOperationScope.Repository)],
-            changes.Seen.Select(s => (s.Kind, s.RepositoryId, s.Scope)));
-        var listed = Payload(await Call(client, "gm_operation_list", new { workspaceId = seed.WorkspaceId }));
-        Assert.Single(listed.GetProperty("operations").EnumerateArray());
-    }
-
-    [Fact]
-    public async Task A_batch_is_checked_as_a_whole_and_one_bad_entry_stages_nothing_anywhere()
-    {
-        var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
         var seed = await SeedAsync(server);
         var (_, otherContextId) = await server.AddWorkspaceAsync("beta", repositories: 1);
         int foreignRepositoryId;
         await using (var db = await server.CreateDbAsync())
             foreignRepositoryId = await db.WorkspaceRepositories.Where(l => l.Workspace!.Name == "beta").Select(l => l.RepositoryId).SingleAsync();
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-        object Good() => new { repositoryId = seed.RepositoryIds[0], paths = new[] { "src/file0.cs" } };
+        await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: Full));
+        object Good() => new { repositoryId = seed.RepositoryIds[0] };
 
-        // A path GrayMoon does not know, also after its own local scan of that repository.
-        var badPath = await Call(client, "gm_changes_stage", new
+        // A repository of another Workspace, no scope, the same repository twice and a context of another Workspace.
+        Assert.Equal("RepositoryNotInContext", Reason(await Call(client, "gm_changes_commit", new
         {
             workspaceId = seed.WorkspaceId,
-            repositories = new[] { Good(), new { repositoryId = seed.RepositoryIds[1], paths = new[] { "secrets.env" } } },
-        });
-        Assert.Equal("PathNotChanged", Reason(badPath));
-        Assert.Equal([seed.RepositoryIds[1]], Assert.Single(server.Scanner.Scans).RepositoryIds!);
-
-        // A repository of another Workspace, no scope, and the same repository twice.
-        Assert.Equal("RepositoryNotInContext", Reason(await Call(client, "gm_changes_stage", new
-        {
-            workspaceId = seed.WorkspaceId,
-            repositories = new[] { Good(), new { repositoryId = foreignRepositoryId, paths = new[] { "src/file0.cs" } } },
+            message = "m",
+            repositories = new[] { Good(), new { repositoryId = foreignRepositoryId } },
         })));
-        Assert.Equal("ScopeRequired", Reason(await Call(client, "gm_changes_stage", new
-        {
-            workspaceId = seed.WorkspaceId,
-            repositories = new object[] { Good(), new { repositoryId = seed.RepositoryIds[1] } },
-        })));
-        Assert.Equal("RepositoryRepeated", Reason(await Call(client, "gm_changes_stage", new { workspaceId = seed.WorkspaceId, repositories = new[] { Good(), Good() } })));
-        Assert.Equal("ContextNotFound", Reason(await Call(client, "gm_changes_stage", new { workspaceId = seed.WorkspaceId, contextId = otherContextId, repositories = new[] { Good() } })));
+        Assert.Equal("ScopeRequired", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m" })));
+        Assert.Equal("RepositoryRepeated", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = new[] { Good(), Good() } })));
+        Assert.Equal("ContextNotFound", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, contextId = otherContextId, message = "m", repositories = new[] { Good() } })));
 
         Assert.Empty(changes.Seen);
     }
@@ -432,20 +392,20 @@ public sealed class McpFirstOrchestrationTests
     public async Task A_change_without_a_context_is_refused_once_the_workspace_has_features()
     {
         var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
         var seed = await SeedAsync(server);
         await AddFeatureAsync(server, seed.WorkspaceId);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-        var repositories = new[] { new { repositoryId = seed.RepositoryIds[0], wholeRepository = true } };
+        await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: Full));
+        var repositories = new[] { new { repositoryId = seed.RepositoryIds[0] } };
 
-        var refused = await Call(client, "gm_changes_stage", new { workspaceId = seed.WorkspaceId, repositories });
+        var refused = await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories });
 
         Assert.Equal("ContextRequired", Reason(refused));
         Assert.Equal(seed.ContextId, Payload(refused).GetProperty("details").GetProperty("workspaceContextId").GetInt32());
         Assert.Empty(changes.Seen);
 
         // Naming the main checkouts is allowed; reading without a context still is.
-        var named = Payload(await Call(client, "gm_changes_stage", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, repositories, waitMs = 15000 }));
+        var named = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, message = "m", repositories, waitMs = 15000 }));
         Assert.Equal("Succeeded", named.GetProperty("outcome").GetString());
         Assert.NotEqual(true, (await Call(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId })).IsError);
     }
@@ -478,7 +438,7 @@ public sealed class McpFirstOrchestrationTests
         {
             ["GetDefaultBranchReviewAsync"] = _ => Task.FromResult(new UpdateAndPushDefaultBranchReview([], new HashSet<int>())),
         });
-        await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: s =>
+        await using var server = await McpTestServer.StartAsync(s =>
         {
             s.AddSingleton<IWorkspaceGitChangesOperations>(changes);
             s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests);
@@ -492,7 +452,6 @@ public sealed class McpFirstOrchestrationTests
             OperationScope.Context(seed.WorkspaceId, new WorkspaceFeatureContextId(seed.ContextId)), OperationHoldReason.ApprovalDenied, null, "GrayMoon");
         var one = new[] { new { repositoryId = seed.RepositoryIds[0] } };
 
-        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_stage", new { workspaceId = seed.WorkspaceId, repositories = new[] { new { repositoryId = seed.RepositoryIds[0], wholeRepository = true } } })));
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = one })));
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_pull_request_create", new { workspaceId = seed.WorkspaceId, pullRequests = new[] { new { repositoryId = seed.RepositoryIds[0], title = "t" } } })));
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId })));

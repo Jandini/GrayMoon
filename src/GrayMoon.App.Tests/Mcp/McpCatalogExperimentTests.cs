@@ -165,7 +165,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         var root = new JsonObject { ["variant"] = Variant, ["unit"] = "UTF-8 bytes" };
 
         var catalog = new JsonObject();
-        await using (var server = await McpTestServer.StartAsync(deferredTools: true))
+        await using (var server = await McpTestServer.StartAsync())
         {
             foreach (var preset in McpCapabilityPresets.All)
             {
@@ -193,7 +193,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             foreach (var (name, run) in Tasks)
             {
                 var changes = new ScriptedGitChanges();
-                await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+                await using var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
                 var seed = await SeedAsync(server, size);
                 if (seed.Changed.Length > 1)
                     changes.Failing.UnionWith(seed.Changed.Take(2));
@@ -218,14 +218,18 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static readonly string[] Absorbed = ["gm_feature_list", "gm_repository_details", "gm_changes_details", "gm_operation_details"];
 
-    /// <summary>Tools by grant: before (variants A and B) and after the four read consolidations (variant C).</summary>
+    /// <summary>Tools taken out afterwards: not batch work, or done as well by the agent itself.</summary>
+    private static readonly string[] Removed =
+        ["gm_changes_stage", "gm_changes_unstage", "gm_documents_read", "gm_documents_search", "gm_pull_request_list", "gm_repository_add", "gm_repository_search"];
+
+    /// <summary>Tools by grant: before (variants A and B) and after the read consolidations and removals (variant C).</summary>
     private static readonly (string Label, int Before, int After)[] ExpectedCounts =
     [
-        ("Read only", 17, 13),
-        ("Change local files", 28, 24),
-        ("Change and commit", 30, 26),
-        ("Commit and push", 34, 30),
-        ("Commit, push and ask to merge", 39, 35),
+        ("Read only", 17, 9),
+        ("Change local files", 28, 17),
+        ("Change and commit", 30, 19),
+        ("Commit and push", 34, 23),
+        ("Commit, push and ask to merge", 39, 28),
     ];
 
     private static JsonNode Snapshot(string variant) =>
@@ -252,7 +256,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             Assert.DoesNotContain(now["names"]!.AsArray().Select(n => n!.GetValue<string>()), Absorbed.Contains);
             // Every other tool of the grant is still there: nothing but the four absorbed names left the list.
             Assert.Equal(
-                a["catalog"]![label]!["names"]!.AsArray().Select(n => n!.GetValue<string>()).Except(Absorbed),
+                a["catalog"]![label]!["names"]!.AsArray().Select(n => n!.GetValue<string>()).Except(Absorbed).Except(Removed),
                 now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
             Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![label]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
             output.WriteLine($"{label}: tools {before} -> {after}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");

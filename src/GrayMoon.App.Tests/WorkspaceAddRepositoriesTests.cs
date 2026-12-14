@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Tests;
 
 /// <summary>
-/// The additive facade behind gm_repository_add (ADR D13): it adds Source links under the structural lock and never
+/// The additive facade (ADR D13): it adds Source links under the structural lock and never
 /// removes or changes one, unlike a membership save.
 /// </summary>
 public sealed class WorkspaceAddRepositoriesTests
@@ -85,10 +85,10 @@ public sealed class WorkspaceAddRepositoriesTests
         var coordinator = TestCoordinator.Over(fixture.Lock);
         var result = new TaskCompletionSource<Application.Workspaces.AddRepositoriesResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // As gm_repository_add runs it: the facade's own structural start must join, not be refused and not wait on itself.
+        // As an admitted structural operation runs it: the facade's own structural start must join, not be refused and not wait on itself.
         var admitted = coordinator.TryAdmit(
             new Application.Operations.OperationRequest(
-                Services.Mcp.Tools.RepositoryAddTool.Intent,
+                new Application.Operations.OperationDescriptor("repository.add", Application.Operations.OperationRisk.Local, Structural: true, "Adding repositories..."),
                 Application.Operations.OperationScope.Structural(workspace.WorkspaceId),
                 Application.Operations.OperationActor.Human),
             async (_, ct) =>

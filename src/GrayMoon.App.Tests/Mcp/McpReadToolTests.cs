@@ -445,32 +445,6 @@ public sealed class McpReadToolTests
     }
 
     [Fact]
-    public async Task Repository_search_ranks_exact_first_treats_wildcards_literally_and_is_partial_until_the_catalog_is_complete()
-    {
-        await using var server = await McpTestServer.StartAsync(deferredTools: true);
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_repository_search", new { workspaceId = seed.WorkspaceId, query = "alpha-repo1" }));
-        Assert.Equal("result=matches coverage=partial", status);
-        Assert.Equal("CatalogNotRefreshedCompletely", payload.GetProperty("reason").GetString());
-        var top = payload.GetProperty("repositories")[0];
-        Assert.Equal("alpha-repo1", top.GetProperty("name").GetString());
-        Assert.Equal("exact", top.GetProperty("match").GetString());
-        Assert.True(top.GetProperty("inWorkspace").GetBoolean());
-
-        await using (var db = await server.CreateDbAsync())
-            await db.Connectors.ExecuteUpdateAsync(s => s.SetProperty(c => c.CatalogCompleteAtUtc, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
-
-        var (wildcardStatus, wildcard) = McpResultReader.Read(await CallAsync(client, "gm_repository_search", new { workspaceId = seed.WorkspaceId, query = "alpha_repo" }));
-        Assert.Equal("result=no_match coverage=complete", wildcardStatus);
-        Assert.Equal(0, wildcard.GetProperty("matchCount").GetInt32());
-
-        var (_, outside) = McpResultReader.Read(await CallAsync(client, "gm_repository_search", new { workspaceId = seed.WorkspaceId, query = "repo", inWorkspace = false }));
-        Assert.Equal(["hidden-repo0"], outside.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("name").GetString()));
-    }
-
-    [Fact]
     public async Task Dependencies_report_levels_and_the_transitive_impact_of_a_repository()
     {
         await using var server = await McpTestServer.StartAsync();
@@ -497,60 +471,5 @@ public sealed class McpReadToolTests
         var edges = new[] { new RepositoryDependencyEdge(2, 1), new RepositoryDependencyEdge(3, 2), new RepositoryDependencyEdge(1, 3) };
 
         Assert.Equal([2, 3], WorkspaceDependenciesTool.Downstream(edges, 1));
-    }
-
-    [Fact]
-    public async Task Pull_request_list_filters_by_state()
-    {
-        await using var server = await McpTestServer.StartAsync(deferredTools: true);
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (_, open) = McpResultReader.Read(await CallAsync(client, "gm_pull_request_list", new { workspaceId = seed.WorkspaceId, state = "open" }));
-        Assert.Equal(7, Assert.Single(open.GetProperty("pullRequests").EnumerateArray()).GetProperty("number").GetInt32());
-
-        var (status, _) = McpResultReader.Read(await CallAsync(client, "gm_pull_request_list", new { workspaceId = seed.WorkspaceId, state = "merged" }));
-        Assert.Equal("result=no_match coverage=complete", status);
-    }
-
-    [Fact]
-    public async Task Documents_report_a_missing_catalog_as_not_ready_and_search_a_partial_one_as_partial()
-    {
-        await using var server = await McpTestServer.StartAsync(deferredTools: true);
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (missing, _) = McpResultReader.Read(await CallAsync(client, "gm_documents_search", new { workspaceId = seed.WorkspaceId }));
-        Assert.Equal("result=not_ready coverage=unknown", missing);
-
-        server.Documents.Catalog = new DocumentCatalogSnapshot(DocumentStates.Ready, null,
-            [new("docs/guide.md", 2), new("README.md", 1), new("docs/guides/other.md", 3)], 10, LastScanWasPartial: true);
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_documents_search", new { workspaceId = seed.WorkspaceId, query = "guide" }));
-
-        Assert.Equal("result=matches coverage=partial", status);
-        Assert.Equal(["docs/guide.md", "docs/guides/other.md"], payload.GetProperty("documents").EnumerateArray().Select(d => d.GetProperty("path").GetString()));
-    }
-
-    [Fact]
-    public async Task Documents_read_serves_only_catalogued_paths_and_never_asks_the_worker_for_another()
-    {
-        await using var server = await McpTestServer.StartAsync(deferredTools: true);
-        var seed = await SeedAsync(server);
-        server.Documents.Catalog = new DocumentCatalogSnapshot(DocumentStates.Ready, null, [new("docs/guide.md", 1)], 1, false);
-        server.Documents.Files["docs/guide.md"] = "# Guide";
-        server.Documents.Files["../secret.md"] = "must never be read";
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (_, payload) = McpResultReader.Read(await CallAsync(client, "gm_documents_read", new { workspaceId = seed.WorkspaceId, path = "docs/guide.md" }));
-        Assert.Equal("# Guide", payload.GetProperty("content").GetString());
-
-        foreach (var path in new[] { "../secret.md", "DOCS/guide.md", @"C:\example\alpha\docs\guide.md" })
-        {
-            var refused = await CallAsync(client, "gm_documents_read", new { workspaceId = seed.WorkspaceId, path });
-            Assert.True(refused.IsError);
-            Assert.StartsWith("refused reason=DocumentNotInCatalog", McpResultReader.Read(refused).Status);
-        }
-
-        Assert.Equal(["docs/guide.md"], server.Documents.FileReads);
     }
 }

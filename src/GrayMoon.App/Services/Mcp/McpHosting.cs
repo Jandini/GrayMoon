@@ -36,17 +36,11 @@ public static class McpHosting
         services.AddScoped<IMcpTool, WorkspaceListTool>();
         services.AddScoped<IMcpTool, WorkspaceGetTool>();
         services.AddScoped<IMcpTool, WorkspaceStatusTool>();
-        services.AddScoped<IMcpTool, RepositorySearchTool>();
         services.AddScoped<IMcpTool, WorkspaceDependenciesTool>();
         services.AddScoped<IMcpTool, ChangesSummaryTool>();
-        services.AddScoped<IMcpTool, DocumentsSearchTool>();
-        services.AddScoped<IMcpTool, DocumentsReadTool>();
-        services.AddScoped<IMcpTool, PullRequestListTool>();
         services.AddScoped<IMcpTool, OperationStatusTool>();
         services.AddScoped<IMcpTool, OperationListTool>();
         services.AddScoped<IMcpTool, OperationCancelTool>();
-        services.AddScoped<IMcpTool, ChangesStageTool>();
-        services.AddScoped<IMcpTool, ChangesUnstageTool>();
         services.AddScoped<IMcpTool, ChangesCommitTool>();
         services.AddScoped<IMcpTool, WorkspaceRefreshTool>();
         services.AddScoped<IMcpTool, WorkspacePullTool>();
@@ -54,7 +48,6 @@ public static class McpHosting
         services.AddScoped<IMcpTool, PushPlanTool>();
         services.AddScoped<IMcpTool, PushExecuteTool>();
         services.AddScoped<IMcpTool, PullRequestCreateTool>();
-        services.AddScoped<IMcpTool, RepositoryAddTool>();
         services.AddScoped<IMcpTool, WorkspaceUpdateTool>();
         services.AddScoped<IMcpTool, WorkspaceUpdateAndPushTool>();
         services.AddScoped<IMcpTool, GitEvidenceTool>();
