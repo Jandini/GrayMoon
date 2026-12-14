@@ -42,6 +42,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// the per-repository arrays of the batch tools: measured median 253, p95 410, full catalog 9,666 (37 tools).
     /// gm_return_to_default_plan and gm_return_to_default (the selection, the remote choice and the approval) add about
     /// 610: measured median 254, p95 410, full catalog 10,278 (39 tools).
+    /// Deferring seven small tools left 28 (8,369 total) and raised the median to 293 and p95 to 442; see the report.
     /// The read consolidation took four small tools out and put their arguments on four others, so the catalog holds
     /// its total while one tool is larger on average: measured median 267, p95 434, full catalog 10,287 (35 tools).
     /// McpCatalogExperimentTests compares the same catalogs in bytes against the stored earlier variants.
@@ -71,9 +72,9 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         }
 
         Assert.True((client.ServerInstructions?.Length ?? 0) <= 800, "instructions over 200 est. tokens");
-        Assert.True(median <= 270, $"median {median}");
-        Assert.True(p95 <= 440, $"p95 {p95}");
-        Assert.True(total <= 10300, $"catalog {total}");
+        Assert.True(median <= 300, $"median {median}");
+        Assert.True(p95 <= 450, $"p95 {p95}");
+        Assert.True(total <= 8600, $"catalog {total}");
     }
 
     [Fact]
@@ -159,7 +160,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
 
     private async Task SearchAsync(int catalogSize)
     {
-        await using var server = await McpTestServer.StartAsync();
+        await using var server = await McpTestServer.StartAsync(deferredTools: true);
         var (workspaceId, _) = await server.AddWorkspaceAsync("bench", repositories: 1);
         await using (var db = await server.CreateDbAsync())
         {

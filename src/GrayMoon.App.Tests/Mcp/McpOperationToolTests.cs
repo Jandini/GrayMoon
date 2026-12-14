@@ -74,7 +74,7 @@ public sealed class McpOperationToolTests
     private static async Task<Fixture> StartAsync()
     {
         var changes = new GatedGitChanges();
-        var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
         var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);

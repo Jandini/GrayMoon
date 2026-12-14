@@ -165,7 +165,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         var root = new JsonObject { ["variant"] = Variant, ["unit"] = "UTF-8 bytes" };
 
         var catalog = new JsonObject();
-        await using (var server = await McpTestServer.StartAsync())
+        await using (var server = await McpTestServer.StartAsync(deferredTools: true))
         {
             foreach (var preset in McpCapabilityPresets.All)
             {
@@ -193,7 +193,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             foreach (var (name, run) in Tasks)
             {
                 var changes = new ScriptedGitChanges();
-                await using var server = await McpTestServer.StartAsync(services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+                await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: services => services.AddSingleton<IWorkspaceGitChangesOperations>(changes));
                 var seed = await SeedAsync(server, size);
                 if (seed.Changed.Length > 1)
                     changes.Failing.UnionWith(seed.Changed.Take(2));

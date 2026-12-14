@@ -447,7 +447,7 @@ public sealed class McpReadToolTests
     [Fact]
     public async Task Repository_search_ranks_exact_first_treats_wildcards_literally_and_is_partial_until_the_catalog_is_complete()
     {
-        await using var server = await McpTestServer.StartAsync();
+        await using var server = await McpTestServer.StartAsync(deferredTools: true);
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
@@ -502,7 +502,7 @@ public sealed class McpReadToolTests
     [Fact]
     public async Task Pull_request_list_filters_by_state()
     {
-        await using var server = await McpTestServer.StartAsync();
+        await using var server = await McpTestServer.StartAsync(deferredTools: true);
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
@@ -516,7 +516,7 @@ public sealed class McpReadToolTests
     [Fact]
     public async Task Documents_report_a_missing_catalog_as_not_ready_and_search_a_partial_one_as_partial()
     {
-        await using var server = await McpTestServer.StartAsync();
+        await using var server = await McpTestServer.StartAsync(deferredTools: true);
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
@@ -534,7 +534,7 @@ public sealed class McpReadToolTests
     [Fact]
     public async Task Documents_read_serves_only_catalogued_paths_and_never_asks_the_worker_for_another()
     {
-        await using var server = await McpTestServer.StartAsync();
+        await using var server = await McpTestServer.StartAsync(deferredTools: true);
         var seed = await SeedAsync(server);
         server.Documents.Catalog = new DocumentCatalogSnapshot(DocumentStates.Ready, null, [new("docs/guide.md", 1)], 1, false);
         server.Documents.Files["docs/guide.md"] = "# Guide";

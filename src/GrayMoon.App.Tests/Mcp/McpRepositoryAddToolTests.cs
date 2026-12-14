@@ -32,7 +32,7 @@ public sealed class McpRepositoryAddToolTests
             ["WriteAuthoritativeManifestAsync"] = _ => Task.FromResult(Application.OperationResult.Ok()),
             ["IsCodeGraphEnabledAsync"] = _ => Task.FromResult(false),
         });
-        await using var server = await McpTestServer.StartAsync(s =>
+        await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: s =>
         {
             s.AddSingleton(operations);
             s.AddSingleton(manifest);
@@ -58,7 +58,7 @@ public sealed class McpRepositoryAddToolTests
             ["AddRepositoriesAsync"] = _ => Task.FromResult(AddRepositoriesResult.Refused("Remove Features first.")),
         });
         var (manifest, manifestFake) = McpFake<IWorkspaceManifestService>.Create([]);
-        await using var server = await McpTestServer.StartAsync(s =>
+        await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: s =>
         {
             s.AddSingleton(operations);
             s.AddSingleton(manifest);

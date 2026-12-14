@@ -28,7 +28,7 @@ public sealed partial class AgentSkillsTests
     private static partial Regex Frontmatter();
 
     /// <summary>Output fields and words a skill may quote that are not tool arguments.</summary>
-    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state"];
+    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state", "readOnly"];
 
     [Fact]
     public async Task Every_template_has_standard_frontmatter_and_names_only_real_tools_and_arguments()

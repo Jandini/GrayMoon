@@ -148,7 +148,7 @@ public sealed class McpFirstOrchestrationTests
     public async Task One_stage_call_covers_several_repositories_as_one_operation_with_a_result_for_each()
     {
         var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
@@ -176,7 +176,7 @@ public sealed class McpFirstOrchestrationTests
     public async Task A_batch_is_checked_as_a_whole_and_one_bad_entry_stages_nothing_anywhere()
     {
         var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
         var seed = await SeedAsync(server);
         var (_, otherContextId) = await server.AddWorkspaceAsync("beta", repositories: 1);
         int foreignRepositoryId;
@@ -432,7 +432,7 @@ public sealed class McpFirstOrchestrationTests
     public async Task A_change_without_a_context_is_refused_once_the_workspace_has_features()
     {
         var changes = new RecordingGitChanges();
-        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes), deferredTools: true);
         var seed = await SeedAsync(server);
         await AddFeatureAsync(server, seed.WorkspaceId);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
@@ -478,7 +478,7 @@ public sealed class McpFirstOrchestrationTests
         {
             ["GetDefaultBranchReviewAsync"] = _ => Task.FromResult(new UpdateAndPushDefaultBranchReview([], new HashSet<int>())),
         });
-        await using var server = await McpTestServer.StartAsync(s =>
+        await using var server = await McpTestServer.StartAsync(deferredTools: true, configure: s =>
         {
             s.AddSingleton<IWorkspaceGitChangesOperations>(changes);
             s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests);
