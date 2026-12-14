@@ -196,24 +196,33 @@ public static partial class Migrations
     }
 
     /// <summary>
-    /// Strict step 30: the integration workflow's authorizations (<c>IntegrationAuthorizations</c>). A new table only.
+    /// Strict step 30: the merge workflow's authorizations (<c>MergeAuthorizations</c>). A table made under its first
+    /// name (<c>IntegrationAuthorizations</c>) is renamed, and one made before the <c>ReturnToDefault</c> column existed
+    /// gets it.
     /// Idempotent. No try/catch: a failure reaches <see cref="RunStrictStepAsync"/>, which rolls back.
     /// </summary>
-    public static async Task MigrateIntegrationAuthorizationsAsync(AppDbContext dbContext, ILogger? logger = null)
+    public static async Task MigrateMergeAuthorizationsAsync(AppDbContext dbContext, ILogger? logger = null)
     {
         var conn = dbContext.Database.GetDbConnection();
         if (conn.State != ConnectionState.Open)
             await conn.OpenAsync();
 
+        if (await TableExistsAsync(conn, "IntegrationAuthorizations") && !await TableExistsAsync(conn, "MergeAuthorizations"))
+        {
+            await ExecuteNonQueryAsync(conn, """ALTER TABLE "IntegrationAuthorizations" RENAME TO "MergeAuthorizations" """);
+            await ExecuteNonQueryAsync(conn, """DROP INDEX IF EXISTS "IX_IntegrationAuthorizations_State" """);
+        }
+
         await ExecuteNonQueryAsync(conn, """
-            CREATE TABLE IF NOT EXISTS "IntegrationAuthorizations" (
-                "AuthorizationId" TEXT NOT NULL CONSTRAINT "PK_IntegrationAuthorizations" PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS "MergeAuthorizations" (
+                "AuthorizationId" TEXT NOT NULL CONSTRAINT "PK_MergeAuthorizations" PRIMARY KEY,
                 "McpGrantId" INTEGER NOT NULL,
                 "WorkspaceId" INTEGER NOT NULL,
                 "ContextId" INTEGER NOT NULL,
                 "RepositoryIds" TEXT NOT NULL,
                 "Method" INTEGER NOT NULL,
                 "MaxWaves" INTEGER NOT NULL,
+                "ReturnToDefault" INTEGER NOT NULL DEFAULT 1,
                 "PlanFingerprint" TEXT NOT NULL,
                 "Summary" TEXT NOT NULL,
                 "State" INTEGER NOT NULL,
@@ -223,8 +232,16 @@ public static partial class Migrations
                 "ClosedAt" TEXT NULL
             )
             """);
-        await ExecuteNonQueryAsync(conn, """CREATE INDEX IF NOT EXISTS "IX_IntegrationAuthorizations_State" ON "IntegrationAuthorizations" ("State")""");
+        await ExecuteNonQueryAsync(conn, """CREATE INDEX IF NOT EXISTS "IX_MergeAuthorizations_State" ON "MergeAuthorizations" ("State")""");
 
-        logger?.LogDebug("IntegrationAuthorizations is present.");
+        // Added after the table first shipped: a table made before has no ReturnToDefault column.
+        await using (var check = conn.CreateCommand())
+        {
+            check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('MergeAuthorizations') WHERE name = 'ReturnToDefault'";
+            if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 0)
+                await ExecuteNonQueryAsync(conn, """ALTER TABLE "MergeAuthorizations" ADD COLUMN "ReturnToDefault" INTEGER NOT NULL DEFAULT 1""");
+        }
+
+        logger?.LogDebug("MergeAuthorizations is present.");
     }
 }

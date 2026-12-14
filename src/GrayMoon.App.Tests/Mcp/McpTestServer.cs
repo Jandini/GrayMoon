@@ -80,7 +80,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationJournal>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
-        builder.Services.AddSingleton<GrayMoon.App.Services.Operations.IntegrationAuthorizationStore>();
+        builder.Services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Jobs.OperationCoordinator>();
         builder.Services.AddGrayMoonMcpCore();
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");

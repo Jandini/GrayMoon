@@ -34,7 +34,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
     private OperationJournal _journal = null!;
     private OperationHoldStore _holds = null!;
     private OperationApprovalStore _approvals = null!;
-    private IntegrationAuthorizationStore _authorizations = null!;
+    private MergeAuthorizationStore _authorizations = null!;
     private WorkspaceOperationRunner _runner = null!;
     private OperationCoordinator _coordinator = null!;
 
@@ -50,7 +50,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         _journal = new OperationJournal(_factory, _clock, NullLogger<OperationJournal>.Instance);
         _holds = new OperationHoldStore(_factory, _clock, NullLogger<OperationHoldStore>.Instance);
         _approvals = new OperationApprovalStore(_factory, _holds, _clock);
-        _authorizations = new IntegrationAuthorizationStore(_factory, _holds, _clock);
+        _authorizations = new MergeAuthorizationStore(_factory, _holds, _clock);
         _runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance, _clock);
         _coordinator = new OperationCoordinator(_runner, _clock, NullLogger<OperationCoordinator>.Instance, _journal, _holds);
     }
@@ -166,7 +166,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         var release = Latch();
         var operation = await StartAgentWorkAsync(release);
         var approval = await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(WorkspaceId, ContextA), "args", "evidence", "Merge pull request 7");
-        var authorization = await _authorizations.RequestAsync(1, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, "plan", "Integrate");
+        var authorization = await _authorizations.RequestAsync(1, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
         using var controls = Controls();
 
         var view = await controls.LoadAsync();
@@ -177,7 +177,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.Equal(3, view.AttentionCount);
 
         Assert.True(await controls.ApproveAsync(approval.ApprovalId));
-        Assert.True(await controls.DenyIntegrationAsync(authorization.AuthorizationId));
+        Assert.True(await controls.DenyMergeAsync(authorization.AuthorizationId));
         Assert.Equal(CancelResult.Requested, controls.Abort(operation.Id));
         await operation.WhenCompleted;
         view = await controls.LoadAsync();
@@ -193,9 +193,9 @@ public sealed class AiOperationsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Revoking_a_client_stops_its_running_operations_and_revokes_its_integration_authorizations()
+    public async Task Revoking_a_client_stops_its_running_operations_and_revokes_its_merge_authorizations()
     {
-        // Security review H-2: Revoke only refused the token, so an approved integration and running work went on.
+        // Security review H-2: Revoke only refused the token, so an approved merge run and running work went on.
         var grants = new McpGrantStore(_factory, _clock);
         var (mine, _) = await grants.CreateAsync("claude", McpCapabilities.Default);
         var (other, _) = await grants.CreateAsync("codex", McpCapabilities.Default);
@@ -214,8 +214,8 @@ public sealed class AiOperationsTests : IAsyncLifetime
             out var otherOperation,
             out _));
         await otherEntered.Task;
-        var authorization = await _authorizations.RequestAsync(mine.GrantId, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, "plan", "Integrate");
-        var otherAuthorization = await _authorizations.RequestAsync(other.GrantId, WorkspaceId, ContextA, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, "plan", "Integrate");
+        var authorization = await _authorizations.RequestAsync(mine.GrantId, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
+        var otherAuthorization = await _authorizations.RequestAsync(other.GrantId, WorkspaceId, ContextA, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
         Assert.True(await _authorizations.ApproveAsync(authorization.AuthorizationId));
         Assert.True(await _authorizations.ApproveAsync(otherAuthorization.AuthorizationId));
         using var controls = Controls();
@@ -224,8 +224,8 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
         await operation.WhenCompleted;
         Assert.Null(await grants.GetActiveAsync(mine.GrantId));
-        Assert.Equal(IntegrationAuthorizationState.Revoked, (await _authorizations.GetAsync(authorization.AuthorizationId))!.State);
-        Assert.Equal(IntegrationAuthorizationState.Approved, (await _authorizations.GetAsync(otherAuthorization.AuthorizationId))!.State);
+        Assert.Equal(MergeAuthorizationState.Revoked, (await _authorizations.GetAsync(authorization.AuthorizationId))!.State);
+        Assert.Equal(MergeAuthorizationState.Approved, (await _authorizations.GetAsync(otherAuthorization.AuthorizationId))!.State);
         Assert.Null(otherOperation!.ToSnapshot().CancelRequest);
         Assert.NotNull(await grants.GetActiveAsync(other.GrantId));
         release.SetResult();

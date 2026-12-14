@@ -166,7 +166,7 @@ public sealed class McpAccessUnitTests
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
 
-        Assert.Equal(31L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal(Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT AgentSkillsEnabled FROM Workspaces WHERE Name = 'kept'"));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT McpEnabled FROM Workspaces WHERE Name = 'kept'"));
         await Migrations.MigrateAgentSkillsSwitchAsync(db);
@@ -175,6 +175,37 @@ public sealed class McpAccessUnitTests
         db.Workspaces.Add(new Models.Workspace { Name = "bare", RootPath = @"C:\example\bare", AgentSkillsEnabled = false });
         await db.SaveChangesAsync();
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT AgentSkillsEnabled FROM Workspaces WHERE Name = 'bare'"));
+    }
+
+    [Fact]
+    public async Task A_version_31_database_renames_its_integration_authorizations_and_keeps_each_row_with_Return_to_Default_on()
+    {
+        // The table shipped as IntegrationAuthorizations, without ReturnToDefault, in databases already past step 30.
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        await ExecuteAsync(connection, "DROP TABLE MergeAuthorizations;");
+        await ExecuteAsync(connection, """
+            CREATE TABLE "IntegrationAuthorizations" (
+                "AuthorizationId" TEXT NOT NULL CONSTRAINT "PK_IntegrationAuthorizations" PRIMARY KEY,
+                "McpGrantId" INTEGER NOT NULL, "WorkspaceId" INTEGER NOT NULL, "ContextId" INTEGER NOT NULL,
+                "RepositoryIds" TEXT NOT NULL, "Method" INTEGER NOT NULL, "MaxWaves" INTEGER NOT NULL,
+                "PlanFingerprint" TEXT NOT NULL, "Summary" TEXT NOT NULL, "State" INTEGER NOT NULL,
+                "RequestedAt" TEXT NOT NULL, "ExpiresAt" TEXT NOT NULL, "DecidedAt" TEXT NULL, "ClosedAt" TEXT NULL);
+            CREATE INDEX "IX_IntegrationAuthorizations_State" ON "IntegrationAuthorizations" ("State");
+            INSERT INTO "IntegrationAuthorizations" VALUES ('a1', 1, 2, 3, '4', 0, 10, 'plan', 'Integrate', 1, '2026-12-15 10:00:00', '2026-12-15 14:00:00', NULL, NULL);
+            PRAGMA user_version = 31;
+            """);
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal(32L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%IntegrationAuthorizations%'"));
+        Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'IX_MergeAuthorizations_State'"));
+        var row = await db.MergeAuthorizations.SingleAsync();
+        Assert.Equal("a1", row.AuthorizationId);
+        Assert.True(row.ReturnToDefault);
     }
 
     private static Dictionary<string, JsonElement> Args(object value) =>

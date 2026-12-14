@@ -11,7 +11,7 @@ namespace GrayMoon.App.Tests;
 public sealed class AgentActivityTests
 {
     private static OperationSnapshot Snapshot(OperationActor actor, int workspaceId, ExecutionState state) =>
-        new(OperationId.New(), "integration.run", OperationScope.Structural(workspaceId), actor, state, null, false, null, null, "", 1,
+        new(OperationId.New(), "merge.run", OperationScope.Structural(workspaceId), actor, state, null, false, null, null, "", 1,
             DateTimeOffset.UnixEpoch, null, []);
 
     [Fact]

@@ -221,7 +221,7 @@ public static class McpReturnToDefault
         [.. (await ExecuteAsync(sync, context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), run, progress, cancellationToken)).Select(r => r.Result)];
 
     /// <summary>
-    /// The same returns for a caller that has no <see cref="McpContextRef"/> (the integration run, which already holds
+    /// The same returns for a caller that has no <see cref="McpContextRef"/> (the merge run run, which already holds
     /// the Workspace's structural lock), with each result keyed by repository id.
     /// </summary>
     public static async Task<List<(int RepositoryId, OperationTargetResult Result)>> ExecuteAsync(

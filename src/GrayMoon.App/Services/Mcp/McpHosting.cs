@@ -57,8 +57,8 @@ public static class McpHosting
         services.AddScoped<IMcpTool, ReturnToDefaultPlanTool>();
         services.AddScoped<IMcpTool, ReturnToDefaultTool>();
         services.AddScoped<IMcpTool, PullRequestMergeTool>();
-        services.AddScoped<IMcpTool, IntegrationPlanTool>();
-        services.AddScoped<IMcpTool, IntegrationExecuteTool>();
+        services.AddScoped<IMcpTool, MergePlanTool>();
+        services.AddScoped<IMcpTool, MergeExecuteTool>();
         services.AddScoped<IMcpTool, FeatureCreateTool>();
         services.AddScoped<IMcpTool, FeatureRepairTool>();
         services.AddSingleton<McpOperations>();

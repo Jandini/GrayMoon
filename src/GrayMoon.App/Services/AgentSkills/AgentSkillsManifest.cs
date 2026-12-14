@@ -31,7 +31,7 @@ public sealed class AgentSkillsManifest
     /// <summary>The bundle version last installed, or null for a new manifest.</summary>
     public int? Bundle { get; }
 
-    /// <summary>The entries for paths this App's bundle knows.</summary>
+    /// <summary>The entries for paths this App's bundle knows, retired templates included.</summary>
     public IReadOnlyList<AgentSkillsManifestEntry> Entries { get; }
 
     /// <summary>Entries this App does not know (another release's or hand-made): kept, never acted on.</summary>
@@ -66,7 +66,8 @@ public sealed class AgentSkillsManifest
             return (null, $"{FilePath} has a version this GrayMoon does not know; GrayMoon changed no skill file. Update GrayMoon, or delete the file.");
 
         int? bundle = root["bundle"] is JsonValue b && b.TryGetValue<int>(out var number) ? number : null;
-        var known = AgentSkillBundle.Files().ToDictionary(f => f.Path, StringComparer.Ordinal);
+        // A retired template's paths are GrayMoon's too: an update removes them (a fixed list, never the file's word).
+        var known = AgentSkillBundle.Files().Concat(AgentSkillBundle.RetiredFiles()).ToDictionary(f => f.Path, StringComparer.Ordinal);
         var entries = new List<AgentSkillsManifestEntry>();
         var foreign = new List<JsonNode>();
         if (root["files"] is JsonArray files)

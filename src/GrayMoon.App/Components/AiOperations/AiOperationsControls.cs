@@ -13,7 +13,7 @@ namespace GrayMoon.App.Components.AiOperations;
 public sealed record AiOperationsView(
     IReadOnlyList<OperationSnapshot> Active,
     IReadOnlyList<OperationApproval> Approvals,
-    IReadOnlyList<IntegrationAuthorization> Authorizations,
+    IReadOnlyList<MergeAuthorization> Authorizations,
     IReadOnlyList<OperationHold> Holds,
     IReadOnlyList<OperationReceiptView> NeedsReview,
     IReadOnlyList<OperationReceiptView> Recent,
@@ -37,7 +37,7 @@ public sealed record AiOperationsView(
     public int AttentionCount =>
         Active.Count
         + Approvals.Count
-        + Authorizations.Count(a => a.State == IntegrationAuthorizationState.Pending)
+        + Authorizations.Count(a => a.State == MergeAuthorizationState.Pending)
         + Holds.Count
         + NeedsReview.Count;
 
@@ -54,7 +54,7 @@ public sealed record AiOperationsView(
 
 /// <summary>
 /// The person's controls over AI work (plan 5.3): Abort, Resume, approve or deny one request, approve, deny or revoke
-/// an integration authorization, and mark a recovered operation reviewed. Every control is a trusted owner action in
+/// a merge authorization, and mark a recovered operation reviewed. Every control is a trusted owner action in
 /// this App and is the only caller of the human-only store methods (<c>HumanOnlyDecisionConventionTests</c>).
 /// Nothing here starts, retries or resumes AI work: Resume only releases a hold.
 /// <para>
@@ -72,7 +72,7 @@ public sealed class AiOperationsControls : IDisposable
 
     private readonly OperationCoordinator _coordinator;
     private readonly OperationApprovalStore _approvals;
-    private readonly IntegrationAuthorizationStore _authorizations;
+    private readonly MergeAuthorizationStore _authorizations;
     private readonly OperationHoldStore _holds;
     private readonly OperationJournal _journal;
     private readonly McpGrantStore _grants;
@@ -83,7 +83,7 @@ public sealed class AiOperationsControls : IDisposable
     public AiOperationsControls(
         OperationCoordinator coordinator,
         OperationApprovalStore approvals,
-        IntegrationAuthorizationStore authorizations,
+        MergeAuthorizationStore authorizations,
         OperationHoldStore holds,
         OperationJournal journal,
         McpGrantStore grants,
@@ -151,18 +151,18 @@ public sealed class AiOperationsControls : IDisposable
     public Task<bool> DenyAsync(string approvalId, CancellationToken cancellationToken = default) =>
         _approvals.DenyAsync(approvalId, PlacedBy, cancellationToken);
 
-    public Task<bool> ApproveIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+    public Task<bool> ApproveMergeAsync(string authorizationId, CancellationToken cancellationToken = default) =>
         _authorizations.ApproveAsync(authorizationId, cancellationToken);
 
-    public Task<bool> DenyIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+    public Task<bool> DenyMergeAsync(string authorizationId, CancellationToken cancellationToken = default) =>
         _authorizations.DenyAsync(authorizationId, PlacedBy, cancellationToken);
 
-    public Task<bool> RevokeIntegrationAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+    public Task<bool> RevokeMergeAsync(string authorizationId, CancellationToken cancellationToken = default) =>
         _authorizations.RevokeAsync(authorizationId, cancellationToken);
 
     /// <summary>
     /// Revokes a client's access (Settings, AI agents): its token is refused at once, its approved or running
-    /// integration authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
+    /// merge authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
     /// the client was allowed goes on after a person took the access away. Returns how many operations were asked to stop.
     /// </summary>
     public async Task<int> RevokeGrantAsync(int grantId, CancellationToken cancellationToken = default)
@@ -170,7 +170,7 @@ public sealed class AiOperationsControls : IDisposable
         await _grants.RevokeAsync(grantId, cancellationToken);
         foreach (var authorization in await _authorizations.ListOpenAsync(cancellationToken))
         {
-            if (authorization.GrantId == grantId && authorization.State != IntegrationAuthorizationState.Pending)
+            if (authorization.GrantId == grantId && authorization.State != MergeAuthorizationState.Pending)
                 await _authorizations.RevokeAsync(authorization.AuthorizationId, cancellationToken);
         }
 

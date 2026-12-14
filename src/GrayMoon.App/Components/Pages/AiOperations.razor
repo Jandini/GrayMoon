@@ -113,20 +113,20 @@
 
                             @foreach (var authorization in Tiles.Authorizations)
                             {
-                                var pending = authorization.State == IntegrationAuthorizationState.Pending;
+                                var pending = authorization.State == MergeAuthorizationState.Pending;
                                 <article class="ai-op-tile @(pending ? "ai-op-tile--decide" : "ai-op-tile--allowed")" @key="authorization.AuthorizationId">
                                     <div class="ai-op-tile__head">
                                         <span class="ai-op-tile__icon"><i class="bi @(pending ? "bi-diagram-3" : "bi-shield-check")" aria-hidden="true"></i></span>
                                         <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : "Integration " + AuthorizationState(authorization.State))</div>
-                                            <div class="ai-op-tile__title">Integrate pull requests</div>
+                                            <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : "Merge " + AuthorizationState(authorization.State))</div>
+                                            <div class="ai-op-tile__title">@MergeTitle(authorization.ContextId)</div>
                                         </div>
                                         @if (!pending)
                                         {
                                             <div class="ai-op-tile__actions">
                                                 <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
                                                         title="Stops the run before its next merge"
-                                                        @onclick="() => DecideAsync(() => Controls.RevokeIntegrationAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
+                                                        @onclick="() => DecideAsync(() => Controls.RevokeMergeAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
                                             </div>
                                         }
                                     </div>
@@ -151,13 +151,13 @@
                                     <div class="ai-op-tile__footer">
                                         @if (confirming == authorization.AuthorizationId)
                                         {
-                                            <span class="ai-op-tile__confirm">Approve this integration?</span>
+                                            <span class="ai-op-tile__confirm">Approve this merge?</span>
                                             <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => confirming = null">Cancel</button>
-                                            <button type="button" class="btn btn-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ApproveIntegrationAsync(authorization.AuthorizationId), approved: true)">Yes, approve</button>
+                                            <button type="button" class="btn btn-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ApproveMergeAsync(authorization.AuthorizationId), approved: true)">Yes, approve</button>
                                         }
                                         else
                                         {
-                                            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" title="AI work in this Feature stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyIntegrationAsync(authorization.AuthorizationId), approved: false)">Deny</button>
+                                            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" title="AI work in this Feature stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyMergeAsync(authorization.AuthorizationId), approved: false)">Deny</button>
                                             <button type="button" class="btn btn-primary text-nowrap" disabled="@busy" @onclick="() => confirming = authorization.AuthorizationId">Approve...</button>
                                         }
                                     </div>
@@ -404,7 +404,7 @@
         }
     }
 
-    private int DecisionCount => Tiles.Approvals.Count + Tiles.Authorizations.Count(a => a.State == IntegrationAuthorizationState.Pending);
+    private int DecisionCount => Tiles.Approvals.Count + Tiles.Authorizations.Count(a => a.State == MergeAuthorizationState.Pending);
 
     private bool HasAttention =>
         Tiles.Active.Count > 0 || Tiles.Approvals.Count > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0;
@@ -422,6 +422,10 @@
         WorkspaceId <= 0
             ? view.Recent
             : view.Recent.Where(r => InPagePlace(r.Scope)).ToList();
+
+    /// <summary>Merge Workspace for the main checkouts' pull requests, Merge Feature for a Feature's.</summary>
+    private string MergeTitle(int contextId) =>
+        view.ContextNames.TryGetValue(contextId, out var name) && name == AiOperationsView.WorkspaceContextName ? "Merge Workspace" : "Merge Feature";
 
     private string? TilePlace(OperationScope scope) => TilePlace(scope.WorkspaceId, scope.ContextId?.Value);
 
@@ -629,7 +633,7 @@
         "feature.create" => "Create Feature",
         "feature.repair" => "Repair Feature",
         "feature.remove" => "Remove Feature",
-        "integration.run" => "Integrate pull requests",
+        "merge.run" => "Merge pull requests in dependency order",
         _ => intent,
     };
 
@@ -647,7 +651,7 @@
         "workspace.return-to-default" => "bi-arrow-return-left",
         "pull-request.create" or "pull-request.merge" => "bi-git",
         "feature.create" or "feature.repair" or "feature.remove" => "bi-diagram-2",
-        "integration.run" => "bi-diagram-3",
+        "merge.run" => "bi-diagram-3",
         _ => "bi-stars",
     };
 
@@ -665,11 +669,11 @@
         return string.IsNullOrWhiteSpace(operation.Progress) ? "Working..." : operation.Progress;
     }
 
-    private static string AuthorizationState(IntegrationAuthorizationState state) => state switch
+    private static string AuthorizationState(MergeAuthorizationState state) => state switch
     {
-        IntegrationAuthorizationState.Pending => "waiting",
-        IntegrationAuthorizationState.Approved => "approved",
-        IntegrationAuthorizationState.Running => "running",
+        MergeAuthorizationState.Pending => "waiting",
+        MergeAuthorizationState.Approved => "approved",
+        MergeAuthorizationState.Running => "running",
         _ => state.ToString().ToLowerInvariant(),
     };
 

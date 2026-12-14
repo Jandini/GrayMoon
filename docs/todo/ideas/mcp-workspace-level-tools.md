@@ -93,13 +93,13 @@ There were 35 tools; 28 remain. "Whole context" means the call works without nam
 
 | Tools | Today | Proposal |
 |---|---|---|
-| `gm_workspace_update`, `_update_push`, `_prepare`, `_refresh`, `_restore`; `gm_return_to_default(_plan)`; `gm_push_plan`/`_execute`; `gm_integration_plan`/`_execute`; `gm_feature_create`/`_repair`/`_remove(_plan)` | Whole context already | Keep |
+| `gm_workspace_update`, `_update_push`, `_prepare`, `_refresh`, `_restore`; `gm_return_to_default(_plan)`; `gm_push_plan`/`_execute`; `gm_merge_plan`/`_execute`; `gm_feature_create`/`_repair`/`_remove(_plan)` | Whole context already | Keep |
 | `gm_workspace_pull` | `repositoryIds` required | Make optional: omit = every repository that is behind |
 | `gm_changes_commit` | One item per repository | Accept one `message` and no list = every repository with staged changes (`stageAll` only on request) |
 | `gm_changes_stage`, `_unstage` | One item per repository | Removed: not batch work. One repository: `git add`. Workspace: commit with `stageAll` |
 | `gm_git_evidence` | `repositoryIds` required | Optional for both purposes |
 | `gm_pull_request_create` | One item per repository | As above |
-| `gm_pull_request_merge` | One pull request | Not batch work, but keep: it holds the person's approval. "Merge the workspace PRs" uses `gm_integration_plan` |
+| `gm_pull_request_merge` | One pull request | Not batch work, but keep: it holds the person's approval. "Merge the workspace PRs" uses `gm_merge_plan` |
 | `gm_pull_request_list` | Stored pull requests | Removed: `gm_workspace_status` returns number and state, and the URL in the detail read |
 | `gm_workspace_status` | Commits ahead of the default branch appear only in the detail read (`repositoryIds`) | Add `aheadDefault` to the summary, so "what needs a PR" is one call |
 | `gm_workspace_get` | Contexts and profile | Keep for now; could merge into `gm_workspace_status` |

@@ -26,7 +26,7 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
     public DbSet<GrayMoon.App.Models.Operations.OperationReceipt> OperationReceipts => Set<GrayMoon.App.Models.Operations.OperationReceipt>();
     public DbSet<GrayMoon.App.Models.Operations.OperationHoldRecord> OperationHolds => Set<GrayMoon.App.Models.Operations.OperationHoldRecord>();
     public DbSet<GrayMoon.App.Models.Operations.OperationApprovalRecord> OperationApprovals => Set<GrayMoon.App.Models.Operations.OperationApprovalRecord>();
-    public DbSet<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord> IntegrationAuthorizations => Set<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord>();
+    public DbSet<GrayMoon.App.Models.Operations.MergeAuthorizationRecord> MergeAuthorizations => Set<GrayMoon.App.Models.Operations.MergeAuthorizationRecord>();
     public DbSet<WorkspaceGitRepositoryStatus> WorkspaceGitRepositoryStatuses => Set<WorkspaceGitRepositoryStatus>();
     public DbSet<WorkspaceGitChangeEntry> WorkspaceGitChangeEntries => Set<WorkspaceGitChangeEntry>();
     public DbSet<WorkspaceFeature> WorkspaceFeatures => Set<WorkspaceFeature>();
@@ -242,9 +242,9 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
             entity.HasIndex(a => a.State);
         });
 
-        modelBuilder.Entity<GrayMoon.App.Models.Operations.IntegrationAuthorizationRecord>(entity =>
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.MergeAuthorizationRecord>(entity =>
         {
-            entity.ToTable("IntegrationAuthorizations");
+            entity.ToTable("MergeAuthorizations");
             entity.HasKey(a => a.AuthorizationId);
             entity.Property(a => a.AuthorizationId).HasMaxLength(32);
             entity.Property(a => a.RepositoryIds).IsRequired().HasMaxLength(4000);

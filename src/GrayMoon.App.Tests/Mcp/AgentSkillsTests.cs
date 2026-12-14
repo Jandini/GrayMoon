@@ -40,7 +40,7 @@ public sealed partial class AgentSkillsTests
         var arguments = tools.SelectMany(t => t.Input.Properties.Select(p => p.Name)).ToHashSet(StringComparer.Ordinal);
 
         Assert.Equal(
-            ["graymoon-changes", "graymoon-dependencies", "graymoon-feature", "graymoon-integration", "graymoon-operation-recovery", "graymoon-publish", "graymoon-workspace"],
+            ["graymoon-changes", "graymoon-dependencies", "graymoon-feature", "graymoon-merge", "graymoon-operation-recovery", "graymoon-publish", "graymoon-workspace"],
             AgentSkillBundle.Templates.Select(t => t.Name));
         foreach (var template in AgentSkillBundle.Templates)
         {
@@ -212,6 +212,32 @@ public sealed partial class AgentSkillsTests
         Assert.Equal(File(WorkspaceSkill).Sha256, recorded[WorkspaceSkill]);
         Assert.Equal(oldSha, recorded[ClaudeChanges]);
         Assert.Equal(oldSha, recorded[ClaudeFeature]);
+    }
+
+    [Fact]
+    public async Task An_update_removes_a_renamed_skill_GrayMoon_installed_and_keeps_one_a_person_changed()
+    {
+        // Regression (2026-12-15): graymoon-integration became graymoon-merge, and the update left the old skill behind,
+        // so agents kept reading its stale tool names.
+        await using var h = await CreateAsync();
+        const string agentsOld = ".agents/skills/graymoon-integration/SKILL.md";
+        const string claudeOld = ".claude/skills/graymoon-integration/SKILL.md";
+        const string old = "the integration skill GrayMoon shipped\n";
+        h.Files[agentsOld] = old;
+        h.Files[claudeOld] = "a person's edit\n";
+        var entries = new[] { (agentsOld, "agents"), (claudeOld, "claude") }
+            .Select(e => new AgentSkillsManifestEntry(e.Item1, "graymoon-integration", e.Item2, AgentSkillBundle.Hash(old)));
+        h.Files[AgentSkillsManifest.FilePath] = AgentSkillsManifest.Empty().Serialize(6, entries);
+
+        var report = await h.Service.InstallAsync(h.Workspace.WorkspaceId);
+
+        Assert.Null(report.Error);
+        Assert.Equal(AgentSkillFileOutcome.Removed, report.Files.Single(f => f.Path == agentsOld).Outcome);
+        Assert.False(h.Files.ContainsKey(agentsOld));
+        Assert.Equal(AgentSkillFileOutcome.KeptChanged, report.Files.Single(f => f.Path == claudeOld).Outcome);
+        Assert.Equal("a person's edit\n", h.Files[claudeOld]);
+        Assert.DoesNotContain("graymoon-integration", h.Files[AgentSkillsManifest.FilePath]);
+        Assert.Equal(File(".agents/skills/graymoon-merge/SKILL.md").Content, h.Files[".agents/skills/graymoon-merge/SKILL.md"]);
     }
 
     [Fact]

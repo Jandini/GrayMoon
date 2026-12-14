@@ -9,10 +9,10 @@ using GrayMoon.Application.Operations;
 using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
 
-namespace GrayMoon.App.Services.Integration;
+namespace GrayMoon.App.Services.Merging;
 
-/// <summary>One repository of the context as the integration reads it from stored state.</summary>
-public sealed record IntegrationRepositoryFacts(
+/// <summary>One repository of the context as the merge run reads it from stored state.</summary>
+public sealed record MergeRepositoryFacts(
     int RepositoryId,
     string Name,
     int? Level,
@@ -27,13 +27,13 @@ public sealed record IntegrationRepositoryFacts(
     string? DefaultBranchName = null,
     int? AheadOfDefault = null);
 
-public sealed record IntegrationContextFacts(bool IsFeature, IReadOnlyList<IntegrationRepositoryFacts> Repositories);
+public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories);
 
 /// <summary>The provider's current view of one pull request, read just before its merge.</summary>
-public sealed record IntegrationPullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
+public sealed record MergePullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
 
 /// <summary>What the CI of a pull request's head commit says before its merge.</summary>
-public enum IntegrationChecksState
+public enum MergeChecksState
 {
     /// <summary>The Workspace has no GitHub Actions: CI does not gate the merge.</summary>
     NotGated,
@@ -49,31 +49,31 @@ public enum IntegrationChecksState
     Failed,
 }
 
-public sealed record IntegrationChecks(IntegrationChecksState State, string Detail);
+public sealed record MergeChecks(MergeChecksState State, string Detail);
 
 /// <summary>
-/// One repository the integration asked to return to the default branch. <paramref name="Settled"/> is true when it is
+/// One repository the merge run asked to return to the default branch. <paramref name="Settled"/> is true when it is
 /// on the default branch now (or was), or the policy leaves it out (read only, on a tag); false when it was not safe to
 /// return without a person or the return failed, and <paramref name="Message"/> says why.
 /// </summary>
-public sealed record IntegrationReturnOutcome(int RepositoryId, string Name, bool Settled, string Message);
+public sealed record MergeReturnOutcome(int RepositoryId, string Name, bool Settled, string Message);
 
 /// <param name="Error">Set when the repositories could not be read at all; then nothing was returned.</param>
-public sealed record IntegrationReturnResult(string? Error, IReadOnlyList<IntegrationReturnOutcome> Repositories);
+public sealed record MergeReturnResult(string? Error, IReadOnlyList<MergeReturnOutcome> Repositories);
 
-/// <summary>The existing services the integration composes; a seam so the engine is tested without GitHub or a Worker.</summary>
-public interface IIntegrationSteps
+/// <summary>The existing services the merge run composes; a seam so the engine is tested without GitHub or a Worker.</summary>
+public interface IMergeSteps
 {
-    Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
+    Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
 
-    Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken);
+    Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken);
 
     /// <summary>
     /// The CI of <paramref name="headSha"/> (check runs of the commit) in a Workspace that uses GitHub Actions. A commit
-    /// without check runs is <see cref="IntegrationChecksState.NotStarted"/> while any workflow has run on
-    /// <paramref name="branch"/>, else <see cref="IntegrationChecksState.NoChecks"/>. Null when GitHub did not answer.
+    /// without check runs is <see cref="MergeChecksState.NotStarted"/> while any workflow has run on
+    /// <paramref name="branch"/>, else <see cref="MergeChecksState.NoChecks"/>. Null when GitHub did not answer.
     /// </summary>
-    Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken);
+    Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken);
 
     Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken);
 
@@ -83,29 +83,29 @@ public interface IIntegrationSteps
     /// <summary>
     /// Before a wave: Update and Push of the levels up to <paramref name="maxLevel"/> (the wave's level), which waits for
     /// the producers' packages before it pushes. Refused (<see cref="UpdateAndPushStatus.Rejected"/>, nothing changed)
-    /// when it would commit on a repository's default branch: the integration's authorization does not cover that.
+    /// when it would commit on a repository's default branch: the merge run's authorization does not cover that.
     /// </summary>
     Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Workspace context only: reads the repositories again (fetch and pull request refresh) and returns to the default
-    /// branch those that Return to Default for AI agents rates safe (no commit can be lost). A risky one is never forced
-    /// and no remote branch is deleted; the outcome names each repository.
+    /// Workspace context only: the merge dialog's Return To Default (<c>ReturnToDefaultBatchAsync</c>). It fetches and
+    /// refreshes the pull requests, returns every repository whose return cannot lose commits, deletes its local branch
+    /// and, after a merged pull request, its remote branch. A repository it refuses is named with the reason.
     /// </summary>
-    Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+    Task<MergeReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
 }
 
 /// <summary>The real steps over the existing facades and the pull request service.</summary>
-public sealed class IntegrationSteps(
+public sealed class MergeSteps(
     IDbContextFactory<AppDbContext> dbContextFactory,
     WorkspacePullRequestService pullRequests,
     IWorkspacePullRequestOperations pullRequestOperations,
     IWorkspaceSyncOperations sync,
     IWorkspaceUpdateAndPushOperations updateAndPush,
     IWorkspaceCapabilitiesResolver capabilities,
-    GitHubActionsService actions) : IIntegrationSteps
+    GitHubActionsService actions) : IMergeSteps
 {
-    public async Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    public async Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var context = await db.WorkspaceFeatureContexts.AsNoTracking()
@@ -146,11 +146,11 @@ public sealed class IntegrationSteps(
                 .Where(p => memberIds.Contains(p.WorkspaceRepositoryId))
                 .ToDictionaryAsync(p => p.WorkspaceRepositoryId, p => (p.PullRequestNumber, p.State, p.MergedAt != null), cancellationToken);
 
-        return new IntegrationContextFacts(isFeature, links.Select(l =>
+        return new MergeContextFacts(isFeature, links.Select(l =>
         {
             var state = states.GetValueOrDefault(l.WorkspaceRepositoryId);
             var pr = prs.TryGetValue(l.WorkspaceRepositoryId, out var row) ? row : default;
-            return new IntegrationRepositoryFacts(
+            return new MergeRepositoryFacts(
                 l.RepositoryId, l.RepositoryName, state?.DependencyLevel, members[l.WorkspaceRepositoryId],
                 state?.HeadCommit, state?.BranchHasUpstream, state?.OutgoingCommits,
                 pr.Number, pr.State, pr.Merged,
@@ -158,16 +158,16 @@ public sealed class IntegrationSteps(
         }).ToList());
     }
 
-    public async Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)
+    public async Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)
     {
         var snapshot = await pullRequests.GetMergeSnapshotAsync(workspaceId, repositoryId, number, cancellationToken);
-        return snapshot is null ? null : new IntegrationPullRequestLive(snapshot.HeadSha, snapshot.Mergeable, snapshot.MergeableState);
+        return snapshot is null ? null : new MergePullRequestLive(snapshot.HeadSha, snapshot.Mergeable, snapshot.MergeableState);
     }
 
-    public async Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
+    public async Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
     {
         if (!(await capabilities.GetAsync(workspaceId, cancellationToken)).UsesGitHubActions)
-            return new IntegrationChecks(IntegrationChecksState.NotGated, "the Workspace does not use GitHub Actions");
+            return new MergeChecks(MergeChecksState.NotGated, "the Workspace does not use GitHub Actions");
 
         var review = await pullRequests.GetMergeReviewDetailsAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
         if (review is null)
@@ -177,11 +177,11 @@ public sealed class IntegrationSteps(
         switch (c.State)
         {
             case ChecksState.Failed:
-                return new IntegrationChecks(IntegrationChecksState.Failed, counts);
+                return new MergeChecks(MergeChecksState.Failed, counts);
             case ChecksState.Pending:
-                return new IntegrationChecks(IntegrationChecksState.Pending, counts);
+                return new MergeChecks(MergeChecksState.Pending, counts);
             case ChecksState.Passed:
-                return new IntegrationChecks(IntegrationChecksState.Passed, counts);
+                return new MergeChecks(MergeChecksState.Passed, counts);
         }
 
         // No check run on the commit: either its CI has not started yet, or the branch has no CI at all.
@@ -203,8 +203,8 @@ public sealed class IntegrationSteps(
         if (statuses is null)
             return null;
         return statuses.Any(s => !string.Equals(s.Status, "none", StringComparison.OrdinalIgnoreCase))
-            ? new IntegrationChecks(IntegrationChecksState.NotStarted, $"no check run on the commit yet; workflows run on {branch}")
-            : new IntegrationChecks(IntegrationChecksState.NoChecks, $"no workflow runs on {branch}");
+            ? new MergeChecks(MergeChecksState.NotStarted, $"no check run on the commit yet; workflows run on {branch}")
+            : new MergeChecks(MergeChecksState.NoChecks, $"no workflow runs on {branch}");
     }
 
     public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
@@ -251,48 +251,28 @@ public sealed class IntegrationSteps(
 
         return await updateAndPush.ExecuteAsync(
             new StartUpdateAndPush(workspaceId, contextId, maxLevel, CommitMessage: null, IncludeDepsInCommitMessage: true, RestorePackages: false,
-                Origin: "integration", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds),
+                Origin: "merge run", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds),
             new UpdateAndPushObserver(ReportProgress: m => progress?.Report(new OperationProgress(m))),
             cancellationToken);
     }
 
-    public async Task<IntegrationReturnResult> ReturnToDefaultAsync(
+    public async Task<MergeReturnResult> ReturnToDefaultAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
-        var plan = await sync.AnalyzeReturnToDefaultAsync(workspaceId, contextId, repositoryIds.ToList(), progress, cancellationToken);
-        if (plan.AnalysisFailed)
-            return new IntegrationReturnResult(plan.AnalysisError ?? "The repositories could not be read.", []);
+        // The merge dialog's own Return To Default: fetch, refresh the pull requests, then return each eligible repository,
+        // deleting its local branch and, after a merged pull request, its remote branch (where GitHub did not).
+        var batch = await sync.ReturnToDefaultBatchAsync(workspaceId, contextId, [.. repositoryIds], progress, cancellationToken);
+        var skipped = batch.Skipped.ToDictionary(s => s.RepositoryId);
+        var outcomes = batch.Results.Select(r => r.Completed
+            ? new MergeReturnOutcome(r.RepositoryId, $"repository {r.RepositoryId}", true,
+                skipped.TryGetValue(r.RepositoryId, out var skip) ? $"Left untouched: {skip.Message}" : r.Warning ?? "")
+            : new MergeReturnOutcome(r.RepositoryId, $"repository {r.RepositoryId}", false, r.AbortReason ?? "Return to default failed.")).ToList();
 
-        // The same safety rules as gm_return_to_default: the integration's authorization covers safe returns only.
-        var entries = McpReturnToDefault.Classify(plan, deleteRemoteBranches: false);
-        var outcomes = new List<IntegrationReturnOutcome>();
-        foreach (var e in entries)
-        {
-            var name = e.Repository.RepositoryName;
-            switch (e.Kind)
-            {
-                case McpReturnToDefault.Kind.AlreadyOnDefault:
-                    outcomes.Add(new(e.Repository.RepositoryId, name, true, "Already on the default branch."));
-                    break;
-                case McpReturnToDefault.Kind.Skipped:
-                    outcomes.Add(new(e.Repository.RepositoryId, name, true, e.Repository.IsReference ? "Read only; left untouched." : "On a tag; left untouched."));
-                    break;
-                case McpReturnToDefault.Kind.NeedsReview:
-                    outcomes.Add(new(e.Repository.RepositoryId, name, false, "Not safe to return without a person: " + string.Join(", ", e.Risks) + "."));
-                    break;
-            }
-        }
-
-        var safe = entries.Where(e => e.Kind == McpReturnToDefault.Kind.Safe).ToList();
-        if (safe.Count > 0)
-        {
-            foreach (var (repositoryId, result) in await McpReturnToDefault.ExecuteAsync(sync, workspaceId, contextId, safe, progress, cancellationToken))
-                outcomes.Add(new(repositoryId, result.Target, result.Status is OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.Skipped, result.Message ?? ""));
-        }
-
-        // A repository the analysis did not answer for was not returned; it is never read as settled.
+        // A repository the batch did not answer for was not returned; it is never read as settled.
         foreach (var id in repositoryIds.Where(id => outcomes.All(o => o.RepositoryId != id)))
             outcomes.Add(new(id, $"repository {id}", false, "Its state could not be read, so it was not returned."));
-        return new IntegrationReturnResult(null, outcomes);
+        if (!batch.ReconciliationSucceeded)
+            return new MergeReturnResult($"the repositories were returned, but the Workspace state was not refreshed: {batch.ReconciliationError}", outcomes);
+        return new MergeReturnResult(null, outcomes);
     }
 }

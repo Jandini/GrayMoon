@@ -250,7 +250,7 @@ public sealed class McpWorkflowAcceptanceTests
         var tools = await client.ListToolsAsync();
 
         string[] absent = ["deploy", "dispatch", "undo", "revert", "discard", "reset", "force", "exec", "shell", "command", "run_"];
-        Assert.All(tools, t => Assert.DoesNotContain(absent, word => t.Name.Contains(word, StringComparison.OrdinalIgnoreCase) && t.Name != "gm_push_execute" && t.Name != "gm_integration_execute"));
+        Assert.All(tools, t => Assert.DoesNotContain(absent, word => t.Name.Contains(word, StringComparison.OrdinalIgnoreCase) && t.Name != "gm_push_execute" && t.Name != "gm_merge_execute"));
         Assert.Contains("missing tool, ask the user", client.ServerInstructions);
         // An unknown tool is a protocol error, never rerouted to a tool that changes something else.
         await Assert.ThrowsAnyAsync<Exception>(() => Call(client, "gm_deploy", new { workspaceId = 1 }));

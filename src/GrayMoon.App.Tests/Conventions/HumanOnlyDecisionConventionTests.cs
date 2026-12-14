@@ -15,9 +15,9 @@ public sealed class HumanOnlyDecisionConventionTests
         typeof(OperationApprovalStore).GetMethod(nameof(OperationApprovalStore.ApproveAsync))!,
         typeof(OperationApprovalStore).GetMethod(nameof(OperationApprovalStore.DenyAsync))!,
         typeof(OperationHoldStore).GetMethod(nameof(OperationHoldStore.ReleaseAsync))!,
-        typeof(IntegrationAuthorizationStore).GetMethod(nameof(IntegrationAuthorizationStore.ApproveAsync))!,
-        typeof(IntegrationAuthorizationStore).GetMethod(nameof(IntegrationAuthorizationStore.DenyAsync))!,
-        typeof(IntegrationAuthorizationStore).GetMethod(nameof(IntegrationAuthorizationStore.RevokeAsync))!,
+        typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.ApproveAsync))!,
+        typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.DenyAsync))!,
+        typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.RevokeAsync))!,
         // Marking an operation reviewed after a restart (the AI Operations page).
         typeof(OperationJournal).GetMethod(nameof(OperationJournal.ResolveRecoveryAsync))!,
         // Grant management (design: only in the Blazor UI).

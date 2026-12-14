@@ -174,8 +174,8 @@
         "gm_return_to_default_plan",
         "gm_return_to_default",
         "gm_pull_request_merge",
-        "gm_integration_plan",
-        "gm_integration_execute",
+        "gm_merge_plan",
+        "gm_merge_execute",
         "gm_feature_create",
         "gm_feature_repair"
       ]

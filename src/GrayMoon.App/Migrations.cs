@@ -61,8 +61,10 @@ public static partial class Migrations
         (27, "Context state revision", dbContext => MigrateContextStateRevisionAsync(dbContext)),
         (28, "Repository catalog freshness", dbContext => MigrateCatalogFreshnessAsync(dbContext)),
         (29, "Operation journal, holds and approvals", dbContext => MigrateOperationJournalAsync(dbContext)),
-        (30, "Integration authorizations", dbContext => MigrateIntegrationAuthorizationsAsync(dbContext)),
+        (30, "Merge authorizations", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
         (31, "Agent skills switch", dbContext => MigrateAgentSkillsSwitchAsync(dbContext)),
+        // A database past step 30 made the table under its first name and without the ReturnToDefault column.
+        (32, "Merge authorizations rename and Return to Default", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

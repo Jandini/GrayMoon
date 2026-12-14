@@ -31,7 +31,7 @@ public enum AgentSkillFileOutcome
     /// <summary>The Worker could not write it.</summary>
     Failed,
 
-    /// <summary>GrayMoon's file was removed (or was already gone) when the skills were turned off.</summary>
+    /// <summary>GrayMoon's file was removed (or was already gone): the skills were turned off, or this release no longer ships it.</summary>
     Removed,
 
     /// <summary>The Worker could not remove it; it stays recorded as GrayMoon's.</summary>
@@ -149,6 +149,16 @@ public sealed class WorkspaceAgentSkillsService(
                 }
             }
 
+            // A template this release no longer ships (renamed or retired): removed as turning the skills off removes it.
+            var shipped = AgentSkillBundle.Files().Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+            foreach (var entry in manifest.Entries.Where(e => !shipped.Contains(e.Path)))
+            {
+                var removed = await RemoveRecordedAsync(args, entry, cancellationToken);
+                if (removed.Outcome != AgentSkillFileOutcome.RemoveFailed)
+                    owned.Remove(entry.Path);
+                results.Add(removed);
+            }
+
             var content = manifest.Serialize(AgentSkillBundle.Version, owned.Values);
             var existing = read.Found ? read.Content : null;
             if (!string.Equals(content, existing, StringComparison.Ordinal))
@@ -199,31 +209,10 @@ public sealed class WorkspaceAgentSkillsService(
             var results = new List<AgentSkillFileResult>();
             foreach (var entry in manifest.Entries)
             {
-                var delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
-                    workerBridge, args, entry.Path, entry.Sha256, cancellationToken);
-                if (delete.Conflict && delete.CurrentSha256 is { } currentSha
-                    && await HasRecordedTextAsync(args, entry, cancellationToken))
-                {
-                    // Only the line endings differ (a checkout with core.autocrlf): nobody changed it. Delete it while it
-                    // still has the bytes just seen, so a change made meanwhile is still kept.
-                    delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
-                        workerBridge, args, entry.Path, currentSha, cancellationToken);
-                }
-
-                if (delete.Error is not null)
-                {
+                var removed = await RemoveRecordedAsync(args, entry, cancellationToken);
+                if (removed.Outcome == AgentSkillFileOutcome.RemoveFailed)
                     kept.Add(entry);
-                    results.Add(new(entry.Path, AgentSkillFileOutcome.RemoveFailed, delete.Error));
-                }
-                else if (delete.Conflict)
-                {
-                    // A person changed it: it is theirs now, so it leaves the manifest.
-                    results.Add(new(entry.Path, AgentSkillFileOutcome.KeptChanged));
-                }
-                else
-                {
-                    results.Add(new(entry.Path, AgentSkillFileOutcome.Removed));
-                }
+                results.Add(removed);
             }
 
             var existingSha = AgentSkillBundle.Hash(read.Content!);
@@ -256,6 +245,30 @@ public sealed class WorkspaceAgentSkillsService(
     }
 
     /// <summary>True when the file's text with LF line endings has the hash GrayMoon recorded.</summary>
+    /// <summary>
+    /// Deletes one recorded file while it still has the bytes GrayMoon wrote (or those with only other line endings).
+    /// Removed: gone. KeptChanged: a person changed it, so it is theirs and leaves the manifest. RemoveFailed: still recorded.
+    /// </summary>
+    private async Task<AgentSkillFileResult> RemoveRecordedAsync(WorkerWorkspaceArgs args, AgentSkillsManifestEntry entry, CancellationToken cancellationToken)
+    {
+        var delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
+            workerBridge, args, entry.Path, entry.Sha256, cancellationToken);
+        if (delete.Conflict && delete.CurrentSha256 is { } currentSha
+            && await HasRecordedTextAsync(args, entry, cancellationToken))
+        {
+            // Only the line endings differ (a checkout with core.autocrlf): nobody changed it. Delete it while it
+            // still has the bytes just seen, so a change made meanwhile is still kept.
+            delete = await WorkspaceRepositoryFileAccess.DeleteConditionalAsync(
+                workerBridge, args, entry.Path, currentSha, cancellationToken);
+        }
+
+        if (delete.Error is not null)
+            return new(entry.Path, AgentSkillFileOutcome.RemoveFailed, delete.Error);
+        return delete.Conflict
+            ? new(entry.Path, AgentSkillFileOutcome.KeptChanged)
+            : new(entry.Path, AgentSkillFileOutcome.Removed);
+    }
+
     private async Task<bool> HasRecordedTextAsync(WorkerWorkspaceArgs args, AgentSkillsManifestEntry entry, CancellationToken cancellationToken)
     {
         var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, entry.Path, cancellationToken);

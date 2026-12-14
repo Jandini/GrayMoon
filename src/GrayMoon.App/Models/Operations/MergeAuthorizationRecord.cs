@@ -1,11 +1,11 @@
 ﻿namespace GrayMoon.App.Models.Operations;
 
 /// <summary>
-/// A person's one authorization of an integration workflow (design 12.3.1): bound to the grant, the Feature, the
+/// A person's one authorization of a merge run workflow (design 12.3.1): bound to the grant, the Feature, the
 /// frozen repository set, the merge method, a wave limit and a lifetime. Separate from grants and from one-time
 /// approvals. Approved, denied and revoked only in GrayMoon's UI; it starts one run and is closed when that run ends.
 /// </summary>
-public sealed class IntegrationAuthorizationRecord
+public sealed class MergeAuthorizationRecord
 {
     /// <summary>128 random bits, URL-safe text.</summary>
     public string AuthorizationId { get; set; } = string.Empty;
@@ -24,12 +24,15 @@ public sealed class IntegrationAuthorizationRecord
 
     public int MaxWaves { get; set; }
 
+    /// <summary>Workspace context: each merged level returns to the default branch (the merge dialog's Return To Default).</summary>
+    public bool ReturnToDefault { get; set; } = true;
+
     /// <summary>The plan the person saw (targets, waves, heads).</summary>
     public string PlanFingerprint { get; set; } = string.Empty;
 
     public string Summary { get; set; } = string.Empty;
 
-    /// <summary><c>IntegrationAuthorizationState</c>.</summary>
+    /// <summary><c>MergeAuthorizationState</c>.</summary>
     public int State { get; set; }
 
     public DateTime RequestedAt { get; set; }

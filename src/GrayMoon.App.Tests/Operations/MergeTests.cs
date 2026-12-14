@@ -1,10 +1,10 @@
 ﻿using GrayMoon.App.Data;
 using GrayMoon.App.Models;
-using GrayMoon.App.Services.Integration;
+using GrayMoon.App.Services.Merging;
 using GrayMoon.App.Services.Operations;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
-using GrayMoon.Application.Integration;
+using GrayMoon.Application.Merging;
 using GrayMoon.Application.Operations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -14,10 +14,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace GrayMoon.App.Tests.Operations;
 
 /// <summary>
-/// The integration workflow (step E, plan 4A.2): waves in dependency order under one authorization, every merge at the
+/// The merge workflow (step E, plan 4A.2): waves in dependency order under one authorization, every merge at the
 /// pushed head with a clean state, no merge after the authorization ends, and a lost reply never sent again.
 /// </summary>
-public sealed class IntegrationEngineTests
+public sealed class MergeEngineTests
 {
     private const int WorkspaceId = 3;
     private static readonly WorkspaceFeatureContextId Feature = new(21);
@@ -25,10 +25,10 @@ public sealed class IntegrationEngineTests
     private const string Branch = "feature-one";
 
     /// <summary>A Feature with three repositories in a chain on <see cref="Branch"/>: 1 (level 1) - 2 (level 2) - 3 (level 3).</summary>
-    private sealed class FakeSteps : IIntegrationSteps
+    private sealed class FakeSteps : IMergeSteps
     {
         public bool IsFeature { get; init; } = true;
-        public Dictionary<int, IntegrationRepositoryFacts> Repos { get; } = new()
+        public Dictionary<int, MergeRepositoryFacts> Repos { get; } = new()
         {
             [1] = new(1, "example-core", 1, false, Sha('a'), true, 0, 11, "open", false, Branch, "main", 1),
             [2] = new(2, "example-api", 2, false, Sha('b'), true, 0, 12, "open", false, Branch, "main", 1),
@@ -52,10 +52,10 @@ public sealed class IntegrationEngineTests
         }
 
         /// <summary>The Workspace context's return: safe repositories check out main; the others stay as they are.</summary>
-        public Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        public Task<MergeReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
             Log.Add($"return {string.Join(",", repositoryIds.OrderBy(id => id))}");
-            var outcomes = new List<IntegrationReturnOutcome>();
+            var outcomes = new List<MergeReturnOutcome>();
             foreach (var id in repositoryIds)
             {
                 var r = Repos[id];
@@ -69,31 +69,31 @@ public sealed class IntegrationEngineTests
                 outcomes.Add(new(id, r.Name, true, "On main; branch deleted locally."));
             }
 
-            return Task.FromResult(new IntegrationReturnResult(null, outcomes));
+            return Task.FromResult(new MergeReturnResult(null, outcomes));
         }
 
-        public Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
-            Task.FromResult<IntegrationContextFacts?>(new(IsFeature, Repos.Values.ToList()));
+        public Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+            Task.FromResult<MergeContextFacts?>(new(IsFeature, Repos.Values.ToList()));
 
         /// <summary>GitHub's mergeable state per repository (default clean).</summary>
         public Dictionary<int, string> MergeableStates { get; } = [];
 
         /// <summary>The CI answers per repository, one per read; the last one repeats (default Passed).</summary>
-        public Dictionary<int, Queue<IntegrationChecksState>> Checks { get; } = [];
+        public Dictionary<int, Queue<MergeChecksState>> Checks { get; } = [];
 
         /// <summary>Repositories GitHub refuses to merge, with its message.</summary>
         public Dictionary<int, string> MergeRefusals { get; } = [];
 
-        public Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken) =>
-            Task.FromResult<IntegrationPullRequestLive?>(new(LiveHeads[repositoryId], true, MergeableStates.GetValueOrDefault(repositoryId, "clean")));
+        public Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken) =>
+            Task.FromResult<MergePullRequestLive?>(new(LiveHeads[repositoryId], true, MergeableStates.GetValueOrDefault(repositoryId, "clean")));
 
-        public Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
+        public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
         {
-            var state = IntegrationChecksState.Passed;
+            var state = MergeChecksState.Passed;
             if (Checks.TryGetValue(repositoryId, out var answers))
                 state = answers.Count > 1 ? answers.Dequeue() : answers.Peek();
             Log.Add($"checks {repositoryId} {state}");
-            return Task.FromResult<IntegrationChecks?>(new(state, "1 passed, 0 failed, 0 running"));
+            return Task.FromResult<MergeChecks?>(new(state, "1 passed, 0 failed, 0 running"));
         }
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
@@ -144,11 +144,11 @@ public sealed class IntegrationEngineTests
         }
     }
 
-    private static WorkspaceIntegrationOperations Engine(FakeSteps steps, ManualClock? clock = null) =>
-        new(steps, clock ?? new ManualClock(), NullLogger<WorkspaceIntegrationOperations>.Instance, new IntegrationTiming(TimeSpan.FromSeconds(1), TimeSpan.Zero));
+    private static WorkspaceMergeOperations Engine(FakeSteps steps, ManualClock? clock = null) =>
+        new(steps, clock ?? new ManualClock(), NullLogger<WorkspaceMergeOperations>.Instance, new MergeTiming(TimeSpan.FromSeconds(1), TimeSpan.Zero));
 
-    private static IntegrationRun Run(Func<CancellationToken, Task<string?>>? check = null, int maxWaves = 10, int[]? repositoryIds = null) =>
-        new(WorkspaceId, Feature, (repositoryIds ?? [1, 2, 3]).ToHashSet(), MergeMethod.Squash, maxWaves, check ?? (_ => Task.FromResult<string?>(null)));
+    private static MergeRun Run(Func<CancellationToken, Task<string?>>? check = null, int maxWaves = 10, int[]? repositoryIds = null, bool returnToDefault = true) =>
+        new(WorkspaceId, Feature, (repositoryIds ?? [1, 2, 3]).ToHashSet(), MergeMethod.Squash, maxWaves, returnToDefault, check ?? (_ => Task.FromResult<string?>(null)));
 
     [Fact]
     public async Task One_authorization_merges_three_waves_in_order_at_each_new_pushed_head()
@@ -187,7 +187,7 @@ public sealed class IntegrationEngineTests
 
     /// <summary>
     /// Regression (Edx1, 2026-12-15): with level 1 merged before the run, the run merged level 2 at once, with the pins
-    /// of the integrated branch. Level 2 is now updated and pushed to the merged versions first and merged at that head.
+    /// of the merged branch. Level 2 is now updated and pushed to the merged versions first and merged at that head.
     /// </summary>
     [Fact]
     public async Task A_level_whose_producers_merged_before_the_run_is_updated_and_pushed_before_it_merges()
@@ -228,7 +228,7 @@ public sealed class IntegrationEngineTests
 
         var result = await Engine(steps).RunAsync(Run(_ =>
         {
-            var answer = active ? null : "A person revoked the integration authorization; nothing more is merged.";
+            var answer = active ? null : "A person revoked the merge authorization; nothing more is merged.";
             active = false;
             return Task.FromResult(answer);
         }), null, CancellationToken.None);
@@ -298,12 +298,12 @@ public sealed class IntegrationEngineTests
     }
 
     [Fact]
-    public async Task A_plan_with_commits_that_have_no_pull_request_on_the_integrated_branch_cannot_run()
+    public async Task A_plan_with_commits_that_have_no_pull_request_on_the_merged_branch_cannot_run()
     {
         var steps = new FakeSteps();
         steps.AddUnchanged(4, "example-client", 2);
         steps.Repos[4] = steps.Repos[4] with { AheadOfDefault = 2 };
-        // Commits on another branch, or a branch with nothing beyond main, are not this integration's business.
+        // Commits on another branch, or a branch with nothing beyond main, are not this merge run's business.
         steps.Repos[5] = new(5, "example-tools", 1, false, FakeSteps.Sha('t'), true, 0, null, null, false, "spike", "main", 3);
         steps.AddUnchanged(6, "example-docs", 1);
 
@@ -311,10 +311,10 @@ public sealed class IntegrationEngineTests
 
         Assert.False(plan.CanRun);
         var client = plan.Targets.Single(t => t.RepositoryId == 4);
-        Assert.Equal(IntegrationTargetState.NeedsPullRequest, client.State);
+        Assert.Equal(MergeTargetState.NeedsPullRequest, client.State);
         Assert.Contains("2 commits", client.Reason);
-        Assert.Equal(IntegrationTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 5).State);
-        Assert.Equal(IntegrationTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 6).State);
+        Assert.Equal(MergeTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 5).State);
+        Assert.Equal(MergeTargetState.NoWork, plan.Targets.Single(t => t.RepositoryId == 6).State);
     }
 
     [Fact]
@@ -329,10 +329,13 @@ public sealed class IntegrationEngineTests
     }
 
     [Fact]
-    public async Task In_the_Workspace_context_each_wave_returns_to_default_before_its_dependents_update_and_the_rest_return_at_the_end()
+    public async Task In_the_Workspace_context_each_wave_returns_its_whole_level_to_default_before_its_dependents_update_and_the_rest_return_at_the_end()
     {
+        // Like the merge dialog's Return To Default for all repositories of the level: example-docs has no pull request
+        // but sits on the branch at level 1, so it returns with example-core; example-site (level 4, no wave) at the end.
         var steps = new FakeSteps { IsFeature = false };
         steps.AddUnchanged(4, "example-docs", 1);
+        steps.AddUnchanged(5, "example-site", 4);
 
         var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
         var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
@@ -342,7 +345,7 @@ public sealed class IntegrationEngineTests
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
         Assert.Equal(
-            ["update-and-push 1", "merge 1", "return 1", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 4"],
+            ["update-and-push 1", "merge 1", "return 1,4", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 5"],
             steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
         Assert.Contains("Every repository is back on its default branch", result.Summary);
@@ -370,7 +373,7 @@ public sealed class IntegrationEngineTests
     public async Task In_the_Workspace_context_a_repository_that_is_not_safe_to_return_at_the_end_stays_and_is_reported()
     {
         var steps = new FakeSteps { IsFeature = false };
-        steps.AddUnchanged(4, "example-docs", 1);
+        steps.AddUnchanged(4, "example-docs", 4);
         steps.NotSafeToReturn[4] = "the branch has no upstream, so its commits may exist only here";
 
         var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
@@ -380,6 +383,46 @@ public sealed class IntegrationEngineTests
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Targets.Single(t => t.Target == "example-docs").Status);
         Assert.Equal(Branch, steps.Repos[4].BranchName);
         Assert.Contains("example-docs", result.Summary);
+    }
+
+    [Fact]
+    public async Task In_the_Workspace_context_a_repository_of_the_level_without_a_pull_request_that_cannot_return_stops_the_next_level()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.AddUnchanged(4, "example-docs", 1);
+        steps.NotSafeToReturn[4] = "2 files with uncommitted changes";
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Equal("main", steps.Repos[1].BranchName);
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Targets.Single(t => t.Target == "example-docs").Status);
+        Assert.DoesNotContain("update-and-push 2", steps.Log);
+    }
+
+    [Fact]
+    public async Task Without_Return_to_Default_one_level_merges_and_nothing_returns()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+
+        var result = await Engine(steps).RunAsync(Run(maxWaves: 1, returnToDefault: false), null, CancellationToken.None);
+
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.DoesNotContain(steps.Log, l => l.StartsWith("return", StringComparison.Ordinal));
+        Assert.Equal(Branch, steps.Repos[1].BranchName);
+    }
+
+    [Fact]
+    public async Task Without_Return_to_Default_a_run_of_more_than_one_level_merges_nothing()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+
+        var result = await Engine(steps).RunAsync(Run(returnToDefault: false), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Contains("only one level", result.Summary);
     }
 
     [Fact]
@@ -397,15 +440,15 @@ public sealed class IntegrationEngineTests
     /// <summary>
     /// Regression (Edx1, 2026-12-15): the run merged as soon as GitHub said "clean", which a pull request without
     /// required checks is while its CI still runs, and waited out a red CI. Every pull request of a level now needs its
-    /// CI green before any of the level merges; a red one stops the integration with nothing of the level merged.
+    /// CI green before any of the level merges; a red one stops the merge run with nothing of the level merged.
     /// </summary>
     [Fact]
-    public async Task A_failed_CI_stops_the_integration_before_anything_of_its_level_merges()
+    public async Task A_failed_CI_stops_the_merge_before_anything_of_its_level_merges()
     {
         var steps = new FakeSteps { IsFeature = false };
         steps.Repos[4] = new(4, "example-cli", 2, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
         steps.LiveHeads[4] = FakeSteps.Sha('d');
-        steps.Checks[4] = new([IntegrationChecksState.Failed]);
+        steps.Checks[4] = new([MergeChecksState.Failed]);
 
         var result = await Engine(steps).RunAsync(Run(repositoryIds: [1, 2, 3, 4]), null, CancellationToken.None);
 
@@ -419,10 +462,10 @@ public sealed class IntegrationEngineTests
     public async Task Running_CI_is_waited_for_and_the_level_merges_when_it_is_green()
     {
         var steps = new FakeSteps();
-        steps.Checks[1] = new([IntegrationChecksState.NotStarted, IntegrationChecksState.Pending, IntegrationChecksState.Passed]);
+        steps.Checks[1] = new([MergeChecksState.NotStarted, MergeChecksState.Pending, MergeChecksState.Passed]);
         var clock = new ManualClock();
-        var engine = new WorkspaceIntegrationOperations(steps, clock, NullLogger<WorkspaceIntegrationOperations>.Instance,
-            new IntegrationTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
 
         var run = engine.RunAsync(Run(maxWaves: 1), null, CancellationToken.None);
         while (!run.IsCompleted)
@@ -450,7 +493,7 @@ public sealed class IntegrationEngineTests
     }
 
     [Fact]
-    public async Task A_merge_GitHub_refuses_stops_the_whole_integration_at_once()
+    public async Task A_merge_GitHub_refuses_stops_the_whole_merge_at_once()
     {
         var steps = new FakeSteps();
         steps.Repos[4] = new(4, "example-tools", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
@@ -472,10 +515,10 @@ public sealed class IntegrationEngineTests
     {
         var steps = new PendingThenCleanSteps();
         var clock = new ManualClock();
-        var engine = new WorkspaceIntegrationOperations(steps, clock, NullLogger<WorkspaceIntegrationOperations>.Instance,
-            new IntegrationTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
 
-        var run = engine.RunAsync(new IntegrationRun(WorkspaceId, Feature, new HashSet<int> { 1 }, MergeMethod.Merge, 10, _ => Task.FromResult<string?>(null)), null, CancellationToken.None);
+        var run = engine.RunAsync(new MergeRun(WorkspaceId, Feature, new HashSet<int> { 1 }, MergeMethod.Merge, 10, true, _ => Task.FromResult<string?>(null)), null, CancellationToken.None);
         await steps.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Empty(steps.Merges);
         steps.Clean = true;
@@ -489,23 +532,23 @@ public sealed class IntegrationEngineTests
         Assert.Equal([1], steps.Merges.Select(m => m.Repo));
     }
 
-    private sealed class PendingThenCleanSteps : IIntegrationSteps
+    private sealed class PendingThenCleanSteps : IMergeSteps
     {
         private readonly FakeSteps _inner = new();
         public TaskCompletionSource FirstRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public volatile bool Clean;
         public List<(int Repo, string Head)> Merges => _inner.Merges;
 
-        public Task<IntegrationContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+        public Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
             _inner.LoadAsync(workspaceId, contextId, cancellationToken);
 
-        public Task<IntegrationPullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)
+        public Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)
         {
             FirstRead.TrySetResult();
-            return Task.FromResult<IntegrationPullRequestLive?>(new(_inner.LiveHeads[repositoryId], Clean ? true : null, Clean ? "clean" : "blocked"));
+            return Task.FromResult<MergePullRequestLive?>(new(_inner.LiveHeads[repositoryId], Clean ? true : null, Clean ? "clean" : "blocked"));
         }
 
-        public Task<IntegrationChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
+        public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
             _inner.ReadChecksAsync(workspaceId, repositoryId, number, headSha, branch, cancellationToken);
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
@@ -517,21 +560,21 @@ public sealed class IntegrationEngineTests
         public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
             _inner.UpdateAndPushAsync(workspaceId, contextId, maxLevel, progress, cancellationToken);
 
-        public Task<IntegrationReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
+        public Task<MergeReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
             _inner.ReturnToDefaultAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
     }
 }
 
-/// <summary>The integration authorization: one run, for one grant and Feature, bounded in time, decided only by a person.</summary>
-public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
+/// <summary>The merge authorization: one run, for one grant and Feature, bounded in time, decided only by a person.</summary>
+public sealed class MergeAuthorizationStoreTests : IAsyncLifetime
 {
     private static readonly WorkspaceFeatureContextId Feature = new(21);
-    private readonly string _path = Path.Combine(Path.GetTempPath(), $"graymoon-integration-{Guid.NewGuid():N}.db");
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"graymoon-merge-{Guid.NewGuid():N}.db");
     private readonly ManualClock _clock = new();
     private ServiceProvider _provider = null!;
     private IDbContextFactory<AppDbContext> _factory = null!;
     private OperationHoldStore _holds = null!;
-    private IntegrationAuthorizationStore _store = null!;
+    private MergeAuthorizationStore _store = null!;
 
     public async Task InitializeAsync()
     {
@@ -542,7 +585,7 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.CreateSchemaAsync();
         _holds = new OperationHoldStore(_factory, _clock, NullLogger<OperationHoldStore>.Instance);
-        _store = new IntegrationAuthorizationStore(_factory, _holds, _clock);
+        _store = new MergeAuthorizationStore(_factory, _holds, _clock);
     }
 
     public async Task DisposeAsync()
@@ -556,25 +599,25 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
         }
     }
 
-    private Task<IntegrationAuthorization> RequestAsync(int grant = 1) =>
-        _store.RequestAsync(grant, 3, Feature, [5, 4], MergeMethod.Squash, 10, "plan", "Integrate feature-one");
+    private Task<MergeAuthorization> RequestAsync(int grant = 1) =>
+        _store.RequestAsync(grant, 3, Feature, [5, 4], MergeMethod.Squash, 10, true, "plan", "Merge feature-one");
 
     [Fact]
     public async Task An_approved_authorization_starts_one_run_for_its_own_grant_and_Feature_only()
     {
         var authorization = await RequestAsync();
-        Assert.Equal(IntegrationStartResult.Pending, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.Pending, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
         Assert.True(await _store.ApproveAsync(authorization.AuthorizationId));
 
-        Assert.Equal(IntegrationStartResult.NotFound, await _store.TryStartAsync(authorization.AuthorizationId, 2, 3, Feature.Value));
-        Assert.Equal(IntegrationStartResult.NotFound, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, 22));
-        Assert.Equal(IntegrationStartResult.Started, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
-        Assert.Equal(IntegrationStartResult.Used, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.NotFound, await _store.TryStartAsync(authorization.AuthorizationId, 2, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.NotFound, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, 22));
+        Assert.Equal(MergeStartResult.Started, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.Used, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
         Assert.Null(await _store.CheckActiveAsync(authorization.AuthorizationId));
 
         await _store.CloseAsync(authorization.AuthorizationId);
         Assert.NotNull(await _store.CheckActiveAsync(authorization.AuthorizationId));
-        Assert.Equal(IntegrationStartResult.Used, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.Used, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
         Assert.Equal(new HashSet<int> { 4, 5 }, (await _store.GetAsync(authorization.AuthorizationId))!.RepositoryIds);
     }
 
@@ -588,13 +631,13 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
         Assert.Contains("revoked", await _store.CheckActiveAsync(revoked.AuthorizationId));
 
         var lapsed = await RequestAsync();
-        _clock.Advance(IntegrationAuthorizationStore.RequestLifetime);
+        _clock.Advance(MergeAuthorizationStore.RequestLifetime);
         Assert.False(await _store.ApproveAsync(lapsed.AuthorizationId));
 
         var running = await RequestAsync();
         await _store.ApproveAsync(running.AuthorizationId);
         await _store.TryStartAsync(running.AuthorizationId, 1, 3, Feature.Value);
-        _clock.Advance(IntegrationAuthorizationStore.RunLifetime);
+        _clock.Advance(MergeAuthorizationStore.RunLifetime);
         Assert.Contains("expired", await _store.CheckActiveAsync(running.AuthorizationId));
     }
 
@@ -607,20 +650,20 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
 
         Assert.Equal(OperationHoldReason.ApprovalDenied, _holds.FindHolding(OperationScope.Context(3, Feature))?.Reason);
         Assert.False(await _store.ApproveAsync(authorization.AuthorizationId));
-        Assert.Equal(IntegrationStartResult.Denied, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+        Assert.Equal(MergeStartResult.Denied, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
     }
 
     [Fact]
     public async Task Migration_30_adds_the_table_to_a_version_29_database_and_is_idempotent()
     {
         await using var db = await _factory.CreateDbContextAsync();
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IntegrationAuthorizations; PRAGMA user_version = 29;");
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE MergeAuthorizations; PRAGMA user_version = 29;");
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, _clock, _ => Task.FromResult(true));
-        await Migrations.MigrateIntegrationAuthorizationsAsync(db);
+        await Migrations.MigrateMergeAuthorizationsAsync(db);
 
         await using var command = db.Database.GetDbConnection().CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'IntegrationAuthorizations'";
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'MergeAuthorizations'";
         if (command.Connection!.State != System.Data.ConnectionState.Open)
             await command.Connection.OpenAsync();
         Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
@@ -628,8 +671,8 @@ public sealed class IntegrationAuthorizationStoreTests : IAsyncLifetime
     }
 }
 
-/// <summary>The integration's Update and Push step: one level, and never a dependency commit on a default branch.</summary>
-public sealed class IntegrationStepsUpdateAndPushTests
+/// <summary>The merge run's Update and Push step: one level, and never a dependency commit on a default branch.</summary>
+public sealed class MergeStepsUpdateAndPushTests
 {
     private static readonly WorkspaceFeatureContextId Workspace = new(85);
 
@@ -654,9 +697,43 @@ public sealed class IntegrationStepsUpdateAndPushTests
         }
     }
 
-    private static IntegrationSteps Steps(IWorkspaceUpdateAndPushOperations updateAndPush) => new(null!, null!, null!, null!, updateAndPush, null!, null!);
+    private static MergeSteps Steps(IWorkspaceUpdateAndPushOperations updateAndPush) => new(null!, null!, null!, null!, updateAndPush, null!, null!);
 
-    /// <summary>Regression: the integration ran Update and Push for every level and without the default-branch review.</summary>
+    /// <summary>
+    /// Regression (2026-12-15): the AI merge returned repositories with its own rules: it never deleted the remote branch
+    /// (left behind where GitHub does not delete head branches) and refused a repository whose merge the stored pull
+    /// request state did not show yet. It now runs the merge dialog's Return To Default batch, which fetches, refreshes
+    /// the pull requests and deletes the remote branch of a merged pull request.
+    /// </summary>
+    [Fact]
+    public async Task The_return_is_the_merge_dialogs_Return_To_Default_batch()
+    {
+        IReadOnlyList<int>? returned = null;
+        var (sync, fake) = GrayMoon.App.Tests.Mcp.McpFake<IWorkspaceSyncOperations>.Create(new()
+        {
+            ["ReturnToDefaultBatchAsync"] = args =>
+            {
+                returned = (IReadOnlyList<int>)args[2]!;
+                return Task.FromResult(new UnattendedReturnToDefaultBatchResult(
+                [
+                    new(4, true, null, UnattendedReturnFailureStage.None, true, true),
+                    new(5, false, "2 files with uncommitted changes.", UnattendedReturnFailureStage.Eligibility, false, false),
+                ], true, true, null));
+            },
+        });
+        var steps = new MergeSteps(null!, null!, null!, sync, null!, null!, null!);
+
+        var result = await steps.ReturnToDefaultAsync(3, new WorkspaceFeatureContextId(9), [4, 5, 6], null, CancellationToken.None);
+
+        Assert.Equal(["ReturnToDefaultBatchAsync"], fake.Calls);
+        Assert.Equal([4, 5, 6], returned);
+        Assert.Null(result.Error);
+        Assert.True(result.Repositories.Single(r => r.RepositoryId == 4).Settled);
+        Assert.Contains("uncommitted", result.Repositories.Single(r => r.RepositoryId == 5).Message);
+        Assert.False(result.Repositories.Single(r => r.RepositoryId == 6).Settled);
+    }
+
+    /// <summary>Regression: the merge run ran Update and Push for every level and without the default-branch review.</summary>
     [Fact]
     public async Task It_updates_and_pushes_only_up_to_the_wave_level_with_the_reviewed_default_branches()
     {

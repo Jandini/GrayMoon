@@ -1,19 +1,19 @@
 using GrayMoon.App.Models;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
-using GrayMoon.Application.Integration;
+using GrayMoon.Application.Merging;
 using GrayMoon.Application.Operations;
 
-namespace GrayMoon.App.Services.Integration;
+namespace GrayMoon.App.Services.Merging;
 
 /// <summary>How long a merge waits for its pull request to become ready, and how often it looks.</summary>
-public sealed record IntegrationTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
+public sealed record MergeTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 {
-    public static IntegrationTiming Default { get; } = new(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30));
+    public static MergeTiming Default { get; } = new(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30));
 }
 
 /// <summary>
-/// The integration engine (<see cref="IWorkspaceIntegrationOperations"/>). Per wave: the lowest dependency level that
+/// The merge run engine (<see cref="IWorkspaceMergeOperations"/>). Per wave: the lowest dependency level that
 /// still has an open pull request in scope. The wave first runs Update and Push up to that level only, so its pull
 /// requests carry the versions their merged producers have on the default branch (the push waits for those packages),
 /// then reads the context again. Each merge needs the context's pushed head (upstream set, nothing
@@ -23,97 +23,101 @@ public sealed record IntegrationTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 /// and the context is refreshed; the next wave reads everything again. The run stops at the first
 /// wave that does not merge (or return) completely, at a repository that needs a pull request, at the wave limit, or
 /// when the authorization is no longer active. When nothing is left to merge in the Workspace context, every other
-/// repository still on the integrated branch returns to the default branch.
+/// repository still on the merged branch returns to the default branch.
 /// </summary>
-public sealed class WorkspaceIntegrationOperations(
-    IIntegrationSteps steps,
+public sealed class WorkspaceMergeOperations(
+    IMergeSteps steps,
     TimeProvider clock,
-    ILogger<WorkspaceIntegrationOperations> logger,
-    IntegrationTiming? timing = null) : IWorkspaceIntegrationOperations
+    ILogger<WorkspaceMergeOperations> logger,
+    MergeTiming? timing = null) : IWorkspaceMergeOperations
 {
-    private readonly IntegrationTiming _timing = timing ?? IntegrationTiming.Default;
+    private readonly MergeTiming _timing = timing ?? MergeTiming.Default;
 
-    public Task<IntegrationPlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
-        PlanAsync(workspaceId, contextId, integratedBranches: null, cancellationToken);
+    public Task<MergePlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+        PlanAsync(workspaceId, contextId, mergedBranches: null, cancellationToken);
 
-    /// <param name="integratedBranches">
-    /// The branches the run integrates, fixed at its first wave. Null derives them from the repositories that have a
+    /// <param name="mergedBranches">
+    /// The branches the run merges, fixed at its first wave. Null derives them from the repositories that have a
     /// pull request now (open or merged) on a branch other than their default branch.
     /// </param>
-    private async Task<IntegrationPlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<string>? integratedBranches, CancellationToken cancellationToken)
+    private async Task<MergePlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<string>? mergedBranches, CancellationToken cancellationToken)
     {
         var facts = await steps.LoadAsync(workspaceId, contextId, cancellationToken);
         if (facts is null)
-            return new IntegrationPlan("The context was not found.", []);
+            return new MergePlan("The context was not found.", []);
 
         var targets = facts.Repositories.Select(Classify).ToList();
-        var branches = integratedBranches ?? IntegratedBranches(targets);
+        var branches = mergedBranches ?? MergedBranches(targets);
         var byId = facts.Repositories.ToDictionary(r => r.RepositoryId);
         targets = targets.Select(t => NeedsPullRequest(t, byId[t.RepositoryId], branches) ?? t)
             .OrderBy(t => t.Level ?? int.MaxValue).ThenBy(t => t.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList();
-        return new IntegrationPlan(null, targets, IsWorkspaceContext: !facts.IsFeature);
+        return new MergePlan(null, targets, IsWorkspaceContext: !facts.IsFeature);
     }
 
-    internal static IntegrationTarget Classify(IntegrationRepositoryFacts r)
+    internal static MergeTarget Classify(MergeRepositoryFacts r)
     {
-        IntegrationTarget Target(IntegrationTargetState state, string? reason = null) =>
+        MergeTarget Target(MergeTargetState state, string? reason = null) =>
             new(r.RepositoryId, r.Name, r.Level, r.PullRequestNumber, r.HeadCommit, state, reason, r.BranchName, r.DefaultBranchName);
 
         if (r.IsReadOnly)
-            return Target(IntegrationTargetState.NoWork, "read only");
+            return Target(MergeTargetState.NoWork, "read only");
         if (r.PullRequestMerged)
-            return Target(IntegrationTargetState.Merged);
+            return Target(MergeTargetState.Merged);
         if (r.PullRequestNumber is null || !string.Equals(r.PullRequestState, "open", StringComparison.OrdinalIgnoreCase))
-            return Target(IntegrationTargetState.NoWork, "no open pull request");
+            return Target(MergeTargetState.NoWork, "no open pull request");
         if (r.Level is null)
-            return Target(IntegrationTargetState.Blocked, "dependency level unknown");
+            return Target(MergeTargetState.Blocked, "dependency level unknown");
         if (string.IsNullOrWhiteSpace(r.HeadCommit) || r.HasUpstream != true || r.OutgoingCommits != 0)
-            return Target(IntegrationTargetState.Blocked, "the branch is not pushed (or its state is unknown)");
-        return Target(IntegrationTargetState.Pending);
+            return Target(MergeTargetState.Blocked, "the branch is not pushed (or its state is unknown)");
+        return Target(MergeTargetState.Pending);
     }
 
     /// <summary>The branches of the repositories with a pull request (open or merged) that are not on their default branch.</summary>
-    internal static HashSet<string> IntegratedBranches(IEnumerable<IntegrationTarget> targets) =>
-        targets.Where(t => t.PullRequestNumber is not null && t.State is not IntegrationTargetState.NoWork && IsOffDefault(t))
+    internal static HashSet<string> MergedBranches(IEnumerable<MergeTarget> targets) =>
+        targets.Where(t => t.PullRequestNumber is not null && t.State is not MergeTargetState.NoWork && IsOffDefault(t))
             .Select(t => t.Branch!)
             .ToHashSet(StringComparer.Ordinal);
 
-    private static bool IsOffDefault(IntegrationTarget t) =>
+    private static bool IsOffDefault(MergeTarget t) =>
         !string.IsNullOrWhiteSpace(t.Branch) && !string.Equals(t.Branch, t.DefaultBranch, StringComparison.Ordinal);
 
     /// <summary>
-    /// A repository with no open pull request whose commits beyond the default branch sit on an integrated branch: they
+    /// A repository with no open pull request whose commits beyond the default branch sit on an merged branch: they
     /// would never reach the default branch. An unknown count is not read as commits (nothing is blocked on a guess).
     /// </summary>
-    private static IntegrationTarget? NeedsPullRequest(IntegrationTarget t, IntegrationRepositoryFacts r, IReadOnlySet<string> integratedBranches)
+    private static MergeTarget? NeedsPullRequest(MergeTarget t, MergeRepositoryFacts r, IReadOnlySet<string> mergedBranches)
     {
-        if (t.State != IntegrationTargetState.NoWork || r.IsReadOnly || r.AheadOfDefault is not > 0 || !IsOffDefault(t) || !integratedBranches.Contains(t.Branch!))
+        if (t.State != MergeTargetState.NoWork || r.IsReadOnly || r.AheadOfDefault is not > 0 || !IsOffDefault(t) || !mergedBranches.Contains(t.Branch!))
             return null;
         return t with
         {
-            State = IntegrationTargetState.NeedsPullRequest,
+            State = MergeTargetState.NeedsPullRequest,
             Reason = $"{r.AheadOfDefault} commits beyond {t.DefaultBranch ?? "the default branch"} on {t.Branch} and no open pull request; open one and plan again",
         };
     }
 
-    public async Task<IntegrationRunResult> RunAsync(IntegrationRun run, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    public async Task<MergeRunResult> RunAsync(MergeRun run, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
         var results = new Dictionary<int, OperationTargetResult>();
         var merged = 0;
-        IntegrationRunResult Stop(OperationOutcomeStatus status, string summary, int waves) =>
+        MergeRunResult Stop(OperationOutcomeStatus status, string summary, int waves) =>
             new(merged > 0 && status is OperationOutcomeStatus.Blocked or OperationOutcomeStatus.Failed ? OperationOutcomeStatus.Partial : status,
                 summary, results.Values.ToList(), waves);
 
-        IReadOnlySet<string>? integratedBranches = null;
+        IReadOnlySet<string>? mergedBranches = null;
         for (var wave = 1; ; wave++)
         {
-            var plan = await PlanAsync(run.WorkspaceId, run.ContextId, integratedBranches, cancellationToken);
+            var plan = await PlanAsync(run.WorkspaceId, run.ContextId, mergedBranches, cancellationToken);
             if (plan.Refusal is not null)
                 return Stop(OperationOutcomeStatus.Blocked, plan.Refusal, wave - 1);
+            // Without Return to Default the merged producers stay on the branch, and the next level's Update and Push
+            // would pin their branch versions: such a run merges one level only.
+            if (wave == 1 && plan.IsWorkspaceContext && !run.ReturnToDefault && run.MaxWaves > 1)
+                return Stop(OperationOutcomeStatus.Blocked, "Without Return to Default only one level can be merged in a run; nothing was merged.", 0);
             // Fixed once: in the Workspace context the merged repositories leave the branch as the run goes on.
-            integratedBranches ??= IntegratedBranches(plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)));
+            mergedBranches ??= MergedBranches(plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)));
 
-            var missing = plan.Targets.Where(t => t.State == IntegrationTargetState.NeedsPullRequest).ToList();
+            var missing = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
             if (missing.Count > 0)
             {
                 foreach (var t in missing)
@@ -124,13 +128,13 @@ public sealed class WorkspaceIntegrationOperations(
             }
 
             var open = plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)
-                && t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked).ToList();
+                && t.State is MergeTargetState.Pending or MergeTargetState.Blocked).ToList();
             if (open.Count == 0)
             {
                 var done = merged == 0 ? "Nothing was left to merge." : $"{merged} pull requests were merged in {wave - 1} waves.";
-                if (!plan.IsWorkspaceContext)
+                if (!plan.IsWorkspaceContext || !run.ReturnToDefault)
                     return Stop(OperationOutcomeStatus.Succeeded, done, wave - 1);
-                return await ReturnTheRestAsync(plan, integratedBranches, done, wave - 1);
+                return await ReturnTheRestAsync(plan, mergedBranches, done, wave - 1);
             }
 
             if (wave > run.MaxWaves)
@@ -158,10 +162,10 @@ public sealed class WorkspaceIntegrationOperations(
             }
 
             // The push moved heads: the wave merges at what is pushed now, read again.
-            plan = await PlanAsync(run.WorkspaceId, run.ContextId, integratedBranches, cancellationToken);
+            plan = await PlanAsync(run.WorkspaceId, run.ContextId, mergedBranches, cancellationToken);
             if (plan.Refusal is not null)
                 return Stop(OperationOutcomeStatus.Blocked, plan.Refusal, wave - 1);
-            missing = plan.Targets.Where(t => t.State == IntegrationTargetState.NeedsPullRequest).ToList();
+            missing = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
             if (missing.Count > 0)
             {
                 foreach (var t in missing)
@@ -172,17 +176,17 @@ public sealed class WorkspaceIntegrationOperations(
             }
 
             var current = plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)
-                && t.State is IntegrationTargetState.Pending or IntegrationTargetState.Blocked && t.Level == level).ToList();
+                && t.State is MergeTargetState.Pending or MergeTargetState.Blocked && t.Level == level).ToList();
             progress.Report($"Wave {wave}: level {level}, {current.Count} pull requests");
             // A level is merged whole or not at all as far as GrayMoon can tell: nothing of it merges while one of its
             // pull requests cannot be merged, and every one of them must pass its CI first.
-            var blocked = current.Where(t => t.State == IntegrationTargetState.Blocked).ToList();
+            var blocked = current.Where(t => t.State == MergeTargetState.Blocked).ToList();
             if (blocked.Count > 0)
             {
                 foreach (var t in blocked)
                     results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Blocked, t.Reason);
                 return Stop(OperationOutcomeStatus.Blocked,
-                    $"Level {level}: {string.Join(", ", blocked.Select(t => t.RepositoryName))} cannot be merged; nothing of the level was merged and the integration stopped.", wave - 1);
+                    $"Level {level}: {string.Join(", ", blocked.Select(t => t.RepositoryName))} cannot be merged; nothing of the level was merged and the merge run stopped.", wave - 1);
             }
 
             foreach (var target in current)
@@ -193,7 +197,7 @@ public sealed class WorkspaceIntegrationOperations(
                 {
                     results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, ready);
                     return Stop(OperationOutcomeStatus.Blocked,
-                        $"Level {level}: {target.RepositoryName} pull request {target.PullRequestNumber} cannot be merged: {ready} Nothing of the level was merged and the integration stopped.", wave - 1);
+                        $"Level {level}: {target.RepositoryName} pull request {target.PullRequestNumber} cannot be merged: {ready} Nothing of the level was merged and the merge run stopped.", wave - 1);
                 }
             }
 
@@ -205,7 +209,7 @@ public sealed class WorkspaceIntegrationOperations(
                     return Stop(OperationOutcomeStatus.Blocked, notAuthorized, wave);
 
                 // Tried even when GitHub reports the pull request blocked (a required review): the person's token may be
-                // allowed to override it. GitHub decides; a refusal stops the whole integration.
+                // allowed to override it. GitHub decides; a refusal stops the whole merge run.
                 MergeResult result;
                 try
                 {
@@ -214,7 +218,7 @@ public sealed class WorkspaceIntegrationOperations(
                 catch (Exception ex)
                 {
                     // The request may have reached the provider: never send it again; a person reconciles.
-                    logger.LogWarning(ex, "Integration merge reply lost. WorkspaceId={WorkspaceId} RepositoryId={RepositoryId}", run.WorkspaceId, target.RepositoryId);
+                    logger.LogWarning(ex, "Merge merge reply lost. WorkspaceId={WorkspaceId} RepositoryId={RepositoryId}", run.WorkspaceId, target.RepositoryId);
                     results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Unknown,
                         $"The provider's answer to the merge of pull request {target.PullRequestNumber} was lost. It is not sent again; check it on the provider.");
                     return new(OperationOutcomeStatus.Unknown, "A merge has an unknown outcome; the workflow stopped and sends nothing again.", results.Values.ToList(), wave);
@@ -227,7 +231,7 @@ public sealed class WorkspaceIntegrationOperations(
                         ? ""
                         : $" {string.Join(", ", mergedNow.Select(id => results[id].Target))} of this level merged and stay on the branch until a person returns them (Return to Default).";
                     return Stop(OperationOutcomeStatus.Blocked,
-                        $"GitHub did not merge {target.RepositoryName} pull request {target.PullRequestNumber}: {result.Message ?? "no reason given"}. The integration stopped.{left}", wave);
+                        $"GitHub did not merge {target.RepositoryName} pull request {target.PullRequestNumber}: {result.Message ?? "no reason given"}. The merge run stopped.{left}", wave);
                 }
 
                 merged++;
@@ -236,11 +240,17 @@ public sealed class WorkspaceIntegrationOperations(
             }
 
             // The Workspace context: a merged producer's version is the default branch's, which its checkout must be on
-            // before the dependents are updated.
-            if (plan.IsWorkspaceContext && mergedNow.Count > 0)
+            // before the dependents are updated. As the merge dialog's Return To Default for all repositories of the level:
+            // the merged ones and the level's others still on the merged branch without an open pull request.
+            if (plan.IsWorkspaceContext && run.ReturnToDefault && mergedNow.Count > 0)
             {
-                progress.Report($"Wave {wave}: returning the merged repositories to the default branch");
-                var back = await steps.ReturnToDefaultAsync(run.WorkspaceId, run.ContextId, mergedNow, progress, cancellationToken);
+                var levelRest = plan.Targets.Where(t => t.Level == level && !mergedNow.Contains(t.RepositoryId) && IsOffDefault(t)
+                    && mergedBranches.Contains(t.Branch!) && t.State is MergeTargetState.NoWork or MergeTargetState.Merged).ToList();
+                foreach (var t in levelRest)
+                    results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Succeeded, "No open pull request.");
+                List<int> returning = [.. mergedNow, .. levelRest.Select(t => t.RepositoryId)];
+                progress.Report($"Wave {wave}: returning {returning.Count} repositories of level {level} to the default branch");
+                var back = await steps.ReturnToDefaultAsync(run.WorkspaceId, run.ContextId, returning, progress, cancellationToken);
                 if (back.Error is not null)
                 {
                     return Stop(OperationOutcomeStatus.Blocked,
@@ -248,12 +258,12 @@ public sealed class WorkspaceIntegrationOperations(
                 }
 
                 var notReturned = new List<string>();
-                foreach (var id in mergedNow)
+                foreach (var id in returning)
                 {
                     var prior = results[id];
                     // A merged repository the return did not answer for was not returned.
                     var outcome = back.Repositories.FirstOrDefault(o => o.RepositoryId == id)
-                        ?? new IntegrationReturnOutcome(id, prior.Target, false, "The return did not report it.");
+                        ?? new MergeReturnOutcome(id, prior.Target, false, "The return did not report it.");
                     if (outcome.Settled)
                     {
                         results[id] = prior with { Message = $"{prior.Message} Back on the default branch." };
@@ -278,12 +288,12 @@ public sealed class WorkspaceIntegrationOperations(
                 return Stop(OperationOutcomeStatus.Blocked, refreshError, wave);
         }
 
-        // The Workspace context, nothing left to merge: every repository still on an integrated branch (no pull request,
+        // The Workspace context, nothing left to merge: every repository still on an merged branch (no pull request,
         // or a merged one a person had left there) returns to the default branch, safe returns only.
-        async Task<IntegrationRunResult> ReturnTheRestAsync(IntegrationPlan plan, IReadOnlySet<string> branches, string done, int waves)
+        async Task<MergeRunResult> ReturnTheRestAsync(MergePlan plan, IReadOnlySet<string> branches, string done, int waves)
         {
             var rest = plan.Targets.Where(t => IsOffDefault(t) && branches.Contains(t.Branch!)
-                && t.State is IntegrationTargetState.NoWork or IntegrationTargetState.Merged).ToList();
+                && t.State is MergeTargetState.NoWork or MergeTargetState.Merged).ToList();
             if (rest.Count == 0)
                 return Stop(OperationOutcomeStatus.Succeeded, done, waves);
 
@@ -296,7 +306,7 @@ public sealed class WorkspaceIntegrationOperations(
             foreach (var t in rest)
             {
                 var outcome = back.Repositories.FirstOrDefault(o => o.RepositoryId == t.RepositoryId)
-                    ?? new IntegrationReturnOutcome(t.RepositoryId, t.RepositoryName, false, "The return did not report it.");
+                    ?? new MergeReturnOutcome(t.RepositoryId, t.RepositoryName, false, "The return did not report it.");
                 if (outcome.Settled)
                 {
                     results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Succeeded, $"Back on the default branch. {outcome.Message}".Trim());
@@ -320,7 +330,7 @@ public sealed class WorkspaceIntegrationOperations(
     /// passed (or the Workspace or branch has no CI). A pending state is waited for on the App's clock; a conflict, a
     /// failed check or the timeout is the reason it cannot. Reviews are not judged here: the merge itself is tried.
     /// </summary>
-    private async Task<string?> WaitUntilReadyAsync(int workspaceId, IntegrationTarget target, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    private async Task<string?> WaitUntilReadyAsync(int workspaceId, MergeTarget target, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
         var deadline = clock.GetUtcNow() + _timing.ReadinessTimeout;
         string last = "no answer from the provider";
@@ -342,9 +352,9 @@ public sealed class WorkspaceIntegrationOperations(
                     var checks = await steps.ReadChecksAsync(workspaceId, target.RepositoryId, target.PullRequestNumber.Value, target.HeadCommit!, target.Branch, cancellationToken);
                     switch (checks?.State)
                     {
-                        case IntegrationChecksState.Failed:
+                        case MergeChecksState.Failed:
                             return $"CI failed on {Short(target.HeadCommit)} ({checks.Detail}).";
-                        case IntegrationChecksState.Passed or IntegrationChecksState.NoChecks or IntegrationChecksState.NotGated:
+                        case MergeChecksState.Passed or MergeChecksState.NoChecks or MergeChecksState.NotGated:
                             return null;
                         case null:
                             last = "GitHub did not answer for the checks";

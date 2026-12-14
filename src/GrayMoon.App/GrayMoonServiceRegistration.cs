@@ -236,10 +236,10 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<GrayMoon.App.Services.Operations.OperationJournal>();
         services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
         services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
-        // Step E: the integration workflow, its steps over the existing services, and its authorizations.
-        services.AddSingleton<GrayMoon.App.Services.Operations.IntegrationAuthorizationStore>();
-        services.AddScoped<GrayMoon.App.Services.Integration.IIntegrationSteps, GrayMoon.App.Services.Integration.IntegrationSteps>();
-        services.AddScoped<GrayMoon.Application.Integration.IWorkspaceIntegrationOperations, GrayMoon.App.Services.Integration.WorkspaceIntegrationOperations>();
+        // Step E: the merge workflow, its steps over the existing services, and its authorizations.
+        services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        services.AddScoped<GrayMoon.App.Services.Merging.IMergeSteps, GrayMoon.App.Services.Merging.MergeSteps>();
+        services.AddScoped<GrayMoon.Application.Merging.IWorkspaceMergeOperations, GrayMoon.App.Services.Merging.WorkspaceMergeOperations>();
         services.AddSingleton<OperationCoordinator>();
         services.AddSingleton<GrayMoon.Application.Operations.IOperationCoordinator>(sp => sp.GetRequiredService<OperationCoordinator>());
         services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());

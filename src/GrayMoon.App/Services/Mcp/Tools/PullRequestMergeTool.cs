@@ -30,7 +30,7 @@ public sealed partial class PullRequestMergeTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_merge",
         "Merge pull request",
-        "Merge one named pull request at an exact head (a whole Feature or Workspace: gm_integration_plan). Asks a person to approve in GrayMoon and waits: once approved it merges. Still awaiting: call again with the same arguments and the approvalId. A moved head is refused by the provider.",
+        "Merge one named pull request at an exact head (a whole Feature or Workspace: gm_merge_plan). Asks a person to approve in GrayMoon and waits: once approved it merges. Still awaiting: call again with the same arguments and the approvalId. A moved head is refused by the provider.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
