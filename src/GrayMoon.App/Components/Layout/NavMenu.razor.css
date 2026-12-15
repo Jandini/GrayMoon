@@ -54,6 +54,11 @@
     text-decoration: none;
 }
 
+/* Agents: the robot glyph is drawn small inside its box, so it is set larger to match the other icons (same box). */
+.nav-item ::deep .nav-link i.bi-robot {
+    font-size: 1.4rem;
+}
+
 .nav-item {
     font-size: 0.9rem;
     padding-bottom: 0.5rem;

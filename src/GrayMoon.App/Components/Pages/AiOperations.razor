@@ -307,7 +307,7 @@
                             {
                                 <tr>
                                     <td colspan="@ColumnCount" class="ai-ops-empty">
-                                        <i class="bi bi-stars" aria-hidden="true"></i>
+                                        <i class="bi bi-robot" aria-hidden="true"></i>
                                         <div class="ai-ops-empty__title">@(WorkspaceId > 0 ? "No AI operations here yet" : "No AI operations yet")</div>
                                         <div class="ai-ops-empty__text">When an agent asks GrayMoon to pull, commit, push or open a pull request, it shows up here with its result. Only what GrayMoon did is shown, never an agent's own work.</div>
                                     </td>
@@ -672,7 +672,7 @@
         "pull-request.create" or "pull-request.merge" => "bi-git",
         "feature.create" or "feature.repair" or "feature.remove" => "bi-diagram-2",
         "merge.run" => "bi-diagram-3",
-        _ => "bi-stars",
+        _ => "bi-robot",
     };
 
     private static string StateKind(ExecutionState state) => state switch

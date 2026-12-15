@@ -32,4 +32,18 @@ public sealed class AiOperationsNavigationTests
         Assert.Contains("href=\"@WorkspaceHref(\"ai-operations\")\"", links[0]);
         Assert.Contains("href=\"ai-operations\"", links[1]);
     }
+
+    [Fact]
+    public void Agents_comes_right_after_Repositories_in_both_menus()
+    {
+        var markup = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Layout", "NavMenu.razor"));
+        var labels = Regex.Matches(markup, "data-nav-label=\"(?<label>[^\"]+)\"").Select(m => m.Groups["label"].Value).ToList();
+        var workspaceMenuEnd = labels.IndexOf("Home", 1);
+
+        Assert.True(workspaceMenuEnd > 0);
+        foreach (var menu in new[] { labels.Take(workspaceMenuEnd).ToList(), labels.Skip(workspaceMenuEnd).ToList() })
+        {
+            Assert.Equal(menu.IndexOf("Repositories") + 1, menu.IndexOf("Agents"));
+        }
+    }
 }
