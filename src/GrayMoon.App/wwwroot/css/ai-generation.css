@@ -368,9 +368,6 @@
     opacity: 0.9;
 }
 
-/* The text scrolls on its own with a thin gray scrollbar and no arrow buttons. Chromium (WebView2 included) ignores the
-   ::-webkit-scrollbar rules below whenever scrollbar-width/scrollbar-color are set, so those standard properties are
-   only for browsers without webkit scrollbars (Firefox). */
 .gm-ai-suggestion__body {
     margin: 0.3rem 0.25rem 0 0.55rem;
     padding-right: 0.3rem;
@@ -378,39 +375,44 @@
     overflow-y: auto;
 }
 
+/* gm-thin-scrollbar: a scroll container that draws a thin gray scrollbar with no arrow buttons (the AI suggestion
+   text, the merge text on AI Operations). Chromium (WebView2 included) ignores the
+   ::-webkit-scrollbar rules below whenever scrollbar-width/scrollbar-color are set, so those standard properties are
+   only for browsers without webkit scrollbars (Firefox). */
 /* The page default (html in app.css) gives every element a gray scrollbar-color. Back to auto here, or Chromium
    would skip the ::-webkit-scrollbar rules below and draw the wide default scrollbar with arrows. */
 @supports selector(::-webkit-scrollbar) {
-    .gm-ai-suggestion__body {
+    .gm-thin-scrollbar {
         scrollbar-color: auto;
     }
 }
 
 @supports not selector(::-webkit-scrollbar) {
-    .gm-ai-suggestion__body {
+    .gm-thin-scrollbar {
         scrollbar-width: thin;
         scrollbar-color: #5a5a5a transparent;
     }
 }
 
-.gm-ai-suggestion__body::-webkit-scrollbar-button {
+.gm-thin-scrollbar::-webkit-scrollbar-button {
     display: none;
 }
 
-.gm-ai-suggestion__body::-webkit-scrollbar {
+.gm-thin-scrollbar::-webkit-scrollbar {
     width: 6px;
+    height: 6px;
 }
 
-.gm-ai-suggestion__body::-webkit-scrollbar-track {
+.gm-thin-scrollbar::-webkit-scrollbar-track {
     background: transparent;
 }
 
-.gm-ai-suggestion__body::-webkit-scrollbar-thumb {
+.gm-thin-scrollbar::-webkit-scrollbar-thumb {
     background: #5a5a5a;
     border-radius: 3px;
 }
 
-.gm-ai-suggestion__body::-webkit-scrollbar-thumb:hover {
+.gm-thin-scrollbar::-webkit-scrollbar-thumb:hover {
     background: #6a6a6a;
 }
 

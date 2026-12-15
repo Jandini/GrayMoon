@@ -27,6 +27,7 @@ public static class McpHosting
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
         services.AddSingleton<McpFailedAttemptLimiter>();
         services.AddScoped<McpWorkspaceAccess>();
+        services.AddScoped<McpPathContexts>();
 
         // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();

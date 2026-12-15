@@ -173,6 +173,46 @@ public sealed class MergeEngineTests
     /// was committed and pushed again for every merged level below it (and waited for those packages each time). Each
     /// level is now updated and pushed once, right before its own merge.
     /// </summary>
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): the run was asked to merge with Edx1.Workspace's graymoon.json changed and not
+    /// committed. Changes on a merged branch are a person's decision before anything starts, and a run that meets
+    /// them stops before it updates, pushes or merges anything.
+    /// </summary>
+    [Fact]
+    public async Task Uncommitted_changes_on_the_merged_branch_stop_the_plan_and_the_run_before_anything_changes()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.AddUnchanged(4, "example-workspace", 4);
+        steps.Repos[4] = steps.Repos[4] with { UncommittedChanges = 2 };
+        steps.Repos[5] = new(5, "example-elsewhere", 1, false, FakeSteps.Sha('t'), true, 0, null, null, false, "spike", "main", 0, UncommittedChanges: 7);
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.False(plan.CanRun);
+        // Only the merged branch counts: a repository on another branch is not touched by the run.
+        Assert.Equal(["example-workspace"], plan.Uncommitted.Select(t => t.RepositoryName));
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Contains("example-workspace (2) has uncommitted changes", result.Summary);
+        Assert.Empty(steps.Merges);
+        Assert.Empty(steps.Log);
+    }
+
+    /// <summary>
+    /// Regression (Edx1, 2026-12-15): a branch whose only workflow runs were started by hand made the run wait 30
+    /// minutes for CI that a push never starts. Only a run a push or pull request started means the commit gets CI.
+    /// </summary>
+    [Fact]
+    public void A_commit_without_check_runs_waits_only_where_pushes_start_workflows()
+    {
+        static ActionStatusInfo Run(string status, string? trigger) => new() { Status = status, Event = trigger };
+
+        Assert.Equal(MergeChecksState.NoChecks, MergeSteps.WithoutCheckRun([Run("success", "workflow_dispatch")], "meta-text").State);
+        Assert.Equal(MergeChecksState.NoChecks, MergeSteps.WithoutCheckRun([Run("none", null), Run("success", "schedule")], "meta-text").State);
+        Assert.Equal(MergeChecksState.NotStarted, MergeSteps.WithoutCheckRun([Run("success", "workflow_dispatch"), Run("success", "push")], "meta-text").State);
+        Assert.Equal(MergeChecksState.NotStarted, MergeSteps.WithoutCheckRun([Run("failed", "pull_request")], "meta-text").State);
+    }
+
     [Fact]
     public async Task Each_level_is_updated_and_pushed_once_right_before_its_merge()
     {

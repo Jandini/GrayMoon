@@ -14,6 +14,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// </summary>
 public sealed class WorkspaceGetTool(
     McpWorkspaceAccess access,
+    McpPathContexts pathContexts,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IWorkerBridge workerBridge,
     IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
@@ -21,16 +22,46 @@ public sealed class WorkspaceGetTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_get",
         "Get workspace",
-        "One workspace: profile, what GrayMoon does for it, context counts, Worker availability and what this client may do. includeContexts lists its contexts: the main checkouts and each Feature with contextId, state (needs_repair) and repository count.",
+        "One workspace: profile, what GrayMoon does for it, context counts, Worker availability and what this client may do. With path, the workspace and contextId of that folder. includeContexts lists its contexts.",
         McpSchema.Object(
-            McpToolArguments.WorkspaceId,
+            McpProperty.Integer("workspaceId", "Workspace id. Or path."),
+            McpProperty.String("path", "Your working directory: finds its workspace and context.", maxLength: 1000),
             McpProperty.Boolean("includeContexts", "True to list the contexts (main checkouts and Features) with their ids.")),
         McpCapabilities.Read,
         ReadOnly: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var workspaceId = call.Arguments.Int("workspaceId");
+        var path = call.Arguments.StringOrNull("path");
+        if (call.Arguments.Has("workspaceId") == (path is not null))
+            return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "Pass workspaceId or path (your working directory), one of them.");
+
+        int? pathContextId = null;
+        int workspaceId;
+        if (path is not null)
+        {
+            var match = await pathContexts.FindAsync(path, cancellationToken);
+            switch (match.Kind)
+            {
+                case McpPathMatchKind.Closed:
+                    return McpResult.Refused("WorkspaceNotOpenToAgents", McpNextAction.AskUser,
+                        "This folder belongs to a GrayMoon Workspace that is not turned on for AI agents. Do not use another Workspace: ask the user to turn on Let AI agents use GrayMoon in this Workspace (Edit Workspace, AI agents tab).");
+                case McpPathMatchKind.None:
+                    return McpResult.Refused("NotInWorkspace", McpNextAction.AskUser,
+                        "This folder is in no GrayMoon Workspace or Feature. Ask the user which Workspace they mean; do not pick one.");
+                case McpPathMatchKind.Unknown:
+                    return McpResult.Refused("PathNotResolved", McpNextAction.AskUser,
+                        "GrayMoon could not check every Workspace folder (a Feature folder could not be resolved), so this folder's Workspace is not known. Ask the user which Workspace they mean.");
+            }
+
+            workspaceId = match.WorkspaceId!.Value;
+            pathContextId = match.ContextId;
+        }
+        else
+        {
+            workspaceId = call.Arguments.Int("workspaceId");
+        }
+
         var workspace = await access.GetAsync(workspaceId, cancellationToken);
         if (workspace is null)
             return McpResult.WorkspaceNotFound(workspaceId);
@@ -62,6 +93,8 @@ public sealed class WorkspaceGetTool(
             uses = McpAccessInfo.Uses(capabilities),
             repositoryCount,
             workspaceContextId = special?.WorkspaceFeatureContextId,
+            contextId = pathContextId,
+            contextKind = pathContextId is null ? null : pathContextId == special?.WorkspaceFeatureContextId ? "workspace" : "feature",
             workspaceStateRevision = special?.StateRevision,
             featureCount = contexts.Count(c => c.Kind == WorkspaceFeatureContextKind.Feature),
             worker = workerUnavailable is null ? "available" : "unavailable",

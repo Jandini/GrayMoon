@@ -251,12 +251,37 @@
     color: var(--text-secondary);
 }
 
+/* The current step wraps up to three lines (the full text is the title); the repository it is on leads, in bold. */
 .ai-op-tile__progress-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
     font-size: 0.875rem;
     color: var(--text-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+}
+
+.ai-op-tile__progress-step {
+    font-weight: 600;
+    margin-right: 0.375rem;
+}
+
+/* An approved merge's text, closed to one line */
+.ai-op-tile__approved > summary {
+    width: fit-content;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.ai-op-tile__approved > summary:hover {
+    color: var(--text-primary);
+}
+
+.ai-op-tile__approved[open] > summary {
+    margin-bottom: 0.375rem;
 }
 
 /* Indeterminate progress line along the tile's bottom edge */

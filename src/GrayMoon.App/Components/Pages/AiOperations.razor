@@ -92,7 +92,7 @@
                                     </div>
                                     @if (!string.IsNullOrWhiteSpace(approval.Summary))
                                     {
-                                        <pre class="ai-op-tile__summary">@approval.Summary</pre>
+                                        <pre class="ai-op-tile__summary gm-thin-scrollbar">@approval.Summary</pre>
                                     }
                                     <p class="ai-op-tile__note">Approving allows this exact request once; if anything it shows changes first, nothing runs. Deny stops AI work in this scope until you resume it.</p>
                                     <div class="ai-op-tile__footer">
@@ -136,16 +136,29 @@
                                             <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@authorizationPlace</span>
                                         }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@view.ClientName(authorization.GrantId)</span>
-                                        <span title="@FullTime(authorization.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @ShortTime(authorization.RequestedAt)</span>
+                                        @if (pending)
+                                        {
+                                            <span title="@FullTime(authorization.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @ShortTime(authorization.RequestedAt)</span>
+                                        }
                                         <span title="@FullTime(authorization.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>@(pending ? "waits until" : "allowed until") @ShortTime(authorization.ExpiresAt)</span>
                                     </div>
-                                    @if (!string.IsNullOrWhiteSpace(authorization.Summary))
+                                    @if (string.IsNullOrWhiteSpace(authorization.Summary)) { }
+                                    else if (pending)
                                     {
-                                        <pre class="ai-op-tile__summary">@authorization.Summary</pre>
+                                        <pre class="ai-op-tile__summary gm-thin-scrollbar">@authorization.Summary</pre>
                                     }
-                                    <p class="ai-op-tile__note">@(pending
-                                        ? $"Approving allows one run of up to {authorization.MaxWaves} waves for 4 hours; you can revoke it at any time."
-                                        : "Revoking stops before the next merge.")</p>
+                                    else
+                                    {
+                                        @* Approved: the person has read it; it stays one line until opened, with Revoke in the header. *@
+                                        <details class="ai-op-tile__approved">
+                                            <summary title="Revoking stops the run before its next merge">What you approved</summary>
+                                            <pre class="ai-op-tile__summary gm-thin-scrollbar">@authorization.Summary</pre>
+                                        </details>
+                                    }
+                                    @if (pending)
+                                    {
+                                        <p class="ai-op-tile__note">Approving allows one run of up to @authorization.MaxWaves waves for 4 hours; you can revoke it at any time.</p>
+                                    }
                                     @if (pending)
                                     {
                                     <div class="ai-op-tile__footer">
@@ -251,7 +264,14 @@
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
                                         <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
                                     </div>
-                                    <div class="ai-op-tile__progress-text">@ProgressText(operation, cancelling)</div>
+                                    @{ var (step, detail) = ProgressParts(ProgressText(operation, cancelling)); }
+                                    <div class="ai-op-tile__progress-text" title="@ProgressText(operation, cancelling)">
+                                        @if (step is not null)
+                                        {
+                                            <span class="ai-op-tile__progress-step">@step</span>
+                                        }
+                                        <span>@detail</span>
+                                    </div>
                                     <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
                                 </article>
                             }
@@ -661,6 +681,16 @@
         ExecutionState.Accepted => "Starting",
         _ => "Running",
     };
+
+    /// <summary>
+    /// "Edx1.Workspace: waiting for CI on 89e731a0f046 (...)" splits into the repository and what it waits for, so the
+    /// tile shows whose step it is on its own line and the rest wraps instead of being cut off.
+    /// </summary>
+    internal static (string? Step, string Detail) ProgressParts(string text)
+    {
+        var colon = text.IndexOf(": ", StringComparison.Ordinal);
+        return colon is > 0 and <= 60 && !text[..colon].Contains(' ', StringComparison.Ordinal) ? (text[..colon], text[(colon + 2)..]) : (null, text);
+    }
 
     private static string ProgressText(OperationSnapshot operation, bool cancelling)
     {

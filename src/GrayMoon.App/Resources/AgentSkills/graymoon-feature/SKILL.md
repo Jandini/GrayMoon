@@ -2,7 +2,7 @@
 name: graymoon-feature
 description: Create, repair or remove a GrayMoon Feature (a set of worktrees on one branch). Use when the user wants a new Feature, a broken Feature fixed, or a finished Feature removed.
 metadata:
-  graymoon-bundle: "7"
+  graymoon-bundle: "8"
 ---
 # Features
 

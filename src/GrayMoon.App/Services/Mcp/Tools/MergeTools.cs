@@ -87,7 +87,16 @@ public sealed class MergePlanTool(
             Head = t.HeadCommit,
             State = McpResult.Name(t.State),
             t.Reason,
+            Uncommitted = t.UncommittedChanges > 0 ? t.UncommittedChanges : (int?)null,
         }).ToList();
+        if (plan.Uncommitted.Count > 0)
+        {
+            return McpResult.Refused("UncommittedChanges", McpNextAction.AskUser,
+                $"{WorkspaceMergeOperations.UncommittedText(plan.Uncommitted)} on the merged branch; the run would push and switch it. "
+                + "Ask the user before anything starts: commit them (gm_changes_commit), or they discard or move them. Then plan again. Nothing was requested.",
+                new { Targets = targets });
+        }
+
         var needPullRequests = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
         if (needPullRequests.Count > 0)
         {

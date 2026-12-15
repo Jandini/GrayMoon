@@ -25,7 +25,8 @@ public sealed record MergeRepositoryFacts(
     bool PullRequestMerged,
     string? BranchName = null,
     string? DefaultBranchName = null,
-    int? AheadOfDefault = null);
+    int? AheadOfDefault = null,
+    int UncommittedChanges = 0);
 
 public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories);
 
@@ -70,7 +71,7 @@ public interface IMergeSteps
 
     /// <summary>
     /// The CI of <paramref name="headSha"/> (check runs of the commit) in a Workspace that uses GitHub Actions. A commit
-    /// without check runs is <see cref="MergeChecksState.NotStarted"/> while any workflow has run on
+    /// without check runs is <see cref="MergeChecksState.NotStarted"/> while a push or pull request has started a workflow on
     /// <paramref name="branch"/>, else <see cref="MergeChecksState.NoChecks"/>. Null when GitHub did not answer.
     /// </summary>
     Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken);
@@ -135,6 +136,9 @@ public sealed class MergeSteps(
             .Where(l => l.WorkspaceId == workspaceId && memberIds.Contains(l.WorkspaceRepositoryId))
             .Select(l => new { l.WorkspaceRepositoryId, l.RepositoryId, l.Repository!.RepositoryName, l.DefaultBranchName })
             .ToListAsync(cancellationToken);
+        var changes = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(s.WorkspaceRepositoryId))
+            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.StagedCount + s.ChangedCount + s.ConflictCount, cancellationToken);
         var states = await db.WorkspaceRepositoryContextStates.AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(s.WorkspaceRepositoryId))
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
@@ -154,7 +158,8 @@ public sealed class MergeSteps(
                 l.RepositoryId, l.RepositoryName, state?.DependencyLevel, members[l.WorkspaceRepositoryId],
                 state?.HeadCommit, state?.BranchHasUpstream, state?.OutgoingCommits,
                 pr.Number, pr.State, pr.Merged,
-                state?.BranchName, l.DefaultBranchName, state?.DefaultBranchAheadCommits);
+                state?.BranchName, l.DefaultBranchName, state?.DefaultBranchAheadCommits,
+                changes.GetValueOrDefault(l.WorkspaceRepositoryId));
         }).ToList());
     }
 
@@ -200,12 +205,22 @@ public sealed class MergeSteps(
             Visibility = repository.Visibility,
             Archived = repository.Archived,
         }, branch, cancellationToken);
-        if (statuses is null)
-            return null;
-        return statuses.Any(s => !string.Equals(s.Status, "none", StringComparison.OrdinalIgnoreCase))
-            ? new MergeChecks(MergeChecksState.NotStarted, $"no check run on the commit yet; workflows run on {branch}")
-            : new MergeChecks(MergeChecksState.NoChecks, $"no workflow runs on {branch}");
+        return statuses is null ? null : WithoutCheckRun(statuses, branch);
     }
+
+    /// <summary>
+    /// What a head commit without any check run waits for. Only a run a commit started (a push or a pull request) says
+    /// that the new commit gets CI too; a branch whose runs were all started by hand or on a schedule (Edx1.Workspace,
+    /// 2026-12-15: only workflow_dispatch runs on meta-text) gets none, and waiting for one only ran into the timeout.
+    /// </summary>
+    internal static MergeChecks WithoutCheckRun(IEnumerable<ActionStatusInfo> statuses, string branch) =>
+        statuses.Any(s => !string.Equals(s.Status, "none", StringComparison.OrdinalIgnoreCase) && StartedByCommit(s.Event))
+            ? new MergeChecks(MergeChecksState.NotStarted, $"no check run on the commit yet; pushes to {branch} start workflows")
+            : new MergeChecks(MergeChecksState.NoChecks, $"no workflow starts on a push to {branch}");
+
+    private static bool StartedByCommit(string? trigger) =>
+        trigger is not null && (trigger.Equals("push", StringComparison.OrdinalIgnoreCase)
+            || trigger.StartsWith("pull_request", StringComparison.OrdinalIgnoreCase));
 
     public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
         pullRequestOperations.MergeAsync(workspaceId, repositoryId, number, method, expectedHead, cancellationToken, contextId);

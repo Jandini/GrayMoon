@@ -46,6 +46,9 @@ internal sealed class McpTestServer : IAsyncDisposable
     public ManualClock Clock { get; }
     public FakeWorkerBridge Worker { get; private init; } = null!;
     public FakeGitChangesScanner Scanner { get; private init; } = null!;
+
+    /// <summary>The folder of each context, as the path resolver answers it; a context not listed cannot be resolved.</summary>
+    public FakeContextFolders Folders { get; private init; } = null!;
     public IServiceProvider Services => _app.Services;
     public McpGrantStore Grants => Services.GetRequiredService<McpGrantStore>();
     public McpAccessState Access => Services.GetRequiredService<McpAccessState>();
@@ -86,6 +89,8 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
         // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
         builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
+        var folders = new FakeContextFolders();
+        builder.Services.AddSingleton<GrayMoon.Application.Features.IWorkspaceContextPathResolver>(folders);
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();
@@ -101,6 +106,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         {
             Worker = worker,
             Scanner = scanner,
+            Folders = folders,
         };
     }
 
@@ -210,6 +216,23 @@ internal static class McpResultReader
 /// The Git Changes scanner of the test server: records each local scan the change tools ask for and runs
 /// <see cref="OnScan"/>, where a test stores what the Worker would have found. It never reaches a Worker.
 /// </summary>
+/// <summary>Context folders for the MCP path lookup: a context not listed throws, as an unresolvable Feature folder does.</summary>
+internal sealed class FakeContextFolders : GrayMoon.Application.Features.IWorkspaceContextPathResolver
+{
+    public Dictionary<int, string> Roots { get; } = [];
+
+    public Task<string> GetContextRootAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) =>
+        Roots.TryGetValue(contextId.Value, out var root)
+            ? Task.FromResult(root)
+            : throw new InvalidOperationException($"Context {contextId.Value} has no folder in this test.");
+
+    public Task<string> GetRepositoryPathAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, int workspaceRepositoryId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<GrayMoon.Application.Features.WorkerWorkspaceArgs> GetWorkerArgsAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+}
+
 internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.IGitChangesWorkspaceScanner
 {
     public List<(int ContextId, IReadOnlyCollection<int>? RepositoryIds)> Scans { get; } = [];

@@ -65,7 +65,8 @@ public sealed record MergeTarget(
     MergeTargetState State,
     string? Reason = null,
     string? Branch = null,
-    string? DefaultBranch = null);
+    string? DefaultBranch = null,
+    int UncommittedChanges = 0);
 
 /// <param name="IsWorkspaceContext">The main checkouts: merged repositories return to the default branch.</param>
 public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targets, bool IsWorkspaceContext = false)
@@ -73,7 +74,14 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
     /// <summary>True when the plan can start: a pull request to merge, and no repository that needs one first.</summary>
     public bool CanRun => Refusal is null
         && Targets.Any(t => t.State == MergeTargetState.Pending)
-        && !Targets.Any(t => t.State == MergeTargetState.NeedsPullRequest);
+        && !Targets.Any(t => t.State == MergeTargetState.NeedsPullRequest)
+        && Uncommitted.Count == 0;
+
+    /// <summary>
+    /// Repositories on a merged branch with uncommitted changes (staged, changed or in conflict). The run commits,
+    /// pushes and switches their branch, so a person decides what happens to the changes before it starts.
+    /// </summary>
+    public IReadOnlyList<MergeTarget> Uncommitted => Targets.Where(t => t.UncommittedChanges > 0).ToList();
 }
 
 /// <param name="RepositoryIds">The frozen scope: only these repositories' pull requests are merged.</param>

@@ -50,6 +50,7 @@ public sealed class WorkspaceMergeOperations(
         var branches = mergedBranches ?? MergedBranches(targets);
         var byId = facts.Repositories.ToDictionary(r => r.RepositoryId);
         targets = targets.Select(t => NeedsPullRequest(t, byId[t.RepositoryId], branches) ?? t)
+            .Select(t => IsOffDefault(t) && branches.Contains(t.Branch!) ? t with { UncommittedChanges = byId[t.RepositoryId].UncommittedChanges } : t)
             .OrderBy(t => t.Level ?? int.MaxValue).ThenBy(t => t.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList();
         return new MergePlan(null, targets, IsWorkspaceContext: !facts.IsFeature);
     }
@@ -116,6 +117,10 @@ public sealed class WorkspaceMergeOperations(
                 return Stop(OperationOutcomeStatus.Blocked, "Without Return to Default only one level can be merged in a run; nothing was merged.", 0);
             // Fixed once: in the Workspace context the merged repositories leave the branch as the run goes on.
             mergedBranches ??= MergedBranches(plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)));
+
+            if (plan.Uncommitted.Count > 0)
+                return Stop(OperationOutcomeStatus.Blocked,
+                    $"{UncommittedText(plan.Uncommitted)}; nothing more is merged. Ask the user what to do with them, then plan again.", wave - 1);
 
             var missing = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
             if (missing.Count > 0)
@@ -377,6 +382,10 @@ public sealed class WorkspaceMergeOperations(
             await Task.Delay(_timing.Poll, clock, cancellationToken);
         }
     }
+
+    /// <summary>"Edx1.Workspace (2), Core (1) have uncommitted changes".</summary>
+    internal static string UncommittedText(IEnumerable<MergeTarget> targets) =>
+        $"{string.Join(", ", targets.Select(t => $"{t.RepositoryName} ({t.UncommittedChanges})"))} {(targets.Count() == 1 ? "has" : "have")} uncommitted changes";
 
     private static string Short(string? sha) => string.IsNullOrEmpty(sha) ? "unknown" : sha[..Math.Min(12, sha.Length)];
 }
