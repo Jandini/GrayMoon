@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Components;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// AI Operations opened from a Workspace's menu kept the address /ai-operations, which is not a Workspace address, so
+/// Agents opened from a Workspace's menu kept the address /ai-operations, which is not a Workspace address, so
 /// the menu switched to the main one. It now opens under the Workspace, and the page answers there too.
 /// </summary>
 public sealed class AiOperationsNavigationTests
@@ -26,7 +26,7 @@ public sealed class AiOperationsNavigationTests
     public void The_Workspace_menu_links_to_the_page_under_the_Workspace_and_the_main_menu_to_the_plain_page()
     {
         var markup = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Layout", "NavMenu.razor"));
-        var links = Regex.Matches(markup, "<NavLink[^>]*aria-label=\"AI Operations\"[^>]*>").Select(m => m.Value).ToList();
+        var links = Regex.Matches(markup, "<NavLink[^>]*aria-label=\"Agents\"[^>]*>").Select(m => m.Value).ToList();
 
         Assert.Equal(2, links.Count);
         Assert.Contains("href=\"@WorkspaceHref(\"ai-operations\")\"", links[0]);

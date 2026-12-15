@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Components.AiOperations;
 
-/// <summary>What the AI Operations page shows: GrayMoon-observed AI work only, never an agent's own thinking or edits.</summary>
+/// <summary>What the Agents page shows: GrayMoon-observed AI work only, never an agent's own thinking or edits.</summary>
 public sealed record AiOperationsView(
     IReadOnlyList<OperationSnapshot> Active,
     IReadOnlyList<OperationApproval> Approvals,
@@ -65,7 +65,7 @@ public sealed record AiOperationsView(
 /// </summary>
 public sealed class AiOperationsControls : IDisposable
 {
-    internal const string PlacedBy = "GrayMoon (AI Operations)";
+    internal const string PlacedBy = "GrayMoon (Agents)";
     internal const string AbortReason = "Aborted by a person in GrayMoon.";
     internal const string RevokedReason = "A person revoked this client's access in GrayMoon.";
     private const int RecentLimit = 50;
@@ -229,7 +229,7 @@ public sealed class AiOperationsControls : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "An AI Operations subscriber failed");
+                _logger.LogDebug(ex, "An Agents page subscriber failed");
             }
         }
     }

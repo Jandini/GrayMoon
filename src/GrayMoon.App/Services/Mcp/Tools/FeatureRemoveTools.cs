@@ -98,7 +98,7 @@ public sealed class FeatureRemovePlanTool(
             plan.PullRequestStatusUnknown,
             Repositories = repositories,
             Effects = "Removes the worktrees and the local Feature branches without force. Nothing is discarded, unlocked or force deleted, and no remote branch is deleted: a repository git refuses is kept with its reason.",
-            Message = "Show this to the user and tell them to approve the removal in GrayMoon, AI Operations, then call gm_feature_remove with the approvalId: it waits for the decision.",
+            Message = "Show this to the user and tell them to approve the removal in GrayMoon, on the Agents page, then call gm_feature_remove with the approvalId: it waits for the decision.",
         });
     }
 }

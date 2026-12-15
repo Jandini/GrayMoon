@@ -28,7 +28,7 @@ else if (State == WorkerConnectionState.VersionMismatch && !IsUpdating)
 }
 else
 {
-    @* Blue "running" while an AI agent's operation runs (the link opens AI Operations); otherwise the dot flashes while
+    @* Blue "running" while an AI agent's operation runs (the link opens Agents); otherwise the dot flashes while
        the Worker or GrayMoon has work queued, and the label stays, so the badge keeps its size. *@
     <a href="@(AiRunning ? "/ai-operations" : "/worker")" class="gm-status-pill @PillTone ms-2" title="@TitleText">
         <span class="gm-status-pill__dot @DotAnimation" aria-hidden="true"></span>@(AiRunning ? "running" : StateLabel)
@@ -139,7 +139,7 @@ else
         State,
         InstallFailed);
 
-    private string TitleText => (AiRunning ? "An AI agent's operation is running; open AI Operations to see it. " : string.Empty)
+    private string TitleText => (AiRunning ? "An AI agent's operation is running; open Agents to see it. " : string.Empty)
         + WorkerStatusText.Title(
             IsUpdating,
             LogonPasswordRequired,

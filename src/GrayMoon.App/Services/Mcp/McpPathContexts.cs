@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.WorkspaceManifest;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Mcp;
@@ -18,6 +19,24 @@ public enum McpPathMatchKind
 
     /// <summary>Inside no folder that could be checked, and the folder of at least one context could not be resolved.</summary>
     Unknown,
+
+    /// <summary>Inside the folder of a Workspace whose stored switch is off and whose graymoon.json could not be read.</summary>
+    SwitchUnread,
+}
+
+/// <summary>
+/// The Workspace's own AI agents switch (<c>graymoon.json</c> <c>"mcp"</c>), read from the file; reading it also
+/// refreshes this computer's stored copy (<c>Workspaces.McpEnabled</c>). Null when the file could not be read.
+/// </summary>
+public interface IMcpSwitchFile
+{
+    Task<bool?> ReadAsync(int workspaceId, CancellationToken cancellationToken);
+}
+
+public sealed class McpSwitchFile(IWorkspaceManifestService manifest) : IMcpSwitchFile
+{
+    public Task<bool?> ReadAsync(int workspaceId, CancellationToken cancellationToken) =>
+        manifest.GetMcpSwitchAsync(workspaceId, cancellationToken);
 }
 
 /// <param name="WorkspaceId">Set for <see cref="McpPathMatchKind.Open"/> only.</param>
@@ -29,10 +48,14 @@ public sealed record McpPathMatch(McpPathMatchKind Kind, int? WorkspaceId = null
 /// Feature) whose folder holds the directory, the deepest one when folders nest (a Feature's folder can sit under
 /// another Workspace's root). Every Workspace is looked at, those not open to agents too, so a directory of a Workspace
 /// that is off is answered as such and never mistaken for whichever Workspace is on; its name and ids are not given.
+/// The stored switch of the matched Workspace is only a copy of its graymoon.json: when the copy says off, the file is
+/// read (which refreshes the copy), so a Workspace whose committed file turns agents on is on without a person opening
+/// its AI agents tab on this computer first (the GrayMoon Workspace, 2026-12-15).
 /// </summary>
 public sealed class McpPathContexts(
     IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkspaceContextPathResolver paths,
+    IMcpSwitchFile switchFile,
     ILogger<McpPathContexts> logger)
 {
     public async Task<McpPathMatch> FindAsync(string path, CancellationToken cancellationToken)
@@ -68,11 +91,15 @@ public sealed class McpPathContexts(
                 best = (contextId, workspaceId, open, Depth(root));
         }
 
-        return best switch
+        if (best is null)
+            return new McpPathMatch(unresolved > 0 ? McpPathMatchKind.Unknown : McpPathMatchKind.None);
+        if (best.Value.Open)
+            return new McpPathMatch(McpPathMatchKind.Open, best.Value.WorkspaceId, best.Value.ContextId);
+        return await switchFile.ReadAsync(best.Value.WorkspaceId, cancellationToken) switch
         {
-            { Open: true } b => new McpPathMatch(McpPathMatchKind.Open, b.WorkspaceId, b.ContextId),
-            { } => new McpPathMatch(McpPathMatchKind.Closed),
-            null => new McpPathMatch(unresolved > 0 ? McpPathMatchKind.Unknown : McpPathMatchKind.None),
+            true => new McpPathMatch(McpPathMatchKind.Open, best.Value.WorkspaceId, best.Value.ContextId),
+            false => new McpPathMatch(McpPathMatchKind.Closed),
+            null => new McpPathMatch(McpPathMatchKind.SwitchUnread),
         };
     }
 

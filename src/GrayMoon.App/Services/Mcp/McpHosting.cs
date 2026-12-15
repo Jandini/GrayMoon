@@ -23,11 +23,12 @@ public static class McpHosting
         // GrayMoon's own agent skills in the Workspace repository (plan 6.2).
         services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
 
-        // Per circuit: the AI Operations page's and navigation item's view of AI work and the person's controls.
+        // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
         services.AddSingleton<McpFailedAttemptLimiter>();
         services.AddScoped<McpWorkspaceAccess>();
         services.AddScoped<McpPathContexts>();
+        services.AddScoped<IMcpSwitchFile, McpSwitchFile>();
 
         // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();

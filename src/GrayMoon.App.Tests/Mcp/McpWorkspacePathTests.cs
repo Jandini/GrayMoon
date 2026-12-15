@@ -61,6 +61,39 @@ public sealed class McpWorkspacePathTests
         Assert.Equal("InvalidArgument", both.GetProperty("reason").GetString());
     }
 
+    /// <summary>
+    /// Regression (2026-12-15): the GrayMoon Workspace's committed graymoon.json said "mcp": true, but this computer's
+    /// stored copy said off because nobody had opened its AI agents tab here, so agents never saw it. The folder's
+    /// Workspace is now answered from its file when the copy says off.
+    /// </summary>
+    [Fact]
+    public async Task A_Workspace_whose_file_turns_agents_on_is_found_though_the_stored_copy_said_off()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var (grayMoon, grayMoonContext) = await server.AddWorkspaceAsync("GrayMoon", mcpEnabled: false);
+        var (unread, unreadContext) = await server.AddWorkspaceAsync("Unread", mcpEnabled: false);
+        var (_, offContext) = await server.AddWorkspaceAsync("Off", mcpEnabled: false);
+        server.Folders.Roots[grayMoonContext] = @"C:\Workspace\GrayMoon";
+        server.Folders.Roots[unreadContext] = @"C:\Workspace\Unread";
+        server.Folders.Roots[offContext] = @"C:\Workspace\Off";
+        server.Switches.Values[grayMoon] = true;
+        server.Switches.Values[unread] = null;
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var found = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\GrayMoon\GrayMoon" })).Payload;
+        var notRead = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Unread" })).Payload;
+        var off = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Off" })).Payload;
+        var listed = McpResultReader.Read(await Call(client, "gm_workspace_list", new { })).Payload.GetRawText();
+
+        Assert.Equal(grayMoon, found.GetProperty("id").GetInt32());
+        Assert.Equal(grayMoonContext, found.GetProperty("contextId").GetInt32());
+        Assert.Equal("WorkspaceSwitchNotRead", notRead.GetProperty("reason").GetString());
+        Assert.Equal("WorkspaceNotOpenToAgents", off.GetProperty("reason").GetString());
+        // The read refreshed the stored copy: the Workspace is listed from now on, the others are not.
+        Assert.Contains("GrayMoon", listed);
+        Assert.DoesNotContain("Unread", listed);
+    }
+
     [Fact]
     public async Task A_folder_that_could_not_be_resolved_makes_an_unmatched_directory_unknown_rather_than_outside()
     {

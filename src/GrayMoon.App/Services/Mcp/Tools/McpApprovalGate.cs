@@ -20,7 +20,7 @@ internal static class McpApprovalGate
         McpProperty.String("approvalId", "The approval id the plan call returned. Waits for the person's decision.", required, maxLength: 64);
 
     public const string PendingMessage =
-        "A person has not decided yet. Tell the user it waits in GrayMoon, AI Operations, then call again with the same arguments and the id: the call waits for the decision.";
+        "A person has not decided yet. Tell the user it waits in GrayMoon, on the Agents page, then call again with the same arguments and the id: the call waits for the decision.";
 
     public static string Hash(params object?[] parts)
     {

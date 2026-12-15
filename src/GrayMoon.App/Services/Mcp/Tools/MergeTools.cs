@@ -158,7 +158,7 @@ public sealed class MergePlanTool(
             Targets = targets,
             Effects = McpMerge.Effects(plan.IsWorkspaceContext),
             Lifetime = $"The person's authorization lasts {MergeAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
-            Message = "Show the waves to the user and tell them to authorize the merge run once in GrayMoon, AI Operations. Call gm_merge_execute with the authorizationId now: the run waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.",
+            Message = "Show the waves to the user and tell them to authorize the merge run once in GrayMoon, on the Agents page. Call gm_merge_execute with the authorizationId now: the run waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.",
         });
     }
 }
@@ -253,7 +253,7 @@ public sealed class MergeExecuteTool(
             var started = await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct);
             if (started == MergeStartResult.Pending)
             {
-                op.ReportProgress("Waiting for a person to authorize the merge run in GrayMoon, AI Operations.");
+                op.ReportProgress("Waiting for a person to authorize the merge run in GrayMoon, on the Agents page.");
                 await authorizations.WaitForDecisionAsync(authorizationId, MergeAuthorizationStore.RequestLifetime, ct);
                 started = await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct);
             }

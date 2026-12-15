@@ -16,13 +16,13 @@
 @inject IToastService ToastService
 @inject ILogger<AiOperations> Logger
 
-<PageTitle>AI Operations - GrayMoon</PageTitle>
+<PageTitle>Agents - GrayMoon</PageTitle>
 
 <div class="container-fluid page-container grid-page ai-ops-page">
     <div class="grid-page-header">
         <div class="workspace-repos-header">
             <div class="workspace-repos-title-row">
-                <h2 class="workspace-repos-title">AI Operations</h2>
+                <h2 class="workspace-repos-title">Agents</h2>
                 <p class="text-muted mb-0 workspace-repos-subtitle">
                     @if (WorkspaceId > 0)
                     {
@@ -550,10 +550,10 @@
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Logger.LogWarning(ex, "AI Operations could not be read");
+            Logger.LogWarning(ex, "The Agents page could not be read");
             if (_disposed)
                 return;
-            loadError = "AI Operations could not be read. " + ex.Message;
+            loadError = "The Agents page could not be read. " + ex.Message;
             loaded = true;
         }
 
@@ -582,7 +582,7 @@
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "An AI Operations decision failed");
+            Logger.LogWarning(ex, "An Agents decision failed");
             ToastService.ShowError("That did not work: " + ex.Message);
         }
         finally

@@ -70,7 +70,7 @@ public sealed class MergeAuthorizationStore(
     public const int DefaultMaxWaves = 10;
     private const int SummaryLimit = 4000;
 
-    /// <summary>Raised after an authorization is requested, decided, started or closed (the AI Operations page re-reads).</summary>
+    /// <summary>Raised after an authorization is requested, decided, started or closed (the Agents page re-reads).</summary>
     public event Action? Changed;
 
     public async Task<MergeAuthorization> RequestAsync(

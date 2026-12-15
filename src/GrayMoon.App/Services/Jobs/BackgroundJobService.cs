@@ -250,7 +250,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     }
 
     /// <summary>
-    /// The conflict card (plan 5.2): which AI operation holds the lock, with View AI Operations and an Abort of that
+    /// The conflict card (plan 5.2): which AI operation holds the lock, with View Agents and an Abort of that
     /// exact operation. Without a message corner (tests, a non-circuit scope) the generic warning toast is shown.
     /// </summary>
     private void PostAiConflict(WorkspaceOperation operation)
@@ -271,7 +271,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             DateTime.UtcNow,
             Actions:
             [
-                new CornerAction("View AI Operations", Href: "ai-operations"),
+                new CornerAction("View Agents", Href: "ai-operations"),
                 new CornerAction("Abort AI operation", OnClick: () => _coordinator.RequestCancel(id, OperationActor.Human, "Aborted by a person in GrayMoon."), Danger: true),
             ]));
     }
@@ -284,7 +284,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
 
         // Every running operation of the Workspace, not only GetRunning's pick: two contexts can each run one, and
         // the key (with its ?context=) says which one this page shows.
-        // AI work never shows the page overlay, on any page (plan 5.1); it is shown on AI Operations instead.
+        // AI work never shows the page overlay, on any page (plan 5.1); it is shown on Agents instead.
         operation = _runner.ListActive(workspaceId)
             .FirstOrDefault(o => o.State == BackgroundJobState.Running
                                  && o.Actor.Origin != OperationOrigin.Mcp

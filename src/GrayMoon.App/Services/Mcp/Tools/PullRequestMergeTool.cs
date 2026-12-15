@@ -101,7 +101,7 @@ public sealed partial class PullRequestMergeTool(
                     Method = method.ToString().ToLowerInvariant(),
                     row.PullRequest.Mergeable,
                     row.PullRequest.MergeableState,
-                    Message = "Tell the user to approve this merge in GrayMoon, AI Operations, then call again with the same arguments and the approvalId: that call waits for the decision and merges.",
+                    Message = "Tell the user to approve this merge in GrayMoon, on the Agents page, then call again with the same arguments and the approvalId: that call waits for the decision and merges.",
                 });
             }
 

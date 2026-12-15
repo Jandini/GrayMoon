@@ -43,7 +43,7 @@ public sealed class OperationApprovalStore(
     public static readonly TimeSpan DefaultLifetime = TimeSpan.FromMinutes(30);
     internal const int SummaryLimit = 4000;
 
-    /// <summary>Raised after an approval is requested, decided or used (the AI Operations page re-reads).</summary>
+    /// <summary>Raised after an approval is requested, decided or used (the Agents page re-reads).</summary>
     public event Action? Changed;
 
     public async Task<OperationApproval> RequestAsync(

@@ -48,7 +48,7 @@ public static class McpCapabilityPresets
         new("Commit and push", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush,
             "Reads, changes files, commits, pushes, runs Update and Push and opens pull requests."),
         new("Commit, push and ask to merge", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive,
-            "Everything above, and asks to merge pull requests or remove Features; each waits for your approval on AI Operations."),
+            "Everything above, and asks to merge pull requests or remove Features; each waits for your approval on the Agents page."),
     ];
 
     private static readonly (McpCapabilities Capability, string Name)[] Names =

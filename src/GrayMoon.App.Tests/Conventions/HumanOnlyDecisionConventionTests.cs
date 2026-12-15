@@ -18,7 +18,7 @@ public sealed class HumanOnlyDecisionConventionTests
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.ApproveAsync))!,
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.DenyAsync))!,
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.RevokeAsync))!,
-        // Marking an operation reviewed after a restart (the AI Operations page).
+        // Marking an operation reviewed after a restart (the Agents page).
         typeof(OperationJournal).GetMethod(nameof(OperationJournal.ResolveRecoveryAsync))!,
         // Grant management (design: only in the Blazor UI).
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.CreateAsync))!,

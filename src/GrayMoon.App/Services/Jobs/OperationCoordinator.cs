@@ -208,7 +208,7 @@ public sealed class OperationCoordinator(
     public IReadOnlyList<OperationSnapshot> ListActive(int workspaceId) =>
         runner.ListActive(workspaceId).Select(o => o.ToSnapshot()).ToList();
 
-    /// <summary>Every admitted operation that has not settled, in every Workspace, oldest first (AI Operations page).</summary>
+    /// <summary>Every admitted operation that has not settled, in every Workspace, oldest first (Agents page).</summary>
     public IReadOnlyList<OperationSnapshot> ListAllActive() =>
         _active.Values.Select(o => o.ToSnapshot()).Where(s => !s.State.IsFinished()).OrderBy(s => s.StartedAt).ToList();
 

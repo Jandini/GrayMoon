@@ -46,6 +46,9 @@ public sealed class WorkspaceGetTool(
                 case McpPathMatchKind.Closed:
                     return McpResult.Refused("WorkspaceNotOpenToAgents", McpNextAction.AskUser,
                         "This folder belongs to a GrayMoon Workspace that is not turned on for AI agents. Do not use another Workspace: ask the user to turn on Let AI agents use GrayMoon in this Workspace (Edit Workspace, AI agents tab).");
+                case McpPathMatchKind.SwitchUnread:
+                    return McpResult.Refused("WorkspaceSwitchNotRead", McpNextAction.AskUser,
+                        "This folder belongs to a GrayMoon Workspace whose graymoon.json could not be read (is the GrayMoon Worker running?), so it is not known whether AI agents may use it. Do not use another Workspace: ask the user.");
                 case McpPathMatchKind.None:
                     return McpResult.Refused("NotInWorkspace", McpNextAction.AskUser,
                         "This folder is in no GrayMoon Workspace or Feature. Ask the user which Workspace they mean; do not pick one.");

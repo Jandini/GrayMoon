@@ -49,6 +49,9 @@ internal sealed class McpTestServer : IAsyncDisposable
 
     /// <summary>The folder of each context, as the path resolver answers it; a context not listed cannot be resolved.</summary>
     public FakeContextFolders Folders { get; private init; } = null!;
+
+    /// <summary>What each Workspace's graymoon.json says; a Workspace not listed has a file without the switch.</summary>
+    public FakeMcpSwitchFile Switches { get; private init; } = null!;
     public IServiceProvider Services => _app.Services;
     public McpGrantStore Grants => Services.GetRequiredService<McpGrantStore>();
     public McpAccessState Access => Services.GetRequiredService<McpAccessState>();
@@ -91,6 +94,8 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
         var folders = new FakeContextFolders();
         builder.Services.AddSingleton<GrayMoon.Application.Features.IWorkspaceContextPathResolver>(folders);
+        var switches = new FakeMcpSwitchFile();
+        builder.Services.AddSingleton<GrayMoon.App.Services.Mcp.IMcpSwitchFile>(switches);
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();
@@ -100,6 +105,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         await app.StartAsync();
 
         app.Services.GetRequiredService<McpAccessState>().SetForTest(enabled);
+        switches.Services = app.Services;
         var address = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         return new McpTestServer(keepAlive, app, new Uri(address.Replace("[::1]", "127.0.0.1") + McpHosting.Path), clock)
@@ -107,6 +113,7 @@ internal sealed class McpTestServer : IAsyncDisposable
             Worker = worker,
             Scanner = scanner,
             Folders = folders,
+            Switches = switches,
         };
     }
 
@@ -231,6 +238,25 @@ internal sealed class FakeContextFolders : GrayMoon.Application.Features.IWorksp
 
     public Task<GrayMoon.Application.Features.WorkerWorkspaceArgs> GetWorkerArgsAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
+}
+
+/// <summary>graymoon.json "mcp" per Workspace; reading true turns the stored copy on, as the real read does.</summary>
+internal sealed class FakeMcpSwitchFile : GrayMoon.App.Services.Mcp.IMcpSwitchFile
+{
+    public Dictionary<int, bool?> Values { get; } = [];
+    public IServiceProvider? Services { get; set; }
+
+    public async Task<bool?> ReadAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        var value = Values.TryGetValue(workspaceId, out var v) ? v : false;
+        if (value is { } known && Services is not null)
+        {
+            await using var db = await Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync(cancellationToken);
+            await db.Workspaces.Where(w => w.WorkspaceId == workspaceId).ExecuteUpdateAsync(u => u.SetProperty(w => w.McpEnabled, known), cancellationToken);
+        }
+
+        return value;
+    }
 }
 
 internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.IGitChangesWorkspaceScanner

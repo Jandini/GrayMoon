@@ -16,7 +16,7 @@ namespace GrayMoon.App.Tests.Operations;
 
 /// <summary>
 /// Step F (plan 5): AI work never shows a page overlay or disables a page, a person's refused action names the AI
-/// operation and offers an Abort of exactly that one, and the AI Operations controls show and decide what waits for a
+/// operation and offers an Abort of exactly that one, and the Agents controls show and decide what waits for a
 /// person, re-reading only on real changes.
 /// </summary>
 public sealed class AiOperationsTests : IAsyncLifetime

@@ -343,7 +343,7 @@ public sealed class ReturnToDefaultPlanTool(
             approval.ApprovalId,
             approval.ExpiresAt,
             payload,
-            message = "Ask the user to review and approve this in GrayMoon, AI Operations. Then call gm_return_to_default with the same selection and the approvalId: it waits for the decision. Without it, gm_return_to_default returns only the safe repositories.",
+            message = "Ask the user to review and approve this in GrayMoon, on the Agents page. Then call gm_return_to_default with the same selection and the approvalId: it waits for the decision. Without it, gm_return_to_default returns only the safe repositories.",
         });
     }
 }

@@ -20,7 +20,7 @@ public sealed class OperationHoldStore(
 {
     private readonly object _gate = new();
 
-    /// <summary>Raised after a hold is placed or released (the AI Operations page and its navigation count re-read).</summary>
+    /// <summary>Raised after a hold is placed or released (the Agents page and its navigation count re-read).</summary>
     public event Action? Changed;
     private List<OperationHold> _active = [];
     private bool _loaded;
