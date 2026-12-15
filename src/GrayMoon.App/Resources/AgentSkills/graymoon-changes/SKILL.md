@@ -2,7 +2,7 @@
 name: graymoon-changes
 description: Review and commit file changes across GrayMoon repositories in one call each. Use when summarizing what changed, or committing because the user asked.
 metadata:
-  graymoon-bundle: "8"
+  graymoon-bundle: "9"
 ---
 # Changes and commits
 

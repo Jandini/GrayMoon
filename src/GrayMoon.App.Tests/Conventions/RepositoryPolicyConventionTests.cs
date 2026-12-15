@@ -52,6 +52,8 @@ public sealed class RepositoryPolicyConventionTests
         ["GrayMoon.App.Components.Pages.WorkspaceRepositories"] =
             "Shows tag state and passes it to badges; 'Skip repos on tags' in the Workspace-wide dialogs is a user option, "
             + "not a rule.",
+        ["GrayMoon.App.Services.Mcp.Tools.WorkspacePrepareTool"] =
+            "The dialog's 'Skip repos on tags' default for an AI agent: a selection the call can override, not a rule.",
     };
 
     [Fact]

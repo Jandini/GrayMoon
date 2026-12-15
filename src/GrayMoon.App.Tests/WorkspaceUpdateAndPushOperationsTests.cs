@@ -539,7 +539,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
                 new HashSet<int> { 1 }, new Dictionary<int, string?> { [1] = newBranchName }, new Dictionary<int, string>()));
 
         public Task<DependencyUpdateRunResult> UpdateDependenciesAsync(
-            int workspaceId, WorkspaceFeatureContextId contextId, string? commitMessage, IProgress<OperationProgress>? progress,
+            int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<int>? repositoryIds, string? commitMessage, IProgress<OperationProgress>? progress,
             Action<int, string> setRepositoryError, Action<int, string> setLevelError, CancellationToken cancellationToken)
             => throw new InvalidOperationException("Update Only must not run for Update and Push.");
 

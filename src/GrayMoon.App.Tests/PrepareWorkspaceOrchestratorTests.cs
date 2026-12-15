@@ -102,6 +102,16 @@ public sealed class PrepareWorkspaceOrchestratorTests
     }
 
     [Fact]
+    public async Task The_update_is_limited_to_the_repositories_that_got_the_branch()
+    {
+        var phases = new FakePhases { Branches = Outcome(created: [RepoA, RepoB]) };
+
+        await RunAsync(phases, new RecordedErrors(), update: true, push: false, requested: Set(RepoA, RepoB));
+
+        Assert.Equal(Set(RepoA, RepoB), phases.UpdatedRepositoryIds);
+    }
+
+    [Fact]
     public async Task Every_branch_failure_is_reported()
     {
         var phases = new FakePhases
@@ -474,6 +484,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
         public int BranchCalls { get; private set; }
         public int UpdateCalls { get; private set; }
         public int PipelineCalls { get; private set; }
+        public IReadOnlySet<int>? UpdatedRepositoryIds { get; private set; }
         public bool? LastRestorePackages { get; private set; }
         public IReadOnlySet<int>? RequestedRepositoryIds { get; private set; }
 
@@ -498,6 +509,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
         public Task<DependencyUpdateRunResult> UpdateDependenciesAsync(
             int workspaceId,
             WorkspaceFeatureContextId contextId,
+            IReadOnlySet<int>? repositoryIds,
             string? commitMessage,
             IProgress<OperationProgress>? progress,
             Action<int, string> setRepositoryError,
@@ -505,6 +517,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
             CancellationToken cancellationToken)
         {
             UpdateCalls++;
+            UpdatedRepositoryIds = repositoryIds;
             return Task.FromResult(Update);
         }
 

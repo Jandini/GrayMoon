@@ -29,9 +29,11 @@ public interface IPrepareWorkspacePhases
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken);
 
+    /// <summary>Updates and commits only in <paramref name="repositoryIds"/>, the repositories on the new branch; null is every one.</summary>
     Task<DependencyUpdateRunResult> UpdateDependenciesAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
+        IReadOnlySet<int>? repositoryIds,
         string? commitMessage,
         IProgress<OperationProgress>? progress,
         Action<int, string> setRepositoryError,
@@ -51,9 +53,9 @@ public interface IPrepareWorkspacePhases
 
 /// <summary>
 /// Branch creation with inline state sync (hooks suppressed), the dependency update, and the shared combined Update and Push.
-/// Restore packages is the caller's choice and starts off in the dialog. The update and the pipeline take every repository
-/// (<c>repoIdsToUpdate: null</c>): after the branch gate every targeted repository is on the new branch, and the
-/// repositories deliberately left out (Skip Repos on Tags) are tag-pinned, which both the update and the push skip.
+/// Restore packages is the caller's choice and starts off in the dialog. The update alone commits only in the selected
+/// repositories, which the branch gate proved to be on the new branch; one that was not selected may be on its default
+/// branch. The pipeline takes every repository: the dialog leaves out only repositories on a tag, which it skips anyway.
 /// </summary>
 public sealed class PrepareWorkspacePhases(
     WorkspaceBranchHandler branchHandler,
@@ -95,6 +97,7 @@ public sealed class PrepareWorkspacePhases(
     public Task<DependencyUpdateRunResult> UpdateDependenciesAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
+        IReadOnlySet<int>? repositoryIds,
         string? commitMessage,
         IProgress<OperationProgress>? progress,
         Action<int, string> setRepositoryError,
@@ -110,7 +113,8 @@ public sealed class PrepareWorkspacePhases(
             onAppSideComplete: null,
             repoIdsToUpdate: null,
             commitMessage: commitMessage,
-            includeDepsInCommitMessage: true);
+            includeDepsInCommitMessage: true,
+            onlyRepositoryIds: repositoryIds);
 
     public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(
         int workspaceId,

@@ -24,7 +24,8 @@ public interface IDependencyUpdateLane
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         string? runId = null,
-        Func<DependencyLevelCompletion, Task>? onLevelCompleted = null);
+        Func<DependencyLevelCompletion, Task>? onLevelCompleted = null,
+        IReadOnlySet<int>? onlyRepositoryIds = null);
 }
 
 /// <summary>

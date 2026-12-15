@@ -2,7 +2,7 @@
 name: graymoon-merge
 description: Merge the pull requests of a GrayMoon Workspace or Feature, all dependency levels or the next one, under one person's approval. Use when the user wants a pull request merged, says "merge workspace PRs" or "merge level 2", or wants everything on the default branch.
 metadata:
-  graymoon-bundle: "8"
+  graymoon-bundle: "9"
 ---
 # Merge Workspace and Merge Feature
 

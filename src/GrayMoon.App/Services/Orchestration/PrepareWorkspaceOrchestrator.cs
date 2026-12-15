@@ -134,7 +134,7 @@ public sealed class PrepareWorkspaceOrchestrator(
         {
             progress.Report("Updating dependencies...");
             update = await phases.UpdateDependenciesAsync(
-                workspaceId, contextId, commitMessage, progress, setRepositoryError, setLevelError, cancellationToken);
+                workspaceId, contextId, repositoryIds, commitMessage, progress, setRepositoryError, setLevelError, cancellationToken);
         }
 
         logger.LogInformation("PrepareWorkspaceOrchestrator completed for workspace {WorkspaceId}", workspaceId);

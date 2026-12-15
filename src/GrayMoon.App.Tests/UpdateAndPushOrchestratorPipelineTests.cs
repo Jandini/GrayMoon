@@ -250,7 +250,8 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
             int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken, IProgress<OperationProgress>? progress,
             Action<int, string> onRepoError, Action<int, string> onLevelError, Action? onAppSideComplete = null,
             IReadOnlySet<int>? repoIdsToUpdate = null, string? commitMessage = null, bool includeDepsInCommitMessage = true,
-            int? maxLevel = null, string? runId = null, Func<DependencyLevelCompletion, Task>? onLevelCompleted = null)
+            int? maxLevel = null, string? runId = null, Func<DependencyLevelCompletion, Task>? onLevelCompleted = null,
+            IReadOnlySet<int>? onlyRepositoryIds = null)
         {
             RunCount++;
             if (ReportAtStart != null)
