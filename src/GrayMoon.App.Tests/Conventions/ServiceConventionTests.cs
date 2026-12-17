@@ -127,12 +127,10 @@ public sealed class SharedLinkWriteConventionTests
                 nameof(WorkspaceRepositoryLink.OutgoingCommits),
             ],
             "Overlays the Feature context's state on links loaded AsNoTracking before a handler filters them; nothing is saved."),
-        ["GrayMoon.App.Repositories.WorkspaceRepository"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
         ["GrayMoon.App.Services.Application.WorkspaceRepositoryOperations"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
-        ["GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
+            "Creates the Workspace repository link row in its initial NeedsSync state; no context has state for it yet."),
+        ["GrayMoon.App.Data.WorkspaceReferenceProjection"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
+            "Creates a new Source link row in its initial NeedsSync state (Add, Import, Restore, incoming repositories); no context has state for it yet."),
     };
 
     [Fact]

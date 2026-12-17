@@ -131,7 +131,21 @@
                                                disabled="@IsCodeGraphChecking"
                                                @onchange="OnCodeGraphChanged" />
                                         <label class="form-check-label text-nowrap" for="workspaceUseCodeGraph">Use CodeGraph</label>
+                                        @if (!string.IsNullOrEmpty(CodeGraphSource))
+                                        {
+                                            <span class="form-text ms-2 text-nowrap">@CodeGraphSource</span>
+                                        }
                                     </div>
+                                    @if (ShowCodeGraphForTeam)
+                                    {
+                                        <div class="form-check ms-4" title="Writes graymoon.json, .gitignore and codegraph.json, which you commit. Otherwise only this computer's setting changes.">
+                                            <input class="form-check-input form-check-input-gray" type="checkbox" id="workspaceCodeGraphForTeam"
+                                                   checked="@CodeGraphForTeam"
+                                                   disabled="@IsCodeGraphChecking"
+                                                   @onchange="OnCodeGraphForTeamChanged" />
+                                            <label class="form-check-label text-nowrap" for="workspaceCodeGraphForTeam">Save for the team</label>
+                                        </div>
+                                    }
                                 }
                             </div>
                         </div>
@@ -244,6 +258,12 @@
     [Parameter] public bool IsCodeGraphChecking { get; set; }
     [Parameter] public bool UseCodeGraph { get; set; }
     [Parameter] public EventCallback<bool> UseCodeGraphChanged { get; set; }
+    /// <summary>Where Use CodeGraph's value comes from ("Set on this computer", "The team's setting"), or null.</summary>
+    [Parameter] public string? CodeGraphSource { get; set; }
+    /// <summary>Offers "Save for the team": an edited Workspace saves Use CodeGraph for this computer unless it is ticked.</summary>
+    [Parameter] public bool ShowCodeGraphForTeam { get; set; }
+    [Parameter] public bool CodeGraphForTeam { get; set; }
+    [Parameter] public EventCallback<bool> CodeGraphForTeamChanged { get; set; }
     [Parameter] public bool IsTypeDisabled { get; set; }
     [Parameter] public string? TypeDisabledHint { get; set; }
     [Parameter] public int? WorkspaceRepositoryId { get; set; }
@@ -408,4 +428,7 @@
 
     private Task OnCodeGraphChanged(ChangeEventArgs e) =>
         UseCodeGraphChanged.InvokeAsync(e.Value is true or "true" or "on");
+
+    private Task OnCodeGraphForTeamChanged(ChangeEventArgs e) =>
+        CodeGraphForTeamChanged.InvokeAsync(e.Value is true or "true" or "on");
 }

@@ -66,6 +66,7 @@ public static partial class Migrations
         // A database past step 30 made the table under its first name and without the ReturnToDefault column.
         (32, "Merge authorizations rename and Return to Default", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
         (33, "Merge authorizations wrap", dbContext => MigrateMergeAuthorizationWrapAsync(dbContext)),
+        (34, "Shared and local read only projections", dbContext => MigrateLocalSettingsProjectionAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -110,6 +111,9 @@ public static partial class Migrations
             await MigrateContextStateRevisionAsync(dbContext, logger);
             await MigrateCatalogFreshnessAsync(dbContext, logger);
             await MigrateAgentSkillsSwitchAsync(dbContext, logger);
+            // Strict step 16 loads links through EF, whose model has the shared and local read only columns; strict
+            // step 34 repeats this idempotently. The reference columns above exist by now, so the backfill reads them.
+            await MigrateLocalSettingsProjectionAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

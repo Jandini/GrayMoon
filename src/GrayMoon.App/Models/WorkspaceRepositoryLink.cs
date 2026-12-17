@@ -27,9 +27,17 @@ public class WorkspaceRepositoryLink
     /// <summary>
     /// True when this Source is a reference (read-only) repository: GrayMoon keeps it up to date and never changes
     /// it. Shared by every context of the Workspace. Never true for the Workspace-role link. Do not read it for an
-    /// eligibility decision; ask <c>RepositoryOperationPolicy</c>.
+    /// eligibility decision; ask <c>RepositoryOperationPolicy</c>. The effective state on this computer:
+    /// <see cref="LocalIsReference"/> when set, else <see cref="SharedIsReference"/>. Written only through
+    /// <c>WorkspaceReferenceProjection</c>.
     /// </summary>
     public bool IsReference { get; set; }
+
+    /// <summary>The shared state (<c>reference</c> of this repository in graymoon.json). The Workspace definition is built from it.</summary>
+    public bool SharedIsReference { get; set; }
+
+    /// <summary>This computer's override (graymoon.local.json); null inherits <see cref="SharedIsReference"/>.</summary>
+    public bool? LocalIsReference { get; set; }
 
     [MaxLength(100)]
     public string? GitVersion { get; set; }

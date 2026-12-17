@@ -46,6 +46,10 @@
                IsCodeGraphChecking="@_codeGraphChecking"
                UseCodeGraph="@_useCodeGraph"
                UseCodeGraphChanged="OnCodeGraphChanged"
+               CodeGraphSource="@_codeGraphSource"
+               ShowCodeGraphForTeam="@(_originalRepositoryId is not null)"
+               CodeGraphForTeam="@_codeGraphForTeam"
+               CodeGraphForTeamChanged="value => _codeGraphForTeam = value"
                IsTypeDisabled="@_hasFeatures"
                TypeDisabledHint="@(_hasFeatures ? FeaturesExistMessage : null)"
                WorkspaceRepositoryId="@_repositoryId"
@@ -94,6 +98,9 @@
     private CancellationTokenSource? _codeGraphCheck;
     private bool _useCodeGraph;
     private bool? _storedCodeGraph;
+    private string? _codeGraphSource;
+    /// <summary>Use CodeGraph is saved for this computer unless "Save for the team" is ticked.</summary>
+    private bool _codeGraphForTeam;
     private bool _localOverlay;
     private bool _overlayCanBackground;
     private bool _disposed;
@@ -157,7 +164,8 @@
             var choices = await LoadChoicesAsync(sourceRepositoryIds);
             var hasConnectors = await HasConnectorsAsync();
 
-            var storedCodeGraph = await ManifestFor(contextId).GetCodeGraphSwitchAsync(workspaceId);
+            var codeGraphSetting = await ManifestFor(contextId).GetCodeGraphSettingAsync(workspaceId);
+            var storedCodeGraph = codeGraphSetting.Effective.Value;
 
             if (generation != _openGeneration || _disposed || _saving)
                 return;
@@ -180,6 +188,8 @@
             _hasConnectors = hasConnectors;
             _storedCodeGraph = storedCodeGraph;
             _useCodeGraph = storedCodeGraph == true;
+            _codeGraphSource = CodeGraphSourceText(codeGraphSetting);
+            _codeGraphForTeam = false;
             // The dialog does not wait for the Worker: Use CodeGraph shows its stored value at once and can be
             // changed when the host check has answered. An answer already known is applied before the first render.
             _showCodeGraph = false;
@@ -263,6 +273,16 @@
         _useGitHubActions = value;
         return Task.CompletedTask;
     }
+
+    /// <summary>Where Use CodeGraph's value comes from, next to the checkbox.</summary>
+    public static string? CodeGraphSourceText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) =>
+        setting.LocalProblem is not null ? "This computer's settings cannot be read"
+        : setting.Effective.Source switch
+        {
+            GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => "Set on this computer",
+            GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared => "The team's setting",
+            _ => null,
+        };
 
     private Task OnCodeGraphChanged(bool value)
     {
@@ -355,7 +375,8 @@
                     CurrentPath(),
                     _contextId,
                     // The repository change above has run: null means the Workspace repository was just removed.
-                    hasWorkspaceRepository: _originalRepositoryId is not null);
+                    hasWorkspaceRepository: _originalRepositoryId is not null,
+                    forTeam: _codeGraphForTeam);
                 if (codeGraphError is not null)
                 {
                     _error = codeGraphError;

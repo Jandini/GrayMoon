@@ -175,6 +175,13 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
             entity.Property(workspace => workspace.ReferenceDefault)
                 .HasDefaultValue(false);
 
+            entity.Property(workspace => workspace.SharedReferenceDefault)
+                .HasDefaultValue(false);
+
+            entity.Property(workspace => workspace.LocalReferenceDefault);
+
+            entity.Property(workspace => workspace.LocalSettingsProblem);
+
             entity.Property(workspace => workspace.PinnedAiProviderId)
                 .HasMaxLength(32);
 
@@ -277,6 +284,11 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
 
             entity.Property(wr => wr.IsReference)
                 .HasDefaultValue(false);
+
+            entity.Property(wr => wr.SharedIsReference)
+                .HasDefaultValue(false);
+
+            entity.Property(wr => wr.LocalIsReference);
 
             entity.HasIndex(wr => wr.WorkspaceId)
                 .IsUnique()

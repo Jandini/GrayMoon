@@ -45,7 +45,8 @@ public sealed partial class WorkspaceRepositoryOperations(
     GrayMoon.App.Services.Policy.ReferenceImportGuard? referenceImportGuard = null,
     RepositoryStateFreshness? stateFreshness = null,
     IRepositoryStateDriftMonitor? stateDriftMonitor = null,
-    SyncRecomputeCoalescer? recomputeCoalescer = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
+    SyncRecomputeCoalescer? recomputeCoalescer = null,
+    WorkspaceLocalSettings? localSettings = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
 {
     internal const string NonEmptyFolderMessage =
         "This folder already contains files. Choose another Workspace name or move the existing files.";
@@ -490,19 +491,20 @@ public sealed partial class WorkspaceRepositoryOperations(
             await using var linkDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
             foreach (var resolvedId in plan.SourceRepositoryIds)
             {
-                linkDb.WorkspaceRepositories.Add(new WorkspaceRepositoryLink
-                {
-                    WorkspaceId = workspaceId,
-                    RepositoryId = resolvedId,
-                    Role = WorkspaceRepositoryRole.Source,
-                    SyncStatus = RepoSyncStatus.NeedsSync,
-                    // Set before the caller's first Sync, so a read-only repository is never cloned as a writable one.
-                    IsReference = plan.ReferenceBySourceRepositoryId.GetValueOrDefault(resolvedId),
-                });
+                // Set before the caller's first Sync, so a read-only repository is never cloned as a writable one. The
+                // definition's state is the shared state; this computer's overrides are reconciled afterwards.
+                linkDb.WorkspaceRepositories.Add(WorkspaceReferenceProjection.NewSource(
+                    workspaceId, resolvedId, plan.ReferenceBySourceRepositoryId.GetValueOrDefault(resolvedId)));
             }
 
             await linkDb.SaveChangesAsync(cancellationToken);
         }
+
+        // An adopted folder may already hold this computer's settings (graymoon.local.json): its overrides apply before
+        // the first Sync, each read only one only after the activation check of its existing checkout.
+        string? localSettingsProblem = null;
+        if (adoptExisting && localSettings is not null)
+            localSettingsProblem = (await localSettings.ReconcileAsync(workspaceId, verifyActivation: true, cancellationToken)).Problem;
 
         // The definition is the source of truth for version files; entries of repositories that are not here are skipped.
         var skippedVersionFiles = await manifestService.MergeVersionFilesIntoDatabaseAsync(
@@ -523,6 +525,9 @@ public sealed partial class WorkspaceRepositoryOperations(
             if (!written.Success)
                 warning = $"{done}, but the Workspace definition could not be written: {written.Error}";
         }
+
+        if (localSettingsProblem is not null)
+            warning = warning is null ? localSettingsProblem : $"{warning} {localSettingsProblem}";
 
         return (new RestoreWorkspaceResult
         {
@@ -930,10 +935,11 @@ public sealed partial class WorkspaceRepositoryOperations(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var workspace = await db.Workspaces.FirstAsync(w => w.WorkspaceId == workspaceId, cancellationToken);
-        if (workspace.ReferenceDefault == referenceDefault)
+        if (workspace.SharedReferenceDefault == referenceDefault)
             return;
 
-        workspace.ReferenceDefault = referenceDefault;
+        // The definition's default is the shared one; an override of this computer still wins.
+        WorkspaceReferenceProjection.SetSharedDefault(workspace, referenceDefault);
         await db.SaveChangesAsync(cancellationToken);
     }
 

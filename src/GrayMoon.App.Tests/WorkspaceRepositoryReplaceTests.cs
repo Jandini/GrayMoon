@@ -307,9 +307,9 @@ public sealed class WorkspaceRepositoryReplaceTests
         await catalog.UpdateAsync(fx.WorkspaceId, "test-workspace", [fx.RepositoryIds[1]], null);
         await using (var db = fx.Factory.CreateDbContext())
         {
-            (await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId)).ReferenceDefault = referenceDefault;
+            WorkspaceReferenceProjection.SetSharedDefault(await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId), referenceDefault);
             // The repository that stays has the opposite of the default, so a copied default would show.
-            (await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == fx.WorkspaceId)).IsReference = !referenceDefault;
+            WorkspaceReferenceProjection.SetShared(await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == fx.WorkspaceId), !referenceDefault);
             await db.SaveChangesAsync();
         }
 
@@ -331,14 +331,14 @@ public sealed class WorkspaceRepositoryReplaceTests
         await catalog.UpdateAsync(fx.WorkspaceId, "test-workspace", [fx.RepositoryIds[1]], null);
         await using (var db = fx.Factory.CreateDbContext())
         {
-            (await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId)).ReferenceDefault = referenceDefault;
-            (await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == fx.WorkspaceId)).IsReference = !referenceDefault;
+            WorkspaceReferenceProjection.SetSharedDefault(await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId), referenceDefault);
+            WorkspaceReferenceProjection.SetShared(await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == fx.WorkspaceId), !referenceDefault);
             await db.SaveChangesAsync();
         }
 
         // The circuit context forgets the membership it loaded before the removal; it may still hold the Workspace.
         var staleWorkspace = await fx.CircuitDb.Workspaces.AsNoTracking().SingleAsync(w => w.WorkspaceId == fx.WorkspaceId);
-        staleWorkspace.ReferenceDefault = !referenceDefault;
+        WorkspaceReferenceProjection.SetSharedDefault(staleWorkspace, !referenceDefault);
         fx.CircuitDb.ChangeTracker.Clear();
         fx.CircuitDb.Attach(staleWorkspace);
         await catalog.AddRepositoriesAsync(fx.WorkspaceId, fx.RepositoryIds);
@@ -355,7 +355,7 @@ public sealed class WorkspaceRepositoryReplaceTests
         await using var fx = await Fixture.CreateAsync(linkCount: 2);
         await using (var db = fx.Factory.CreateDbContext())
         {
-            (await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId)).ReferenceDefault = true;
+            WorkspaceReferenceProjection.SetSharedDefault(await db.Workspaces.SingleAsync(w => w.WorkspaceId == fx.WorkspaceId), true);
             await db.SaveChangesAsync();
         }
 

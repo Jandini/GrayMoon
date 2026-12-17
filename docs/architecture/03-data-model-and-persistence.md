@@ -139,6 +139,11 @@ Current strict steps:
 31  Agent skills switch                                    (Workspaces.AgentSkillsEnabled, default 1, section 4A)
 32  Merge authorizations rename and Return to Default      (IntegrationAuthorizations renamed MergeAuthorizations, ReturnToDefault column, section 18)
 33  Merge authorizations wrap                              (MergeAuthorizations.Wrap, default 0, section 18)
+34  Shared and local read only projections                 (WorkspaceRepositories.SharedIsReference / LocalIsReference,
+                                                           Workspaces.SharedReferenceDefault / LocalReferenceDefault / LocalSettingsProblem,
+                                                           section 4B. The shared columns are filled from IsReference and
+                                                           ReferenceDefault when added. The runner adds them before older steps
+                                                           too: step 16 loads links through EF)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -287,7 +292,11 @@ TotalFileConfigRepos
 HasSelfFileVersionToken
 TotalFileLines
 RepositoryType
-IsReference                bool, default false: read only in this Workspace (strict step 19); never true for Role = Workspace
+IsReference                bool, default false: read only in this Workspace on this computer (strict step 19), the effective
+                           value every reader uses; never true for Role = Workspace. Written only through
+                           WorkspaceReferenceProjection: LocalIsReference when set, else SharedIsReference (section 4B)
+SharedIsReference          bool, default false: read only for the team, the value graymoon.json carries (strict step 34)
+LocalIsReference           nullable bool: this computer's override from graymoon.local.json; null follows the team (strict step 34)
 ```
 
 It also owns one-to-one or one-to-many current projections such as PR, Actions, Git status, and Git change entries.
@@ -328,7 +337,12 @@ CiProvider                 WorkspaceCiProvider: None (0) | GitHubActions (1)
 ManagedFeatureStorageRoot  max 1000
 ManifestDriftDetectedAt    nullable DateTime (TEXT)
 PinnedAiProviderId         nullable, max 32 (claude | codex | cursor)
-ReferenceDefault           bool, default false: new Source repositories start read only (strict step 19)
+ReferenceDefault           bool, default false: new Source repositories start read only on this computer (strict step 19);
+                           effective: LocalReferenceDefault when set, else SharedReferenceDefault
+SharedReferenceDefault     bool, default false: graymoon.json workspace.reference (strict step 34)
+LocalReferenceDefault      nullable bool: graymoon.local.json workspace.reference (strict step 34)
+LocalSettingsProblem       nullable text: why graymoon.local.json is not in effect as written (unreadable, invalid, tracked
+                           by Git, or a read only override still pending its check), shown by the read only settings (strict step 34)
 Repositories               navigation to WorkspaceRepositoryLink
 ```
 
@@ -385,7 +399,8 @@ DB-owned    workspace.profile, workspace.reference, connectors, repositories (na
 File-owned  codegraph, mcp, agentSkills, ai, repositories[].tag / branch / commit pins   (kept on every rewrite;
             ignored by drift; mcp and agentSkills have copies on this computer, Workspaces.McpEnabled and
             Workspaces.AgentSkillsEnabled, see below)
-Never       anything local: the Workspace name (folder), pinned AI provider, credentials, paths, local ids
+Never       anything local: the Workspace name (folder), pinned AI provider, credentials, paths, local ids, the provider
+            and model a run used (recorded in graymoon.local.json, section 4B), this computer's read only choices
 ```
 
 ### Serialization and parsing
@@ -403,21 +418,21 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 
 `WorkspaceDefinitionRevisionPin.TryNormalize` decides which pin forms are valid: none, `tag` + `commit`, or `branch` + `commit` on an entry that is read only. `branch` with `tag`, `branch` without `commit`, and `branch` + `commit` on a writable entry are errors that name the repository.
 
-- `BuildFromDatabaseAsync` writes `workspace.reference` and every `repositories[].reference`. `WorkspaceRepositoryRevisionPins.CopyOnto` carries `branch` + `commit` from the file onto entries the database marks read only and drops them for the others; a tag pin is always carried.
+- `BuildFromDatabaseAsync` writes `workspace.reference` and every `repositories[].reference` from the shared columns (`SharedReferenceDefault`, `SharedIsReference`), never from the effective ones, so this computer's overrides never reach the shared file. `WorkspaceRepositoryRevisionPins.CopyOnto` carries `branch` + `commit` from the file onto entries the database marks read only and drops them for the others; a tag pin is always carried.
 - `SetRepositoryReferenceRevisionsAsync` records the branch and commit of a read only repository. It is called after a mode change, after a pull of a read only repository and after a manual switch of one, in the special context only. It returns a result and never throws: recording never fails the pull or switch that caused it; the next one records again.
 - `IWorkspaceManifestFile.ReadPinnedRevision` gives the Worker the commit and branch of an entry. `SyncRepositoryCommand.CheckoutPinnedCommitAsync` checks a freshly cloned read only Source out with `git checkout -B <branch> <commit>` and sets the upstream when `origin/<branch>` exists. A missing commit removes the clone and fails that repository's sync.
-- Restore (`RestoreDefinitionEvaluator`, `WorkspaceRepositoryOperations.RestoreIntoWorkspaceAsync`) sets `Workspaces.ReferenceDefault` and each link's `IsReference` before the first Sync. A folder that already exists and has unpushed commits is kept writable (`ReferenceImportGuard`) and the Workspaces page shows the warning.
+- Restore (`RestoreDefinitionEvaluator`, `WorkspaceRepositoryOperations.RestoreIntoWorkspaceAsync`) sets the shared default and each link's shared state before the first Sync. Import from disk then reconciles a `graymoon.local.json` the folder already holds (section 4B). A folder that already exists and has unpushed commits is kept writable on this computer (`ReferenceImportGuard` writes a local override; without a Workspace repository it changes the database) and the Workspaces page shows the warning.
 
 ### Writing
 
 - `BuildFromDatabaseAsync` produces the DB-owned parts, including `versionFiles`.
-- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph`, `ai`, `mcp` and `agentSkills` onto the result and keep `versionFiles` entries of repositories not linked here (`WithUnlinkedEntriesAsync`). An existing file that does not parse is replaced from the database alone. A read error fails the write.
-- `SetMcpEnabledAsync` writes `mcp` the same way (`SetCodeGraphEnabledAsync` and it share `SetFileOwnedSwitchAsync`) and then stores the value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call. `GetMcpSwitchAsync` reads the file and brings the copy in step (false without a Workspace repository); a read that fails leaves the copy as it was. The file stays the switch: a value pulled from the remote takes effect when Settings next reads it.
+- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph`, `ai`, `mcp` and `agentSkills` onto the result and keep `versionFiles` entries of repositories not linked here (`WithUnlinkedEntriesAsync`). An existing file that does not parse is never replaced: the write fails with "could not be read ... Nothing was written; fix the file by hand", because a rewrite from the database would lose the file-owned values. A read error fails the write.
+- `SetMcpEnabledAsync` writes the shared `mcp` the same way (`SetCodeGraphEnabledAsync` and it share `SetFileOwnedSwitchAsync`). `GetMcpSettingAsync` reads graymoon.json and graymoon.local.json and stores the effective value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call; a local file that cannot be trusted stores false (fail closed). `GetMcpSwitchAsync` returns that effective value (false without a Workspace repository); a shared read that fails leaves the copy as it was. The files stay the switch: a value pulled from the remote takes effect when Settings next reads it. `SetMcpLocalAsync` writes only graymoon.local.json.
 - `SetAgentSkillsEnabledAsync` writes `agentSkills` the same way and stores it in `Workspaces.AgentSkillsEnabled`. `GetMcpSwitchAsync` refreshes that copy too, with an absent value read as true, so a Workspace set up before the switch existed keeps its skills. The skills updater picks Workspaces by both copies and then reads the file (`GetMcpSwitchAsync`) before it installs anything, so a pulled `"agentSkills": false` or `"mcp": false`, or the 1 that strict step 31 sets before the file was read, never brings skills back; a Workspace whose file cannot be read is skipped and tried again.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles`; the Files page calls it after a configuration save, a configured file's removal and Update.
-- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when `codegraph` is true. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
-- Managed `.gitignore` (`ManagedGitIgnoreSection`): between `# <graymoon-repositories>` and `# </graymoon-repositories>`, one `/<Name>/` per Source (sorted) plus `/.codegraph/` when CodeGraph is on; lines outside the markers are preserved byte for byte; CRLF is kept when the file already uses it, else LF; a start marker with no end marker gets a new section appended.
+- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never writes a tracked file. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
+- Managed `.gitignore` (`ManagedGitIgnoreSection`): between `# <graymoon-repositories>` and `# </graymoon-repositories>`, one `/<Name>/` per Source (sorted) plus `/.codegraph/` and `/graymoon.local.json`, always, so no personal preference changes the shared `.gitignore`; lines outside the markers are preserved byte for byte; CRLF is kept when the file already uses it, else LF; a start marker with no end marker gets a new section appended.
 - `codegraph.json` (`CodeGraphConfigFile`): GrayMoon owns only `include` (`Name/` per Source); other properties are kept; a file whose root is not a JSON object is never overwritten.
 - Adopting an existing root that already is this repository leaves `.gitignore` and `graymoon.json` untouched (a rewrite would drop entries not yet imported).
 
@@ -442,6 +457,63 @@ Triggers: a full or single Sync that includes the Workspace repository, a Worksp
 **Incoming repositories.** The result also carries `IncomingRepositories`: the entries behind the added names, with URL, connector and read only state. `IWorkspaceIncomingRepositories` (`WorkspaceIncomingRepositories`) uses them. `WorkspaceSyncOperations` calls `AddAsync` after `SyncAsync`, `PullAsync` and `PullLevelAsync` in the special context; it does nothing unless the repositories the operation handled include the Workspace repository. It classifies each entry from stored data (linked already, a Feature exists, known to the repository list, a connector for the host or none), runs `IRepositoryCatalogRefresher.RefreshRepositoriesAsync` only when an unknown repository has a connector, links what is known as Source rows (`IsReference` from the file, inside `DbWriteConflict.RetryAsync`), then calls `MergeVersionFilesFromDefinitionAsync` and `WriteManagedGitIgnoreAsync` and compares again. It never writes `graymoon.json`. The facade syncs the added repositories in the same operation. Nothing about an attempt is stored: the banner's text comes from `DescribeAsync`, which classifies the same way without fetching, so it is always what the stored data says now.
 
 ---
+
+## 4B. This computer's settings (`graymoon.local.json`)
+
+`graymoon.local.json` sits next to `graymoon.json` in the root of the special Workspace's Workspace repository checkout. It holds the overrides of one person on one computer, so two people can restore the same definition and still choose their own AI models, CodeGraph, agent access and read only repositories without committing anything. There is one file per Workspace checkout: every context, a Feature included, uses the special Workspace's file, and it is never copied into a Feature worktree. A Workspace without a Workspace repository has no local file and keeps its state in the database as before. `GrayMoon.Common/Manifest/WorkspaceLocalManifest.cs` holds the model, the parser, the serializer and the resolver (`WorkspaceEffectiveSettings`).
+
+### Schema (`version` 1, sparse and strict)
+
+```text
+version                  required, 1; any other value is refused ("not supported by this GrayMoon")
+codegraph                bool or null: this computer's CodeGraph switch
+mcp                      bool or null: "Let AI agents use GrayMoon" on this computer
+workspace.reference      bool or null: this computer's read only default for Sources added later
+ai.providers[]           { provider, model? }: merged with the shared list by provider id (case ignored); a local entry
+                         replaces the shared one, a model left out means GrayMoon's default. No credentials or paths
+repositories[]           { repositoryUrl (normalized), reference: bool, referenceRevision?: { branch, commit } }
+                         referenceRevision only with reference: true and a full commit hash; never a tag
+```
+
+Null or absent inherits. Precedence is local, then shared, then the product default. A key the parser does not know, a shared-only key (`agentSkills`, `versionFiles`, `connectors`, `workspace.profile`, a repository `tag`, `branch` or `commit`), a duplicate provider or repository, or a type that does not fit makes the whole file invalid: it is shown as a problem and never rewritten. `Serialize` writes only what is set, with repositories sorted by normalized URL, two-space indent, LF and a trailing newline; choosing the shared value removes the override instead of repeating it.
+
+### Storage and Git hygiene
+
+`WorkspaceLocalSettings` (scoped) is the only reader and writer:
+
+- `ReadAsync` reads through the Worker (`GetFileContents`). With `checkGit` the Worker also says whether Git tracks the file; a tracked file is not trusted.
+- `UpdateAsync` serializes writes per Workspace, then runs the Worker's `PrepareLocalSettingsFile`: it refuses a tracked file (the message names `git rm --cached`; GrayMoon never untracks, never uses `assume-unchanged` or `skip-worktree`), and when the file is not ignored adds `/graymoon.local.json` to the local exclude of the common Git folder (`git rev-parse --git-path info/exclude`) and checks again. Only then does it read, apply the change and write with compare and swap (`WriteConditionalAsync`, the hash of the bytes read, `mustNotExist` for a new file). A conflict re-reads and re-applies, at most 3 times. A file that cannot be read or parsed is never overwritten. It does not touch the database.
+- The managed `.gitignore` section always lists `/graymoon.local.json` (section 4A), so a fresh clone ignores it without the exclude.
+
+### Database projection
+
+The file is the source of truth; the database holds a projection that readers use (`IsReference`, `ReferenceDefault`, `McpEnabled` stay the effective values, so every existing reader and the repository policy are unchanged). `WorkspaceReferenceProjection` (`Data/AppDbContext.Reference.cs`) is the only code that sets the shared and local columns and recomputes the effective one.
+
+`ReconcileAsync` brings the projection in step with the file:
+
+- A file that cannot be trusted (unreadable, invalid, tracked) keeps the last projection and stores the reason in `Workspaces.LocalSettingsProblem`. Without a connected Worker nothing is known and nothing changes.
+- A repository the file makes read only that is writable now goes through `ReferenceActivationChecker` first. One that is blocked, or cannot be checked, stays writable and is reported as pending ("Read only on this computer is pending: ..."), so work that is only on this machine is never stranded. The file is not rewritten; the next reconcile tries again.
+- It runs after every local change, when the Workspace page opens and wherever drift detection runs (`WorkspaceManifestHooks.ReconcileLocalSettingsInBackground`, under the structural lock and skipped while another operation holds it), and when Import from disk adopts a folder.
+
+New Sources (Add, the Workspace dialog's Save, Import, incoming repositories) get the shared default as their shared state; `AdoptNewSourcesAsync` then writes a local override for each when this computer's default differs, and reconciles.
+
+### What reads which file
+
+```text
+read only        IWorkspaceReferenceOperations: SetRepositoryAsync, SetAllAsync/SetDefaultAsync with Local, ResetLocalAsync
+                 write graymoon.local.json; SetAllAsync/SetDefaultAsync with Shared write the shared columns and graymoon.json
+revision         ReferenceRevisionRecorder: a repository read only by a local override records its head in
+                 repositories[].referenceRevision of the local file; one read only for the team records into graymoon.json
+ai               ReadAiAsync merges both; an untrusted local file fails the read. RecordAiProviderInUseAsync writes only the
+                 local file, and only when the effective entry does not name a model
+codegraph        GetCodeGraphSwitchAsync is effective (Create / Repair Feature, Workspace settings); codegraph.json and
+                 .gitignore follow only the shared switch. On this computer with no codegraph.json: setup is required
+mcp              McpEnabled is effective and fails closed; the client project files are shared wiring, written only by
+                 the team action (McpWorkspaceSetup.SetEnabledAsync); SetLocalAsync writes the context files only
+drift            compares graymoon.json with the shared projection only; local problems are not drift
+```
+
+Old GrayMoon versions ignore `graymoon.local.json`, so on such a version only the shared settings apply.
 
 ## 5. Branch and tag inventory
 

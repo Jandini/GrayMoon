@@ -1,6 +1,6 @@
-# Local workspace manifest — implementation plan
+# Local workspace manifest - implementation plan
 
-Baseline: mcp 7d2c547eec69eea3509fb8768c344523b713de06. Read [design](local-workspace-manifest-design.md) first. Implement end-to-end, not just serialization. Skills unchanged. No production code is changed by these documents.
+Status: implemented; the decisions taken are listed in the [design](local-workspace-manifest-design.md), "Decisions made during implementation". Baseline: mcp 7d2c547eec69eea3509fb8768c344523b713de06. Read [design](local-workspace-manifest-design.md) first. Implement end-to-end, not just serialization. Skills unchanged. No production code is changed by these documents.
 
 ## 0. Characterize current code
 Re-read branch head and AGENTS.md. Enumerate all reads/writes of WorkspaceManifest, IsReference, ReferenceDefault, reference revisions, ReadAiAsync, RecordAiProviderInUseAsync, Get/SetCodeGraphSwitch, Get/SetMcpSwitch, McpEnabled, ForContext, SyncDefinitionToDiskAsync, and direct Worker file commands. Trace remote restore/import, sync/drift resolution, membership/profile changes, checkout/tag, feature create/repair/remove, AI commit/PR generation, MCP grant/context/access, Changes/stage/evidence and UI. Inventory call sites in implementation PR; distinguish operation mutexes from read-only reference flags. Run baseline tests. This plan is grounded in manifest, reference operations/policy, managed ignore and MCP setup source; exhaustive call-site inventory and runtime/client compatibility remain implementation gates.

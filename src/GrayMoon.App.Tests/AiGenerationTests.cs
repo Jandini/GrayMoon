@@ -98,6 +98,13 @@ public sealed class AiGenerationTests
         /// <summary>When set, the Worker refuses to write graymoon.json with this message.</summary>
         public string? DefinitionWriteError { get; set; }
 
+        /// <summary>This computer's settings file, graymoon.local.json, where the provider in use is recorded.</summary>
+        public required LocalSettingsDisk Local { get; init; }
+
+        /// <summary>The ai.providers entries of graymoon.local.json, as <see cref="AiEntries"/> gives them for graymoon.json.</summary>
+        public string[] LocalAiEntries() =>
+            Local.Manifest?.Ai is { } providers ? [.. providers.Select(p => p.Model is null ? p.Provider : p.Provider + "=" + p.Model)] : [];
+
         /// <summary>The ai.providers entries of the definition as it is on disk now, as "provider=model" ("provider" alone without a model).</summary>
         public string[] AiEntries() =>
             new WorkspaceManifestFile().TryParse(ManifestContent, out var manifest, out _) && manifest?.Ai is { } ai
@@ -117,7 +124,8 @@ public sealed class AiGenerationTests
     {
         var fixture = await ManifestTestFixture.CreateAsync();
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
-        var manifestService = fixture.CreateService();
+        var local = new LocalSettingsDisk();
+        var manifestService = fixture.CreateService(LocalSettingsDisk.CreateService(fixture));
         await using var db = await fixture.Factory.CreateDbContextAsync();
         var ids = await db.Repositories.ToDictionaryAsync(r => r.RepositoryName, r => r.RepositoryId);
 
@@ -125,6 +133,7 @@ public sealed class AiGenerationTests
         var harness = new Harness
         {
             Fixture = fixture,
+            Local = local,
             Workspace = workspace,
             RepositoryIds = ids,
             Environment = environment,
@@ -146,7 +155,7 @@ public sealed class AiGenerationTests
         };
         harness.ManifestContent = Definition(await manifestService.BuildFromDatabaseAsync(workspace.WorkspaceId) with { Ai = ai });
 
-        fixture.Bridge.Handler = (command, args) => command switch
+        fixture.Bridge.Handler = local.Wrap((command, args) => command switch
         {
             "GetFileContents" => new WorkerCommandResponse(true, new { content = harness.ManifestContent }, null),
             WorkerHubMethods.GetHostInfo => new WorkerCommandResponse(true, new
@@ -169,7 +178,7 @@ public sealed class AiGenerationTests
             WorkerHubMethods.WriteRepositoryFile => WriteDefinition(harness, ManifestTestFixture.ToJson(args)),
             WorkerHubMethods.GenerateAiText => new WorkerCommandResponse(true, harness.GenerationFor?.Invoke(ManifestTestFixture.ToJson(args)) ?? harness.Generation, null),
             _ => new WorkerCommandResponse(false, null, $"unexpected {command}"),
-        };
+        });
         return harness;
     }
 
@@ -944,10 +953,12 @@ public sealed class AiGenerationTests
     private static AiCommitScope OneRepositoryScope(Harness h) =>
         new(h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.All, [new(h.RepositoryIds["Api"], "main")]);
 
-    private static int DefinitionWrites(Harness h) => h.Sent.Count(s => s.Command == WorkerHubMethods.WriteRepositoryFile);
+    /// <summary>Writes of graymoon.json. Recording the provider in use never writes it.</summary>
+    private static int DefinitionWrites(Harness h) => h.Sent.Count(s => s.Command == WorkerHubMethods.WriteRepositoryFile
+        && s.Args.GetProperty("filePath").GetString() != WorkspaceLocalManifestFile.FileName);
 
     [Fact]
-    public async Task A_run_writes_the_provider_and_the_default_model_it_sent_into_the_definition_once()
+    public async Task A_run_writes_the_provider_and_the_default_model_it_sent_into_this_computers_settings_once()
     {
         await using var h = await CreateHarnessAsync();
         h.Evidence = request => EvidenceFor(request);
@@ -957,16 +968,48 @@ public sealed class AiGenerationTests
 
         Assert.True(result.Success, result.Failure?.Message);
         Assert.Null(result.Warning);
-        Assert.Equal(["claude=haiku"], h.AiEntries());
-        // Only the ai section was added: without it the definition is the text it was.
-        Assert.True(new WorkspaceManifestFile().TryParse(h.ManifestContent, out var written, out _));
-        Assert.Equal(before, Definition(written! with { Ai = null }));
+        Assert.Equal(["claude=haiku"], h.LocalAiEntries());
+        // The shared definition is never changed by a run, so an AI run leaves nothing to commit.
+        Assert.Equal(before, h.ManifestContent);
+        Assert.Equal(0, DefinitionWrites(h));
 
-        // The next run finds its model in the file and writes nothing.
+        // The next run finds its model in the local file and writes nothing.
         await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
 
-        Assert.Equal(1, DefinitionWrites(h));
+        Assert.Equal(1, h.Local.Writes);
         Assert.Equal(2, h.Sent.Count(s => s.Command == WorkerHubMethods.GenerateAiText));
+    }
+
+    [Fact]
+    public async Task This_computers_entry_wins_over_the_shared_one_and_another_computer_keeps_the_team_model()
+    {
+        await using var h = await CreateHarnessAsync(new WorkspaceManifestAi([new("claude", "sonnet")]));
+        h.Evidence = request => EvidenceFor(request);
+        h.Local.Content = WorkspaceLocalManifestFile.Serialize(WorkspaceLocalManifest.Empty with { Ai = [new("claude", "opus")] });
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        var generation = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText).Args;
+        Assert.Equal("opus", generation.GetProperty("model").GetString());
+        Assert.Equal(["claude=sonnet"], h.AiEntries());
+        Assert.Equal(0, h.Local.Writes);
+    }
+
+    [Fact]
+    public async Task A_local_file_that_cannot_be_parsed_stops_the_run_and_is_not_overwritten()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+        const string broken = "{ \"version\": 1, \"ai\": ";
+        h.Local.Content = broken;
+
+        var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText);
+        Assert.Equal(broken, h.Local.Content);
+        Assert.Equal(0, h.Local.Writes);
     }
 
     [Fact]
@@ -994,7 +1037,9 @@ public sealed class AiGenerationTests
         Assert.True(result.Success, result.Failure?.Message);
         var generation = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText).Args;
         Assert.Equal(AiProviderConfiguration.DefaultModel(AiProviderIds.Cursor), generation.GetProperty("model").GetString());
-        Assert.Equal(["future-tool=x1", "Cursor=" + AiProviderConfiguration.DefaultModel(AiProviderIds.Cursor), "claude=sonnet"], h.AiEntries());
+        // The shared entries stay as written; this computer records the model it sent for the one it used.
+        Assert.Equal(["future-tool=x1", "Cursor", "claude=sonnet"], h.AiEntries());
+        Assert.Equal([AiProviderIds.Cursor + "=" + AiProviderConfiguration.DefaultModel(AiProviderIds.Cursor)], h.LocalAiEntries());
     }
 
     [Fact]
@@ -1022,23 +1067,28 @@ public sealed class AiGenerationTests
 
         Assert.False(result.Success);
         Assert.Equal("The model haiku is not available.", result.Failure!.Message);
-        Assert.Equal(["claude=haiku"], h.AiEntries());
+        Assert.Equal(["claude=haiku"], h.LocalAiEntries());
+        Assert.Empty(h.AiEntries());
     }
 
     [Fact]
-    public async Task When_the_definition_cannot_be_written_the_text_is_kept_and_a_warning_says_so()
+    public async Task When_this_computers_settings_cannot_be_written_the_text_is_kept_and_a_warning_says_so()
     {
         await using var h = await CreateHarnessAsync();
         h.Evidence = request => EvidenceFor(request);
-        h.DefinitionWriteError = "The file is in use.";
+        // Git tracks graymoon.local.json, so writing it would share it: nothing is written.
+        h.Local.Tracked = true;
 
         var result = await h.Operations.GenerateCommitMessageAsync(OneRepositoryScope(h), AiProviderIds.Claude, progress: null, CancellationToken.None);
 
         Assert.True(result.Success, result.Failure?.Message);
         Assert.Equal("Add the feature\n\nDetails.", result.Value!.Message);
         Assert.Equal(AiGenerationWarningCodes.DefinitionNotUpdated, result.Warning!.Code);
-        Assert.Equal("graymoon.json could not be updated with the Claude model in use: The file is in use.", result.Warning.Message);
-        Assert.Empty(h.AiEntries());
+        Assert.Equal(
+            $"graymoon.local.json could not be updated with the Claude model in use: {GrayMoon.App.Services.WorkspaceManifest.WorkspaceLocalSettings.TrackedMessage}",
+            result.Warning.Message);
+        Assert.Null(h.Local.Content);
+        Assert.Equal(0, DefinitionWrites(h));
     }
 
     [Fact]

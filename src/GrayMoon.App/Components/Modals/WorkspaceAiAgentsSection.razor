@@ -5,7 +5,7 @@
 @inject WorkerNoticeService WorkerNotice
 @inject ILogger<WorkspaceAiAgentsSection> Logger
 
-@* "Use GrayMoon" for one Workspace: the "mcp" switch of its graymoon.json and the AI clients' project files. Applied at
+@* "Use GrayMoon" for one Workspace: the switch is this computer's (graymoon.local.json); "Save for the team" writes the "mcp" switch of graymoon.json and the AI clients' project files. Applied at
    once, not with the dialog's Save. Tokens and what each client may do stay in Settings, because they belong to this
    computer, not to the Workspace. *@
 <div class="mb-0 workspace-ai-agents-section">
@@ -20,6 +20,28 @@
                    @onchange="OnChangedAsync" />
         </div>
     </div>
+    @if (_status?.Setting is { } setting && _status.HasWorkspaceRepository)
+    {
+        <div class="d-flex flex-nowrap align-items-center gap-2 mt-1">
+            <span class="form-text m-0 text-nowrap">@SourceText(setting)</span>
+            @if (setting.Local is not null)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
+                        title="Remove this computer's choice; the team's setting applies"
+                        @onclick="UseSharedAsync">Use shared</button>
+            }
+            @if (setting.Effective.Value == true && setting.Shared != true || setting.Effective.Value != true && setting.Shared == true)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
+                        title="Writes graymoon.json and the AI tools' project files, which you commit"
+                        @onclick="SaveForTeamAsync">Save for the team</button>
+            }
+        </div>
+        @if (setting.LocalProblem is { } localProblem)
+        {
+            <Callout Severity="MessageSeverity.Warning" Text="@localProblem" Class="mt-2 mb-0" Role="status" />
+        }
+    }
 
     <div class="d-flex align-items-start justify-content-between gap-3 mt-3">
         <div>
@@ -70,8 +92,8 @@
         null when _loadedFor is null => "Reading graymoon.json...",
         null => "graymoon.json could not be read.",
         { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored in its graymoon.json.",
-        { Switch: not true, AgentSkills: true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor and installs GrayMoon's skills. No token is written.",
-        { Switch: not true } => "Off. On adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
+        { Switch: not true, AgentSkills: true } => "Off. On lets AI agents use GrayMoon on this computer and installs GrayMoon's skills; Save for the team adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
+        { Switch: not true } => "Off. On lets AI agents use GrayMoon on this computer; Save for the team adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
         var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
     };
 
@@ -82,6 +104,14 @@
         { Switch: not true } => "Off: turning on the switch above sets up only the MCP server.",
         { AgentSkills: true } => $"On. The skills are in .agents/skills and .claude/skills, recorded in {AgentSkillsManifest.FilePath}. Off removes every skill file nobody has changed.",
         _ => "Off. AI agents get only the MCP server. On installs GrayMoon's skills in .agents/skills and .claude/skills.",
+    };
+
+    /// <summary>Where the switch's value comes from.</summary>
+    public static string SourceText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) => setting.Effective.Source switch
+    {
+        GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => "Set on this computer.",
+        GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared => "The team's setting.",
+        _ => "Not set by the team.",
     };
 
     public static string FileState(McpClientFileState state) => state switch
@@ -125,12 +155,15 @@
         _message = null;
         try
         {
-            var problems = await McpSetup.SetEnabledAsync(WorkspaceId, enabled);
+            // This computer only (graymoon.local.json): the switch never changes a tracked file. Choosing the team's
+            // value removes the override.
+            var shared = _status?.Setting?.Shared;
+            var problems = await McpSetup.SetLocalAsync(WorkspaceId, enabled == (shared == true) ? null : enabled);
             _status = await McpSetup.GetStatusAsync(WorkspaceId);
             if (problems.Count == 0)
                 Show(enabled
-                    ? "AI agents can use GrayMoon here. The files are in the Workspace repository's Git Changes."
-                    : "AI agents can no longer use GrayMoon here.", MessageSeverity.Info);
+                    ? "AI agents can use GrayMoon here, on this computer."
+                    : "AI agents can no longer use GrayMoon here, on this computer.", MessageSeverity.Info);
             else
                 Show(string.Join(" ", problems), MessageSeverity.Warning);
         }
@@ -181,6 +214,54 @@
         {
             _busy = false;
             _skillsAttempt++;
+        }
+    }
+
+    private Task UseSharedAsync() =>
+        RunActionAsync(
+            () => McpSetup.SetLocalAsync(WorkspaceId, null),
+            "This computer follows the team's setting.");
+
+    /// <summary>The team action: the effective value becomes the shared one, with the AI tools' project files.</summary>
+    private Task SaveForTeamAsync()
+    {
+        var enabled = _status?.Setting?.Effective.Value == true;
+        return RunActionAsync(
+            async () =>
+            {
+                var problems = (await McpSetup.SetEnabledAsync(WorkspaceId, enabled)).ToList();
+                // The value is now the team's, so this computer's override is no longer needed.
+                if (problems.Count == 0)
+                    problems.AddRange(await McpSetup.SetLocalAsync(WorkspaceId, null));
+                return problems;
+            },
+            enabled
+                ? "Saved for the team. The files are in the Workspace repository's Git Changes."
+                : "Saved for the team. The change is in the Workspace repository's Git Changes.");
+    }
+
+    private async Task RunActionAsync(Func<Task<IReadOnlyList<string>>> action, string done)
+    {
+        if (_busy || WorkerNotice.RefuseIfUnavailable())
+            return;
+
+        _busy = true;
+        _message = null;
+        try
+        {
+            var problems = await action();
+            _status = await McpSetup.GetStatusAsync(WorkspaceId);
+            Show(problems.Count == 0 ? done : string.Join(" ", problems), problems.Count == 0 ? MessageSeverity.Info : MessageSeverity.Warning);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Changing the AI agent setup of Workspace {WorkspaceId} failed", WorkspaceId);
+            Show(ex.Message, MessageSeverity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            _attempt++;
         }
     }
 

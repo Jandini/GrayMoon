@@ -218,6 +218,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<PullRequestEvidenceCache>();
         services.AddScoped<IWorkspaceAiGenerationOperations, WorkspaceAiGenerationOperations>();
         services.AddSingleton<IWorkspaceManifestFile, WorkspaceManifestFile>();
+        services.AddScoped<GrayMoon.App.Services.WorkspaceManifest.WorkspaceLocalSettings>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService, GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceIncomingRepositories, GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories>();
         services.AddScoped<GrayMoon.App.Services.WorkspaceManifest.IRemoteWorkspaceManifestReader, GrayMoon.App.Services.WorkspaceManifest.GitHubRemoteWorkspaceManifestReader>();

@@ -262,13 +262,21 @@ text says "read only" (no hyphen); identifiers say `Reference`, never `ReadOnly`
 3. **Enforce in the service** - a check in a page or dialog alone does not
    protect REST and background callers.
 4. **Mode changes go through `IWorkspaceReferenceOperations`** - never set
-   `IsReference` or `Workspace.ReferenceDefault` directly. The facade takes the
-   structural Workspace lock, runs the activation check (unpushed commits in the
-   Workspace checkout or a Feature worktree refuse the change), writes the
-   database, then `graymoon.json`, then the recorded branch and commit.
+   `IsReference`, `SharedIsReference`, `LocalIsReference` or the
+   `ReferenceDefault` columns directly; `WorkspaceReferenceProjection` is their
+   only writer. The facade takes the structural Workspace lock and runs the
+   activation check (unpushed commits in the Workspace checkout or a Feature
+   worktree refuse the change) for every repository that becomes read only on
+   this computer, whichever file makes it so. Scope `Local` writes
+   `graymoon.local.json` first, then the database, then reconciles; scope
+   `Shared` writes the database, then `graymoon.json`, then the recorded branch
+   and commit. A local choice wins; `graymoon.json` is built from the shared
+   columns only. See "This computer's settings" in
+   `docs/architecture/03-data-model-and-persistence.md`.
 5. **Recording never fails the cause** - the branch and commit of a read only
-   repository are recorded in `graymoon.json` after a mode change, a pull or a
-   manual switch in the special context
+   repository are recorded after a mode change, a pull or a manual switch in
+   the special context: in `graymoon.local.json` when a local override makes it
+   read only, else in `graymoon.json`
    (`SetRepositoryReferenceRevisionsAsync`). A failed write is reported and the
    pull or switch still succeeds. Nothing is recorded from a Feature.
 6. **Features** - a snapshot has no Feature branch; every checkout in it is

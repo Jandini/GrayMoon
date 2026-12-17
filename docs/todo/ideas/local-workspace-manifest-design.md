@@ -1,6 +1,24 @@
-# Local workspace manifest — design
+# Local workspace manifest - design
 
-Status: proposed. Baseline: mcp, 7d2c547eec69eea3509fb8768c344523b713de06. Companion: [implementation plan](local-workspace-manifest-implementation.md).
+Status: implemented. The current behavior is described in `docs/architecture/03-data-model-and-persistence.md`, "This computer's settings (`graymoon.local.json`)"; this note keeps the reasoning and the decisions. Baseline: mcp, 7d2c547eec69eea3509fb8768c344523b713de06. Companion: [implementation plan](local-workspace-manifest-implementation.md).
+
+## Decisions made during implementation
+
+Every claim under "Current implementation" was checked against the code before work started and held.
+
+1. **Effective columns stay.** `IsReference`, `ReferenceDefault` and `McpEnabled` remain the effective values every reader and the repository policy use. Shared and local projections were added beside them (`SharedIsReference`, `LocalIsReference`, `SharedReferenceDefault`, `LocalReferenceDefault`, `LocalSettingsProblem`, strict step 34, backfilled from the effective columns). `WorkspaceReferenceProjection` is their only writer.
+2. **The file is the source of truth.** The database holds a projection of `graymoon.local.json`; `ReconcileAsync` rebuilds it. `graymoon.json` is built only from the shared columns.
+3. **A blocked activation from an outside or hand edit stays writable.** It is not rewritten in the file; it is reported as pending in `LocalSettingsProblem` and retried on the next reconcile.
+4. **An untrusted local file** (unreadable, invalid, tracked by Git) keeps the last projection, turns MCP off here (fail closed), makes AI reads fail with the reason, and refuses every local write. It is never overwritten.
+5. **Sparse writes.** A local choice equal to the shared value removes the override.
+6. **New Sources** start with the shared default; `AdoptNewSourcesAsync` then writes a local override when this computer's default differs.
+7. **Shared reads honor `ForContext`;** the local file always uses the canonical special Workspace path.
+8. **Strict parse.** An unknown key, a shared-only key or a duplicate refuses the whole file.
+9. **CodeGraph locally** never writes `codegraph.json` or `.gitignore`. Turned on here without `codegraph.json`, setup is reported as required and no index is built.
+10. **MCP locally** never writes client project files; it writes context files, installs skills when enabled and turns the access state on. When no client file lists GrayMoon, a notice says so.
+11. **AI usage** is recorded only in `graymoon.local.json`.
+12. **Reconcile** does nothing while the Worker is offline. The background reconcile runs under the structural lock (overlay key `/workspaces/{id}/local-settings`) and is skipped while another operation holds it.
+13. **An unparseable `graymoon.json`** is no longer replaced from the database: the authoritative write fails and says to fix the file by hand.
 
 ## Objective
 Multiple developers must be able to restore the same workspace and independently choose AI models, indexing, MCP access and the repositories they work on, without committing personal preferences. Preserve reproducibility of shared definitions and existing safety checks. No changes to agentSkills, its installation/update mechanism or ownership files; plugin migration is out of scope.

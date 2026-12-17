@@ -49,18 +49,39 @@ public interface IWorkspaceManifestService
     Task<OperationResult> WriteManagedGitIgnoreAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// True when the Workspace definition (<c>graymoon.json</c> of the special Workspace) has <c>"codegraph": true</c>.
-    /// False when the property is false or absent, when there is no Workspace repository, or when it cannot be read.
-    /// Never throws.
+    /// True when CodeGraph is on for this computer: <c>"codegraph": true</c> in <c>graymoon.local.json</c>, else in the
+    /// Workspace definition (<c>graymoon.json</c> of the target context). False when the effective value is false or
+    /// absent, when there is no Workspace repository, or when it cannot be read. Never throws.
     /// </summary>
     Task<bool> IsCodeGraphEnabledAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The workspace-wide CodeGraph switch from <c>graymoon.json</c>. <c>true</c> or <c>false</c> when the definition
-    /// sets <c>codegraph</c>. Null when the property is absent, there is no Workspace repository, no definition, or it
-    /// cannot be read. Never throws. An explicit false turns the integration off; null does not.
+    /// The effective CodeGraph switch: this computer's <c>codegraph</c> (<c>graymoon.local.json</c>), else the shared one
+    /// (<c>graymoon.json</c>). Null when neither sets it, there is no Workspace repository, or it cannot be read. Never
+    /// throws. An explicit false turns the integration off; null does not.
     /// </summary>
     Task<bool?> GetCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The shared CodeGraph switch of <c>graymoon.json</c> only. It alone decides whether GrayMoon maintains the shared
+    /// <c>codegraph.json</c>; this computer's override never changes a tracked file. Never throws.
+    /// </summary>
+    Task<bool?> GetSharedCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
+
+    /// <summary>The CodeGraph switch with its shared value, this computer's override and the effective result. Never throws.</summary>
+    async Task<WorkspaceSwitchSetting> GetCodeGraphSettingAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        var shared = await GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
+        return new WorkspaceSwitchSetting(shared, null, new WorkspaceEffectiveSwitch(shared, shared is null ? WorkspaceSettingSource.Default : WorkspaceSettingSource.Shared));
+    }
+
+    /// <summary>
+    /// Sets this computer's CodeGraph switch in <c>graymoon.local.json</c> (null: use the shared one). Changes no tracked
+    /// file. Fails when there is no Workspace repository or the local file cannot be written.
+    /// </summary>
+    Task<OperationResult> SetCodeGraphLocalAsync(int workspaceId, bool? enabled, CancellationToken cancellationToken = default) =>
+        Task.FromResult(OperationResult.Fail("Settings for this computer are not available."));
 
     /// <summary>
     /// Writes <c>"codegraph": true</c> or <c>false</c> into <c>graymoon.json</c> and leaves every other property alone.
@@ -69,11 +90,30 @@ public interface IWorkspaceManifestService
     Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The "Let AI agents use GrayMoon" switch (<c>"mcp"</c>) from <c>graymoon.json</c>. Null when absent, when there is
-    /// no Workspace repository, or the definition cannot be read. Never throws. Also brings this computer's copy of the
-    /// switch (<c>Workspaces.McpEnabled</c>, which the agent endpoint reads) in step with the file.
+    /// The effective "Let AI agents use GrayMoon" switch (<c>"mcp"</c>): this computer's (<c>graymoon.local.json</c>),
+    /// else the shared one (<c>graymoon.json</c>). Null when neither sets it, when there is no Workspace repository, or
+    /// the definition cannot be read. Never throws. Also brings this computer's copy of the switch
+    /// (<c>Workspaces.McpEnabled</c>, which the agent endpoint reads) in step with the files; a local file that cannot be
+    /// trusted stores off. It never authorizes a client by itself: the grants still decide.
     /// </summary>
     Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The "mcp" switch with its shared value, this computer's override and the effective result, refreshing the stored
+    /// copy like <see cref="GetMcpSwitchAsync"/>. Null when the definition cannot be read. Never throws.
+    /// </summary>
+    async Task<WorkspaceSwitchSetting?> GetMcpSettingAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        var shared = await GetMcpSwitchAsync(workspaceId, cancellationToken);
+        return new WorkspaceSwitchSetting(shared, null, new WorkspaceEffectiveSwitch(shared, shared is null ? WorkspaceSettingSource.Default : WorkspaceSettingSource.Shared));
+    }
+
+    /// <summary>
+    /// Sets this computer's "mcp" switch in <c>graymoon.local.json</c> (null: use the shared one) and refreshes the stored
+    /// copy. Writes no client file. Fails when there is no Workspace repository or the local file cannot be written.
+    /// </summary>
+    Task<OperationResult> SetMcpLocalAsync(int workspaceId, bool? enabled, CancellationToken cancellationToken = default) =>
+        Task.FromResult(OperationResult.Fail("Settings for this computer are not available."));
 
     /// <summary>
     /// Writes <c>"mcp": true</c> or <c>false</c> into <c>graymoon.json</c>, leaving every other property alone, and
@@ -91,19 +131,18 @@ public interface IWorkspaceManifestService
     Task<OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The <c>ai</c> section of the Workspace definition (<c>graymoon.json</c> of the special Workspace): per-provider
-    /// model choices. Null with no error when there is no Workspace repository, no definition or no <c>ai</c> section;
-    /// an error when the definition exists but cannot be read or parsed, so the caller never silently ignores a broken file.
+    /// The effective <c>ai</c> section: the per-provider model choices of the Workspace definition (<c>graymoon.json</c>),
+    /// with each provider this computer lists in <c>graymoon.local.json</c> replaced by its entry. Null with no error when
+    /// there is no Workspace repository and no section in either file; an error when either file exists but cannot be
+    /// read or parsed, so the caller never silently ignores a broken file.
     /// </summary>
     Task<(WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Records in the <c>ai</c> section of the special Workspace's <c>graymoon.json</c> that
-    /// <paramref name="providerId"/> was used with <paramref name="model"/> (null: the CLI default, written without a
-    /// model). Adds the provider's entry, or fills in the model of an entry that names none; an entry that names a
-    /// model and every other property stay as written. Writes only when the file changes, in the working tree; the user
-    /// commits it. Succeeds without writing when the Workspace has no Workspace repository or no definition file.
-    /// Never throws.
+    /// Records in this computer's <c>graymoon.local.json</c> that <paramref name="providerId"/> was used with
+    /// <paramref name="model"/> (null: the CLI default, written without a model), unless the effective <c>ai</c> section
+    /// already names a model for it. Never writes the shared <c>graymoon.json</c>, so an AI run leaves no change to commit.
+    /// Succeeds without writing when the Workspace has no Workspace repository. Never throws.
     /// </summary>
     Task<OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default);
 

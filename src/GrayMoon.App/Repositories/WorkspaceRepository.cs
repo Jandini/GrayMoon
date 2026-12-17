@@ -583,7 +583,7 @@ public sealed class WorkspaceRepository(
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var workspace = await db.Workspaces.AsNoTracking()
             .Where(w => w.WorkspaceId == workspaceId)
-            .Select(w => new { w.ReferenceDefault })
+            .Select(w => new { w.SharedReferenceDefault })
             .FirstOrDefaultAsync(cancellationToken);
         if (workspace is null)
             return GrayMoon.Application.Workspaces.AddRepositoriesResult.Refused("Workspace not found.");
@@ -613,16 +613,10 @@ public sealed class WorkspaceRepository(
         if (toAdd.Count > 0)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            // A new Source starts with the shared default; a different default of this computer is applied from
+            // graymoon.local.json afterwards (WorkspaceLocalSettings.AdoptNewSourcesAsync).
             foreach (var repositoryId in toAdd)
-            {
-                db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink
-                {
-                    WorkspaceId = workspaceId,
-                    RepositoryId = repositoryId,
-                    SyncStatus = RepoSyncStatus.NeedsSync,
-                    IsReference = workspace.ReferenceDefault,
-                });
-            }
+                db.WorkspaceRepositories.Add(WorkspaceReferenceProjection.NewSource(workspaceId, repositoryId, workspace.SharedReferenceDefault));
 
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -651,24 +645,16 @@ public sealed class WorkspaceRepository(
         if (toAdd.Count == 0)
             return;
 
-        // A new Source starts with the Workspace's read-only default. Read as a value from the database: this
-        // context is circuit-scoped and may hold the Workspace as it was before the default changed.
+        // A new Source starts with the Workspace's shared read-only default. Read as a value from the database: this
+        // context is circuit-scoped and may hold the Workspace as it was before the default changed. Existing links
+        // are not touched; this computer's default is applied from graymoon.local.json afterwards.
         var referenceDefault = await _dbContext.Workspaces
             .AsNoTracking()
             .Where(w => w.WorkspaceId == workspaceId)
-            .Select(w => w.ReferenceDefault)
+            .Select(w => w.SharedReferenceDefault)
             .FirstOrDefaultAsync(cancellationToken);
         foreach (var repositoryId in toAdd)
-        {
-            _dbContext.WorkspaceRepositories.Add(new WorkspaceRepositoryLink
-            {
-                WorkspaceId = workspaceId,
-                RepositoryId = repositoryId,
-                SyncStatus = RepoSyncStatus.NeedsSync,
-                // Existing links are not touched.
-                IsReference = referenceDefault
-            });
-        }
+            _dbContext.WorkspaceRepositories.Add(WorkspaceReferenceProjection.NewSource(workspaceId, repositoryId, referenceDefault));
 
         await _dbContext.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("Persistence: saved WorkspaceRepository links. Action=AddRepositories, WorkspaceId={WorkspaceId}, Added={AddedCount}, RepositoryIds=[{RepositoryIds}]",
@@ -822,18 +808,10 @@ public sealed class WorkspaceRepository(
         var referenceDefault = toAdd.Count > 0
             && await db.Workspaces
                 .Where(w => w.WorkspaceId == workspaceId)
-                .Select(w => w.ReferenceDefault)
+                .Select(w => w.SharedReferenceDefault)
                 .FirstOrDefaultAsync();
         foreach (var repositoryId in toAdd)
-        {
-            db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink
-            {
-                WorkspaceId = workspaceId,
-                RepositoryId = repositoryId,
-                SyncStatus = RepoSyncStatus.NeedsSync,
-                IsReference = referenceDefault
-            });
-        }
+            db.WorkspaceRepositories.Add(WorkspaceReferenceProjection.NewSource(workspaceId, repositoryId, referenceDefault));
 
         if (toAdd.Count > 0)
             await db.SaveChangesAsync();

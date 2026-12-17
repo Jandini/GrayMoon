@@ -162,8 +162,8 @@ public sealed class ReferenceRestoreTests
     {
         await using var ctx = await CreateAsync();
         var graph = await SeedGraphAsync(ctx);
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = true);
-        await MutateLinkAsync(ctx, graph.ConsumerId, link => link.IsReference = true);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, true));
+        await MutateLinkAsync(ctx, graph.ConsumerId, link => WorkspaceReferenceProjection.SetShared(link, true));
         RespondInspect(ctx, path => path.Contains(ProducerName, StringComparison.OrdinalIgnoreCase) ? Unpushed(3) : Clean());
 
         var warnings = await ApplyGuardAsync(ctx, graph.ProducerId, graph.ConsumerId);
@@ -193,7 +193,7 @@ public sealed class ReferenceRestoreTests
     {
         await using var ctx = await CreateAsync();
         var graph = await SeedGraphAsync(ctx);
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = true);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, true));
         RespondInspect(ctx, _ =>
         {
             var response = Clean();

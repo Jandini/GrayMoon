@@ -22,7 +22,19 @@ public sealed partial class WorkspaceRepositoryOperations
             {
                 // Planned under the lock, so the membership read is the one the write sees.
                 added = await workspaceRepository.AddSourceLinksAsync(workspaceId, repositoryIds, token);
-                return added.Success ? OperationResult.Ok() : OperationResult.Fail(added.Refusal!);
+                if (!added.Success)
+                    return OperationResult.Fail(added.Refusal!);
+
+                // A new Source starts with the shared default; this computer's default (graymoon.local.json) then
+                // applies, still under the lock, so no operation sees the new link in between.
+                if (localSettings is not null && added.Added.Count > 0)
+                {
+                    var problem = await localSettings.AdoptNewSourcesAsync(workspaceId, added.Added, token);
+                    if (problem is not null)
+                        added = added with { Warning = problem };
+                }
+
+                return OperationResult.Ok();
             },
             cancellationToken);
         return added ?? AddRepositoriesResult.Refused(outcome.Error ?? "No repository was added.");

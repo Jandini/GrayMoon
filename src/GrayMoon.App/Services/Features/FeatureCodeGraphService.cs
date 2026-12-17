@@ -4,6 +4,7 @@ using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
+using CodeGraphConfig = GrayMoon.App.Services.WorkspaceManifest.CodeGraphConfigFile;
 
 namespace GrayMoon.App.Services.Features;
 
@@ -40,6 +41,9 @@ public sealed class FeatureCodeGraphService(
     /// <summary>The Worker has a build to watch. An index that is already there does not open the overlay.</summary>
     public static bool ShouldWatch(string? outcome) => outcome is Started or AlreadyRunning;
 
+    /// <summary>The tracked CodeGraph configuration in the Workspace repository, read through the Worker.</summary>
+    private const string CodeGraphConfigPath = CodeGraphConfig.FilePath;
+
     /// <summary>
     /// Whether Create Feature indexes the new Feature root when nobody chose otherwise: the CodeGraph CLI is installed
     /// (the last host check) and the Workspace definition switch is not an explicit <c>false</c>. An absent switch
@@ -53,6 +57,29 @@ public sealed class FeatureCodeGraphService(
         var codeGraphSwitch = await manifestService.GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
         var installed = (await installedTask).Read?.IsCodeGraphInstalled == true;
         return installed && codeGraphSwitch != false;
+    }
+
+    /// <summary>
+    /// Whether the Workspace repository of the context (the special Workspace when null) has <c>codegraph.json</c>. A
+    /// CodeGraph switch turned on for this computer only builds an index when it has, since the file is tracked and
+    /// only the team action writes it. A read that fails counts as no.
+    /// </summary>
+    public async Task<bool> HasWorkspaceConfigAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId? targetContextId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var contextId = targetContextId
+            ?? await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
+        if (args.WorkspaceRepositoryName is null)
+            return false;
+
+        var read = await GrayMoon.App.Services.WorkspaceManifest.WorkspaceRepositoryFileAccess.ReadAsync(
+            workerBridge, args, CodeGraphConfigPath, cancellationToken);
+        if (read.Error is not null)
+            logger.LogWarning("Could not read codegraph.json of Workspace {WorkspaceId}: {Error}", workspaceId, read.Error);
+        return read.Error is null && read.Found;
     }
 
     /// <summary>

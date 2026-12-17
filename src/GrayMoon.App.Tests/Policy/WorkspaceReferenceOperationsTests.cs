@@ -48,7 +48,7 @@ public sealed class WorkspaceReferenceOperationsTests
 
         Assert.Equal(WorkspaceReferenceAggregate.None, (await StateAsync(ctx)).Aggregate);
 
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = true);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, true));
         var mixed = await StateAsync(ctx);
         Assert.Equal(WorkspaceReferenceAggregate.Mixed, mixed.Aggregate);
         Assert.Equal(2, mixed.Repositories.Count);
@@ -152,7 +152,7 @@ public sealed class WorkspaceReferenceOperationsTests
         await using var ctx = await CreateAsync(manifest);
         var graph = await SeedGraphAsync(ctx);
         await MutateLinkAsync(ctx, graph.ConsumerId, link => link.Role = WorkspaceRepositoryRole.Workspace);
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = true);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, true));
 
         var result = await RunAsync(ctx, operations => operations.SetAllAsync(ctx.WorkspaceId, reference: false, alsoSetDefault: false));
 
@@ -355,7 +355,7 @@ public sealed class WorkspaceReferenceOperationsTests
     {
         var manifest = new FakeManifest();
         await using var ctx = await CreateWithReferenceProducerAsync(manifest);
-        await MutateLinkAsync(ctx, ctx.RepositoryId, link => link.IsReference = false);
+        await MutateLinkAsync(ctx, ctx.RepositoryId, link => WorkspaceReferenceProjection.SetShared(link, false));
         ctx.WorkerBridge.Respond("CommitSyncRepository", PulledResponse());
 
         await PullAsync(ctx, await ctx.GetSpecialContextIdAsync());
@@ -409,7 +409,7 @@ public sealed class WorkspaceReferenceOperationsTests
     {
         var manifest = new FakeManifest();
         await using var ctx = await CreateWithReferenceProducerAsync(manifest);
-        await MutateLinkAsync(ctx, ctx.RepositoryId, link => link.IsReference = false);
+        await MutateLinkAsync(ctx, ctx.RepositoryId, link => WorkspaceReferenceProjection.SetShared(link, false));
         ctx.WorkerBridge.Respond("CheckoutBranch", new CheckoutBranchResponse { Success = true, CurrentBranch = "release/1", Commit = Pulled });
 
         var body = await CheckoutAsync(ctx, await ctx.GetSpecialContextIdAsync(), "release/1");
@@ -465,7 +465,7 @@ public sealed class WorkspaceReferenceOperationsTests
         var manifest = new FakeManifest();
         await using var ctx = await CreateAsync(manifest);
         var graph = await SeedGraphAsync(ctx);
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = true);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, true));
 
         var warning = await ctx.Resolve<ReferenceRevisionRecorder>()
             .RecordAsync(ctx.WorkspaceId, [new ReferenceRevision(graph.ProducerId, "main", Pulled)]);
@@ -659,7 +659,7 @@ public sealed class WorkspaceReferenceOperationsTests
         Assert.DoesNotContain(progress.Messages, message =>
             message.Contains(ProducerName, StringComparison.Ordinal) || message.Contains(ConsumerName, StringComparison.Ordinal));
 
-        await MutateLinkAsync(ctx, graph.ProducerId, link => link.IsReference = false);
+        await MutateLinkAsync(ctx, graph.ProducerId, link => WorkspaceReferenceProjection.SetShared(link, false));
         progress.Clear();
         var one = await RunAsync(ctx, operations =>
             operations.SetRepositoryAsync(ctx.WorkspaceId, graph.ProducerId, true, progress));
@@ -710,7 +710,7 @@ public sealed class WorkspaceReferenceOperationsTests
         await MutateLinkAsync(ctx, graph.ConsumerId, link => link.Role = WorkspaceRepositoryRole.Workspace);
         await MutateLinkAsync(ctx, graph.ProducerId, link =>
         {
-            link.IsReference = true;
+            WorkspaceReferenceProjection.SetShared(link, true);
             link.BranchName = "main";
             link.DefaultBranchName = "main";
         });
@@ -782,7 +782,7 @@ public sealed class WorkspaceReferenceOperationsTests
             .Select(call => JsonSerializer.SerializeToElement(call.Args).GetProperty("worktreePath").GetString()!)];
 
     /// <summary>Records what would be written to the Workspace definition; nothing is read or written.</summary>
-    private sealed class FakeManifest : IWorkspaceManifestService
+    internal sealed class FakeManifest : IWorkspaceManifestService
     {
         private readonly List<WorkspaceRepositoryReferenceRevisionChange> _revisions = [];
         private readonly List<string> _log = [];

@@ -413,6 +413,8 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
             _loadedWorkspaceId = WorkspaceId;
             // Silent background cleanup of folders left by earlier Remove Feature runs (throttled per Workspace).
             FeatureFolderCleanup.RequestSweep(WorkspaceId);
+            // graymoon.local.json may have been edited or pulled while the page was closed.
+            GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestHooks.ReconcileLocalSettingsInBackground(ServiceScopeFactory, Logger, WorkspaceId);
             errorMessage = null;
             hasLoadedOnce = false;
             // Drop the previous workspace name so the selector shows a placeholder until the new

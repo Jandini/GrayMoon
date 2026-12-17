@@ -6,6 +6,7 @@ using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
+using GrayMoon.Common.Manifest;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Mcp;
@@ -25,7 +26,11 @@ public sealed record McpClientFileStatus(McpClientInfo Client, string Path, McpC
 /// <param name="Switch">The <c>mcp</c> value of graymoon.json; null when absent or unreadable.</param>
 /// <param name="HasWorkspaceRepository">False when the Workspace has no Workspace repository, so nothing can be stored.</param>
 /// <param name="AgentSkills">The <c>agentSkills</c> value of graymoon.json; true when absent.</param>
-public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository, IReadOnlyList<McpClientFileStatus> Files, bool AgentSkills = true);
+public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository, IReadOnlyList<McpClientFileStatus> Files, bool AgentSkills = true)
+{
+    /// <summary>The shared value, this computer's override and the effective result; null without a Workspace repository.</summary>
+    public WorkspaceSwitchSetting? Setting { get; init; }
+}
 
 /// <summary>
 /// Turns "Let AI agents use GrayMoon" on or off for one Workspace (design, "Client setup"): the <c>mcp</c> switch in
@@ -52,7 +57,8 @@ public sealed class McpWorkspaceSetup(
 
     public async Task<McpWorkspaceStatus> GetStatusAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
-        var value = await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken);
+        var setting = await manifestService.GetMcpSettingAsync(workspaceId, cancellationToken);
+        var value = setting?.Effective.Value;
         var args = await SpecialArgsAsync(workspaceId, cancellationToken);
         if (args.WorkspaceRepositoryName is null)
             return new McpWorkspaceStatus(null, false, []);
@@ -73,7 +79,7 @@ public sealed class McpWorkspaceSetup(
             files.Add(new McpClientFileStatus(client, file.Path, state));
         }
 
-        return new McpWorkspaceStatus(value, true, files, await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken));
+        return new McpWorkspaceStatus(value, true, files, await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken)) { Setting = setting };
     }
 
     /// <summary>
@@ -109,7 +115,11 @@ public sealed class McpWorkspaceSetup(
         return await db.Workspaces.Where(w => w.WorkspaceId == workspaceId).Select(w => w.AgentSkillsEnabled).SingleOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>Turns the Workspace's switch on or off and brings the files in step. Returns the problems, empty when all went well.</summary>
+    /// <summary>
+    /// The team action: turns the shared switch in graymoon.json on or off and brings the tracked client files in step.
+    /// This computer's override (graymoon.local.json) still wins, so the agent access of this computer follows the
+    /// effective value. Returns the problems, empty when all went well.
+    /// </summary>
     public async Task<IReadOnlyList<string>> SetEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
     {
         if (workerBridge.GetUnavailableReason() is { } unavailable)
@@ -121,25 +131,70 @@ public sealed class McpWorkspaceSetup(
 
         var problems = new List<string>();
         problems.AddRange(await ApplyClientFilesAsync(workspaceId, enabled, cancellationToken));
-        if (enabled)
-        {
-            problems.AddRange(await WriteContextFilesAsync(workspaceId, cancellationToken));
-            // Reading the switch refreshes the stored agentSkills copy from graymoon.json (a failed read keeps the copy).
-            if (skills is not null)
-                await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken);
-            if (skills is not null && await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken))
-            {
-                // Turning it on installs GrayMoon's own skills once (unless the skills switch is off); later releases
-                // update them (AgentSkillsUpdater).
-                var report = await skills.InstallAsync(workspaceId, cancellationToken);
-                problems.AddRange(report.Notices());
-                if (report.Skipped is { } skipped)
-                    problems.Add("GrayMoon skills were not installed: " + skipped);
-            }
+        var effective = await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken);
+        if (enabled && effective != true)
+            problems.Add(OverriddenOffMessage);
+        else if (!enabled && effective == true)
+            problems.Add(OverriddenOnMessage);
 
-            if (!accessState.Enabled)
-                await accessState.SetEnabledAsync(true);
+        if (effective == true)
+            problems.AddRange(await TurnOnHereAsync(workspaceId, cancellationToken));
+
+        return problems;
+    }
+
+    internal const string OverriddenOffMessage =
+        "Saved for the team. This computer's setting keeps AI agents off here; choose Use shared to follow the team.";
+
+    internal const string OverriddenOnMessage =
+        "Saved for the team. This computer's setting keeps AI agents on here; choose Use shared to follow the team.";
+
+    internal const string NoClientEntriesMessage =
+        "The project files of the AI tools in the Workspace repository do not list GrayMoon. Save for the team to add them, or register GrayMoon in your AI tool yourself.";
+
+    /// <summary>
+    /// This computer only: writes <c>mcp</c> in graymoon.local.json (null removes the override, so the shared value
+    /// applies), then the context files, skills and agent endpoint when the result is on. Never writes a tracked file
+    /// of a client: when they do not list GrayMoon, says so. Returns the problems, empty when all went well.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> SetLocalAsync(int workspaceId, bool? enabled, CancellationToken cancellationToken = default)
+    {
+        if (workerBridge.GetUnavailableReason() is { } unavailable)
+            return [unavailable];
+
+        var stored = await manifestService.SetMcpLocalAsync(workspaceId, enabled, cancellationToken);
+        if (!stored.Success)
+            return [stored.Error ?? "This computer's settings could not be written."];
+
+        if (await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken) != true)
+            return [];
+
+        var problems = new List<string>();
+        var status = await GetStatusAsync(workspaceId, cancellationToken);
+        if (status.Files.Count > 0 && status.Files.All(file => file.State != McpClientFileState.Current))
+            problems.Add(NoClientEntriesMessage);
+        problems.AddRange(await TurnOnHereAsync(workspaceId, cancellationToken));
+        return problems;
+    }
+
+    /// <summary>What an effective "on" needs on this computer: context files, GrayMoon's skills (unless switched off) and the agent endpoint.</summary>
+    private async Task<IReadOnlyList<string>> TurnOnHereAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        var problems = new List<string>();
+        problems.AddRange(await WriteContextFilesAsync(workspaceId, cancellationToken));
+        // The caller has just read the switch, which refreshed the stored agentSkills copy from graymoon.json.
+        if (skills is not null && await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken))
+        {
+            // Turning it on installs GrayMoon's own skills once (unless the skills switch is off); later releases
+            // update them (AgentSkillsUpdater).
+            var report = await skills.InstallAsync(workspaceId, cancellationToken);
+            problems.AddRange(report.Notices());
+            if (report.Skipped is { } skipped)
+                problems.Add("GrayMoon skills were not installed: " + skipped);
         }
+
+        if (!accessState.Enabled)
+            await accessState.SetEnabledAsync(true);
 
         return problems;
     }

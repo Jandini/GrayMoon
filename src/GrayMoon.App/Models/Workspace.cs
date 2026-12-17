@@ -52,10 +52,25 @@ public class Workspace
     public string? ManagedFeatureStorageRoot { get; set; }
 
     /// <summary>
-    /// Whether a Source repository added to this Workspace later starts as a reference (read-only) repository.
-    /// It is a default for new links only; it never changes an existing link and is not an input of the policy.
+    /// Whether a Source repository added to this Workspace later starts as a reference (read-only) repository on this
+    /// computer: <see cref="LocalReferenceDefault"/> when set, else <see cref="SharedReferenceDefault"/>. It is a default
+    /// for new links only; it never changes an existing link and is not an input of the policy. Written only through
+    /// <c>WorkspaceReferenceProjection</c>.
     /// </summary>
     public bool ReferenceDefault { get; set; }
+
+    /// <summary>The shared default (<c>workspace.reference</c> of graymoon.json). The Workspace definition is built from it.</summary>
+    public bool SharedReferenceDefault { get; set; }
+
+    /// <summary>This computer's default (<c>workspace.reference</c> of graymoon.local.json); null inherits the shared one.</summary>
+    public bool? LocalReferenceDefault { get; set; }
+
+    /// <summary>
+    /// Why this computer's settings (graymoon.local.json) are not in effect as written: the file cannot be read or is
+    /// tracked by Git, or a repository it makes read only is waiting for its checkouts to be safe. Null when none.
+    /// Separate from <see cref="ManifestDriftDetectedAt"/>: it is never shared drift.
+    /// </summary>
+    public string? LocalSettingsProblem { get; set; }
 
     /// <summary>Set when the Workspace repository definition file (graymoon.json) was last found to differ from this Workspace; null when in agreement or never checked. Reconciliation state, not Git state.</summary>
     public DateTime? ManifestDriftDetectedAt { get; set; }

@@ -200,7 +200,7 @@ public sealed class McpAccessUnitTests
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
 
-        Assert.Equal(33L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal((long)Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%IntegrationAuthorizations%'"));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'IX_MergeAuthorizations_State'"));
         var row = await db.MergeAuthorizations.SingleAsync();
@@ -233,7 +233,7 @@ public sealed class McpAccessUnitTests
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
 
-        Assert.Equal(33L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal((long)Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
         var row = await db.MergeAuthorizations.SingleAsync();
         Assert.Equal("a1", row.AuthorizationId);
         Assert.False(row.Wrap);

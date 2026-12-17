@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Workspaces;
+using GrayMoon.App.Services.WorkspaceManifest;
+using GrayMoon.Common.Manifest;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
 using GrayMoon.Common.Git;
@@ -83,12 +85,13 @@ public sealed class ReferenceRevisionRecorder(IServiceScopeFactory scopeFactory,
                     && ids.Contains(link.RepositoryId)
                     && link.Role == WorkspaceRepositoryRole.Source
                     && link.IsReference)
-                .Select(link => new { link.RepositoryId, link.Repository!.RepositoryName, link.Repository.CloneUrl })
+                .Select(link => new { link.RepositoryId, link.Repository!.RepositoryName, link.Repository.CloneUrl, link.LocalIsReference })
                 .ToDictionaryAsync(row => row.RepositoryId, cancellationToken);
 
             var unreadable = new List<string>();
             var queue = _pending.GetOrAdd(workspaceId, _ => new ConcurrentQueue<WorkspaceRepositoryReferenceRevisionChange>());
             var queued = 0;
+            var local = new List<(string Url, WorkspaceLocalReferenceRevision Revision)>();
             foreach (var revision in onBranch)
             {
                 if (!cloneUrls.TryGetValue(revision.RepositoryId, out var repository))
@@ -100,15 +103,34 @@ public sealed class ReferenceRevisionRecorder(IServiceScopeFactory scopeFactory,
                     continue;
                 }
 
+                // Read only on this computer only: the head is this computer's, so it never reaches the shared file.
+                if (repository.LocalIsReference == true)
+                {
+                    local.Add((repository.CloneUrl, new WorkspaceLocalReferenceRevision(revision.Branch!.Trim(), revision.Commit!.Trim().ToLowerInvariant())));
+                    continue;
+                }
+
                 queue.Enqueue(new WorkspaceRepositoryReferenceRevisionChange(repository.CloneUrl, revision.Branch!.Trim(), revision.Commit));
                 queued++;
+            }
+
+            string? localWarning = null;
+            if (local.Count > 0)
+            {
+                var localSettings = scope.ServiceProvider.GetRequiredService<WorkspaceLocalSettings>();
+                var write = await localSettings.UpdateAsync(
+                    workspaceId,
+                    manifest => local.Aggregate(manifest, (m, change) => m.WithReferenceRevision(change.Url, change.Revision)),
+                    cancellationToken);
+                if (!write.Success)
+                    localWarning = Warn(workspaceId, write.Error ?? $"{WorkspaceLocalManifestFile.FileName} could not be written", null);
             }
 
             if (queued > 0)
                 await _coalescer.RunAsync(workspaceId.ToString(System.Globalization.CultureInfo.InvariantCulture), () => WritePendingAsync(workspaceId));
 
             return unreadable.Count == 0
-                ? null
+                ? localWarning
                 : Warn(workspaceId, $"the full commit hash of {string.Join(", ", unreadable)} could not be read", null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
