@@ -1,8 +1,8 @@
-﻿---
+---
 name: graymoon-feature
-description: Create, repair or remove a GrayMoon Feature (a set of worktrees on one branch). Use when the user wants a new Feature, a broken Feature fixed, or a finished Feature removed.
+description: Create, repair or remove a GrayMoon Feature (a set of worktrees on one branch). Use when the user wants a new Feature, a broken Feature fixed, or a finished Feature removed; in a GrayMoon Workspace "feature" or "workspace feature" means this.
 metadata:
-  graymoon-bundle: "12"
+  graymoon-bundle: "14"
 ---
 # Features
 

@@ -165,7 +165,7 @@ public static class PullRequestBaseResolver
         return ids.ToDictionary(id => id, id => rows.Where(r => r.RepositoryId == id).Select(r => r.BranchName).ToList());
     }
 
-    private static string StripOrigin(string branch)
+    internal static string StripOrigin(string branch)
     {
         var trimmed = branch.Trim();
         return trimmed.StartsWith("origin/", StringComparison.OrdinalIgnoreCase) ? trimmed["origin/".Length..] : trimmed;

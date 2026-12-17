@@ -244,4 +244,21 @@ public static partial class Migrations
 
         logger?.LogDebug("MergeAuthorizations is present.");
     }
+
+    /// <summary>
+    /// Strict step 33: <c>MergeAuthorizations.Wrap</c>, the whole wrap of a context under one authorization. Older rows
+    /// were plain merge runs (0). Idempotent. No try/catch: a failure reaches <see cref="RunStrictStepAsync"/>, which rolls back.
+    /// </summary>
+    public static async Task MigrateMergeAuthorizationWrapAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        await using var check = conn.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('MergeAuthorizations') WHERE name = 'Wrap'";
+        if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 0)
+            await ExecuteNonQueryAsync(conn, """ALTER TABLE "MergeAuthorizations" ADD COLUMN "Wrap" INTEGER NOT NULL DEFAULT 0""");
+        logger?.LogDebug("MergeAuthorizations.Wrap is present.");
+    }
 }

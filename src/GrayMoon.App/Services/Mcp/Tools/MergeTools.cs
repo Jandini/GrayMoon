@@ -1,4 +1,4 @@
-﻿using GrayMoon.App.Models;
+using GrayMoon.App.Models;
 using GrayMoon.App.Services.Merging;
 using GrayMoon.App.Services.Operations;
 using GrayMoon.Application.Features;
@@ -28,11 +28,26 @@ internal static class McpMerge
         ScopeReason = McpMutationStarts.ContextPublishScopeReason,
     };
 
-    /// <summary>The descriptor of a merge run in <paramref name="context"/>.</summary>
-    public static OperationDescriptor IntentOf(McpContextRef context) => context.IsWorkspace ? Intent : FeatureIntent;
+    /// <summary>
+    /// The descriptor of a merge run in <paramref name="context"/>. A wrap is structural in a Feature too: it pulls the
+    /// main checkouts, updates and pushes them, and removes the Feature (decision 7).
+    /// </summary>
+    public static OperationDescriptor IntentOf(McpContextRef context, bool wrap = false) => context.IsWorkspace || wrap ? Intent : FeatureIntent;
 
-    /// <summary>The lock of a merge run in <paramref name="context"/>: the whole Workspace for the Workspace context, else the Feature.</summary>
-    public static OperationScope ScopeOf(McpContextRef context) => McpMutationStarts.ScopeOf(context, IntentOf(context));
+    /// <summary>The lock of a merge run in <paramref name="context"/>: the whole Workspace for the Workspace context or a wrap, else the Feature.</summary>
+    public static OperationScope ScopeOf(McpContextRef context, bool wrap = false) => McpMutationStarts.ScopeOf(context, IntentOf(context, wrap));
+
+    /// <summary>Levels a wrap may merge: every one (the tool's maxWaves maximum).</summary>
+    public const int WrapMaxWaves = 20;
+
+    /// <summary>The wrap the person saw: the merge plan, the pull requests to open, the main checkouts and the follow-up.</summary>
+    public static string WrapFingerprint(WrapPlan wrap) => McpApprovalGate.Hash(
+    [
+        Fingerprint(wrap.Merge),
+        .. wrap.PullRequestsToOpen.OrderBy(p => p.RepositoryId).Select(p => string.Join("|", "open", p.RepositoryId, p.HeadBranch, p.BaseBranch)),
+        .. wrap.BaseCheckouts.OrderBy(b => b.RepositoryId).Select(b => string.Join("|", "base", b.RepositoryId, b.BaseBranch)),
+        $"update={wrap.UpdatesWorkspace}|remove={wrap.RemovesFeature}",
+    ]);
 
     /// <summary>Merging, committing and pushing: the workflow needs every one of them.</summary>
     public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
@@ -64,13 +79,14 @@ public sealed class MergePlanTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_merge_plan",
         "Plan merge run",
-        "Plan merging the pull requests of a Feature or the main checkouts in dependency waves, instead of one by one (main checkouts with none open: returning the branch to default), and request one person's authorization in GrayMoon. Changes nothing.",
+        "Plan merging a context's pull requests in dependency waves, or wrap it up, for one person's authorization in GrayMoon. Changes nothing.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
-            McpProperty.Enum("method", "How to merge every pull request.", ["merge", "squash", "rebase"], required: true),
-            McpProperty.Integer("maxWaves", "Levels to merge, lowest open first (1 = next level only). Default 10.", minimum: 1, maximum: 20),
-            McpProperty.Boolean("returnToDefault", "Workspace only. Default true; false merges one level.")),
+            McpProperty.Enum("method", "Merge method.", ["merge", "squash", "rebase"], required: true),
+            McpProperty.Integer("maxWaves", "Levels to merge, lowest first (1 = next only). Default 10.", minimum: 1, maximum: 20),
+            McpProperty.Boolean("returnToDefault", "Workspace only. Default true; false merges one level."),
+            McpProperty.Boolean("wrap", "Wrap up: open missing PRs, merge all, end on default, remove a Feature if safe. Omit maxWaves, returnToDefault.")),
         McpCapabilities.Destructive,
         ReadOnly: false,
         Idempotent: false,
@@ -87,6 +103,13 @@ public sealed class MergePlanTool(
         var method = call.Arguments.StringOrNull("method") switch { "squash" => MergeMethod.Squash, "rebase" => MergeMethod.Rebase, _ => MergeMethod.Merge };
         var maxWaves = call.Arguments.IntOrNull("maxWaves") ?? MergeAuthorizationStore.DefaultMaxWaves;
         var contextId = new WorkspaceFeatureContextId(context!.ContextId);
+        if (call.Arguments.BoolOrNull("wrap") == true)
+        {
+            if (call.Arguments.IntOrNull("maxWaves") is not null || call.Arguments.BoolOrNull("returnToDefault") is not null)
+                return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "A wrap merges every level and ends on the default branch: leave maxWaves and returnToDefault out. Nothing was requested.");
+            return await RequestWrapAsync(call, context, contextId, method, cancellationToken);
+        }
+
         var returnToDefaultArgument = call.Arguments.BoolOrNull("returnToDefault");
         if (returnToDefaultArgument is not null && !context.IsWorkspace)
             return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "returnToDefault applies to the Workspace's main checkouts only; a Feature is never returned. Leave it out. Nothing was requested.");
@@ -191,6 +214,67 @@ public sealed class MergePlanTool(
         });
     }
 
+    /// <summary>
+    /// The wrap of a context (<see cref="WrapPlan"/>): GrayMoon decides every step from its state, the person authorizes
+    /// the whole of it once, before anything runs.
+    /// </summary>
+    private async Task<CallToolResult> RequestWrapAsync(McpToolCall call, McpContextRef context, WorkspaceFeatureContextId contextId, MergeMethod method, CancellationToken cancellationToken)
+    {
+        WrapPlan wrap;
+        await using (var services = scopeFactory.CreateAsyncScope())
+            wrap = await services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>().PlanWrapAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+        if (wrap.Refusal is not null)
+            return McpResult.Refused("WrapUnavailable", McpNextAction.AskUser, wrap.Refusal);
+
+        var scope = wrap.Scope;
+        var byId = wrap.Merge.Targets.ToDictionary(t => t.RepositoryId);
+        var levels = scope.Select(id => byId.TryGetValue(id, out var t) ? t.Level : wrap.PullRequestsToOpen.First(p => p.RepositoryId == id).Level)
+            .Distinct().OrderBy(l => l ?? int.MaxValue).ToList();
+        var steps = new List<string>();
+        if (wrap.PullRequestsToOpen.Count > 0)
+        {
+            steps.Add($"Open {wrap.PullRequestsToOpen.Count} pull requests ({string.Join(", ", wrap.PullRequestsToOpen.Select(p => $"{p.RepositoryName} into {p.BaseBranch}"))}); "
+                + "GrayMoon's pinned AI provider writes the title and description, and branches not pushed are pushed first.");
+        }
+
+        if (scope.Count > 0)
+        {
+            steps.Add($"Merge {scope.Count} pull requests ({method.ToString().ToLowerInvariant()}) one dependency level per wave, lowest first ({string.Join(", ", levels.Select(l => l is null ? "level unknown" : $"level {l}"))}): "
+                + "each wave updates and pushes its level, waits for the packages and checks, then merges.");
+        }
+
+        var where = context.IsWorkspace ? "the main checkouts" : $"Feature {context.FeatureName}";
+        if (wrap.Merge.IsWorkspaceContext)
+        {
+            steps.Add("Each merged level returns to the default branch like the merge dialog's Return To Default (local branches deleted, and remote branches of merged pull requests); "
+                + "at the end every other repository still on the branch returns too, where no commit can be lost.");
+        }
+        else
+        {
+            steps.Add($"After each wave the main checkouts are pulled on the branch it merged into ({string.Join(", ", wrap.BaseCheckouts.Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))}), so the next level uses the merged versions.");
+            if (wrap.UpdatesWorkspace)
+                steps.Add($"At the end Update and Push of the main checkouts, so {string.Join(", ", wrap.BaseCheckouts.Where(b => !b.IsDefaultBranch).Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))} use the merged packages.");
+            steps.Add($"Last, {where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named.");
+        }
+
+        var summary = $"Wrap up {where} of {context.Workspace.Name}: {string.Join(" ", steps.Select((s, i) => $"{i + 1}. {s}"))} The run stops at the first step that does not complete.";
+        var authorization = await authorizations.RequestAsync(call.Caller.GrantId, context.Workspace.WorkspaceId, contextId, scope, method, McpMerge.WrapMaxWaves,
+            returnToDefault: wrap.Merge.IsWorkspaceContext, McpMerge.WrapFingerprint(wrap), summary, cancellationToken, wrap: true);
+
+        return McpResult.ApprovalRequested(authorization.AuthorizationId, new
+        {
+            authorization.AuthorizationId,
+            authorization.ExpiresAt,
+            Wrap = true,
+            Method = method.ToString().ToLowerInvariant(),
+            Steps = steps,
+            PullRequestsToOpen = wrap.PullRequestsToOpen.Select(p => new { p.RepositoryId, Repository = p.RepositoryName, p.Level, Head = p.HeadBranch, Base = p.BaseBranch }).ToList(),
+            Merges = wrap.Merge.Targets.Where(t => scope.Contains(t.RepositoryId)).Select(t => new { t.RepositoryId, Repository = t.RepositoryName, t.Level, PullRequest = t.PullRequestNumber, State = McpResult.Name(t.State), t.Reason }).ToList(),
+            Lifetime = $"The person's authorization lasts {MergeAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
+            Message = "Show these steps to the user and tell them to authorize the wrap once in GrayMoon, on the Agents page. Call gm_merge_execute with the authorizationId now: the run waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.",
+        });
+    }
+
     /// <summary>A plan of the main checkouts with no open pull request: one authorization for returning the branch, lowest level first.</summary>
     private async Task<CallToolResult> RequestReturnOnlyAsync(
         McpToolCall call, McpContextRef context, WorkspaceFeatureContextId contextId, MergePlan plan, MergeMethod method, int maxWaves, object targets, CancellationToken cancellationToken)
@@ -253,7 +337,7 @@ public sealed class MergeExecuteTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_merge_execute",
         "Run merge run",
-        "Run an authorized merge run, one level per wave: update and push it, wait for checks, merge, return main checkouts to default. Follow with gm_operation_status.",
+        "Run an authorized merge run or wrap from gm_merge_plan, level by level. Follow with gm_operation_status.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -301,7 +385,7 @@ public sealed class MergeExecuteTool(
         var workspaceId = context.Workspace.WorkspaceId;
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
         // One operation per authorization, whatever key or wait a call passes: calling again follows the same run.
-        var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context), McpMerge.ScopeOf(context)) with
+        var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context, authorization.Wrap), McpMerge.ScopeOf(context, authorization.Wrap)) with
         {
             IdempotencyKey = $"authorization:{authorizationId}",
             ArgumentsFingerprint = McpApprovalGate.Hash([McpMerge.Intent.Intent, context.ContextId.ToString(System.Globalization.CultureInfo.InvariantCulture), authorizationId]),
@@ -330,14 +414,16 @@ public sealed class MergeExecuteTool(
             {
                 await using var services = scopeFactory.CreateAsyncScope();
                 var merging = services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>();
-                var plan = await merging.PlanAsync(workspaceId, contextId, ct);
-                if (McpMerge.Fingerprint(plan) != authorization.PlanFingerprint)
+                var fingerprint = authorization.Wrap
+                    ? McpMerge.WrapFingerprint(await merging.PlanWrapAsync(workspaceId, contextId, ct))
+                    : McpMerge.Fingerprint(await merging.PlanAsync(workspaceId, contextId, ct));
+                if (fingerprint != authorization.PlanFingerprint)
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                         "ChangedSinceReview: the pull requests or heads changed since the person authorized the plan. Nothing was merged; plan again.");
 
                 var result = await merging.RunAsync(
                     new MergeRun(workspaceId, contextId, authorization.RepositoryIds, authorization.Method, authorization.MaxWaves, authorization.ReturnToDefault,
-                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token)),
+                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token), authorization.Wrap),
                     op.ToOperationProgress(),
                     ct);
                 return new OperationOutcomeReport(result.Status, result.Summary, result.Targets);

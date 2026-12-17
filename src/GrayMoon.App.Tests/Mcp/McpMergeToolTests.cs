@@ -26,13 +26,21 @@ public sealed class McpMergeToolTests
         new MergeTarget(3, "example-docs", 1, null, null, MergeTargetState.NoWork, "no open pull request"),
     ]);
 
+    /// <summary>A Feature made from release/2.0: open example-web's pull request, merge both levels, pull, update, remove.</summary>
+    private static readonly WrapPlan Wrap = new(null, Plan,
+        [new WrapPullRequest(2, "example-web", 2, "feature-one", "release/2.0")],
+        [new WrapBaseCheckout(1, "example-core", "release/2.0", false), new WrapBaseCheckout(2, "example-web", "release/2.0", false)],
+        UpdatesWorkspace: true,
+        RemovesFeature: true);
+
     private static async Task<(McpTestServer Server, int WorkspaceId, int FeatureId, int WorkspaceContextId, List<MergeRun> Runs)> StartAsync(
-        Func<Task>? beforeWave = null, List<string?>? checks = null, MergePlan? plan = null, TimeSpan? approvalWait = null)
+        Func<Task>? beforeWave = null, List<string?>? checks = null, MergePlan? plan = null, TimeSpan? approvalWait = null, WrapPlan? wrap = null)
     {
         var runs = new List<MergeRun>();
         var (merging, _) = McpFake<IWorkspaceMergeOperations>.Create(new()
         {
             ["PlanAsync"] = _ => Task.FromResult(plan ?? Plan),
+            ["PlanWrapAsync"] = _ => Task.FromResult(wrap ?? Wrap),
             ["RunAsync"] = args =>
             {
                 var run = (MergeRun)args[0]!;
@@ -427,5 +435,63 @@ public sealed class McpMergeToolTests
 
         gate.SetResult();
         await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+    }
+
+    /// <summary>
+    /// "Wrap the feature up": one authorization covers opening the pull request, the merges, the pulls of the main
+    /// checkouts, their Update and Push and the removal. Those touch the main checkouts, so the run locks the whole
+    /// Workspace even for a Feature (decision 7), and the person reads every step before approving.
+    /// </summary>
+    [Fact]
+    public async Task A_Feature_s_wrap_is_authorized_once_with_every_step_and_locks_the_whole_Workspace()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (server, workspaceId, featureId, workspaceContextId, runs) = await StartAsync(beforeWave: async () =>
+        {
+            entered.SetResult();
+            await gate.Task;
+        });
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+
+        var payload = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = featureId, method = "squash", wrap = true })).Payload;
+        var authorizationId = payload.GetProperty("authorizationId").GetString()!;
+        var store = server.Services.GetRequiredService<MergeAuthorizationStore>();
+        var stored = (await store.GetAsync(authorizationId))!;
+        Assert.True(stored.Wrap);
+        Assert.Equal([1, 2], stored.RepositoryIds.Order());
+        Assert.Contains("Open 1 pull requests (example-web into release/2.0)", stored.Summary);
+        Assert.Contains("Update and Push of the main checkouts", stored.Summary);
+        Assert.Contains("Feature feature-one is removed", stored.Summary);
+        Assert.Equal("example-web", payload.GetProperty("pullRequestsToOpen")[0].GetProperty("repository").GetString());
+        Assert.True(await store.ApproveAsync(authorizationId));
+
+        await Call(client, "gm_merge_execute", new { workspaceId, contextId = featureId, authorizationId, waitMs = 0 });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(Assert.Single(runs).Wrap);
+        Assert.True(AgentContextLockProbe.Running(server, workspaceId).Scope.IsStructural);
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, workspaceContextId, isFeatureContext: false));
+
+        gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+    }
+
+    [Fact]
+    public async Task A_wrap_takes_no_wave_limit_or_return_choice_and_a_refused_wrap_requests_nothing()
+    {
+        var refused = Wrap with { Refusal = "example-web (2) has uncommitted changes. Nothing was planned; ask the user to commit or discard them, then plan again." };
+        var (server, workspaceId, featureId, _, _) = await StartAsync(wrap: refused);
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+
+        var withWaves = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = featureId, method = "squash", wrap = true, maxWaves = 1 }));
+        var unavailable = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = featureId, method = "squash", wrap = true }));
+
+        Assert.Contains("reason=InvalidArgument", withWaves.Status);
+        Assert.Contains("reason=WrapUnavailable", unavailable.Status);
+        Assert.Contains("uncommitted changes", unavailable.Payload.GetProperty("message").GetString());
+        Assert.Empty(await server.Services.GetRequiredService<MergeAuthorizationStore>().ListOpenAsync());
     }
 }

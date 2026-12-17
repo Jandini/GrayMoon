@@ -34,7 +34,8 @@ public sealed class McpPullRequestPlans(
     IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkspaceRepositoryOperationPolicy policy)
 {
-    public async Task<McpPullRequestPlan> PlanAsync(McpContextRef context, IReadOnlyList<int>? selection, CancellationToken cancellationToken)
+    /// <param name="refuseWhenNone">False for the wrap of a merge run: no pull request to open is an empty plan, not a refusal.</param>
+    public async Task<McpPullRequestPlan> PlanAsync(McpContextRef context, IReadOnlyList<int>? selection, CancellationToken cancellationToken, bool refuseWhenNone = true)
     {
         IReadOnlyList<McpRepositoryRow> rows;
         if (selection is null)
@@ -66,6 +67,8 @@ public sealed class McpPullRequestPlans(
                         : PullRequestEligibility.Describe(check.Skip.Value)));
         }
 
+        if (eligible.Count == 0 && !refuseWhenNone)
+            return new McpPullRequestPlan([], skipped, null);
         if (eligible.Count == 0)
         {
             var reason = skipped.Count == 1 ? skipped[0].Reason : "NothingToCreate";

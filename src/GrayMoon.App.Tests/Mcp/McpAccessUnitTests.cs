@@ -200,11 +200,43 @@ public sealed class McpAccessUnitTests
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
 
-        Assert.Equal(32L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal(33L, await ScalarAsync(connection, "PRAGMA user_version;"));
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%IntegrationAuthorizations%'"));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'IX_MergeAuthorizations_State'"));
         var row = await db.MergeAuthorizations.SingleAsync();
         Assert.Equal("a1", row.AuthorizationId);
+        Assert.True(row.ReturnToDefault);
+        Assert.False(row.Wrap);
+    }
+
+    // Step 33: a database already at step 32 has no Wrap column; its authorizations stay plain merge runs.
+    [Fact]
+    public async Task A_version_32_database_gets_the_wrap_column_and_keeps_its_authorizations_as_merge_runs()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        await ExecuteAsync(connection, "DROP TABLE MergeAuthorizations;");
+        await ExecuteAsync(connection, """
+            CREATE TABLE "MergeAuthorizations" (
+                "AuthorizationId" TEXT NOT NULL CONSTRAINT "PK_MergeAuthorizations" PRIMARY KEY,
+                "McpGrantId" INTEGER NOT NULL, "WorkspaceId" INTEGER NOT NULL, "ContextId" INTEGER NOT NULL,
+                "RepositoryIds" TEXT NOT NULL, "Method" INTEGER NOT NULL, "MaxWaves" INTEGER NOT NULL,
+                "ReturnToDefault" INTEGER NOT NULL DEFAULT 1,
+                "PlanFingerprint" TEXT NOT NULL, "Summary" TEXT NOT NULL, "State" INTEGER NOT NULL,
+                "RequestedAt" TEXT NOT NULL, "ExpiresAt" TEXT NOT NULL, "DecidedAt" TEXT NULL, "ClosedAt" TEXT NULL);
+            CREATE INDEX "IX_MergeAuthorizations_State" ON "MergeAuthorizations" ("State");
+            INSERT INTO "MergeAuthorizations" VALUES ('a1', 1, 2, 3, '4', 0, 10, 1, 'plan', 'Merge', 1, '2026-12-15 10:00:00', '2026-12-15 14:00:00', NULL, NULL);
+            PRAGMA user_version = 32;
+            """);
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal(33L, await ScalarAsync(connection, "PRAGMA user_version;"));
+        var row = await db.MergeAuthorizations.SingleAsync();
+        Assert.Equal("a1", row.AuthorizationId);
+        Assert.False(row.Wrap);
         Assert.True(row.ReturnToDefault);
     }
 

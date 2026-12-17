@@ -35,7 +35,8 @@ public sealed record MergeAuthorization(
     string Summary,
     MergeAuthorizationState State,
     DateTimeOffset RequestedAt,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    bool Wrap = false);
 
 public enum MergeStartResult
 {
@@ -75,7 +76,7 @@ public sealed class MergeAuthorizationStore(
 
     public async Task<MergeAuthorization> RequestAsync(
         int grantId, int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
-        MergeMethod method, int maxWaves, bool returnToDefault, string planFingerprint, string summary, CancellationToken cancellationToken = default)
+        MergeMethod method, int maxWaves, bool returnToDefault, string planFingerprint, string summary, CancellationToken cancellationToken = default, bool wrap = false)
     {
         var now = Now;
         var row = new MergeAuthorizationRecord
@@ -88,6 +89,7 @@ public sealed class MergeAuthorizationStore(
             Method = (int)method,
             MaxWaves = maxWaves,
             ReturnToDefault = returnToDefault,
+            Wrap = wrap,
             PlanFingerprint = planFingerprint,
             Summary = summary.Length <= SummaryLimit ? summary : summary[..(SummaryLimit - 3)] + "...",
             State = (int)MergeAuthorizationState.Pending,
@@ -291,5 +293,6 @@ public sealed class MergeAuthorizationStore(
         row.Summary,
         (MergeAuthorizationState)row.State,
         new DateTimeOffset(DateTime.SpecifyKind(row.RequestedAt, DateTimeKind.Utc)),
-        new DateTimeOffset(DateTime.SpecifyKind(row.ExpiresAt, DateTimeKind.Utc)));
+        new DateTimeOffset(DateTime.SpecifyKind(row.ExpiresAt, DateTimeKind.Utc)),
+        row.Wrap);
 }

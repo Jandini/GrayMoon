@@ -63,6 +63,24 @@ public sealed class WorkspaceProfileVersionStateTests
         Assert.Equal("9.9.9", await ReadContextVersionAsync(ctx, featureContextId));
     }
 
+    // A Feature made from a non-default branch merges its pull request into that branch, so the merged version is the
+    // one at its tip. Before, the Worker was always asked for the default branch's tip.
+    [Fact]
+    public async Task A_feature_made_from_a_parent_branch_takes_the_merged_version_from_the_parent_tip()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedFeatureWithMergedPullRequestAsync(ctx, parentBranch: "origin/release/2.0");
+        await SetProfileAsync(ctx, WorkspaceType.DotNetDependency, WorkspaceVersioningMode.GitVersion);
+        ctx.WorkerBridge.Respond("SyncRepository", SyncResponse("2.0.0"));
+        ctx.WorkerBridge.Respond("GetGitVersionAtDefaultTip", new { success = true, version = "2.1.0", defaultBranch = "release/2.0" });
+
+        await SyncAsync(ctx, featureContextId);
+
+        var call = Assert.Single(ctx.WorkerBridge.Calls, c => c.Command == "GetGitVersionAtDefaultTip");
+        Assert.Equal("release/2.0", call.Args.GetType().GetProperty("branch")!.GetValue(call.Args));
+        Assert.Equal("2.1.0", await ReadContextVersionAsync(ctx, featureContextId));
+    }
+
     [Fact]
     public async Task Workspace_without_versioning_is_in_sync_when_the_worker_probed_no_version()
     {
@@ -191,7 +209,7 @@ public sealed class WorkspaceProfileVersionStateTests
     }
 
     /// <summary>A Feature whose only repository has a merged pull request - the one shape that reaches the default-tip path.</summary>
-    private static async Task<WorkspaceFeatureContextId> SeedFeatureWithMergedPullRequestAsync(SyncStateTestContext ctx)
+    private static async Task<WorkspaceFeatureContextId> SeedFeatureWithMergedPullRequestAsync(SyncStateTestContext ctx, string? parentBranch = null)
     {
         await using var scope = ctx.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -234,6 +252,7 @@ public sealed class WorkspaceProfileVersionStateTests
             WorktreePath = @"C:\Users\test\.graymoon\test-ws\features\feat-versioning\graymoon-api",
             State = WorkspaceFeatureRepositoryState.Ready,
             BaseCommitSha = "abc123",
+            ParentBranchName = parentBranch,
             CreatedAt = DateTime.UtcNow,
         });
         db.WorkspaceRepositoryContextPullRequests.Add(new WorkspaceRepositoryContextPullRequest

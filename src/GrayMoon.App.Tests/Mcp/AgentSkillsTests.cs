@@ -66,6 +66,34 @@ public sealed partial class AgentSkillsTests
     }
 
     [Fact]
+    public void Workspace_and_feature_wording_triggers_the_skills_and_commits_use_GrayMoon_evidence()
+    {
+        string Content(string name) => AgentSkillBundle.Templates.Single(t => t.Name == name).Content;
+        string Description(string name) => Frontmatter().Match(Content(name)).Groups["description"].Value;
+
+        Assert.Contains("\"workspace\", \"feature\" and \"workspace feature\"", Description("graymoon-workspace"));
+        Assert.Contains("\"feature\"", Description("graymoon-feature"));
+        Assert.Contains("\"commit workspace\"", Description("graymoon-changes"));
+        Assert.Contains("\"push workspace\"", Description("graymoon-publish"));
+        // One evidence call for every changed repository, summary first, instead of git diff per repository.
+        Assert.Contains("one `gm_git_evidence` call with `purpose: commit`", Content("graymoon-changes"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("never loop over them with git status or git diff", Content("graymoon-changes"));
+    }
+
+    /// <summary>"Wrap the workspace up" is one gm_merge_plan call with wrap: the agent hands the whole job to GrayMoon.</summary>
+    [Fact]
+    public void Wrap_wording_triggers_the_merge_skill_and_the_agent_passes_only_wrap()
+    {
+        var content = AgentSkillBundle.Templates.Single(t => t.Name == "graymoon-merge").Content;
+        var description = Frontmatter().Match(content).Groups["description"].Value;
+
+        Assert.Contains("\"wrap the workspace (up)\"", description);
+        Assert.Contains("\"wrap the feature\"", description);
+        Assert.Contains("`gm_merge_plan` with `wrap` true and `method`", content);
+        Assert.Contains("Pass nothing else.", content);
+    }
+
+    [Fact]
     public void The_bundle_installs_one_copy_per_verified_client_folder()
     {
         var files = AgentSkillBundle.Files();

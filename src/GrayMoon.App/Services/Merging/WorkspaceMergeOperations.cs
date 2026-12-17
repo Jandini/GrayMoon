@@ -33,19 +33,113 @@ public sealed class WorkspaceMergeOperations(
     IMergeSteps steps,
     TimeProvider clock,
     ILogger<WorkspaceMergeOperations> logger,
-    MergeTiming? timing = null) : IWorkspaceMergeOperations
+    MergeTiming? timing = null,
+    IMergeWrapSteps? wrapSteps = null) : IWorkspaceMergeOperations
 {
     private readonly MergeTiming _timing = timing ?? MergeTiming.Default;
 
     public Task<MergePlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
         PlanAsync(workspaceId, contextId, mergedBranches: null, cancellationToken);
 
+    /// <summary>True when the wrap steps were given (the App registers them with MCP).</summary>
+    internal bool CanWrap => wrapSteps is not null;
+
+    private IMergeWrapSteps Wrap => wrapSteps ?? throw new InvalidOperationException("The wrap steps are not registered.");
+
+    public async Task<WrapPlan> PlanWrapAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    {
+        WrapPlan Refuse(string why, MergePlan? merge = null) => new(why, merge ?? new MergePlan(why, []), [], [], false, false);
+
+        var facts = await steps.LoadAsync(workspaceId, contextId, cancellationToken);
+        if (facts is null)
+            return Refuse("The context was not found.");
+
+        // Decision 6: a wrap starts from committed work only, in every repository of the context.
+        var uncommitted = facts.Repositories.Where(r => !r.IsReadOnly && r.UncommittedChanges > 0).ToList();
+        if (uncommitted.Count > 0)
+        {
+            return Refuse($"{string.Join(", ", uncommitted.Select(r => $"{r.Name} ({r.UncommittedChanges})"))} {(uncommitted.Count == 1 ? "has" : "have")} uncommitted changes. "
+                + "Nothing was planned; ask the user to commit or discard them, then plan again.");
+        }
+
+        var (toOpen, noPlan) = await Wrap.PlanPullRequestsAsync(workspaceId, contextId, cancellationToken);
+        if (noPlan is not null)
+            return Refuse(noPlan);
+
+        var merge = await PlanAsync(workspaceId, contextId, mergedBranches: null, cancellationToken, wrap: true);
+        if (merge.Refusal is not null)
+            return Refuse(merge.Refusal, merge);
+        var opening = toOpen.Select(p => p.RepositoryId).ToHashSet();
+        var uncovered = merge.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest && !opening.Contains(t.RepositoryId)).ToList();
+        if (uncovered.Count > 0)
+        {
+            return Refuse($"{string.Join(", ", uncovered.Select(t => t.RepositoryName))} {(uncovered.Count == 1 ? "has" : "have")} commits that need a pull request GrayMoon cannot open "
+                + $"({string.Join("; ", uncovered.Select(t => t.Reason))}). Nothing was planned; ask the user.", merge);
+        }
+
+        if (toOpen.Count > 0 && await Wrap.PinnedProviderAsync(workspaceId, cancellationToken) is (null, var noProvider))
+            return Refuse($"{noProvider} Nothing was planned.", merge);
+
+        var planned = new WrapPlan(null, merge, toOpen, [], false, false);
+        if (merge.IsWorkspaceContext)
+        {
+            return planned.Scope.Count == 0 && !merge.Targets.Any(t => t.ReturnsToDefault)
+                ? Refuse("There is nothing to wrap up: no pull request to open or merge, and no repository to return to its default branch.", merge)
+                : planned;
+        }
+
+        // A Feature (decision 7): after each wave the main checkouts on the pull request's base are pulled, so they must
+        // be on that base with nothing of their own, now; the run checks again before each pull.
+        var bases = await Wrap.BaseBranchesAsync(workspaceId, contextId, cancellationToken);
+        var main = await steps.LoadAsync(workspaceId, await Wrap.WorkspaceContextIdAsync(workspaceId, cancellationToken), cancellationToken);
+        var checkouts = new List<WrapBaseCheckout>();
+        var problems = new List<string>();
+        foreach (var id in planned.Scope)
+        {
+            var name = merge.Targets.FirstOrDefault(t => t.RepositoryId == id)?.RepositoryName ?? toOpen.First(p => p.RepositoryId == id).RepositoryName;
+            var checkout = main?.Repositories.FirstOrDefault(r => r.RepositoryId == id);
+            if (!bases.TryGetValue(id, out var baseBranch) || checkout is null)
+            {
+                problems.Add($"{name}: its main checkout or base branch is unknown");
+                continue;
+            }
+
+            if (BaseCheckoutProblem(checkout, baseBranch) is { } problem)
+                problems.Add($"{name}: {problem}");
+            else
+                checkouts.Add(new WrapBaseCheckout(id, name, baseBranch, string.Equals(baseBranch, checkout.DefaultBranchName, StringComparison.Ordinal)));
+        }
+
+        if (problems.Count > 0)
+        {
+            return Refuse("The main checkouts must be on the branch each pull request merges into, with nothing of their own, so they can be pulled after the merge: "
+                + $"{string.Join("; ", problems)}. Nothing was planned; ask the user.", merge);
+        }
+
+        return planned with { BaseCheckouts = checkouts, UpdatesWorkspace = checkouts.Any(c => !c.IsDefaultBranch), RemovesFeature = true };
+    }
+
+    /// <summary>Null when a main checkout can be pulled to the merged base: on it, nothing uncommitted, nothing unpushed.</summary>
+    internal static string? BaseCheckoutProblem(MergeRepositoryFacts checkout, string baseBranch)
+    {
+        if (checkout.IsReadOnly)
+            return "the main checkout is read only";
+        if (!string.Equals(checkout.BranchName, baseBranch, StringComparison.Ordinal))
+            return $"the main checkout is on {checkout.BranchName ?? "no branch"}, not {baseBranch}";
+        if (checkout.UncommittedChanges > 0)
+            return $"the main checkout has {checkout.UncommittedChanges} uncommitted changes";
+        if (checkout.HasUpstream != true || checkout.OutgoingCommits != 0)
+            return "the main checkout has unpushed commits (or its state is unknown)";
+        return null;
+    }
+
     /// <param name="mergedBranches">
     /// The branches the run merges, fixed at its first wave. Null derives them from the repositories that have a
     /// pull request now (open or merged) on a branch other than their default branch or, in the Workspace context
     /// without any, from the branches its writable repositories are on.
     /// </param>
-    private async Task<MergePlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<string>? mergedBranches, CancellationToken cancellationToken)
+    /// <param name="wrap">The wrap: the branches the writable repositories work on are merged too, in a Feature as well.</param>
+    private async Task<MergePlan> PlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<string>? mergedBranches, CancellationToken cancellationToken, bool wrap = false)
     {
         var facts = await steps.LoadAsync(workspaceId, contextId, cancellationToken);
         if (facts is null)
@@ -57,6 +151,8 @@ public sealed class WorkspaceMergeOperations(
         // return (and a repository with commits on one of them still needs its pull request first).
         if (mergedBranches is null && branches.Count == 0 && !facts.IsFeature)
             branches = WorkingBranches(facts.Repositories);
+        else if (mergedBranches is null && wrap)
+            branches = branches.Union(WorkingBranches(facts.Repositories), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
         var byId = facts.Repositories.ToDictionary(r => r.RepositoryId);
         targets = targets.Select(t => NeedsPullRequest(t, byId[t.RepositoryId], branches) ?? t)
             .Select(t => IsOffDefault(t) && branches.Contains(t.Branch!) ? t with { UncommittedChanges = byId[t.RepositoryId].UncommittedChanges } : t)
@@ -132,6 +228,34 @@ public sealed class WorkspaceMergeOperations(
                 summary, results.Values.ToList(), waves);
 
         IReadOnlySet<string>? mergedBranches = null;
+        WrapPlan? wrapPlan = null;
+        WorkspaceFeatureContextId? mainContextId = null;
+        if (run.Wrap)
+        {
+            // The wrap is planned again under the lock: the plan the person approved must still hold.
+            wrapPlan = await PlanWrapAsync(run.WorkspaceId, run.ContextId, cancellationToken);
+            if (wrapPlan.Refusal is not null)
+                return Stop(OperationOutcomeStatus.Blocked, wrapPlan.Refusal, 0);
+            mergedBranches = wrapPlan.Merge.Branches;
+            if (!wrapPlan.Merge.IsWorkspaceContext)
+                mainContextId = await Wrap.WorkspaceContextIdAsync(run.WorkspaceId, cancellationToken);
+
+            if (wrapPlan.PullRequestsToOpen.Count > 0)
+            {
+                if (await run.CheckAuthorization(cancellationToken) is { } notAuthorized)
+                    return Stop(OperationOutcomeStatus.Blocked, notAuthorized, 0);
+                progress.Report($"Opening {wrapPlan.PullRequestsToOpen.Count} pull requests");
+                var opened = await Wrap.OpenPullRequestsAsync(run.WorkspaceId, run.ContextId, wrapPlan.PullRequestsToOpen, progress, cancellationToken);
+                foreach (var (target, index) in opened.Targets.Select((t, i) => (t, i)))
+                    results[-1 - index] = target;
+                if (opened.Status != OperationOutcomeStatus.Succeeded)
+                {
+                    return new(opened.Status is OperationOutcomeStatus.Unknown ? OperationOutcomeStatus.Unknown : OperationOutcomeStatus.Blocked,
+                        $"{opened.Summary}. Nothing was merged; a person looks at the pull requests in GrayMoon and plans again.", results.Values.ToList(), 0);
+                }
+            }
+        }
+
         for (var wave = 1; ; wave++)
         {
             var plan = await PlanAsync(run.WorkspaceId, run.ContextId, mergedBranches, cancellationToken);
@@ -168,6 +292,8 @@ public sealed class WorkspaceMergeOperations(
             if (open.Count == 0)
             {
                 var done = merged == 0 ? "Nothing was left to merge." : $"{merged} pull requests were merged in {wave - 1} waves.";
+                if (wrapPlan is { Merge.IsWorkspaceContext: false })
+                    return await FinishFeatureWrapAsync(wrapPlan, done, wave - 1);
                 if (!plan.IsWorkspaceContext || !run.ReturnToDefault)
                     return Stop(OperationOutcomeStatus.Succeeded, done, wave - 1);
                 return await ReturnTheRestAsync(plan, mergedBranches, done, wave - 1);
@@ -337,9 +463,75 @@ public sealed class WorkspaceMergeOperations(
                 }
             }
 
+            // A Feature's wrap (decision 7): the main checkouts on the merged base are pulled, so the refresh reads the
+            // merged producers' versions from that base's tip and the next level is pinned to them.
+            if (wrapPlan is { Merge.IsWorkspaceContext: false } && mergedNow.Count > 0
+                && await PullBaseCheckoutsAsync(wrapPlan, mergedNow, wave) is { } notPulled)
+                return notPulled;
+
             progress.Report($"Wave {wave}: refreshing after the merge");
             if (await steps.RefreshAfterMergeAsync(run.WorkspaceId, run.ContextId, mergedNow, cancellationToken) is { } refreshError)
                 return Stop(OperationOutcomeStatus.Blocked, refreshError, wave);
+        }
+
+        // A Feature's wrap, after a wave: each merged repository's main checkout is pulled on the base it merged into. It
+        // is checked again first (on the base, nothing of its own); one that cannot be pulled stops the run.
+        async Task<MergeRunResult?> PullBaseCheckoutsAsync(WrapPlan wrap, List<int> mergedNow, int wave)
+        {
+            var main = await steps.LoadAsync(run.WorkspaceId, mainContextId!.Value, cancellationToken);
+            foreach (var id in mergedNow)
+            {
+                var checkout = wrap.BaseCheckouts.FirstOrDefault(c => c.RepositoryId == id);
+                var facts = main?.Repositories.FirstOrDefault(r => r.RepositoryId == id);
+                var problem = checkout is null || facts is null ? "its main checkout is unknown" : BaseCheckoutProblem(facts, checkout.BaseBranch);
+                if (problem is null)
+                {
+                    progress.Report($"Wave {wave}: pulling {checkout!.RepositoryName} on {checkout.BaseBranch} in the main checkouts");
+                    problem = await Wrap.PullAsync(run.WorkspaceId, mainContextId.Value, id, progress, cancellationToken);
+                }
+
+                if (problem is not null)
+                {
+                    var name = checkout?.RepositoryName ?? results.GetValueOrDefault(id)?.Target ?? $"repository {id}";
+                    if (results.TryGetValue(id, out var prior))
+                        results[id] = prior with { Status = OperationOutcomeStatus.Blocked, Message = $"{prior.Message} Not pulled in the main checkouts: {problem}" };
+                    return Stop(OperationOutcomeStatus.Blocked,
+                        $"Wave {wave} merged, but {name} could not be pulled in the main checkouts ({problem}), so its dependents would not get the merged version. "
+                        + "Nothing more is merged; a person pulls it in GrayMoon and plans again.", wave);
+                }
+            }
+
+            return null;
+        }
+
+        // A Feature's wrap, nothing left to merge: the main checkouts' Update and Push when a base is not the default
+        // branch (the base then uses the merged packages), then the Feature is removed when nothing can be lost.
+        async Task<MergeRunResult> FinishFeatureWrapAsync(WrapPlan wrap, string done, int waves)
+        {
+            if (wrap.UpdatesWorkspace)
+            {
+                if (await run.CheckAuthorization(cancellationToken) is { } notAuthorized)
+                    return Stop(OperationOutcomeStatus.Blocked, $"{done} {notAuthorized}", waves);
+                progress.Report("Updating and pushing the main checkouts on the merged branches");
+                var update = await steps.UpdateAndPushAsync(run.WorkspaceId, mainContextId!.Value, int.MaxValue, progress, cancellationToken);
+                if (update.Status is not (UpdateAndPushStatus.Completed or UpdateAndPushStatus.NothingToPush))
+                {
+                    var why = update.Status == UpdateAndPushStatus.ApprovalRequired
+                        ? "the push needs a person's approval for a normal push; a person decides in GrayMoon."
+                        : update.Summary;
+                    return Stop(OperationOutcomeStatus.Blocked, $"{done} The Update and Push of the main checkouts did not complete, so the Feature was kept: {why}", waves);
+                }
+            }
+
+            if (await run.CheckAuthorization(cancellationToken) is { } stopped)
+                return Stop(OperationOutcomeStatus.Blocked, $"{done} {stopped} The Feature was kept.", waves);
+            progress.Report("Removing the Feature");
+            var removal = await Wrap.RemoveFeatureAsync(run.WorkspaceId, run.ContextId, cancellationToken);
+            foreach (var (target, index) in removal.Targets.Select((t, i) => (t, i)))
+                results[-1000 - index] = target;
+            return removal.Removed
+                ? Stop(OperationOutcomeStatus.Succeeded, $"{done} {removal.Message}", waves)
+                : Stop(OperationOutcomeStatus.Blocked, $"{done} {removal.Message}", waves);
         }
 
         // The Workspace context, before a wave's Update and Push: the repositories at or below its level that are still

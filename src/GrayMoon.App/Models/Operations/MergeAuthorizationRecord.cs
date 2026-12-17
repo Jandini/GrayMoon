@@ -1,4 +1,4 @@
-﻿namespace GrayMoon.App.Models.Operations;
+namespace GrayMoon.App.Models.Operations;
 
 /// <summary>
 /// A person's one authorization of a merge run workflow (design 12.3.1): bound to the grant, the Feature, the
@@ -26,6 +26,9 @@ public sealed class MergeAuthorizationRecord
 
     /// <summary>Workspace context: each merged level returns to the default branch (the merge dialog's Return To Default).</summary>
     public bool ReturnToDefault { get; set; } = true;
+
+    /// <summary>The whole wrap of the context (<c>WrapPlan</c>): open the missing pull requests, merge, and the follow-up.</summary>
+    public bool Wrap { get; set; }
 
     /// <summary>The plan the person saw (targets, waves, heads).</summary>
     public string PlanFingerprint { get; set; } = string.Empty;

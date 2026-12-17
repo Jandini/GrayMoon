@@ -141,6 +141,9 @@ public sealed class McpFirstOrchestrationTests
         Assert.Equal(McpServerInstructions.Text, client.ServerInstructions);
         Assert.Contains("gm_operation_status", client.ServerInstructions);
         Assert.Contains(".graymoon/context.json", client.ServerInstructions);
+        // "workspace" and "feature" in the user's words mean GrayMoon's, and commit text comes from GrayMoon's evidence.
+        Assert.Contains("\"workspace\" or \"feature\"", client.ServerInstructions);
+        Assert.Contains("Write commit text from gm_git_evidence", client.ServerInstructions);
         Assert.All(McpServerInstructions.Text, c => Assert.True(c < 128));
     }
 

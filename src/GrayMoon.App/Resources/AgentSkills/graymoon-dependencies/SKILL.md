@@ -1,8 +1,8 @@
-﻿---
+---
 name: graymoon-dependencies
 description: Understand and update package dependencies between GrayMoon repositories in dependency order. Use for impact questions, version mismatches, or when the user asks to update dependencies or to update and push.
 metadata:
-  graymoon-bundle: "12"
+  graymoon-bundle: "14"
 ---
 # Dependencies
 

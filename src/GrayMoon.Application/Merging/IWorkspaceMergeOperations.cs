@@ -36,7 +36,48 @@ public interface IWorkspaceMergeOperations
     /// <see cref="MergeRun.CheckAuthorization"/> before every merge and stops when it answers a reason.
     /// </summary>
     Task<MergeRunResult> RunAsync(MergeRun run, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Read only: the whole wrap of a context (<see cref="WrapPlan"/>), what GrayMoon would do from the stored state, or
+    /// why it cannot be authorized. The caller passes only the context.
+    /// </summary>
+    Task<WrapPlan> PlanWrapAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// "Wrap the Workspace up": everything left to take a context's work home, under one authorization given before
+/// anything runs. The main checkouts: open the missing pull requests (text by GrayMoon's pinned AI provider), the merge
+/// run with Return To Default, and every repository ends on its default branch. A Feature: the same pull requests and
+/// merge run into each repository's base branch; after each wave the main checkouts on that base are pulled, so the
+/// merged producers' versions can be read from the base tip; at the end the main checkouts' Update and Push when a base
+/// is not the default branch; and last the Feature is removed, only when nothing can be lost.
+/// </summary>
+/// <param name="Refusal">Why the plan cannot be authorized; null when it can.</param>
+/// <param name="PullRequestsToOpen">Opened at the start of the run, each to the base GrayMoon resolves.</param>
+/// <param name="BaseCheckouts">A Feature: the main checkouts pulled after their repository's pull request merged.</param>
+/// <param name="UpdatesWorkspace">A Feature with a base other than the default branch: Update and Push of the main
+/// checkouts on that base at the end, so the base uses the merged packages.</param>
+/// <param name="RemovesFeature">A Feature: removed last, when its removal cannot lose anything.</param>
+public sealed record WrapPlan(
+    string? Refusal,
+    MergePlan Merge,
+    IReadOnlyList<WrapPullRequest> PullRequestsToOpen,
+    IReadOnlyList<WrapBaseCheckout> BaseCheckouts,
+    bool UpdatesWorkspace,
+    bool RemovesFeature)
+{
+    /// <summary>The repositories whose pull requests the run merges: the open ones and the ones it opens.</summary>
+    public IReadOnlyList<int> Scope =>
+    [
+        .. Merge.Targets.Where(t => t.State is MergeTargetState.Pending or MergeTargetState.Blocked).Select(t => t.RepositoryId)
+            .Union(PullRequestsToOpen.Select(p => p.RepositoryId)).Order(),
+    ];
+}
+
+public sealed record WrapPullRequest(int RepositoryId, string RepositoryName, int? Level, string HeadBranch, string BaseBranch);
+
+/// <summary>A main checkout on <paramref name="BaseBranch"/>, pulled after the Feature's pull request of its repository merged.</summary>
+public sealed record WrapBaseCheckout(int RepositoryId, string RepositoryName, string BaseBranch, bool IsDefaultBranch);
 
 public enum MergeTargetState
 {
@@ -110,6 +151,8 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
 /// as the merge dialog's Return To Default does (local branch deleted, the remote one too after a merged pull request).
 /// False merges one level only. A Feature is never returned.</param>
 /// <param name="CheckAuthorization">Null while the authorization is still active, else the reason it is not.</param>
+/// <param name="Wrap">The whole wrap (<see cref="WrapPlan"/>): open the missing pull requests first, in a Feature pull
+/// the main checkouts on the base after each wave, and the follow-up at the end.</param>
 public sealed record MergeRun(
     int WorkspaceId,
     WorkspaceFeatureContextId ContextId,
@@ -117,7 +160,8 @@ public sealed record MergeRun(
     MergeMethod Method,
     int MaxWaves,
     bool ReturnToDefault,
-    Func<CancellationToken, Task<string?>> CheckAuthorization);
+    Func<CancellationToken, Task<string?>> CheckAuthorization,
+    bool Wrap = false);
 
 public sealed record MergeRunResult(
     OperationOutcomeStatus Status,

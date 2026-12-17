@@ -65,6 +65,7 @@ public static partial class Migrations
         (31, "Agent skills switch", dbContext => MigrateAgentSkillsSwitchAsync(dbContext)),
         // A database past step 30 made the table under its first name and without the ReturnToDefault column.
         (32, "Merge authorizations rename and Return to Default", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
+        (33, "Merge authorizations wrap", dbContext => MigrateMergeAuthorizationWrapAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

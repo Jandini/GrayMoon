@@ -1,0 +1,310 @@
+using GrayMoon.App.Models;
+using GrayMoon.App.Services.Merging;
+using GrayMoon.Application;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.Merging;
+using GrayMoon.Application.Operations;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace GrayMoon.App.Tests.Operations;
+
+/// <summary>
+/// "Wrap the Workspace up" (docs/todo/ideas/wrap-workspace-and-feature.md): the merge run with the wrap opens the
+/// missing pull requests first, in a Feature pulls the main checkouts on the merged base after each wave (so the next
+/// level gets the merged versions), updates and pushes the main checkouts when the base is not the default branch, and
+/// removes the Feature last, only when nothing can be lost. The plan refuses before anything runs.
+/// </summary>
+public sealed class MergeWrapEngineTests
+{
+    private const int WorkspaceId = 3;
+    private static readonly WorkspaceFeatureContextId FeatureContext = new(21);
+    private static readonly WorkspaceFeatureContextId MainContext = new(1);
+    private const string Branch = "feature-one";
+    private const string Parent = "release/2.0";
+
+    private static string Sha(char c) => new(c, 40);
+
+    /// <summary>
+    /// A Feature made from <see cref="Parent"/>: example-core (level 1) has an open pull request, example-api (level 2)
+    /// has pushed commits and none yet. The main checkouts are on <see cref="Parent"/>, clean and pushed.
+    /// </summary>
+    private sealed class Fakes : IMergeSteps, IMergeWrapSteps
+    {
+        public bool IsFeature { get; init; } = true;
+        public string BaseBranch { get; init; } = Parent;
+
+        public Dictionary<int, MergeRepositoryFacts> Repos { get; } = [];
+        public Dictionary<int, MergeRepositoryFacts> Main { get; } = [];
+        public List<string> Log { get; } = [];
+        public string? PinnedProvider { get; set; } = "claude";
+        public WrapOpenResult? OpenAnswer { get; set; }
+        public WrapRemoval RemovalAnswer { get; set; } = new(true, "The Feature was removed.", []);
+
+        public Fakes()
+        {
+            Repos[1] = new(1, "example-core", 1, false, Sha('a'), true, 0, 11, "open", false, Branch, "main", 1);
+            Repos[2] = new(2, "example-api", 2, false, Sha('b'), true, 0, null, null, false, Branch, "main", 2);
+        }
+
+        public void SeedMain()
+        {
+            foreach (var r in Repos.Values)
+                Main[r.RepositoryId] = r with { BranchName = BaseBranch, PullRequestNumber = null, PullRequestState = null, AheadOfDefault = 0 };
+        }
+
+        // IMergeSteps
+        public Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+            Task.FromResult<MergeContextFacts?>(contextId == MainContext && IsFeature
+                ? new(false, Main.Values.ToList())
+                : new(IsFeature, Repos.Values.ToList()));
+
+        public Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken) =>
+            Task.FromResult<MergePullRequestLive?>(new(Repos[repositoryId].HeadCommit, true, "clean"));
+
+        public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
+            Task.FromResult<MergeChecks?>(new(MergeChecksState.Passed, "1 passed", 1));
+
+        public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
+        {
+            Log.Add($"merge {repositoryId}");
+            Repos[repositoryId] = Repos[repositoryId] with { PullRequestMerged = true };
+            return Task.FromResult(new MergeResult(true, null));
+        }
+
+        public Task<string?> RefreshAfterMergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> mergedRepositoryIds, CancellationToken cancellationToken)
+        {
+            Log.Add("refresh");
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add(contextId == MainContext && IsFeature ? "update-and-push main" : $"update-and-push {maxLevel}");
+            return Task.FromResult(new UpdateAndPushExecutionResult("run", workspaceId, contextId, UpdateAndPushStatus.NothingToPush, "Nothing to push."));
+        }
+
+        public Task<MergeReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add($"return {string.Join(",", repositoryIds.Order())}");
+            foreach (var id in repositoryIds)
+                Repos[id] = Repos[id] with { BranchName = "main", AheadOfDefault = 0 };
+            return Task.FromResult(new MergeReturnResult(null, [.. repositoryIds.Select(id => new MergeReturnOutcome(id, Repos[id].Name, true, "On main."))]));
+        }
+
+        // IMergeWrapSteps
+        public Task<(IReadOnlyList<WrapPullRequest> PullRequests, string? Refusal)> PlanPullRequestsAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+            Task.FromResult<(IReadOnlyList<WrapPullRequest>, string?)>(([.. Repos.Values
+                .Where(r => !r.IsReadOnly && r.PullRequestNumber is null && r.AheadOfDefault > 0 && r.BranchName == Branch)
+                .Select(r => new WrapPullRequest(r.RepositoryId, r.Name, r.Level, Branch, IsFeature ? BaseBranch : "main"))], null));
+
+        public Task<(string? ProviderId, string? Refusal)> PinnedProviderAsync(int workspaceId, CancellationToken cancellationToken) =>
+            Task.FromResult<(string?, string?)>(PinnedProvider is null ? (null, "No AI provider is pinned for this Workspace.") : (PinnedProvider, null));
+
+        public Task<IReadOnlyDictionary<int, string>> BaseBranchesAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<int, string>>(Repos.Keys.ToDictionary(id => id, _ => BaseBranch));
+
+        public Task<WorkspaceFeatureContextId> WorkspaceContextIdAsync(int workspaceId, CancellationToken cancellationToken) => Task.FromResult(MainContext);
+
+        public Task<WrapOpenResult> OpenPullRequestsAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<WrapPullRequest> pullRequests, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add($"open {string.Join(",", pullRequests.Select(p => p.RepositoryId).Order())}");
+            if (OpenAnswer is { } answer)
+                return Task.FromResult(answer);
+            foreach (var p in pullRequests)
+                Repos[p.RepositoryId] = Repos[p.RepositoryId] with { PullRequestNumber = 100 + p.RepositoryId, PullRequestState = "open" };
+            return Task.FromResult(new WrapOpenResult(OperationOutcomeStatus.Succeeded, "Opened", [.. pullRequests.Select(p => new OperationTargetResult(p.RepositoryName, OperationOutcomeStatus.Succeeded, "opened"))]));
+        }
+
+        public Task<string?> PullAsync(int workspaceId, WorkspaceFeatureContextId workspaceContextId, int repositoryId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add($"pull {repositoryId}");
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+        {
+            Log.Add("remove");
+            return Task.FromResult(RemovalAnswer);
+        }
+    }
+
+    private static WorkspaceMergeOperations Engine(Fakes fakes) =>
+        new(fakes, new ManualClock(), NullLogger<WorkspaceMergeOperations>.Instance, new MergeTiming(TimeSpan.FromSeconds(1), TimeSpan.Zero), fakes);
+
+    private static async Task<(WrapPlan Plan, MergeRunResult? Result)> WrapAsync(Fakes fakes, WorkspaceFeatureContextId? context = null)
+    {
+        var contextId = context ?? FeatureContext;
+        var plan = await Engine(fakes).PlanWrapAsync(WorkspaceId, contextId, CancellationToken.None);
+        if (plan.Refusal is not null)
+            return (plan, null);
+        var run = new MergeRun(WorkspaceId, contextId, plan.Scope.ToHashSet(), MergeMethod.Squash, 20, plan.Merge.IsWorkspaceContext,
+            _ => Task.FromResult<string?>(null), Wrap: true);
+        return (plan, await Engine(fakes).RunAsync(run, null, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// Decision 7 (the gap found while building): the merged producer's version is read from the base tip only after
+    /// the main checkout on that base was pulled, so each pull runs before the wave's refresh, and the next level's
+    /// Update and Push comes after both.
+    /// </summary>
+    [Fact]
+    public async Task A_feature_from_a_parent_branch_is_wrapped_end_to_end_and_each_base_is_pulled_before_the_refresh()
+    {
+        var fakes = new Fakes();
+        fakes.SeedMain();
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Null(plan.Refusal);
+        Assert.Equal(["example-api"], plan.PullRequestsToOpen.Select(p => p.RepositoryName));
+        Assert.True(plan.UpdatesWorkspace);
+        Assert.True(plan.RemovesFeature);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
+        Assert.Equal(
+            ["open 2", "update-and-push 1", "merge 1", "pull 1", "refresh", "update-and-push 2", "merge 2", "pull 2", "refresh", "update-and-push main", "remove"],
+            fakes.Log);
+        Assert.Contains("The Feature was removed.", result.Summary);
+    }
+
+    [Fact]
+    public async Task A_feature_from_the_default_branch_pulls_the_default_checkouts_and_does_not_update_the_main_checkouts()
+    {
+        var fakes = new Fakes { BaseBranch = "main" };
+        fakes.SeedMain();
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.False(plan.UpdatesWorkspace);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
+        Assert.DoesNotContain("update-and-push main", fakes.Log);
+        Assert.Equal(["pull 1", "pull 2", "remove"], fakes.Log.Where(l => l.StartsWith("pull", StringComparison.Ordinal) || l == "remove"));
+    }
+
+    [Fact]
+    public async Task The_wrap_is_refused_before_anything_runs_while_a_main_checkout_is_not_on_the_base()
+    {
+        var fakes = new Fakes();
+        fakes.SeedMain();
+        fakes.Main[2] = fakes.Main[2] with { BranchName = "main" };
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Contains("example-api: the main checkout is on main, not release/2.0", plan.Refusal);
+        Assert.Null(result);
+        Assert.Empty(fakes.Log);
+    }
+
+    [Fact]
+    public async Task The_wrap_is_refused_while_any_repository_of_the_context_has_uncommitted_changes()
+    {
+        var fakes = new Fakes();
+        fakes.SeedMain();
+        // Not on the merged branch: a plain merge run would leave it alone, a wrap does not start.
+        fakes.Repos[3] = new(3, "example-tools", 1, false, Sha('t'), true, 0, null, null, false, "spike", "main", 0, UncommittedChanges: 4);
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Contains("example-tools (4) has uncommitted changes", plan.Refusal);
+        Assert.Null(result);
+        Assert.Empty(fakes.Log);
+    }
+
+    [Fact]
+    public async Task Pull_requests_to_open_need_an_available_pinned_ai_provider_and_there_is_no_fallback_text()
+    {
+        var fakes = new Fakes { PinnedProvider = null };
+        fakes.SeedMain();
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Contains("No AI provider is pinned", plan.Refusal);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task A_pull_request_that_was_not_opened_stops_the_wrap_before_any_merge()
+    {
+        var fakes = new Fakes
+        {
+            OpenAnswer = new(OperationOutcomeStatus.Failed, "Opened 0 of 1 pull requests",
+                [new OperationTargetResult("example-api", OperationOutcomeStatus.Failed, "The push failed, so no pull request was opened: rejected")]),
+        };
+        fakes.SeedMain();
+
+        var (_, result) = await WrapAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result!.Status);
+        Assert.Equal(["open 2"], fakes.Log);
+        Assert.Contains(result.Targets, t => t.Target == "example-api" && t.Message!.Contains("push failed"));
+    }
+
+    [Fact]
+    public async Task A_main_checkout_that_changed_after_the_plan_stops_the_run_before_anything_runs()
+    {
+        var fakes = new Fakes();
+        fakes.SeedMain();
+        var plan = await Engine(fakes).PlanWrapAsync(WorkspaceId, FeatureContext, CancellationToken.None);
+        // A person starts editing in the main checkout after the plan.
+        fakes.Main[1] = fakes.Main[1] with { UncommittedChanges = 1 };
+        var run = new MergeRun(WorkspaceId, FeatureContext, plan.Scope.ToHashSet(), MergeMethod.Squash, 20, false, _ => Task.FromResult<string?>(null), Wrap: true);
+
+        var result = await Engine(fakes).RunAsync(run, null, CancellationToken.None);
+
+        // The run plans the wrap again under the lock, so it stops before it opens or merges anything.
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Contains("uncommitted changes", result.Summary);
+        Assert.Empty(fakes.Log);
+    }
+
+    [Fact]
+    public async Task A_feature_whose_removal_could_lose_work_is_kept_and_named()
+    {
+        var fakes = new Fakes
+        {
+            RemovalAnswer = new(false, "The Feature was kept, because removing it could lose work; a person removes it in GrayMoon.",
+                [new OperationTargetResult("example-core", OperationOutcomeStatus.Skipped, "Kept: worktree locked.")]),
+        };
+        fakes.SeedMain();
+
+        var (_, result) = await WrapAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result!.Status);
+        Assert.Contains("The Feature was kept", result.Summary);
+        Assert.Contains(result.Targets, t => t.Message == "Kept: worktree locked.");
+    }
+
+    [Fact]
+    public async Task The_main_checkouts_open_merge_and_return_to_default_without_pulling_or_removing_anything()
+    {
+        var fakes = new Fakes { IsFeature = false };
+
+        var (plan, result) = await WrapAsync(fakes, MainContext);
+
+        Assert.Null(plan.Refusal);
+        Assert.False(plan.RemovesFeature);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
+        Assert.Equal(["open 2", "update-and-push 1", "merge 1", "return 1", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh"], fakes.Log);
+    }
+
+    /// <summary>A base the New Pull Request dialog cannot resolve reaches the agent as its own sentence, not the raw payload.</summary>
+    [Fact]
+    public void A_pull_request_planning_refusal_is_reported_by_its_message()
+    {
+        var refusal = GrayMoon.App.Services.Mcp.McpResult.Refused("BaseBranchUnknown", GrayMoon.App.Services.Mcp.McpNextAction.AskUser,
+            "example-api: There is no branch to open the pull request to. Nothing was pushed or sent.");
+
+        Assert.Equal("example-api: There is no branch to open the pull request to. Nothing was pushed or sent.", MergeWrapSteps.RefusalText(refusal));
+    }
+
+    [Fact]
+    public async Task Main_checkouts_with_nothing_to_wrap_are_refused()
+    {
+        var fakes = new Fakes { IsFeature = false };
+        foreach (var id in fakes.Repos.Keys.ToList())
+            fakes.Repos[id] = fakes.Repos[id] with { BranchName = "main", PullRequestNumber = null, PullRequestState = null, AheadOfDefault = 0 };
+
+        var (plan, _) = await WrapAsync(fakes, MainContext);
+
+        Assert.Contains("nothing to wrap up", plan.Refusal);
+    }
+}

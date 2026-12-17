@@ -28,6 +28,20 @@ public sealed class ServiceContainerConventionTests
         Assert.NotSame(tabA.ServiceProvider.GetRequiredService<IToastService>(), tabB.ServiceProvider.GetRequiredService<IToastService>());
     }
 
+    /// <summary>The merge engine of the App as Program.cs builds it (with the MCP core) has the wrap steps: a wrap never throws for want of them.</summary>
+    [Fact]
+    public async Task The_merge_engine_gets_the_wrap_steps_from_the_MCP_core()
+    {
+        var builder = CreateValidatingBuilder();
+        GrayMoon.App.Services.Mcp.McpHosting.AddGrayMoonMcpCore(builder.Services);
+
+        await using var app = builder.Build();
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var engine = Assert.IsType<GrayMoon.App.Services.Merging.WorkspaceMergeOperations>(scope.ServiceProvider.GetRequiredService<GrayMoon.Application.Merging.IWorkspaceMergeOperations>());
+        Assert.True(engine.CanWrap);
+    }
+
     [Fact]
     public void A_singleton_that_injects_a_scoped_service_fails_the_container_build()
     {

@@ -33,6 +33,9 @@ public static class McpHosting
         // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();
         services.AddScoped<McpPullRequestPlans>();
+        services.AddScoped<McpPullRequestOpener>();
+        // The wrap of a merge run opens pull requests as gm_pull_request_create does; it is reached only from MCP.
+        services.AddScoped<GrayMoon.App.Services.Merging.IMergeWrapSteps, GrayMoon.App.Services.Merging.MergeWrapSteps>();
         services.AddSingleton<McpEvidenceSnapshots>();
         services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();

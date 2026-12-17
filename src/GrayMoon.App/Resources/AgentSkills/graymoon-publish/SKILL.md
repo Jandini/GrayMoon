@@ -1,12 +1,10 @@
-﻿---
+---
 name: graymoon-publish
-description: Push GrayMoon repositories in dependency order, prepare a new branch across repositories, and open pull requests for many repositories at once. Use only when the user asks to push, publish, prepare a branch or open pull requests.
+description: Push GrayMoon repositories in dependency order, prepare a new branch across repositories, and open pull requests for many repositories at once. Use only when the user asks to push, publish, prepare a branch or open pull requests, including "push workspace" or "push feature".
 metadata:
-  graymoon-bundle: "12"
+  graymoon-bundle: "14"
 ---
 # Push, prepare and pull requests
-
-Do these only when the user asked.
 
 - **Push:** `gm_push_plan` shows what would be pushed, in dependency order; pass `repositoryIds` when the user named repositories. Show the plan, then `gm_push_execute` with its `planId` and the same `repositoryIds`. A changed plan is refused: plan again. Never force-push.
 - **New branch:** `gm_workspace_prepare` once: it fetches, branches, updates dependencies and commits. Pass `updateDependencies: false` only when asked. Do not use `git checkout -b`.
