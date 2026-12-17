@@ -9,7 +9,7 @@
 *@
 @if (_fields.Count > 0)
 {
-    <div class="progress-fields @Variant">
+    <div class="progress-fields">
         @foreach (var field in _fields)
         {
             <span class="progress-field" title="@field.Tooltip">
@@ -22,10 +22,6 @@
 
 @code {
     [Parameter] public OperationProgress? Progress { get; set; }
-
-    /// <summary>Optional CSS class of a variant defined in this component's stylesheet (for example <c>progress-fields--overlay</c>).</summary>
-    [Parameter] public string? Variant { get; set; }
-
     private IReadOnlyList<ProgressField> _fields = [];
     private ITimer? _clock;
     private bool _disposed;

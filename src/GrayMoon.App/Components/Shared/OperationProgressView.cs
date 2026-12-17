@@ -11,9 +11,9 @@ namespace GrayMoon.App.Components.Shared;
 public sealed record ProgressField(string Label, string Value, string? Alert = null, string? Tooltip = null);
 
 /// <summary>
-/// Turns an <see cref="OperationProgress"/> into what the overlay, the Agents tile and the navigation tooltip show:
-/// the labeled fields (<see cref="Fields"/>), the one-line text (<see cref="OneLine"/>) and the per-repository details
-/// (<see cref="RepositoryLines"/>). Times are drawn from the report's timestamps and <c>now</c>, so a caller re-renders
+/// Turns an <see cref="OperationProgress"/> into what the Agents tile, the navigation tooltip and the loading overlay
+/// show: the tile's labeled fields (<see cref="Fields"/>), the one-line text (<see cref="OneLine"/>), the per-repository
+/// details (<see cref="RepositoryLines"/>) and the overlay's text (<see cref="OverlayMessage"/>). Times are drawn from the report's timestamps and <c>now</c>, so a caller re-renders
 /// on a clock instead of waiting for a new report.
 /// </summary>
 public static class OperationProgressView
@@ -45,6 +45,38 @@ public static class OperationProgressView
         }
 
         return fields;
+    }
+
+    /// <summary>
+    /// The report as the loading overlay's text, in the overlay's own layout: the message line (a package wait says
+    /// "Waiting for 3 packages..." or "Found 1 of 3 packages"), then the time left as mm:ss while the wait has a
+    /// deadline, then "Level n". The labeled fields of <see cref="Fields"/> are for the Agents tile, not the overlay.
+    /// </summary>
+    public static string OverlayMessage(OperationProgress progress, DateTimeOffset now)
+    {
+        var lines = new List<string> { OverlayPrimary(progress) };
+        if (progress.Wait?.Deadline is { } deadline)
+        {
+            var left = deadline - now;
+            var totalSeconds = left < TimeSpan.Zero ? 0 : (long)left.TotalSeconds;
+            lines.Add($"{totalSeconds / 60:D2}:{totalSeconds % 60:D2}");
+        }
+
+        if (progress.Stage is { Kind: OperationStageKind.Level } stage)
+            lines.Add($"{LevelLabel} {stage.Number}");
+        return string.Join('\n', lines);
+    }
+
+    private static string OverlayPrimary(OperationProgress progress)
+    {
+        if (progress.Wait is { Reason: OperationWaitReason.Packages, Needed: { } needed } wait && needed > 0)
+        {
+            var noun = needed == 1 ? "package" : "packages";
+            var found = wait.Found ?? 0;
+            return found == 0 ? $"Waiting for {needed} {noun}..." : $"Found {found} of {needed} {noun}";
+        }
+
+        return progress.Message.Trim();
     }
 
     /// <summary>True when the report has a wait, so its clocks move and the reader re-renders every second.</summary>

@@ -6,6 +6,7 @@
 @inject LoadingOverlayUiSettingsService OverlayUiSettings
 @inject WorkerQueueStateService WorkerQueueStateService
 @inject OverlayCommandTerminalService CommandTerminal
+@inject TimeProvider Time
 @implements IAsyncDisposable
 @implements IDisposable
 
@@ -42,13 +43,11 @@
     </div>
     <div class="loading-overlay-content">
         @{
-            // A structured report shows its message and its labeled fields (Level, Waited, Time left, CI). A plain
-            // string is still split the old way, as a fallback for producers that report text only.
-            var structured = Progress is { HasDetail: true } ? Progress : null;
-            var hasMessage = structured is not null ? !string.IsNullOrEmpty(structured.Message) : !string.IsNullOrEmpty(Message);
-            var parsed = structured is not null
-                ? new OverlayMessageParts(structured.Message, null, null)
-                : hasMessage ? ParseOverlayMessage(Message!) : default;
+            // A structured report is turned into the overlay's own text (message, time left, "Level n"); the labeled
+            // fields are for the Agents tile only. Both are then split the same way.
+            var text = Progress is { HasDetail: true } ? OperationProgressView.OverlayMessage(Progress, Time.GetUtcNow()) : Message;
+            var hasMessage = !string.IsNullOrEmpty(text);
+            var parsed = hasMessage ? ParseOverlayMessage(text!) : default;
         }
         <div class="loading-overlay-body">
             @if (hasMessage && !string.IsNullOrEmpty(parsed.LevelCaption))
@@ -74,10 +73,6 @@
                 }
                 <p class="loading-overlay-message">@parsed.Primary</p>
             }
-            @if (structured is not null)
-            {
-                <ProgressFields Progress="structured" Variant="progress-fields--overlay" />
-            }
             @if (OnBackground.HasDelegate)
             {
                 <button type="button" class="btn btn-sm loading-overlay-abort" @onclick="BackgroundClicked">Background</button>
@@ -96,8 +91,9 @@
     [Parameter] public string? Message { get; set; }
 
     /// <summary>
-    /// The job's whole progress report. When it has a stage, a wait or repository rows, the overlay shows its message
-    /// and those labeled fields instead of parsing <see cref="Message"/>.
+    /// The job's whole progress report. When it has a stage, a wait or repository rows, the overlay shows it in its
+    /// own layout (<see cref="OperationProgressView.OverlayMessage"/>) instead of <see cref="Message"/>, and redraws
+    /// the time left every second while the wait has a deadline.
     /// </summary>
     [Parameter] public OperationProgress? Progress { get; set; }
 
@@ -165,6 +161,38 @@
         }
 
         _prevIsVisibleForTerminal = IsVisible;
+
+        // The producer reports a wait once per change; the countdown moves on this clock.
+        if (IsVisible && Progress is { HasDetail: true, Wait.Deadline: not null })
+            _clock ??= Time.CreateTimer(_ => ClockTick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        else
+            StopClock();
+    }
+
+    private ITimer? _clock;
+    private bool _disposed;
+
+    private void ClockTick()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (!_disposed)
+                    StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void StopClock()
+    {
+        _clock?.Dispose();
+        _clock = null;
     }
 
     protected override void OnInitialized()
@@ -265,7 +293,7 @@
 
     private readonly record struct OverlayMessageParts(string Primary, string? LevelCaption, string? CountdownBody);
 
-    /// <summary>Fallback for a plain message: the first line, a "Level n" line and any other lines.</summary>
+    /// <summary>Splits the overlay text: the first line is the message, a "Level n" line the caption, any other line goes under the spinner.</summary>
     private static OverlayMessageParts ParseOverlayMessage(string message)
     {
         var idx = message.IndexOf('\n');
@@ -322,6 +350,8 @@
 
     public void Dispose()
     {
+        _disposed = true;
+        StopClock();
         MatrixPreference.UseMatrixEffectChanged -= OnMatrixPreferenceChanged;
         CommandTerminalOverlayPreference.IsVisibleChanged -= OnCommandTerminalOverlayPreferenceChanged;
         OverlayUiSettings.Changed -= OnOverlayUiSettingsChanged;

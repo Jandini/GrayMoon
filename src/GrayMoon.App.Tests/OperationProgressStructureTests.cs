@@ -193,6 +193,31 @@ public sealed class OperationProgressStructureTests
     }
 
     [Fact]
+    public void The_loading_overlay_keeps_its_own_layout_without_the_tiles_labeled_fields()
+    {
+        var level = OperationStage.Level(5, 7);
+        var deadline = Since.AddMinutes(5);
+
+        var none = new OperationProgress("Waiting for packages")
+        {
+            Stage = level,
+            Wait = new OperationWait(OperationWaitReason.Packages, Since, deadline, 0, 3),
+        };
+        Assert.Equal("Waiting for 3 packages...\n03:55\nLevel 5", OperationProgressView.OverlayMessage(none, Since.AddSeconds(65)));
+
+        var some = none with { Wait = none.Wait! with { Found = 1 } };
+        Assert.Equal("Found 1 of 3 packages\n00:00\nLevel 5", OperationProgressView.OverlayMessage(some, deadline.AddSeconds(3)));
+
+        var pushing = new OperationProgress("Pushing 2 repositories...") { Stage = level };
+        Assert.Equal("Pushing 2 repositories...\nLevel 5", OperationProgressView.OverlayMessage(pushing, Since));
+
+        var overlay = OperationProgressView.OverlayMessage(CiReport(), Since.AddSeconds(65));
+        Assert.Equal("Waiting for CI\n04:12\nLevel 5", overlay);
+        Assert.DoesNotContain("Waited", overlay, StringComparison.Ordinal);
+        Assert.DoesNotContain("Time left", overlay, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_navigation_tooltip_is_one_line()
     {
         Assert.Equal("Waiting for CI | Level 5 of 7 | CI 2 of 3 done, 1 failed", OperationProgressView.OneLine(CiReport()));
