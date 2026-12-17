@@ -37,11 +37,12 @@ App-initiated commands that need the Workspace profile carry `RepositoryOperatio
 
 ### 1A. AI generation commands
 
-AI commit message and pull request text generation (`IWorkspaceAiGenerationOperations`, implemented by the scoped `WorkspaceAiGenerationOperations`) makes exactly one provider call per click:
+AI commit message and pull request text generation (`IWorkspaceAiGenerationOperations`, implemented by the scoped `WorkspaceAiGenerationOperations`) makes one provider call per click (a pull request too large for one packet: at most 8 map calls and one final call, see the AI section of `05-user-capability-reference.md`):
 
 ```text
 resolve provider + model (graymoon.json ai.providers, else the provider default) and check availability
-Worker CollectGitEvidence   one request for all repositories, fan-out bounded by GitChangesOptions.MaxParallelRepositoryOperations
+Worker CollectGitEvidence   one request for all repositories, fan-out bounded by GitChangesOptions.MaxParallelRepositoryOperations;
+                            PR: phase Discovery, then phase Enrichment for the chosen files (GitEvidencePhase)
 AiPromptBuilder (Common)    one prompt under a hard token budget
 Worker GenerateAiText       one CLI process
 AiGeneratedTextParser       strict JSON check; AiGenerationResult<T> is never partial

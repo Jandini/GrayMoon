@@ -389,7 +389,7 @@ public sealed class AiPromptBuilderTests
         var second = AiPromptBuilder.BuildPullRequest(repos.Reverse().ToArray(), AiPromptBudget.PullRequest);
 
         Assert.Equal(first.UserPrompt, second.UserPrompt);
-        Assert.True(first.UserPrompt.IndexOf("## repository A", StringComparison.Ordinal) < first.UserPrompt.IndexOf("## repository B", StringComparison.Ordinal));
+        Assert.True(first.UserPrompt.IndexOf("r1 A:", StringComparison.Ordinal) < first.UserPrompt.IndexOf("r2 B:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -404,7 +404,7 @@ public sealed class AiPromptBuilderTests
         Assert.True(prompt.SystemPrompt.Length + prompt.JsonSchema.Length + prompt.UserPrompt.Length <= AiPromptBudget.PullRequest.MaxChars);
         Assert.True(prompt.EstimatedTokens <= AiPromptBudget.PullRequest.MaxInputTokens);
         foreach (var repo in repos)
-            Assert.Contains($"## repository {repo.RepositoryName}\n", prompt.UserPrompt);
+            Assert.Contains($" {repo.RepositoryName}: 2 commits", prompt.UserPrompt);
         Assert.True(prompt.Coverage.IsPartial);
         Assert.Contains("evidence is partial", prompt.UserPrompt);
     }
@@ -483,8 +483,9 @@ public sealed class AiPromptBuilderTests
         Assert.Contains("staged changes only", commit.UserPrompt);
         Assert.DoesNotContain("compare:", commit.UserPrompt);
         Assert.DoesNotContain("merge base", commit.UserPrompt);
-        Assert.Contains("compare: feature/x -> origin/release/2.0 (2 commits)", pr.UserPrompt);
-        Assert.Contains("- Add the thing", pr.UserPrompt);
+        Assert.Contains("compare: feature/x -> origin/release/2.0 (r1)", pr.UserPrompt);
+        Assert.Contains("r1 Api: 2 commits", pr.UserPrompt);
+        Assert.Contains(" Add the thing (+10 -2, 1 file) [r1]", pr.UserPrompt);
         Assert.DoesNotContain("staged", pr.UserPrompt);
         Assert.Equal(AiOutputSchemas.Commit, commit.JsonSchema);
         Assert.Equal(AiOutputSchemas.PullRequest, pr.JsonSchema);
@@ -543,10 +544,10 @@ public sealed class AiPromptBuilderTests
 
         var history = prompt.UserPrompt.IndexOf("## history (oldest first", StringComparison.Ordinal);
         Assert.True(history > 0);
-        var first = prompt.UserPrompt.IndexOf("- Lay the foundation (+300 -12, 6 files)\n", StringComparison.Ordinal);
-        var second = prompt.UserPrompt.IndexOf("- Finish the feature (+10 -2, 1 file)\n", StringComparison.Ordinal);
+        var first = prompt.UserPrompt.IndexOf(" Lay the foundation (+300 -12, 6 files) [r1]\n", StringComparison.Ordinal);
+        var second = prompt.UserPrompt.IndexOf(" Finish the feature (+10 -2, 1 file) [r1]\n", StringComparison.Ordinal);
         Assert.True(history < first && first < second);
-        Assert.Contains("2 commits in history (2 lines shown)", prompt.UserPrompt);
+        Assert.Contains("coverage: 1 repository, 2 commits (2 in history)", prompt.UserPrompt);
         Assert.Equal(2, prompt.Coverage.HistoryCommits);
         Assert.False(prompt.Coverage.IsPartial);
     }
@@ -561,9 +562,9 @@ public sealed class AiPromptBuilderTests
 
         var prompt = AiPromptBuilder.BuildPullRequest([api, web], AiPromptBudget.PullRequest);
 
-        Assert.Single(prompt.UserPrompt.Split('\n'), l => l.StartsWith("- Rename the setting", StringComparison.Ordinal));
-        Assert.Contains("- Rename the setting (+10 -10, 2 files) [Api, Web]\n", prompt.UserPrompt);
-        Assert.Contains("- Fix the API only (+10 -2, 1 file) [Api]\n", prompt.UserPrompt);
+        Assert.Single(prompt.UserPrompt.Split('\n'), l => l.Contains(" Rename the setting", StringComparison.Ordinal));
+        Assert.Contains(" Rename the setting (+10 -10, 2 files) [r1, r2]\n", prompt.UserPrompt);
+        Assert.Contains(" Fix the API only (+10 -2, 1 file) [r1]\n", prompt.UserPrompt);
     }
 
     [Fact]
@@ -578,13 +579,13 @@ public sealed class AiPromptBuilderTests
         var prompt = AiPromptBuilder.BuildPullRequest([repo], AiPromptBudget.PullRequest);
 
         Assert.True(prompt.SystemPrompt.Length + prompt.JsonSchema.Length + prompt.UserPrompt.Length <= AiPromptBudget.PullRequest.MaxChars);
-        foreach (var i in new[] { 1, 10, 391, 400 })
-            Assert.Contains($"- Step {i:000} of", prompt.UserPrompt);
-        Assert.Contains("- Step 200 of", prompt.UserPrompt); // the largest commit in the middle outranks small ones
-        Assert.Contains("commits omitted\n", prompt.UserPrompt);
+        foreach (var i in new[] { 1, 400 })
+            Assert.Contains($" Step {i:000} of", prompt.UserPrompt);
+        Assert.Contains(" Step 200 of", prompt.UserPrompt); // the largest commit in the middle outranks small ones
+        Assert.Contains("facts not shown for space", prompt.UserPrompt);
         Assert.True(prompt.Coverage.IsPartial);
         Assert.True(prompt.Coverage.HistoryShown < 400);
-        Assert.Contains("### src/A.cs", prompt.UserPrompt); // excerpts keep their own space
+        Assert.Contains("### n1 excerpt", prompt.UserPrompt); // the change keeps its excerpt
     }
 
     [Fact]
@@ -600,8 +601,8 @@ public sealed class AiPromptBuilderTests
     [Fact]
     public void Prompts_never_contain_typographic_dashes()
     {
-        Assert.DoesNotContain((char)0x2014, AiPromptBuilder.CommitSystemPrompt + AiPromptBuilder.PullRequestSystemPrompt);
-        Assert.DoesNotContain((char)0x2013, AiPromptBuilder.CommitSystemPrompt + AiPromptBuilder.PullRequestSystemPrompt);
+        Assert.DoesNotContain((char)0x2014, AiPromptBuilder.CommitSystemPrompt + PullRequestEvidencePrompts.PullRequestSystemPrompt);
+        Assert.DoesNotContain((char)0x2013, AiPromptBuilder.CommitSystemPrompt + PullRequestEvidencePrompts.PullRequestSystemPrompt);
     }
 }
 
@@ -823,8 +824,8 @@ public sealed class CommitHistoryTests
         DependencyUpdateCommits.Apply([api]);
         var prompt = AiPromptBuilder.BuildPullRequest([api], AiPromptBudget.PullRequest);
 
-        Assert.Contains("- Add the cache", prompt.UserPrompt);
-        Assert.DoesNotContain("- chore(deps)", prompt.UserPrompt);
+        Assert.Contains(" Add the cache (", prompt.UserPrompt);
+        Assert.DoesNotContain(" chore(deps): update", prompt.UserPrompt);
         Assert.Contains("2 dependency update commits (chore(deps)) left out", prompt.UserPrompt);
     }
 }

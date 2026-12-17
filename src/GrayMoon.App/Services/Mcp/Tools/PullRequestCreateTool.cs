@@ -4,6 +4,8 @@ using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.PullRequests;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
+using GrayMoon.Application.Ai;
+using GrayMoon.Common.Ai;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
@@ -28,8 +30,8 @@ public sealed class PullRequestCreateTool(
     McpOperations operations,
     IServiceScopeFactory scopeFactory,
     IWorkerBridge worker,
-    IDbContextFactory<AppDbContext> dbContextFactory,
-    IWorkspaceRepositoryOperationPolicy policy) : IMcpTool
+    McpPullRequestPlans plans,
+    McpEvidenceSnapshots snapshots) : IMcpTool
 {
     public const int MaxPullRequests = 50;
 
@@ -39,7 +41,7 @@ public sealed class PullRequestCreateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_create",
         "Create pull requests",
-        "Create PR for a context in one operation, as the New Pull Request dialog: every repository with commits to merge and no open pull request (or only repositoryIds), each to the base GrayMoon resolves (the parent branch it was created from, else the default branch), one title and body for all. Unpushed branches are pushed first. Never force-pushes; merges nothing; safe to repeat.",
+        "Create PR for a context in one operation, as the New Pull Request dialog: every repository with commits to merge and no open pull request (or only repositoryIds), each to the base GrayMoon resolves (its parent branch, else the default branch), one title and body for all. Unpushed branches are pushed first. Never force-pushes or merges; safe to repeat.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -47,6 +49,7 @@ public sealed class PullRequestCreateTool(
             McpProperty.String("title", "One title for all; default: made from the branch name, as the dialog does.", maxLength: 256),
             McpProperty.String("body", "One description (Markdown) for all.", maxLength: 20000),
             McpProperty.Boolean("draft", "Open as drafts."),
+            McpProperty.String("evidenceId", "Overview the text is from.", maxLength: 40),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs)
             .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
@@ -56,8 +59,6 @@ public sealed class PullRequestCreateTool(
         OpenWorld: true);
 
     private sealed record Planned(McpRepositoryRow Repository, CreatePullRequestRequest Request);
-
-    private sealed record Skip(McpRepositoryRow Repository, string Reason, string Message);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -75,108 +76,53 @@ public sealed class PullRequestCreateTool(
         if (selection is { Count: 0 })
             return McpResult.Refused("EmptySelection", McpNextAction.FixArguments, "repositoryIds is empty: name at least one repository, or omit it for every eligible repository. Nothing was sent.");
 
-        IReadOnlyList<McpRepositoryRow> rows;
-        if (selection is null)
-            rows = await reads.LoadAsync(context!, null, cancellationToken);
-        else
-        {
-            var (selected, missing) = await McpChangesMutation.RowsAsync(reads, context!, selection.Distinct().ToList(), cancellationToken);
-            if (missing is not null)
-                return missing;
-            rows = selected!.Values.OrderBy(r => r.State?.DependencyLevel ?? int.MaxValue).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        }
-
         // The dialog's eligibility, then the dialog's base. The whole batch is checked first: a base that cannot be
         // resolved refuses the call, and nothing is pushed or sent.
-        var policyCheck = await policy.PartitionAsync(
-            context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), RepositoryOperation.CreatePullRequest,
-            rows.Select(r => r.RepositoryId).ToList(), cancellationToken: cancellationToken);
-        var allowed = policyCheck.Eligible.ToHashSet();
-        var policyMessages = policyCheck.Skipped.GroupBy(s => s.RepositoryId).ToDictionary(g => g.Key, g => g.First().Message);
-        var eligible = new List<(McpRepositoryRow Row, string Owner, string Name)>();
-        var skipped = new List<Skip>();
-        foreach (var row in rows)
-        {
-            var check = PullRequestEligibility.Check(Facts(row, allowed.Contains(row.RepositoryId)));
-            if (check.IsEligible)
-                eligible.Add((row, check.Owner!, check.RepositoryName!));
-            else
-                skipped.Add(new Skip(row, check.Skip!.Value.ToString(),
-                    check.Skip == PullRequestSkipReason.NotAllowed && policyMessages.TryGetValue(row.RepositoryId, out var why)
-                        ? why
-                        : PullRequestEligibility.Describe(check.Skip.Value)));
-        }
-
-        if (eligible.Count == 0)
-        {
-            var reason = skipped.Count == 1 ? skipped[0].Reason : "NothingToCreate";
-            return McpResult.Refused(reason, McpNextAction.None,
-                skipped.Count == 1
-                    ? $"{skipped[0].Repository.Name}: {skipped[0].Message} Nothing was sent."
-                    : "No repository of this context needs a pull request. Nothing was sent.",
-                new { skipped = Describe(skipped) });
-        }
-        if (eligible.Count > MaxPullRequests)
+        var scopePlan = await plans.PlanAsync(context!, selection, cancellationToken);
+        if (scopePlan.Refusal is { } planRefusal)
+            return planRefusal;
+        var skipped = scopePlan.Skipped;
+        if (scopePlan.Planned.Count > MaxPullRequests)
         {
             return McpResult.Refused("TooManyRepositories", McpNextAction.FixArguments,
-                $"{eligible.Count} repositories need a pull request; at most {MaxPullRequests} per call. Name them in repositoryIds.");
+                $"{scopePlan.Planned.Count} repositories need a pull request; at most {MaxPullRequests} per call. Name them in repositoryIds.");
         }
 
-        Dictionary<int, string> parents;
-        Dictionary<int, List<string>> remotes;
-        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        // Bound to evidence: the pull requests are exactly the ones the evidence describes, and their commits have not
+        // moved since. Checked here and again under the lock, before anything is pushed or sent.
+        var evidenceId = call.Arguments.StringOrNull("evidenceId")?.Trim();
+        McpEvidenceSnapshot? evidence = null;
+        if (!string.IsNullOrEmpty(evidenceId))
         {
-            parents = await PullRequestBaseResolver.LoadParentBranchesAsync(
-                db, context!.ContextId, eligible.ToDictionary(e => e.Row.RepositoryId, e => e.Row.State?.BranchName), cancellationToken);
-            remotes = await PullRequestBaseResolver.LoadRemoteBranchesAsync(
-                db, context.Workspace.WorkspaceId, eligible.Select(e => e.Row.RepositoryId).ToList(), cancellationToken);
+            var (snapshot, lookup) = snapshots.Get(evidenceId, context!.Workspace.WorkspaceId, context.ContextId);
+            if (lookup == McpEvidenceLookup.Expired)
+                return McpResult.Refused("EvidenceExpired", McpNextAction.FixArguments, "This evidence is no longer kept. Ask gm_git_evidence for a new overview, or omit evidenceId. Nothing was sent.");
+            if (lookup == McpEvidenceLookup.ScopeMismatch || !SameComparison(snapshot!, scopePlan.Planned))
+                return McpResult.Refused("EvidenceScopeMismatch", McpNextAction.FixArguments, "The evidence describes other pull requests than this call would open. Ask for a new overview with the same repositories. Nothing was sent.");
+            if (await StaleEvidenceAsync(snapshot!, context, cancellationToken) is { } stale)
+                return stale;
+            evidence = snapshot;
         }
 
         var title = call.Arguments.StringOrNull("title")?.Trim() is { Length: > 0 } given
             ? given
-            : PullRequestTitleHelper.BuildDefaultTitle(eligible[0].Row.State!.BranchName);
+            : PullRequestTitleHelper.BuildDefaultTitle(scopePlan.Planned[0].Repository.State!.BranchName);
         if (string.IsNullOrWhiteSpace(title))
             return McpResult.Refused("TitleRequired", McpNextAction.FixArguments, "No title could be made from the branch name. Pass a title.");
         var body = call.Arguments.StringOrNull("body") is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
         var draft = call.Arguments.BoolOrNull("draft") == true;
 
-        var planned = new List<Planned>();
-        var problems = new List<(int RepositoryId, string Name, string Reason, string Message)>();
-        foreach (var (row, owner, name) in eligible)
+        var planned = scopePlan.Planned.Select(p => new Planned(p.Repository, new CreatePullRequestRequest
         {
-            var head = row.State!.BranchName!;
-            var remote = remotes.GetValueOrDefault(row.RepositoryId) ?? [];
-            var choice = PullRequestBaseResolver.Choose(
-                parents.GetValueOrDefault(row.RepositoryId), row.DefaultBranch, head,
-                PullRequestBaseResolver.Candidates(remote, row.DefaultBranch), remoteBranchesKnown: remote.Count > 0);
-            if (choice.Problem is { } problem)
-                problems.Add((row.RepositoryId, row.Name, problem.ToString(), choice.Message!));
-            else if (string.IsNullOrWhiteSpace(choice.BaseBranch) || string.Equals(choice.BaseBranch, head, StringComparison.OrdinalIgnoreCase))
-                problems.Add((row.RepositoryId, row.Name, "BaseBranchUnknown", "There is no branch to open the pull request to."));
-            else
-            {
-                planned.Add(new Planned(row, new CreatePullRequestRequest
-                {
-                    RepositoryId = row.RepositoryId,
-                    Owner = owner,
-                    RepositoryName = name,
-                    HeadBranch = head,
-                    BaseBranch = choice.BaseBranch,
-                    Title = title,
-                    Body = body,
-                    IsDraft = draft,
-                }));
-            }
-        }
-
-        if (problems.Count > 0)
-        {
-            var first = problems[0];
-            return McpResult.Refused(first.Reason, McpNextAction.AskUser,
-                (problems.Count == 1 ? string.Empty : $"{problems.Count} of {eligible.Count} pull requests have no base. ")
-                + $"{first.Name}: {first.Message} Nothing was pushed or sent.",
-                new { problems = problems.Select(p => new { repositoryId = p.RepositoryId, name = p.Name, reason = p.Reason, message = p.Message }) });
-        }
+            RepositoryId = p.Repository.RepositoryId,
+            Owner = p.Owner,
+            RepositoryName = p.Name,
+            HeadBranch = p.HeadBranch,
+            BaseBranch = p.BaseBranch,
+            Title = title,
+            Body = body,
+            IsDraft = draft,
+        })).ToList();
 
         if (planned.Any(p => NeedsPush(p.Repository)) && McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
@@ -184,8 +130,17 @@ public sealed class PullRequestCreateTool(
         var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context!, Intent));
         return await operations.StartAsync(start, async (op, ct) =>
         {
+            // The evidence the text was written from is checked once more under the lock, before any push: when a branch
+            // moved in between, nothing is pushed or sent.
+            if (evidence is not null && await StaleEvidenceAsync(evidence, context!, ct) is not null)
+            {
+                return new OperationOutcomeReport(OperationOutcomeStatus.Failed,
+                    "EvidenceStale: a branch moved since the evidence was read, so the text may not describe it. Nothing was pushed or sent.",
+                    planned.Select(p => new OperationTargetResult(p.Repository.Name, OperationOutcomeStatus.Failed, "EvidenceStale: nothing was pushed or sent.")).ToList());
+            }
+
             // Read again under the lock: what was checked may have moved, and a pull request may exist by now.
-            var current = (await reads.LoadAsync(context, planned.Select(p => p.Repository.RepositoryId).ToList(), ct)).ToDictionary(r => r.RepositoryId);
+            var current = (await reads.LoadAsync(context!, planned.Select(p => p.Repository.RepositoryId).ToList(), ct)).ToDictionary(r => r.RepositoryId);
             var targets = new List<OperationTargetResult>();
             var send = new List<Planned>();
             foreach (var plan in planned)
@@ -200,7 +155,7 @@ public sealed class PullRequestCreateTool(
             }
 
             await using var scope = scopeFactory.CreateAsyncScope();
-            var contextId = new WorkspaceFeatureContextId(context.ContextId);
+            var contextId = new WorkspaceFeatureContextId(context!.ContextId);
             var pushed = new HashSet<int>();
             if (send.Any(p => NeedsPush(current[p.Repository.RepositoryId])))
             {
@@ -267,21 +222,34 @@ public sealed class PullRequestCreateTool(
         }, cancellationToken);
     }
 
-    /// <summary>The facts the dialog decides on, from the stored state of the context and the policy's answer.</summary>
-    private static PullRequestEligibilityFacts Facts(McpRepositoryRow row, bool policyAllows) =>
-        new(
-            PolicyAllows: policyAllows,
-            BranchName: row.State?.BranchName,
-            DefaultBranch: row.DefaultBranch,
-            AheadOfBase: row.State?.DefaultBranchAheadCommits,
-            HeadCommit: row.State?.HeadCommit,
-            BranchPointCommit: row.BranchPointCommit,
-            CloneUrl: row.CloneUrl,
-            HasOpenPullRequest: PullRequestEligibility.HasOpenPullRequest(row.PullRequest?.State, row.PullRequest?.ParentNumber, row.PullRequest?.ParentState));
-
     private static bool NeedsPush(McpRepositoryRow row) =>
         row.State is { } state && (state.BranchHasUpstream != true || state.OutgoingCommits > 0);
 
-    private static object Describe(IReadOnlyList<Skip> skipped) =>
-        skipped.Select(s => new { repositoryId = s.Repository.RepositoryId, name = s.Repository.Name, reason = s.Reason, message = s.Message }).ToList();
+    /// <summary>The evidence describes exactly these pull requests: the same repositories, sources and targets.</summary>
+    internal static bool SameComparison(McpEvidenceSnapshot evidence, IReadOnlyList<McpPlannedPullRequest> planned) =>
+        evidence.Commits.Count == planned.Count
+        && planned.All(p => evidence.Commits.Any(c => c.RepositoryId == p.Repository.RepositoryId
+                                                       && string.Equals(c.HeadBranch, p.HeadBranch, StringComparison.Ordinal)
+                                                       && string.Equals(c.BaseBranch, p.BaseBranch, StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Reads the commits of the evidence's comparison again (discovery only when nothing moved) and refuses when any
+    /// source or target commit differs from the ones the evidence was read between.
+    /// </summary>
+    private async Task<CallToolResult?> StaleEvidenceAsync(McpEvidenceSnapshot evidence, McpContextRef context, CancellationToken cancellationToken)
+    {
+        var scope = new AiPullRequestScope(
+            context.Workspace.WorkspaceId,
+            new WorkspaceFeatureContextId(context.ContextId),
+            evidence.Commits.Select(c => new AiPullRequestRepository(c.RepositoryId, c.HeadBranch, c.BaseBranch)).ToList());
+        await using var services = scopeFactory.CreateAsyncScope();
+        var now = await services.ServiceProvider.GetRequiredService<IWorkspaceAiGenerationOperations>()
+            .PreparePullRequestEvidenceAsync(scope, progress: null, cancellationToken);
+        if (now.Failure is { Kind: AiGenerationErrorKind.WorkerUnavailable } unavailable)
+            return McpResult.Refused("WorkerUnavailable", McpNextAction.StartWorker, unavailable.Message + " The evidence could not be checked. Nothing was sent.");
+        if (now.Failure is not null || !string.Equals(now.Fingerprint, evidence.Fingerprint, StringComparison.Ordinal))
+            return McpResult.Refused("EvidenceStale", McpNextAction.FixArguments,
+                "A branch moved since the evidence was read, so the text may not describe it. Ask gm_git_evidence for a new overview and write the text again. Nothing was sent.");
+        return null;
+    }
 }

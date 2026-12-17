@@ -3,8 +3,15 @@ using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.App.Services.Ai;
 
-/// <summary>A generated pull request title and description with the branch selection (<c>AiPullRequestScope.Fingerprint</c>) it describes.</summary>
-public sealed record PullRequestAiText(GeneratedPullRequestText Text, string Fingerprint);
+/// <summary>
+/// A generated pull request title and description with the branch selection (<c>AiPullRequestScope.Fingerprint</c>) it
+/// describes, and the commits it was written from (<see cref="EvidenceFingerprint"/> for <see cref="EvidenceScope"/>).
+/// </summary>
+public sealed record PullRequestAiText(
+    GeneratedPullRequestText Text,
+    string Fingerprint,
+    string? EvidenceFingerprint = null,
+    GrayMoon.Application.Ai.AiPullRequestScope? EvidenceScope = null);
 
 /// <summary>
 /// App-wide runs of "write the title and description" started from the New Pull Request dialog's provider button
@@ -20,5 +27,6 @@ public sealed class WorkspacePullRequestTextGeneration(
         drafts.Get(key.WorkspaceId, key.ContextId)?.UserWrittenText ?? string.Empty;
 
     protected override void Store(Key key, PullRequestAiText text) =>
-        drafts.Set(key.WorkspaceId, key.ContextId, new PullRequestDraft(text.Text.Title, text.Text.Description, TitleIsDefault: false, text.Fingerprint));
+        drafts.Set(key.WorkspaceId, key.ContextId, new PullRequestDraft(
+            text.Text.Title, text.Text.Description, TitleIsDefault: false, text.Fingerprint, text.EvidenceFingerprint, text.EvidenceScope));
 }

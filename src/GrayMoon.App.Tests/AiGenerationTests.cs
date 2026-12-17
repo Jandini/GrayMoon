@@ -141,7 +141,8 @@ public sealed class AiGenerationTests
                 new GrayMoon.App.Services.Policy.WorkspaceRepositoryOperationPolicyService(
                     fixture.Factory,
                     NullLogger<GrayMoon.App.Services.Policy.WorkspaceRepositoryOperationPolicyService>.Instance),
-                NullLogger<WorkspaceAiGenerationOperations>.Instance),
+                NullLogger<WorkspaceAiGenerationOperations>.Instance,
+                new PullRequestEvidenceCache(TimeProvider.System)),
         };
         harness.ManifestContent = Definition(await manifestService.BuildFromDatabaseAsync(workspace.WorkspaceId) with { Ai = ai });
 
@@ -318,7 +319,10 @@ public sealed class AiGenerationTests
 
         Assert.True(result.Success, result.Failure?.Message);
         Assert.Equal("Ship it", result.Value!.Title);
-        var repositories = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.CollectGitEvidence).Args
+        // Discovery names the branches; enrichment then reads between the commits discovery found.
+        var requests = h.Sent.Where(s => s.Command == WorkerHubMethods.CollectGitEvidence).Select(s => s.Args).ToList();
+        Assert.Equal(["Discovery", "Enrichment"], requests.Select(r => r.GetProperty("phase").GetString()));
+        var repositories = requests[0]
             .GetProperty("repositories").EnumerateArray()
             .ToDictionary(r => r.GetProperty("repositoryName").GetString()!, r => (Head: r.GetProperty("headBranch").GetString(), Base: r.GetProperty("baseBranch").GetString()));
         Assert.Equal(("feature/BAM-2874", "release/2.0"), repositories["Api"]);
@@ -359,8 +363,8 @@ public sealed class AiGenerationTests
 
         Assert.True(result.Success, result.Failure?.Message);
         var prompt = Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText).Args.GetProperty("userPrompt").GetString()!;
-        Assert.Contains("- Expand text decoding", prompt);
-        Assert.DoesNotContain("- chore(deps)", prompt);
+        Assert.Contains(" Expand text decoding (", prompt);
+        Assert.DoesNotContain(" chore(deps): update", prompt);
         Assert.Contains("3 dependency update commits (chore(deps)) left out", prompt);
 
         // gm_git_evidence reads the same collection, so it gets the same history.
@@ -1051,5 +1055,175 @@ public sealed class AiGenerationTests
 
         Assert.True(result.Success, result.Error);
         Assert.DoesNotContain(fixture.Bridge.Sent, s => s.Command == WorkerHubMethods.WriteRepositoryFile);
+    }
+
+    // ---- Pull request evidence engine: discovery, enrichment, cache, hierarchy ----
+
+    /// <summary>
+    /// A Worker that answers each phase as the real one does: discovery says "unchanged" only for the expected commits,
+    /// enrichment returns patches for the files asked. <paramref name="headOid"/> is the current source commit.
+    /// </summary>
+    private static object PhasedEvidence(JsonElement request, Func<string> headOid, int files = 1, int commits = 1)
+    {
+        var phase = request.GetProperty("phase").GetString();
+        const string baseOid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        return new
+        {
+            repositories = request.GetProperty("repositories").EnumerateArray().Select(r =>
+            {
+                var id = r.GetProperty("repositoryId").GetInt32();
+                var name = r.GetProperty("repositoryName").GetString();
+                var head = headOid();
+                string Patch(int i) => $"@@ -1 +1,3 @@\n+{name} change {i} a\n+b\n+c\n";
+                if (phase == "Enrichment")
+                {
+                    return (object)new
+                    {
+                        repositoryId = id,
+                        repositoryName = name,
+                        success = true,
+                        headOid = head,
+                        mergeBaseOid = baseOid,
+                        files = r.GetProperty("files").EnumerateArray().Select(f =>
+                        {
+                            var path = f.GetProperty("path").GetString()!;
+                            return new { path, change = "Modified", added = 3, deleted = 0, category = "Source", patch = Patch(int.Parse(path[5..^3])), patchHash = (string?)null };
+                        }).ToArray(),
+                    };
+                }
+
+                if (r.TryGetProperty("expectedHeadOid", out var expected) && expected.GetString() == head
+                    && r.GetProperty("expectedBaseOid").GetString() == baseOid)
+                {
+                    return new { repositoryId = id, repositoryName = name, success = true, unchanged = true, headOid = head, baseOid };
+                }
+
+                return new
+                {
+                    repositoryId = id,
+                    repositoryName = name,
+                    success = true,
+                    headRef = r.GetProperty("headBranch").GetString(),
+                    baseRef = "origin/" + r.GetProperty("baseBranch").GetString(),
+                    headOid = head,
+                    baseOid,
+                    mergeBaseOid = baseOid,
+                    commitCount = commits,
+                    commits = Enumerable.Range(1, commits).Select(c => new { oid = $"{id * 1000 + c:x40}", committedAt = c, subject = $"Change {c} in {name} with its own words {c * 7}", filesChanged = 1, added = 3, deleted = 0 }).ToArray(),
+                    totalFiles = files,
+                    totalAdded = files * 3,
+                    files = Enumerable.Range(1, files).Select(i => new { path = $"src/F{i}.cs", change = "Modified", added = 3, deleted = 0, category = "Source" }).ToArray(),
+                };
+            }).ToArray(),
+            elapsedMs = 1,
+        };
+    }
+
+    private static AiPullRequestScope PullRequestScope(Harness h) => new(h.Workspace.WorkspaceId, Context,
+        [new(h.RepositoryIds["Api"], "feature/x", "main"), new(h.RepositoryIds["Web"], "feature/x", "main")]);
+
+    [Fact]
+    public async Task A_second_generation_of_the_same_commits_reads_only_the_refs_and_writes_from_the_same_evidence()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => PhasedEvidence(request, () => "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        h.Generation = new { success = true, json = """{"title":"Ship it","description":"Summary."}""", errorKind = "None" };
+
+        var first = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+        var firstPrompt = h.Sent.Last(s => s.Command == WorkerHubMethods.GenerateAiText).Args.GetProperty("userPrompt").GetString();
+        var before = h.Sent.Count(s => s.Command == WorkerHubMethods.CollectGitEvidence);
+        var second = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.True(first.Success, first.Failure?.Message);
+        Assert.True(second.Success, second.Failure?.Message);
+        Assert.Equal(2, before);
+        var again = h.Sent.Where(s => s.Command == WorkerHubMethods.CollectGitEvidence).Skip(before).Select(s => s.Args).ToList();
+        var discovery = Assert.Single(again);
+        Assert.Equal("Discovery", discovery.GetProperty("phase").GetString());
+        Assert.All(discovery.GetProperty("repositories").EnumerateArray(), r => Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", r.GetProperty("expectedHeadOid").GetString()));
+        Assert.Equal(firstPrompt, h.Sent.Last(s => s.Command == WorkerHubMethods.GenerateAiText).Args.GetProperty("userPrompt").GetString());
+        Assert.NotNull(first.EvidenceFingerprint);
+        Assert.Equal(first.EvidenceFingerprint, second.EvidenceFingerprint);
+    }
+
+    [Fact]
+    public async Task A_branch_that_moved_is_read_again_and_gets_another_fingerprint()
+    {
+        await using var h = await CreateHarnessAsync();
+        var head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        h.Evidence = request => PhasedEvidence(request, () => head);
+        h.Generation = new { success = true, json = """{"title":"Ship it","description":"Summary."}""", errorKind = "None" };
+
+        var first = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+        head = "cccccccccccccccccccccccccccccccccccccccc";
+        var second = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.True(second.Success, second.Failure?.Message);
+        Assert.Equal(["Discovery", "Enrichment", "Discovery", "Enrichment"],
+            h.Sent.Where(s => s.Command == WorkerHubMethods.CollectGitEvidence).Select(s => s.Args.GetProperty("phase").GetString()));
+        Assert.NotEqual(first.EvidenceFingerprint, second.EvidenceFingerprint);
+    }
+
+    [Fact]
+    public async Task An_unchanged_answer_for_a_repository_that_was_never_read_fails_instead_of_describing_nothing()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => new
+        {
+            repositories = request.GetProperty("repositories").EnumerateArray().Select(r => new
+            {
+                repositoryId = r.GetProperty("repositoryId").GetInt32(),
+                repositoryName = r.GetProperty("repositoryName").GetString(),
+                success = true,
+                unchanged = true,
+            }).ToArray(),
+        };
+
+        var result = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(AiGenerationErrorKind.Evidence, result.Failure!.Kind);
+        Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText);
+    }
+
+    [Fact]
+    public async Task Evidence_too_large_for_one_prompt_is_read_in_bounded_parts_whose_notes_must_cite_evidence()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => PhasedEvidence(request, () => "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: 200, commits: 60);
+        h.GenerationFor = args =>
+        {
+            if (args.GetProperty("jsonSchema").GetString() != PullRequestEvidencePrompts.LedgerSchema)
+                return new { success = true, json = """{"title":"Ship it","description":"Summary."}""", errorKind = "None" };
+            var id = System.Text.RegularExpressions.Regex.Match(args.GetProperty("userPrompt").GetString()!, @"\n- ([nc]\d+) ").Groups[1].Value;
+            return new { success = true, json = $$"""{"claims":[{"text":"Adds the files","evidence":["{{id}}"]}],"unresolved":[]}""", errorKind = "None" };
+        };
+
+        var result = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.True(result.Success, result.Failure?.Message);
+        var calls = h.Sent.Where(s => s.Command == WorkerHubMethods.GenerateAiText).Select(s => s.Args).ToList();
+        Assert.InRange(calls.Count, 2, WorkspaceAiGenerationOperations.MaxMapCalls + 1);
+        Assert.All(calls[..^1], c => Assert.Equal(PullRequestEvidencePrompts.LedgerSchema, c.GetProperty("jsonSchema").GetString()));
+        var final = calls[^1];
+        Assert.Equal(AiOutputSchemas.PullRequest, final.GetProperty("jsonSchema").GetString());
+        Assert.Contains("summaries, not independent evidence", final.GetProperty("userPrompt").GetString());
+        Assert.Contains("- Adds the files [", final.GetProperty("userPrompt").GetString());
+        Assert.All(calls, c => Assert.True(c.GetProperty("userPrompt").GetString()!.Length + c.GetProperty("systemPrompt").GetString()!.Length
+                                           + c.GetProperty("jsonSchema").GetString()!.Length <= AiPromptBudget.PullRequest.MaxChars));
+    }
+
+    [Fact]
+    public async Task A_note_that_cites_no_evidence_stops_the_generation_before_the_text_is_written()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => PhasedEvidence(request, () => "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: 200, commits: 60);
+        h.GenerationFor = _ => new { success = true, json = """{"claims":"not a list","unresolved":[]}""", errorKind = "None" };
+
+        var result = await h.Operations.GeneratePullRequestTextAsync(PullRequestScope(h), AiProviderIds.Claude, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(AiGenerationErrorKind.InvalidOutput, result.Failure!.Kind);
+        Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText);
     }
 }

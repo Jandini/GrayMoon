@@ -26,6 +26,9 @@ public partial class NewPullRequestModal
     private AiProviderMenu? _aiMenu;
     private string? _aiLocalError;
     private string? _aiAppliedFingerprint;
+    private string? _aiEvidenceFingerprint;
+    private AiPullRequestScope? _aiEvidenceScope;
+    private bool _aiCommitsMoved;
     private WorkerConnectionState? _aiWorkerState;
     private bool _disposed;
 
@@ -73,7 +76,10 @@ public partial class NewPullRequestModal
         _aiLocalError = null;
         _aiAppliedFingerprint = null;
         if (Drafts.Get(WorkspaceId, ContextId.Value) is { } draft)
+        {
             ShowDraft(draft);
+            _ = CheckDraftCommitsAsync(draft);
+        }
 
         _aiMenu = null;
         _ = LoadAiMenuAsync();
@@ -84,12 +90,56 @@ public partial class NewPullRequestModal
         _title = draft.TitleIsDefault ? ComputeDefaultTitle() : draft.Title;
         _body = draft.Body;
         _aiAppliedFingerprint = draft.AiFingerprint;
+        _aiEvidenceFingerprint = draft.EvidenceFingerprint;
+        _aiEvidenceScope = draft.EvidenceScope;
+        _aiCommitsMoved = false;
+    }
+
+    /// <summary>
+    /// A restored AI draft names the commits it was written from: they are read again (discovery only while nothing
+    /// moved), and when a branch moved since, the dialog says so and offers to generate again. Advisory only: the fields
+    /// and the Create buttons are never changed, and a check that cannot run shows nothing.
+    /// </summary>
+    private async Task CheckDraftCommitsAsync(PullRequestDraft draft)
+    {
+        if (draft.EvidenceFingerprint is not { } written || draft.EvidenceScope is not { } scope || WorkerConnectionTracker.State != WorkerConnectionState.Online)
+            return;
+
+        PullRequestEvidencePreparation now;
+        try
+        {
+            now = await ScopedExecutor.ExecuteAsync<IWorkspaceAiGenerationOperations, PullRequestEvidencePreparation>(
+                ops => ops.PreparePullRequestEvidenceAsync(scope, progress: null, CancellationToken.None),
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Checking the commits of the pull request draft failed. WorkspaceId={WorkspaceId}", WorkspaceId);
+            return;
+        }
+
+        if (now.Failure is { } failure)
+        {
+            Logger.LogInformation("The commits of the pull request draft were not checked. WorkspaceId={WorkspaceId} Reason={Reason}", WorkspaceId, failure.Kind);
+            return;
+        }
+
+        if (_disposed)
+            return;
+        await InvokeAsync(() =>
+        {
+            // Only for the draft still shown: a new text or another draft since then has its own commits.
+            if (_disposed || !string.Equals(_aiEvidenceFingerprint, written, StringComparison.Ordinal))
+                return;
+            _aiCommitsMoved = !string.Equals(now.Fingerprint, written, StringComparison.Ordinal);
+            StateHasChanged();
+        });
     }
 
     /// <summary>Remembers the fields for this context, so they outlive the dialog, the page and a reload.</summary>
     private void SaveDraft() => Drafts.Set(WorkspaceId, ContextId.Value, CurrentDraft());
 
-    private PullRequestDraft CurrentDraft() => new(_title, _body, IsTitleDefault, _aiAppliedFingerprint);
+    private PullRequestDraft CurrentDraft() => new(_title, _body, IsTitleDefault, _aiAppliedFingerprint, _aiEvidenceFingerprint, _aiEvidenceScope);
 
     private bool IsTitleDefault => string.Equals(_title, ComputeDefaultTitle(), StringComparison.Ordinal);
 
@@ -191,7 +241,9 @@ public partial class NewPullRequestModal
                         ? WorkspacePullRequestTextGeneration.Outcome.Succeeded(
                             new PullRequestAiText(
                                 result.Value! with { Title = PullRequestTitleHelper.PrefixWithTicket(result.Value!.Title, titleBranch) },
-                                fingerprint),
+                                fingerprint,
+                                result.EvidenceFingerprint,
+                                scope),
                             provider.Label,
                             textAtClick,
                             result.Warning)
@@ -269,6 +321,9 @@ public partial class NewPullRequestModal
         _title = text.Text.Title;
         _body = text.Text.Description;
         _aiAppliedFingerprint = text.Fingerprint;
+        _aiEvidenceFingerprint = text.EvidenceFingerprint;
+        _aiEvidenceScope = text.EvidenceScope;
+        _aiCommitsMoved = false;
         _activeTab = "details";
         SaveDraft();
     }

@@ -89,11 +89,19 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
         return evidence;
     }
 
+    /// <summary>
+    /// Pull request evidence for one repository. <see cref="GitEvidencePhase.Full"/> reads the inventory, the history
+    /// and the patches of the ranked files; <see cref="GitEvidencePhase.Discovery"/> stops before any patch, and when the
+    /// resolved commits equal <see cref="GitEvidenceRepositoryScope.ExpectedHeadOid"/> and
+    /// <see cref="GitEvidenceRepositoryScope.ExpectedBaseOid"/> it reads nothing after the refs and answers
+    /// <see cref="RepositoryGitEvidence.Unchanged"/>.
+    /// </summary>
     public async Task<RepositoryGitEvidence> CollectPullRequestAsync(
         string repositoryPath,
         GitEvidenceRepositoryScope scope,
         GitEvidenceLimits limits,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        GitEvidencePhase phase = GitEvidencePhase.Full)
     {
         var evidence = NewEvidence(scope);
         var head = scope.HeadBranch?.Trim();
@@ -116,93 +124,241 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
             return Fail(evidence, GitEvidenceErrorCodes.TargetBranchNotFound,
                 $"The target branch origin/{target} is not in the local repository. Refresh the branches and try again.");
 
+        // The App holds evidence for exactly these commits: everything below is a function of them, so nothing is read.
+        if (phase == GitEvidencePhase.Discovery
+            && string.Equals(scope.ExpectedHeadOid, evidence.HeadOid, StringComparison.Ordinal)
+            && string.Equals(scope.ExpectedBaseOid, evidence.BaseOid, StringComparison.Ordinal))
+        {
+            evidence.Unchanged = true;
+            return evidence;
+        }
+
         var mergeBase = await GitAsync(repositoryPath, ["merge-base", evidence.BaseOid, evidence.HeadOid], 4_096, cancellationToken);
         evidence.MergeBaseOid = mergeBase.ExitCode == 0 ? mergeBase.StdoutText.Trim() : null;
         if (string.IsNullOrEmpty(evidence.MergeBaseOid))
         {
+            // Exit 1 with no output is git's "no common ancestor"; anything else is a failure, not an answer.
+            if (mergeBase.ExitCode != 1 || mergeBase.TimedOut)
+                return Fail(evidence, GitEvidenceErrorCodes.GitFailed, FirstLine(mergeBase.Stderr, "git merge-base failed."));
             var shallow = await GitAsync(repositoryPath, ["rev-parse", "--is-shallow-repository"], 1_024, cancellationToken);
             var hint = shallow.StdoutText.Trim() == "true" ? " The repository is a shallow clone, so the shared history may be missing." : string.Empty;
             return Fail(evidence, GitEvidenceErrorCodes.NoMergeBase, $"{head} and origin/{target} have no common history.{hint}");
         }
 
-        var commitRange = $"{evidence.BaseOid}..{evidence.HeadOid}";
-        var countTask = GitAsync(repositoryPath, ["rev-list", "--count", commitRange], 1_024, cancellationToken);
-        // Dependency updates are read apart from the rest, so they never take the room of the branch's real work under the cap.
-        var historyTask = ReadHistoryAsync(repositoryPath, commitRange, OtherCommits, limits, cancellationToken);
-        var dependencyTask = ReadHistoryAsync(repositoryPath, commitRange, DependencyCommits, limits, cancellationToken);
+        var historyTask = ReadHistoryAsync(repositoryPath, evidence.BaseOid, evidence.HeadOid, limits, cancellationToken);
         // Three-dot semantics, as on GitHub: the source tip against the merge base, so commits that are only on the
         // target (or older parent history) never show up as part of this change.
         string[] range = [evidence.MergeBaseOid, evidence.HeadOid];
         var inventoryTask = GitAsync(repositoryPath, ["diff", .. range, "--raw", "--numstat", "-z", .. DiffFlags], limits.MaxRawDiffBytes, cancellationToken);
 
-        var count = await countTask;
-        evidence.CommitCount = int.TryParse(count.StdoutText.Trim(), out var commits) ? commits : 0;
+        var history = await historyTask;
+        var inventory = await inventoryTask;
+        if (history.CountFailure is { } countFailure)
+            return Fail(evidence, GitEvidenceErrorCodes.GitFailed, countFailure);
+
+        evidence.CommitCount = history.Total;
         if (evidence.CommitCount == 0)
             return Fail(evidence, GitEvidenceErrorCodes.NoCommitsAhead, $"{head} has no commits that origin/{target} does not have.");
 
-        (evidence.Commits, evidence.CommitsOmitted) = await historyTask;
-        (evidence.DependencyCommits, evidence.DependencyCommitsOmitted) = await dependencyTask;
+        evidence.HistoryStatus = history.Status;
+        evidence.MergeCommitCount = history.Merges;
+        evidence.Commits = history.Commits;
+        evidence.CommitsOmitted = history.CommitsOmitted;
+        evidence.DependencyCommits = history.DependencyCommits;
+        evidence.DependencyCommitsOmitted = history.DependencyCommitsOmitted;
 
-        var inventory = await inventoryTask;
         if (inventory.ExitCode != 0 && !inventory.StdoutTruncated)
             return Fail(evidence, GitEvidenceErrorCodes.GitFailed, FirstLine(inventory.Stderr, "git diff failed."));
 
         ApplyInventory(evidence, GitDiffInventoryParser.Parse(inventory.StdoutText).Select(ToFile).ToList(), limits);
-        evidence.PatchReadTruncated |= inventory.StdoutTruncated;
+        // A cut inventory is reported as such: its totals are lower bounds. It says nothing about patches.
+        evidence.InventoryStatus = inventory.StdoutTruncated ? GitEvidenceReadStatus.Truncated : GitEvidenceReadStatus.Complete;
+        if (phase == GitEvidencePhase.Full)
+        {
+            evidence.PatchReadTruncated |= inventory.StdoutTruncated;
+            await ReadPatchesAsync(repositoryPath, range, evidence, limits, cancellationToken);
+        }
 
-        await ReadPatchesAsync(repositoryPath, range, evidence, limits, cancellationToken);
         return evidence;
     }
 
     /// <summary>
-    /// Selects the dependency update commits (<see cref="DependencyUpdateCommits"/>): a message line starting with
-    /// <c>chore(deps)</c>, without case. Basic regular expressions are named explicitly, so a <c>grep.patternType</c> in
-    /// the user's Git configuration cannot turn the parentheses into a group.
+    /// Enrichment: the patches of selected files between two immutable commits a discovery returned. Nothing is resolved
+    /// from a name. Both commits must be full object ids that exist here, every path must be a plain relative path, and
+    /// content of a sensitive path is never read. One git process reads all files; each section is checked against the
+    /// counts the inventory listed, so only a section read completely gets a <see cref="GitEvidenceFile.PatchHash"/>.
     /// </summary>
-    private static readonly string[] DependencyCommits =
-        ["--basic-regexp", "--regexp-ignore-case", $"--grep={DependencyUpdateCommits.GitGrepPattern}"];
+    public async Task<RepositoryGitEvidence> CollectEnrichmentAsync(
+        string repositoryPath,
+        GitEvidenceRepositoryScope scope,
+        GitEvidenceLimits limits,
+        int patchBudget,
+        CancellationToken cancellationToken)
+    {
+        var evidence = NewEvidence(scope);
+        if (!IsObjectId(scope.HeadOid) || !IsObjectId(scope.MergeBaseOid))
+            return Fail(evidence, GitEvidenceErrorCodes.InvalidComparison, "The comparison does not name two commits.");
 
-    /// <summary>Every commit that <see cref="DependencyCommits"/> does not select.</summary>
-    private static readonly string[] OtherCommits = [.. DependencyCommits, "--invert-grep"];
+        var asked = scope.Files ?? [];
+        if (asked.Count > MaxEnrichmentFiles || asked.Any(f => !IsSafeRelativePath(f.Path) || (f.OldPath is not null && !IsSafeRelativePath(f.OldPath))))
+            return Fail(evidence, GitEvidenceErrorCodes.InvalidComparison, "A requested path is not a plain relative path, or too many files were requested.");
+
+        // A sensitive path is never read, whatever the App asked.
+        var requests = asked
+            .Where(f => !GitEvidenceClassifier.IsSensitive(f.Path!) && (f.OldPath is null || !GitEvidenceClassifier.IsSensitive(f.OldPath)))
+            .GroupBy(f => f.Path!, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .ToList();
+
+        var headCheck = GitAsync(repositoryPath, ["cat-file", "-e", $"{scope.HeadOid}^{{commit}}"], 1_024, cancellationToken);
+        var baseCheck = GitAsync(repositoryPath, ["cat-file", "-e", $"{scope.MergeBaseOid}^{{commit}}"], 1_024, cancellationToken);
+        if ((await headCheck).ExitCode != 0 || (await baseCheck).ExitCode != 0)
+            return Fail(evidence, GitEvidenceErrorCodes.InvalidComparison, "A compared commit is not in this repository any more. Collect the evidence again.");
+
+        evidence.HeadOid = scope.HeadOid;
+        evidence.MergeBaseOid = scope.MergeBaseOid;
+        if (requests.Count == 0)
+            return evidence;
+
+        var paths = requests.SelectMany(f => f.OldPath is null ? new[] { f.Path! } : [f.OldPath, f.Path!]).Distinct(StringComparer.Ordinal);
+        var diff = await GitAsync(repositoryPath,
+            ["diff", scope.MergeBaseOid!, scope.HeadOid!, "-U3", "--no-color", .. DiffFlags, "--", .. paths.Select(p => ":(literal)" + p)],
+            limits.MaxRawDiffBytes, cancellationToken);
+        if (diff.ExitCode != 0 && !diff.StdoutTruncated)
+            return Fail(evidence, GitEvidenceErrorCodes.GitFailed, FirstLine(diff.Stderr, "git diff failed."));
+
+        evidence.PatchReadTruncated = diff.StdoutTruncated;
+        var sections = UnifiedDiffSplitter.Split(diff.StdoutText, requests.ToDictionary(f => f.Path!, f => f.OldPath, StringComparer.Ordinal));
+        var perFile = Math.Max(256, limits.MaxPatchBytesPerFile);
+        var remaining = Math.Max(0, patchBudget);
+        foreach (var request in requests.OrderBy(r => r.HashOnly).ThenBy(r => r.Path, StringComparer.Ordinal))
+        {
+            var file = new GitEvidenceFile
+            {
+                Path = request.Path!,
+                OldPath = request.OldPath,
+                Added = request.Added,
+                Deleted = request.Deleted,
+                Category = GitEvidenceClassifier.Classify(request.Path!),
+            };
+            evidence.Files.Add(file);
+            if (!sections.TryGetValue(request.Path!, out var hunks))
+                continue;
+
+            var (added, deleted) = CountChangedLines(hunks);
+            var complete = request.Added == added && request.Deleted == deleted;
+            if (complete)
+                file.PatchHash = EvidenceFingerprint.Of(hunks);
+            if (request.HashOnly || remaining < 256)
+                continue;
+
+            file.Patch = UnifiedDiffSplitter.Trim(hunks, Math.Min(perFile, remaining), out var cut);
+            file.PatchTruncated = cut || !complete;
+            remaining -= file.Patch.Length;
+        }
+
+        evidence.Files = [.. evidence.Files.OrderBy(f => f.Path, StringComparer.Ordinal)];
+        return evidence;
+    }
+
+    /// <summary>Files one enrichment reads in one repository; the App plans far fewer.</summary>
+    internal const int MaxEnrichmentFiles = 400;
 
     /// <summary>
-    /// The branch's commits without merges that <paramref name="filter"/> selects, oldest first, each with its subject and
-    /// size; bodies are never read. The log is read oldest first so the start of a long branch is never the part that is
-    /// cut. A branch longer than the cap also gets its newest half read separately, and the commits in between are only
-    /// counted.
+    /// One metadata scan of the branch (no stats, no bodies), then the size of the chosen commits in one more process.
+    /// Merges are counted and never listed; dependency updates are recognized by their subject only (a body line that
+    /// starts with <c>chore(deps)</c> does not make one); the other commits are chosen across the whole branch by
+    /// <see cref="CommitCandidateSelector"/>. A scan cut at its cap is counted with <c>rev-list</c> and marked truncated;
+    /// a failed scan is marked failed, never read as an empty history.
     /// </summary>
-    private async Task<(List<GitEvidenceCommit> Commits, int Omitted)> ReadHistoryAsync(
+    private async Task<HistoryRead> ReadHistoryAsync(
         string repositoryPath,
-        string commitRange,
-        string[] filter,
+        string baseOid,
+        string headOid,
         GitEvidenceLimits limits,
         CancellationToken cancellationToken)
     {
-        var cap = Math.Max(2, limits.MaxHistoryCommits);
-        var maxBytes = cap * HistoryBytesPerCommit;
-        string[] log = ["log", "--no-merges", .. filter, "--no-color", $"--format={GitCommitLogParser.Format}", "--shortstat"];
+        var commitRange = $"{baseOid}..{headOid}";
+        var scan = await GitAsync(repositoryPath,
+            ["log", "--no-color", $"--format={GitCommitMetadataParser.Format}", commitRange],
+            Math.Max(4_096, limits.MaxHistoryMetadataBytes), cancellationToken);
+        var status = scan is { ExitCode: 0, StdoutTruncated: false } ? GitEvidenceReadStatus.Complete
+            : scan.StdoutTruncated ? GitEvidenceReadStatus.Truncated
+            : GitEvidenceReadStatus.Failed;
+        var newestFirst = status == GitEvidenceReadStatus.Failed ? [] : GitCommitMetadataParser.Parse(scan.StdoutText, scan.StdoutTruncated);
 
-        var oldest = await GitAsync(repositoryPath, [.. log, "--reverse", commitRange], maxBytes, cancellationToken);
-        var commits = oldest.ExitCode == 0 || oldest.StdoutTruncated
-            ? GitCommitLogParser.Parse(oldest.StdoutText, oldest.StdoutTruncated)
-            : [];
-        if (!oldest.StdoutTruncated && commits.Count <= cap)
-            return (commits, 0);
+        int total;
+        int merges;
+        if (status == GitEvidenceReadStatus.Complete)
+        {
+            total = newestFirst.Count;
+            merges = newestFirst.Count(c => c.IsMerge);
+        }
+        else
+        {
+            var totalTask = GitAsync(repositoryPath, ["rev-list", "--count", commitRange], 1_024, cancellationToken);
+            var mergesTask = GitAsync(repositoryPath, ["rev-list", "--count", "--merges", commitRange], 1_024, cancellationToken);
+            var totalRead = await totalTask;
+            var mergesRead = await mergesTask;
+            if (totalRead.ExitCode != 0 || !int.TryParse(totalRead.StdoutText.Trim(), out total))
+                return HistoryRead.Failed(FirstLine(totalRead.Stderr, "The commits of the branch could not be counted."));
+            merges = mergesRead.ExitCode == 0 && int.TryParse(mergesRead.StdoutText.Trim(), out var counted)
+                ? counted
+                : newestFirst.Count(c => c.IsMerge);
+        }
 
-        var half = cap / 2;
-        var newestTask = GitAsync(repositoryPath, [.. log, $"-n{cap - half}", commitRange], maxBytes, cancellationToken);
-        var totalTask = GitAsync(repositoryPath, ["rev-list", "--count", "--no-merges", .. filter, commitRange], 1_024, cancellationToken);
-        var newest = await newestTask;
-        var tail = GitCommitLogParser.Parse(newest.StdoutText, newest.StdoutTruncated);
-        tail.Reverse();
+        var oldestFirst = newestFirst.Where(c => !c.IsMerge).Reverse().ToList();
+        var dependency = oldestFirst.Where(c => DependencyUpdateCommits.IsDependencyUpdate(c.Subject)).ToList();
+        var other = oldestFirst.Where(c => !DependencyUpdateCommits.IsDependencyUpdate(c.Subject)).ToList();
+        var picked = CommitCandidateSelector.Select(other.Select(c => c.Subject).ToList(), Math.Max(1, limits.MaxHistoryCommits))
+            .Select(i => other[i])
+            .ToList();
+        var samples = dependency.Skip(Math.Max(0, dependency.Count - Math.Max(0, limits.MaxDependencySamples))).ToList();
 
-        var kept = commits.Take(half).ToList();
-        var seen = kept.Select(c => c.Oid).ToHashSet(StringComparer.Ordinal);
-        kept.AddRange(tail.Where(c => seen.Add(c.Oid)));
+        var stats = await ReadCommitStatsAsync(repositoryPath, picked.Concat(samples).Select(c => c.Oid).ToList(), cancellationToken);
+        GitEvidenceCommit ToCommit(GitCommitMetadata c) => stats.TryGetValue(c.Oid, out var s)
+            ? new GitEvidenceCommit { Oid = c.Oid, CommittedAt = c.CommittedAt, Subject = c.Subject, FilesChanged = s.FilesChanged, Added = s.Added, Deleted = s.Deleted }
+            : new GitEvidenceCommit { Oid = c.Oid, CommittedAt = c.CommittedAt, Subject = c.Subject, StatsUnknown = true };
 
-        var total = await totalTask;
-        var all = int.TryParse(total.StdoutText.Trim(), out var counted) ? counted : kept.Count;
-        return (kept, Math.Max(0, all - kept.Count));
+        // Commits the scan did not reach are not classified; they are counted with the other commits as not listed.
+        var unread = Math.Max(0, total - merges - oldestFirst.Count);
+        return new HistoryRead(
+            status,
+            total,
+            merges,
+            picked.Select(ToCommit).ToList(),
+            other.Count - picked.Count + unread,
+            samples.Select(ToCommit).ToList(),
+            dependency.Count - samples.Count,
+            CountFailure: null);
+    }
+
+    /// <summary>Size of each named commit, in one git process that reads the ids from stdin. Missing entries mean unknown.</summary>
+    private async Task<Dictionary<string, GitEvidenceCommit>> ReadCommitStatsAsync(string repositoryPath, IReadOnlyList<string> oids, CancellationToken cancellationToken)
+    {
+        if (oids.Count == 0)
+            return [];
+        var result = await RunAsync(Request(repositoryPath,
+            ["log", "--no-walk=unsorted", "--stdin", "--no-color", $"--format={GitCommitLogParser.Format}", "--shortstat"],
+            oids.Count * HistoryBytesPerCommit + 4_096) with { Stdin = Encoding.ASCII.GetBytes(string.Join('\n', oids) + "\n") }, cancellationToken);
+        if (result.ExitCode != 0 && !result.StdoutTruncated)
+            return [];
+        return GitCommitLogParser.Parse(result.StdoutText, result.StdoutTruncated)
+            .GroupBy(c => c.Oid, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+    }
+
+    private sealed record HistoryRead(
+        GitEvidenceReadStatus Status,
+        int Total,
+        int Merges,
+        List<GitEvidenceCommit> Commits,
+        int CommitsOmitted,
+        List<GitEvidenceCommit> DependencyCommits,
+        int DependencyCommitsOmitted,
+        string? CountFailure)
+    {
+        public static HistoryRead Failed(string message) => new(GitEvidenceReadStatus.Failed, 0, 0, [], 0, [], 0, message);
     }
 
     /// <summary>
@@ -398,6 +554,9 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
                 continue;
             file.Patch = UnifiedDiffSplitter.Trim(hunks, perFile, out var cut);
             file.PatchTruncated = cut || (partialRead && file.Churn > CountDiffLines(file.Patch));
+            var (added, deleted) = CountChangedLines(hunks);
+            if (!file.IsUntracked && file.Added == added && file.Deleted == deleted)
+                file.PatchHash = EvidenceFingerprint.Of(hunks);
         }
     }
 
@@ -453,7 +612,10 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
     }
 
     private Task<BoundedProcessResult> GitAsync(string repositoryPath, string[] arguments, int maxStdoutBytes, CancellationToken cancellationToken) =>
-        runner.RunAsync(new BoundedProcessRequest("git", [.. GitPrefix, .. arguments])
+        RunAsync(Request(repositoryPath, arguments, maxStdoutBytes), cancellationToken);
+
+    private static BoundedProcessRequest Request(string repositoryPath, string[] arguments, int maxStdoutBytes) =>
+        new("git", [.. GitPrefix, .. arguments])
         {
             WorkingDirectory = repositoryPath,
             MaxStdoutBytes = maxStdoutBytes,
@@ -465,7 +627,85 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
                 ["GIT_OPTIONAL_LOCKS"] = "0",
                 ["GIT_PAGER"] = "cat",
             },
-        }, cancellationToken);
+        };
+
+    /// <summary>
+    /// Every git process of this collector passes the gate of the request that started it (<see cref="UseProcessGate"/>),
+    /// so repositories collected in parallel never start more git processes together than the request allows.
+    /// </summary>
+    private async Task<BoundedProcessResult> RunAsync(BoundedProcessRequest request, CancellationToken cancellationToken)
+    {
+        var gate = ProcessGate.Value;
+        if (gate is null)
+            return await runner.RunAsync(request, cancellationToken);
+
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await runner.RunAsync(request, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static readonly AsyncLocal<SemaphoreSlim?> ProcessGate = new();
+
+    /// <summary>
+    /// Bounds the git processes started by the collections that run inside the returned scope (and the tasks they start)
+    /// to <paramref name="gate"/>. Dispose the scope when the request is done.
+    /// </summary>
+    public static IDisposable UseProcessGate(SemaphoreSlim gate)
+    {
+        var previous = ProcessGate.Value;
+        ProcessGate.Value = gate;
+        return new GateScope(previous);
+    }
+
+    private sealed class GateScope(SemaphoreSlim? previous) : IDisposable
+    {
+        public void Dispose() => ProcessGate.Value = previous;
+    }
+
+    internal static bool IsObjectId(string? oid) =>
+        oid is { Length: 40 or 64 } && oid.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    /// <summary>
+    /// A path from an inventory: relative, no <c>.</c> or <c>..</c> segment, no control characters. It is always passed
+    /// as a <c>:(literal)</c> pathspec after <c>--</c>, so no pathspec magic or option can ride on it.
+    /// </summary>
+    internal static bool IsSafeRelativePath(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length > 4_096 || path[0] is '/' or '\\' || (path.Length > 1 && path[1] == ':'))
+            return false;
+        if (path.Any(char.IsControl))
+            return false;
+        foreach (var segment in path.Split('/', '\\'))
+        {
+            if (segment is "" or "." or "..")
+                return false;
+        }
+
+        return true;
+    }
+
+    private static (int Added, int Deleted) CountChangedLines(string hunks)
+    {
+        var added = 0;
+        var deleted = 0;
+        foreach (var line in hunks.Split('\n'))
+        {
+            if (line.Length == 0 || line.StartsWith("@@", StringComparison.Ordinal))
+                continue;
+            if (line[0] == '+')
+                added++;
+            else if (line[0] == '-')
+                deleted++;
+        }
+
+        return (added, deleted);
+    }
 
     private static List<string> SplitNul(string text) =>
         text.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();

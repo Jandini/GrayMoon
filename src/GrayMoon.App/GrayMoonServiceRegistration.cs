@@ -215,6 +215,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<AiProviderAvailabilityCache>();
         services.AddSingleton<AgentEnvironmentStore>();
         services.AddScoped<WorkspaceAiProviderPins>();
+        services.AddSingleton<PullRequestEvidenceCache>();
         services.AddScoped<IWorkspaceAiGenerationOperations, WorkspaceAiGenerationOperations>();
         services.AddSingleton<IWorkspaceManifestFile, WorkspaceManifestFile>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService, GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService>();

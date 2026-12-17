@@ -1,6 +1,6 @@
 # PR description: read commit bodies as a fallback
 
-Status: idea, not started. It is the only open part of the "subject-first commit history" work.
+Status: superseded by `pr-evidence-engine-design.md` (implemented 18 December 2026): commit intent units, chronology anchors and the history budget are part of the PR evidence engine.
 
 ## What is built
 

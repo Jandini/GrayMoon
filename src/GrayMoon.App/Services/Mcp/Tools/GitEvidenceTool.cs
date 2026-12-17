@@ -17,7 +17,12 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// generation it takes any number of repositories; as the prompt builder does, the default detail per repository shrinks as
 /// their number grows (<see cref="DefaultFilesFor"/>, <see cref="PatchBytesFor"/>), the rest counted. Read only.
 /// </summary>
-public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
+public sealed partial class GitEvidenceTool(
+    McpWorkspaceAccess access,
+    IServiceScopeFactory scopeFactory,
+    IDbContextFactory<AppDbContext> dbContextFactory,
+    McpPullRequestPlans plans,
+    McpEvidenceSnapshots snapshots) : IMcpTool
 {
     public const int DefaultFiles = 30;
 
@@ -36,16 +41,19 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
     public McpToolDefinition Definition { get; } = new(
         "gm_git_evidence",
         "Git evidence",
-        "Compact, redacted Git evidence to write a commit message (purpose commit: staged or all changes) or a pull request text (purpose pull_request: the branch of the context against a base) yourself. detail summary lists files and commits; standard adds short patch excerpts. Read only; generates nothing.",
+        "Redacted Git evidence for writing a commit message or pull request text. Pull request: detail overview, then expanded; give evidenceId to gm_pull_request_create. Read only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.Enum("purpose", "commit or pull_request.", ["commit", "pull_request"], required: true),
-            McpProperty.IntegerArray("repositoryIds", "Repositories to describe, any number.", maxItems: 0, required: true),
-            McpProperty.Enum("mode", "commit only: staged (default) or all changes.", ["staged", "all"]),
-            McpProperty.String("baseBranch", "pull_request only: the target branch. Omit for the base gm_pull_request_create uses (the parent branch, else the default branch).", maxLength: 250),
-            McpProperty.Enum("detail", "summary (default) or standard (adds patch excerpts).", ["summary", "standard"]),
-            McpProperty.Integer("maxFiles", "Files listed per repository (default 30, fewer above 20 repositories).", minimum: 1, maximum: 100)),
+            McpProperty.IntegerArray("repositoryIds", "Repositories; overview: omit for all.", maxItems: 0),
+            McpProperty.Enum("mode", "commit: staged (default) or all.", ["staged", "all"]),
+            McpProperty.String("baseBranch", "summary, standard: target branch.", maxLength: 250),
+            McpProperty.Enum("detail", "summary (default), standard, overview or expanded.", ["summary", "standard", "overview", "expanded"]),
+            McpProperty.Integer("maxFiles", "Files per repository.", minimum: 1, maximum: 100),
+            McpProperty.Integer("budgetTokens", "Answer size.", minimum: MinBudgetTokens, maximum: MaxBudgetTokens),
+            McpProperty.String("evidenceId", "Overview id.", maxLength: 40),
+            McpProperty.StringArray("evidenceIds", "Ids to expand, else next.", maxItems: MaxExpansionIds, maxLength: 40)),
         McpCapabilities.Read,
         ReadOnly: true);
 
@@ -54,12 +62,22 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
         var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
-        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")!.Distinct().ToList();
+        var kind = call.Arguments.StringOrNull("purpose") == "pull_request" ? GitEvidenceKind.PullRequest : GitEvidenceKind.Commit;
+        var detail = call.Arguments.StringOrNull("detail") ?? "summary";
+        if (detail is "overview" or "expanded")
+        {
+            if (kind != GitEvidenceKind.PullRequest)
+                return McpResult.Refused("DetailNotSupported", McpNextAction.FixArguments, $"detail {detail} is for purpose pull_request only.");
+            return detail == "overview" ? await OverviewAsync(call, context!, cancellationToken) : Expand(call, context!);
+        }
+
+        if (call.Arguments.Has("evidenceId") || call.Arguments.Has("evidenceIds") || call.Arguments.Has("budgetTokens"))
+            return McpResult.Refused("ArgumentNotAllowed", McpNextAction.FixArguments, "evidenceId, evidenceIds and budgetTokens go with detail overview or expanded.");
+        var repositoryIds = (call.Arguments.IntListOrNull("repositoryIds") ?? []).Distinct().ToList();
         if (repositoryIds.Count == 0)
             return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "Name at least one repository.");
-        var kind = call.Arguments.StringOrNull("purpose") == "pull_request" ? GitEvidenceKind.PullRequest : GitEvidenceKind.Commit;
         var mode = call.Arguments.StringOrNull("mode") == "all" ? GitCommitEvidenceMode.All : GitCommitEvidenceMode.Staged;
-        var withPatches = call.Arguments.StringOrNull("detail") == "standard";
+        var withPatches = detail == "standard";
         var maxFiles = call.Arguments.IntOrNull("maxFiles") ?? DefaultFilesFor(repositoryIds.Count);
 
         // Branches come from the context's stored state, never from the caller; only the base may be named.

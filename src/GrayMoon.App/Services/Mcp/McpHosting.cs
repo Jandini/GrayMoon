@@ -32,6 +32,8 @@ public static class McpHosting
 
         // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();
+        services.AddScoped<McpPullRequestPlans>();
+        services.AddSingleton<McpEvidenceSnapshots>();
         services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();
         services.AddScoped<DesktopMcpTokenClient>();

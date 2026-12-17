@@ -790,13 +790,15 @@ The App never runs git or an AI CLI. One click of an AI control is:
 
 ```text
 App: resolve provider + model (graymoon.json ai.providers, else default) and check availability
-Worker CollectGitEvidence   one request for all repositories (GitEvidenceCollector, bounded fan-out)
-App: AiPromptBuilder (Common) builds one prompt under a hard token budget
-Worker GenerateAiText       exactly one CLI process (AiCliRunner)
+Worker CollectGitEvidence   one request for all repositories (GitEvidenceCollector, bounded fan-out); a PR reads
+                            in two phases, Discovery then Enrichment of chosen files, cached per commits in the App
+App: AiPromptBuilder (Common) builds one prompt under a hard token budget (a PR: PullRequestEvidence engine)
+Worker GenerateAiText       one CLI process (AiCliRunner); a PR too large for one packet uses up to 8 map calls
+                            and one final call
 App: AiGeneratedTextParser validates the JSON answer strictly
 ```
 
-- Commands `CollectGitEvidence`, `GetAiProviders`, `GenerateAiText` run in the main pool; there is no separate queue. The App reads CLI availability from `GetHostInfo` and does not call `GetAiProviders`.
+- Commands `CollectGitEvidence`, `GetAiProviders`, `GenerateAiText` run in the dedicated Worker AI pool (`MaxConcurrentAiCommands`). The App reads CLI availability from `GetHostInfo` and does not call `GetAiProviders`.
 - `Common/BoundedProcessRunner` runs from an argument list, stops a process at its stdout cap and logs only the executable, timing and sizes, never arguments or prompts. In the Worker it is behind the repository access lease (10B).
 - `AiCliRunner`: availability probe `<exe> --version` (15 s timeout, cached 5 min in the Worker). The App takes the probe from the startup `GetHostInfo` (`HostInfoCache`) and does not probe again when a menu opens. Answer cap 256 KiB, stderr cap 16 KiB; each run gets an empty `%TEMP%\graymoon-ai\<guid>` folder, deleted afterwards. Generation timeout `AiGeneration:TimeoutSeconds` (default 120).
 - Provider adapters (`Worker/Services/Ai/AiCliAdapters.cs`, `IAiCliAdapter`): `ClaudeCliAdapter` (`claude -p`, JSON schema output, tools disabled), `CodexCliAdapter` (`codex exec`, read-only sandbox, tools and user config disabled), `CursorCliAdapter` (`agent`, then `cursor-agent`; ask mode, cannot remove its read tools). Model names are validated by `AiProviderConfiguration.IsValidModel` and no argument spans lines.
@@ -971,8 +973,8 @@ gm_workspace_update_push the combined Update and Push through IWorkspaceUpdateAn
 gm_workspace_prepare   Prepare Workspace: fetch first, branch from the fresh remote base, then update and commit unless updateDependencies is false or the profile has no update; repositories on a tag are left out unless named; never pushes (LocalMutation; the update needs Commit and is refused without it)
 gm_push_plan           what a push would send, from stored state, of the context or of repositoryIds only (then notSelected names the other repositories with commits to push), with a planId hashing every branch and head (RemotePush, read only)
 gm_push_execute        the reviewed planId with the plan's repositoryIds: rebuilt under the lock, refused ChangedSinceReview if anything moved or the selection differs; synchronized push only; locks only its context (RemotePush)
-gm_pull_request_create Create PR as the New Pull Request dialog with its defaults: every eligible repository (PullRequestEligibility) or repositoryIds, the base from PullRequestBaseResolver (no baseBranch argument), one title (default from the branch name) and body?, draft?; unpushed branches pushed first; at most 50; locks only its context (RemotePush)
-gm_git_evidence        the redacted evidence the AI text generation reads, without a provider, for any number of repositories as in the UI (default files and patch bytes per repository shrink above 20: GitEvidenceTool.DefaultFilesFor, PatchBytesFor); evidenceId identifies the Git state (Read)
+gm_pull_request_create Create PR as the New Pull Request dialog with its defaults: every eligible repository (PullRequestEligibility) or repositoryIds, the base from PullRequestBaseResolver (no baseBranch argument), one title (default from the branch name) and body?, draft?, evidenceId? (the overview the text was written from: refused with EvidenceScopeMismatch for other pull requests and EvidenceStale when a branch moved, checked again under the lock before anything is pushed); unpushed branches pushed first; at most 50; locks only its context (RemotePush)
+gm_git_evidence        the redacted evidence the AI text generation reads, without a provider, for any number of repositories as in the UI (default files and patch bytes per repository shrink above 20: GitEvidenceTool.DefaultFilesFor, PatchBytesFor); evidenceId identifies the Git state. For purpose=pull_request, detail=overview takes no base or repository choice: it plans the pull requests gm_pull_request_create would open (McpPullRequestPlans), packs the PR evidence engine's units within budgetTokens and returns writingRules, the packet, the ids it left out and an evidenceId (McpEvidenceSnapshots: random, 30 minutes, 32 per App, same Workspace and context only); detail=expanded returns named ids (or continues where the last expansion stopped) within 256 KB per snapshot (Read)
 gm_feature_remove_plan the Remove dialog's Review details of a Feature, and a request for a person's one-time approval (Destructive)
 gm_feature_remove      the approved removal through FeatureRemovalQueue; details read again, a change answers ChangedSinceReview; no consents; pushed Feature branches deleted on the remote as the dialog ticks, under the same approval and without RemotePush (Destructive)
 gm_return_to_default_plan fetch and review of Return to Default in the Workspace context (repositoryIds, branch or all off default): safe or needs_review each; requests a person's approval of the risky ones (LocalMutation; the request needs Destructive)

@@ -23,7 +23,7 @@
         <div class="modal-dialog modal-lg modal-dialog-centered new-pr-modal-dialog">
             <div class="modal-content">
                 <div class="modal-header">
-                    @* Title no-wrap/ellipsis — same .modal-title--compound convention as BranchModal/SwitchBranchModal/MergePullRequestModal. *@
+                    @* Title no-wrap/ellipsis - same .modal-title--compound convention as BranchModal/SwitchBranchModal/MergePullRequestModal. *@
                     <h5 class="modal-title modal-title--compound">
                         <span class="modal-title__primary">New Pull Request</span>
                         @{
@@ -118,6 +118,17 @@
                                 <div class="gm-ai-stale mb-2" role="status">
                                     <i class="bi bi-info-circle" aria-hidden="true"></i>
                                     The title and description were written for a different branch selection.
+                                </div>
+                            }
+                            else if (_aiCommitsMoved)
+                            {
+                                <div class="gm-ai-stale mb-2" role="status">
+                                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                                    The branches have new commits since the title and description were written.
+                                    @if (_aiMenu?.Pinned is { IsAvailable: true } && !_aiGenerating)
+                                    {
+                                        <button type="button" class="btn btn-link btn-sm p-0 align-baseline text-nowrap" @onclick="GeneratePullRequestTextAsync">Generate again</button>
+                                    }
                                 </div>
                             }
                             <div class="mb-3">

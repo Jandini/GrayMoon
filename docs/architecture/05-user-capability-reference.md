@@ -1947,15 +1947,37 @@ App: dependency updates     PR (New Pull Request and gm_git_evidence alike, Depe
                             repository has another commit, every chore(deps) commit is left out and counted
                             (coverage: "N dependency update commits (chore(deps)) left out"); when none has,
                             they are the history
-CommitHistoryCondenser      PR: folds fixup!/squash!/amend! into their commit, drops reverted pairs, merges a
-                            subject committed in several repositories into one line, marks small low-signal
-                            commits, redacts subjects, orders by committer time
+PR evidence phases          PR only (PreparePullRequestEvidenceAsync, also behind gm_git_evidence overview and
+                            gm_pull_request_create evidenceId): CollectGitEvidence phase Discovery (refs,
+                            inventory, history; "unchanged" when the head and base commits equal those of the
+                            cached entry), then phase Enrichment for only the files the plan chose (project
+                            files, the highest-scored files, hash only for a path and size several repositories
+                            share; at most 400). Limits shrink with the repository count (patch bytes
+                            96,000 / count between 1,500 and 12,000; inventory 100 above 50 repositories;
+                            history 60 above 10). A repository the Worker calls unchanged with no cache entry
+                            fails the run (Evidence); nothing is guessed
+PullRequestEvidenceCache    App singleton, in memory only: redacted copies per workspace, context, repository,
+                            head and base branch and commits, 30 minutes, at most 512 entries (LRU); a moved
+                            branch is a new key, so it is read again. The fingerprint of the commits
+                            (PullRequestEvidencePreparation.FingerprintOf) goes with the result
+PullRequestEvidenceAggregator  PR: one evidence index for all repositories (Common): dependency deltas (d),
+                            risk candidates such as migrations and public API (k), test changes (t), commit
+                            intent (c, fixup/squash folded, reverted pairs dropped, one line for a subject
+                            committed in several repositories) and net changes (n); identical facts of many
+                            repositories become one unit with their aliases (r1-r100), ranked Critical,
+                            Substantive, Intent, Routine
+PullRequestEvidencePacker   PR: fills the budget fairly (critical units first and always; then one unit of each
+                            repository; then deficit round robin by tier), lists what it left out with ids, and
+                            states coverage and limitations; one projection for the CLI prompt, one for MCP
 AiPromptBuilder             one prompt under a hard budget (commit 4,000 / PR 8,000 estimated tokens),
                             secrets redacted, evidence wrapped as untrusted data (every piece of repository
                             text, including the commit prompt's recent subjects used as a style reference, is
-                            redacted and cannot close the evidence block); PR splits it into headers
-                            and facts (45%), history (20%, low-signal then small middle commits dropped first,
-                            the first and last 10 kept longest) and excerpts (the rest)
+                            redacted and cannot close the evidence block). A PR whose critical units do not fit
+                            one packet is written in two levels: up to 8 map calls, each over one part of the
+                            repositories, return a ledger of claims that cite evidence ids (checked against the
+                            part's ids; an invalid ledger fails the run, InvalidOutput), then one final call
+                            writes the text from the shared units and the ledgers, which it is told are
+                            summaries, not independent evidence. One click is at most 9 provider calls
 Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Cursor: read-only ask mode),
                             timeout AiGeneration:TimeoutSeconds (default 120); Cursor may return success=true
                             with optional warning metadata (ProviderExitedAfterResult) when a verified success
@@ -1982,11 +2004,12 @@ WorkspaceGitChanges.Ai.cs / NewPullRequestModal.Ai.cs
 AiTextGenerationRuns<TText>          app-wide click-to-write runs, one per Workspace and Feature context, outside any page or circuit; Error, Warning and Offer are per context; Cancel and the end of a run share one locked handle, so a late Cancel is a no-op
 WorkspaceGitChangesCommitGeneration   the commit message runs (stores into WorkspaceGitChangesCommitMessageMemory)
 WorkspacePullRequestTextGeneration    the New PR title and description runs (stores into WorkspacePullRequestDraftMemory)
-WorkspacePullRequestDraftMemory       the New PR title and description, per Workspace and Feature context
+WorkspacePullRequestDraftMemory       the New PR title and description, per Workspace and Feature context; an AI draft keeps the fingerprint of the commits it was written from, and when the dialog opens again the commits are read (discovery only) and a moved branch shows "The branches have new commits since..." with Generate again (advisory: fields and Create are unchanged)
 WorkspaceGitChangesCommitMessageMemory   the message, per Workspace and Feature context
 WorkspaceGitChangesPushAfterCommitMemory / WorkspaceGitChangesGenerateMessageOnCommitMemory   the two On Commit checkboxes, per Workspace
 IWorkspaceAiGenerationOperations -> WorkspaceAiGenerationOperations (AiGenerationResult may carry AiGenerationWarning)
-AiTextApplyPolicy, AiPromptBuilder, CommitHistoryCondenser, GitCommitLogParser, AiGeneratedTextParser, AiGenerationWarning (Common)
+AiTextApplyPolicy, AiPromptBuilder, PullRequestEvidence/ (Aggregator, Packer, Prompts, Partitioner), PullRequestHistory, CommitHistoryCondenser, GitCommitLogParser, AiGeneratedTextParser, AiGenerationWarning (Common)
+WorkspaceAiGenerationOperations.PullRequestEvidence.cs (phases, enrichment plan, map/reduce), PullRequestEvidenceCache (App)
 Worker: GitEvidenceCollector, AiCliRunner, AiCliAdapters, AiCliDiagnostics (correlated recovery logs; anomaly-only Cursor launcher snapshot)
 ```
 ---

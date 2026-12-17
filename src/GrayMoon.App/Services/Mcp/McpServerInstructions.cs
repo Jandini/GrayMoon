@@ -15,7 +15,7 @@ public static class McpServerInstructions
         "GrayMoon runs Git across the repositories of a Workspace and its Features. "
         + "Work on a whole Workspace or Feature goes through one gm_ tool call: never loop, chain or order repositories yourself. "
         + "In one repository you may use git to read, and to commit after gm_workspace_status shows it is not readOnly; else warn the user. "
-        + "Push, pull requests, merge and branches always go through gm_ tools. Tell the user about uncommitted changes. "
+        + "Push, pull requests, merge and branches always go through gm_ tools; write pull request text from gm_git_evidence detail overview. Tell the user about uncommitted changes. "
         + "Ids: gm_workspace_get with path set to your working directory (or .graymoon/context.json); never pick another Workspace. "
         + "Follow a receipt with gm_operation_status; never repeat an uncertain change. "
         + "On a refusal, hold, approval or missing tool, ask the user. Commit, push or merge only when asked.";

@@ -3,20 +3,15 @@ namespace GrayMoon.Common.Ai;
 /// <summary>
 /// Dependency update commits in a pull request's history: <c>chore(deps)</c> commits, such as the ones Update and Push
 /// writes ("chore(deps): update package versions", "chore(deps): update versions (N)"). They only move package pins and
-/// repeat in every repository, so they say nothing about what the branch does. The Worker reads them apart from the other
-/// commits (<see cref="RepositoryGitEvidence.DependencyCommits"/>), and <see cref="Apply"/> leaves them out of the
-/// evidence unless the evidence has no other commit at all.
+/// repeat in every repository, so they say nothing about what the branch does. The Worker recognizes them by their
+/// subject alone (a body line never makes one) and lists them apart from the other commits
+/// (<see cref="RepositoryGitEvidence.DependencyCommits"/>), and <see cref="Apply"/> leaves them out of the evidence
+/// unless the evidence has no other commit at all.
 /// </summary>
 public static class DependencyUpdateCommits
 {
     /// <summary>The subject prefix, compared without case.</summary>
     public const string SubjectPrefix = "chore(deps)";
-
-    /// <summary>
-    /// The pattern for <c>git log --grep</c> with <c>--basic-regexp --regexp-ignore-case</c>: a message line that starts
-    /// with <see cref="SubjectPrefix"/>. In a basic regular expression the parentheses are literal.
-    /// </summary>
-    public const string GitGrepPattern = "^" + SubjectPrefix;
 
     public static bool IsDependencyUpdate(string? subject) =>
         subject is not null && subject.TrimStart().StartsWith(SubjectPrefix, StringComparison.OrdinalIgnoreCase);

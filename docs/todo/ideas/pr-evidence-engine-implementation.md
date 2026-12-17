@@ -1,6 +1,6 @@
-# Scalable PR evidence engine — implementation plan
+# Scalable PR evidence engine - implementation plan
 
-Status: ready for implementation planning, not implemented. Baseline: `mcp` at `435eadc8efe0249bda01607466edeb4e5de58acc` (17 December 2026).
+Status: implemented on `mcp` (18 December 2026), every stage; the Worker discovery benchmark is `GitEvidenceCollectorTests.Discovery_runs_the_same_number_of_git_processes_for_a_branch_twenty_times_longer` (Long). Baseline: `mcp` at `435eadc8efe0249bda01607466edeb4e5de58acc` (17 December 2026).
 Read [design](pr-evidence-engine-design.md) first. This is a complete implementation mandate, not a requirement to ship incremental releases.
 
 ## 0. Instructions for the implementing agent
@@ -9,7 +9,7 @@ Implement the full design on the current branch after reconciling changes since 
 
 The sequence is dependency-ordered for safe development; complete all stages including tests, docs and performance evaluation. No speculative provider calls or remote mutations in automated tests. If an implementation detail conflicts with a current branch invariant, preserve safety, document the decision and adapt the smallest boundary. A change in token estimates, cache capacity or scoring weights must be supported by fixtures/measurement, not guesswork.
 
-## 1. Stage 0 — Reconcile and characterise current behaviour
+## 1. Stage 0 - Reconcile and characterise current behaviour
 
 1. Inspect current branch HEAD and diff from baseline; read relevant `docs/architecture/02-system-architecture.md`, `05-user-capability-reference.md`, current AI/agent and reactive docs, plus `docs/todo/ideas/pr-description-commit-history.md`. This plan supersedes fixed oldest/newest and fixed history-share proposals for the new PR path, not the commit path.
 2. Trace NewPullRequestModal.Ai -> IWorkspaceAiGenerationOperations -> WorkspaceAiGenerationOperations -> CollectGitEvidenceCommand/collector -> AiPromptBuilder -> CLI runner/parser and MCP GitEvidenceTool -> shared collection, plus PullRequestCreateTool eligibility/base resolution/admission.
@@ -20,7 +20,7 @@ The sequence is dependency-ordered for safe development; complete all stages inc
 
 Gate: regression tests describe existing PR base selection, common text, dependency filtering, user edits, failure, cancellation and MCP behaviour; benchmark runs reproduce current losses. No production behaviour changes in this stage.
 
-## 2. Stage 1 — Shared scope and immutable identity
+## 2. Stage 1 - Shared scope and immutable identity
 
 - Extract read-only PR scope planning shared by PullRequestCreateTool and MCP overview from existing PullRequestEligibility, PullRequestBaseResolver, repository operation policy and context reads. Return selected/eligible/skipped membership, resolved per-repo branches, structured errors. Preserve manual creation defaults and current 50-PR operation cap separately; planning for evidence has no count cap. Desktop keeps explicit selected target branches.
 - Add versioned PR comparison/snapshot identity models in Common/Application following existing model and serializer conventions. Use immutable records or defensive copies. Key by workspace/context, repo stable identity, refs/OIDs, merge base, purpose, schema/policy; canonical ordering, robust encoding, not delimiter-concatenation collisions. Separate internal identity from opaque externally visible handle.
@@ -29,7 +29,7 @@ Gate: regression tests describe existing PR base selection, common text, depende
 
 Tests: same identities independent of input order/detail, distinct scopes not interchangeable, explicit vs omitted selection, invalid empty selection, read-only/tag/ineligible/open PR cases, custom base legacy not publishable, source/target changing while collection runs, old Worker behaviour. Gate: shared scope equivalence with actual creation plan and no mutation.
 
-## 3. Stage 2 — Broad discovery before expensive enrichment
+## 3. Stage 2 - Broad discovery before expensive enrichment
 
 Primary files: `GrayMoon.Worker/Services/GitEvidence/GitEvidenceCollector.cs`, `Commands/CollectGitEvidenceCommand.cs`, existing CollectGitEvidenceRequest/Response, Common/Ai/GitEvidenceModels.cs and Git parsers. Add separate PR discovery/enrichment requests or versioned modes with explicit capability negotiation. Keep commit/staged/all collection untouched until shared helpers are proven safe.
 
@@ -43,7 +43,7 @@ Discovery:
 
 Tests in GitEvidenceCollectorTests and parser tests: 200+ commit branch with critical change in middle; merge-only conflict resolution; dependency-only and mixed history; chore marker in body not subject; fixup/revert/revert-of-revert; zero net diff; rename/unusual path/large binary; truncation at record boundary and mid-record; Git nonzero exit and timeout; missing objects/shallow history; deterministic concurrency; bounded process and byte budgets; hostile pathspec/commit content. Gate: discovery covers every eligible repo or explicitly fails, and selecting a small candidate set demonstrably avoids reading unnecessary patches.
 
-## 4. Stage 3 — Normalise, consolidate and rank in Common
+## 4. Stage 3 - Normalise, consolidate and rank in Common
 
 Build pure functions/types alongside existing Common/Ai helpers:
 - EvidenceUnit, EvidenceProvenance, RepositoryEvidenceInventory, WorkspaceEvidenceIndex, coverage/status enums and policy/version. Define stable IDs and exact group membership. Treat repo text as untrusted data; no model calls.
@@ -54,7 +54,7 @@ Build pure functions/types alongside existing Common/Ai helpers:
 
 Tests in AiGenerationCommonTests or focused new suites: repeated dependency transitions across 100 repos; differing version/condition; same subject/different code; equal patch/different context; equivalent groups preserve exact attribution; false semantic classification; reverted history versus net facts; deterministic permutation; malicious delimiters; redaction of facts/subjects/paths/errors. Gate: pure deterministic aggregation with reconciled provenance and no AI calls.
 
-## 5. Stage 4 — Budget allocator and shared packet
+## 5. Stage 4 - Budget allocator and shared packet
 
 Implement a provider-independent preparation service and pure allocator, not two separate implementations inside desktop and MCP. Suggested boundaries: WorkspaceEvidenceAggregator, EvidenceBudgetAllocator, PreparedPrEvidence, EvidencePacketRenderer. Extend existing AiPromptBuilder for PR rendering without changing commit prompt semantics.
 
@@ -69,7 +69,7 @@ Algorithm requirements:
 
 Implement tests for exact/estimated size with pathological Unicode/escaping/long paths, 0/negative/unreasonably small budgets, 1/31/50/100/200+ repos, hundreds of unique facts, duplicate facts, all dependency-only, high-priority small repo, wide and long branch. Assert stable selections under permutations, no starvation within feasible priorities, no overrun, no infinite loop, no incorrect completeness and no hard-coded N threshold. Compare MCP and CLI selected fact/provenance sets under equivalent budgets. Gate: bounded output regardless of N, and hierarchical-required result when unique mandatory detail cannot fit.
 
-## 6. Stage 5 — Desktop integration, hierarchy and generation
+## 6. Stage 5 - Desktop integration, hierarchy and generation
 
 Modify WorkspaceAiGenerationOperations, IWorkspaceAiGenerationOperations and related records with versioned additions. Keep existing provider/model/availability checks before expensive collection, environment fix retry, parser and warnings. Call shared preparation once. If ordinary coverage sufficient, one GenerateAiText invocation. No CLI calls while collecting or ranking. Capture actual provider timings with existing AiCliRunner diagnostics.
 
@@ -80,7 +80,7 @@ Implement complexity-driven fallback:
 
 Tests: fake provider verifies exactly one invocation for ordinary and repetitive 100-repo generation, bounded map/reduce for diverse scopes, no per-repo generation, invalid IDs/schema, cancellation, retry, stale branch and OID changes, no overwrite of user edits, manual text unaffected. Extend AiGenerationTests, WorkspacePullRequestTextGenerationTests, NewPullRequest tests as appropriate. Gate: default UX unchanged except clearer coverage; hierarchical fallback safe and measurable.
 
-## 7. Stage 6 — Cache and snapshot registry
+## 7. Stage 6 - Cache and snapshot registry
 
 Implement bounded in-memory immutable repository inventory/enrichment cache in appropriate service layer. Key by authorised workspace/repository identity, object-store identity if needed, captured head/base/merge-base OIDs, schema/policy/redaction versions; enrichment includes candidate and detail range. Separate opaque evidence handle and exact snapshot identity from packet rendering identity. Use TTL/LRU/max bytes, global and per-context limits, cancellation-aware single-flight; do not store raw unredacted evidence or cache failed/partial results as complete. No DB migration unless justified. Exact cached coverage may satisfy narrower requests; broader requests enrich or recollect only missing detail.
 
@@ -88,7 +88,7 @@ Validate actual refs before cache hit and on publication, not just reactive even
 
 Tests: cache hit on identical OIDs across Desktop/MCP, one repo changed out of 40 -> one recollection; base change, same branch different OID, policy/redaction version change, rename/object store/context identity, partial entry, eviction/expiry, access revocation, concurrent calls/cancel, no raw secret retention, no stale publishable handle. Gate: warm rerun performs no redundant immutable diff/history work beyond validation; cold behaviour correct.
 
-## 8. Stage 7 — MCP overview, expansion and publishing
+## 8. Stage 7 - MCP overview, expansion and publishing
 
 Files: GitEvidenceTool.cs, McpSchema.cs, McpResult.cs, PullRequestCreateTool.cs, McpServerInstructions.cs, Resources/AgentSkills/graymoon-publish/SKILL.md, relevant catalog/tests/docs. Retain existing summary/standard legacy schema and behaviour for explicit IDs (including commit mode). Add PR-specific overview/expanded schema and conditional validation. Avoid a separate tool unless strict schema needs it; keep catalog small. No arbitrary max repository count for evidence.
 
@@ -100,7 +100,7 @@ Files: GitEvidenceTool.cs, McpSchema.cs, McpResult.cs, PullRequestCreateTool.cs,
 
 Tests in McpGitEvidenceToolTests, McpPullRequestToolTests, McpPayloadBenchmarkTests, McpWorkflowAcceptanceTests and existing permission tests: overview 31/50/100/201 repos no repo cap, exact eligible scope/base, explicit [] invalid, old summary/standard contract and commit mode unchanged, scope vs detail coverage, zero CLI calls, one response under cap, targeted expansion only requested facts, invalid/expired/unauthorised handles and stale cursors, access revoked, source/base OID drift before admission and under lock, retry already-open PR, cap separation, no push on failed validation, manual create without handle, approval/protection regression. Gate: end-to-end fake agent follows overview -> optional expansion -> create receipt; no local enumeration, no unsupported scope expansion.
 
-## 9. Stage 8 — Performance, quality and robustness gates
+## 9. Stage 8 - Performance, quality and robustness gates
 
 Use a synthetic labelled fixture matrix. Every test asserts net facts, provenance and omissions, not just a text substring. Compare old/new with same scope and relevant detail. Use deterministic fake providers for CI; optional real-provider runs only when deliberately configured.
 
@@ -125,7 +125,7 @@ Track input bytes/tokens (estimated vs measured), Git command count, inventory/p
 
 Acceptance targets: no arbitrary evidence repository cap; budget and security invariants hold; all eligible membership accounted for; critical recall no worse than baseline and all labelled critical fixtures represented or explicitly unresolved; normal repetitive fixtures use one CLI call; MCP uses zero configured CLI calls; target >=40% smaller evidence tokens than legacy MCP standard for 50+ repetitive repo fixture at comparable factual coverage. If target misses, inspect packet overhead and grouping before changing weights; document measured results honestly. Unique information may require more than one call; report costs/quality rather than conceal them. No unbounded memory/process growth. Baseline and new result tables, reproduction commands and known limitations belong in implementation report.
 
-## 10. Stage 9 — Documentation, rollout and final review
+## 10. Stage 9 - Documentation, rollout and final review
 
 - Update architecture system/capability references, Desktop README AI bullet, MCP tool surface and agent publish guidance to describe current behaviour after implementation. Distinguish evidence limits from PR operation caps, local base freshness, estimated vs measured tokens, partial scope/detail and fallback. Mark superseded parts of pr-description-commit-history idea and relevant defect status accurately; do not mark unrelated defects fixed.
 - Keep legacy compatibility adapters and explicit Worker compatibility handling. Route PR overview through new engine, retain commit generation path. If feature switch needed for migration/testing, keep internal and temporary, not another user-facing configuration burden. Avoid duplicating classifiers/prompt rules permanently.
