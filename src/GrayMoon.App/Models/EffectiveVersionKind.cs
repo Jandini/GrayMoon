@@ -11,7 +11,9 @@ public enum EffectiveVersionKind
 
     /// <summary>
     /// The repository is on its branch point and every required package is published at the parent branch version on
-    /// its mapped connector, so dependents use that published parent version.
+    /// its mapped connector, so dependents use that published parent version. Also a Feature repository whose parent
+    /// branch is not published, at the commit the special Workspace inherited a verified version for (reason
+    /// <see cref="EffectiveVersionReasonCodes.ParentContext"/>): it uses that version.
     /// </summary>
     InheritedVerified = 1,
 
@@ -56,6 +58,15 @@ public static class EffectiveVersionReasonCodes
     public const string RegistryTimeout = "RegistryTimeout";
     public const string RegistryUnexpectedResponse = "RegistryUnexpectedResponse";
 
+    /// <summary>
+    /// A Feature repository on its branch point whose parent branch has no published version (the parent branch is not
+    /// on the remote, or the branch point is not on it) uses the version its parent context, the special Workspace,
+    /// stores as a valid inheritance for the same commit and the same required packages. A database read, no Worker or
+    /// registry call. Never reused as a parent version: the next resolution asks the Worker again and inherits from the
+    /// parent branch once it is published.
+    /// </summary>
+    public const string ParentContext = "ParentContext";
+
     /// <summary>Short text for a reason code, for a tooltip or a log line. Unknown codes are returned as they are.</summary>
     public static string Describe(string? reasonCode) => reasonCode switch
     {
@@ -75,6 +86,7 @@ public static class EffectiveVersionReasonCodes
         RegistryFailure => "the package registry failed",
         RegistryTimeout => "the package registry did not answer in time",
         RegistryUnexpectedResponse => "the package registry gave an unexpected answer",
+        ParentContext => "the parent branch is not published, so it uses the Workspace's version for the same commit",
         null or "" => "",
         _ => reasonCode,
     };

@@ -245,7 +245,7 @@ public sealed record McpReceipt(
     string State,
     string? Outcome,
     long? Sequence,
-    string? Progress,
+    McpReceiptProgress? Progress,
     string? Summary,
     McpReceiptCancel? Cancel,
     IReadOnlyDictionary<string, int>? Counts,
@@ -270,7 +270,7 @@ public sealed record McpReceipt(
 
     public static McpReceipt From(OperationSnapshot s) => Build(
         s.Id, s.Intent, s.Scope, s.State, s.Outcome, s.Sequence,
-        s.State.IsFinished() ? null : s.Progress, s.OutcomeMessage,
+        s.State.IsFinished() ? null : McpReceiptProgress.From(s.Progress, s.ProgressDetail), s.OutcomeMessage,
         s.CancelRequest is { } c ? new McpReceiptCancel(ActorName(c.Actor.Origin), c.Reason, c.Actor.Origin == OperationOrigin.Ui ? true : null) : null,
         s.Targets, s.StartedAt, s.SettledAt);
 
@@ -290,7 +290,7 @@ public sealed record McpReceipt(
 
     private static McpReceipt Build(
         OperationId id, string intent, OperationScope scope, ExecutionState state, OperationOutcomeStatus? outcome, long? sequence,
-        string? progress, string? summary, McpReceiptCancel? cancel, IReadOnlyList<OperationTargetResult> targets,
+        McpReceiptProgress? progress, string? summary, McpReceiptCancel? cancel, IReadOnlyList<OperationTargetResult> targets,
         DateTimeOffset acceptedAt, DateTimeOffset? settledAt)
     {
         var next = !state.IsFinished() ? McpNextAction.CheckOperation
@@ -305,7 +305,7 @@ public sealed record McpReceipt(
             McpResult.Name(state),
             outcome?.ToString(),
             sequence,
-            string.IsNullOrEmpty(progress) ? null : progress,
+            progress,
             summary,
             cancel,
             targets.Count == 0 ? null : targets.GroupBy(t => t.Status.ToString().ToLowerInvariant()).ToDictionary(g => g.Key, g => g.Count()),
@@ -318,6 +318,42 @@ public sealed record McpReceipt(
 }
 
 public sealed record McpReceiptCancel(string RequestedBy, string? Reason, bool? RetryRequiresUser);
+
+/// <summary>
+/// Where a running operation is, as state the agent reads instead of prose: <see cref="Message"/> is one short line;
+/// <see cref="Stage"/> is the dependency level or wave (<c>kind</c>, <c>number</c>, <c>of</c>); <see cref="Wait"/> says
+/// what it waits for (<c>reason</c>, <c>since</c>, <c>deadline</c>, <c>found</c> of <c>needed</c>); and
+/// <see cref="Repositories"/> has one row per repository of the current step with its phase, pull request, full SHA
+/// and CI check counts. Absent parts are left out.
+/// </summary>
+public sealed record McpReceiptProgress(
+    string Message,
+    int? Completed,
+    int? Total,
+    OperationStage? Stage,
+    OperationWait? Wait,
+    IReadOnlyList<OperationRepositoryProgress>? Repositories)
+{
+    /// <summary>Null when there is neither a message nor a structured part.</summary>
+    public static McpReceiptProgress? From(string? message, OperationProgress? detail)
+    {
+        var line = OneLine(detail?.Message ?? message);
+        if (string.IsNullOrEmpty(line) && detail is not { HasDetail: true })
+            return null;
+        return new McpReceiptProgress(
+            line,
+            detail?.Completed,
+            detail?.Total,
+            detail?.Stage,
+            detail?.Wait,
+            detail?.Repositories is { Count: > 0 } rows ? rows : null);
+    }
+
+    private static string OneLine(string? text)
+        => string.IsNullOrWhiteSpace(text)
+            ? string.Empty
+            : string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+}
 
 public sealed record McpReceiptTarget(string Target, string Status, string? Message)
 {

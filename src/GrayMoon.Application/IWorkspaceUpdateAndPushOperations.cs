@@ -49,12 +49,17 @@ public sealed record UpdateAndPushDefaultBranchReview(
     IReadOnlyList<UpdateAndPushDefaultBranchTarget> Targets,
     IReadOnlySet<int> OnDefaultBranchRepoIds);
 
-/// <summary>Live callbacks for a run. All optional; the returned result is the complete account either way.</summary>
+/// <summary>
+/// Live callbacks for a run. All optional; the returned result is the complete account either way. <see cref="Report"/>
+/// receives the whole progress record (message, level, wait); when it is set, <see cref="ReportProgress"/> (the message
+/// only) is not called.
+/// </summary>
 public sealed record UpdateAndPushObserver(
     Action<string>? ReportProgress = null,
     Action<int, string>? SetRepositoryError = null,
     Action<int, string>? SetLevelError = null,
-    Action<UpdateAndPushLevelProgress>? ReportLevel = null);
+    Action<UpdateAndPushLevelProgress>? ReportLevel = null,
+    Action<OperationProgress>? Report = null);
 
 /// <summary>
 /// What a lane of the pipelined run did at one dependency level. <see cref="Pushed"/> false: the update lane finished

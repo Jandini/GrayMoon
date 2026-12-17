@@ -72,6 +72,27 @@ public sealed class WorkspaceCommitTargetPlannerTests
         Assert.Empty(plan.LeftOut);
     }
 
+    /// <summary>
+    /// Issue 16, decision 6: the AI wrote the message for the click's repositories before the commit started. A
+    /// repository that changed while it was written is not committed under that message: it is left and named.
+    /// </summary>
+    [Fact]
+    public void Commit_with_an_AI_message_leaves_a_repository_that_changed_while_it_was_written_for_the_next_commit()
+    {
+        var atClick = new[] { Repo(1, changed: 2) };
+        var current = new[] { Repo(1, changed: 3), Repo(2, changed: 1), Repo(3) };
+
+        var plan = WorkspaceCommitTargetPlanner.Plan(WorkspaceCommitMode.All, atClick, current, messageWrittenForClick: true);
+
+        Assert.Equal([1], plan.Targets.Select(t => t.WorkspaceRepositoryId));
+        Assert.Equal(["repo-2"], plan.LeftForNextCommit);
+        Assert.Empty(plan.AddedSinceClick);
+        Assert.Empty(plan.LeftOut);
+        Assert.Equal(
+            "repo-2 changed while the commit message was being written - left for the next commit.",
+            WorkspaceCommitTargetPlanner.DescribeLeftForNextCommit(plan.LeftForNextCommit!));
+    }
+
     [Fact]
     public void Commit_Staged_uses_the_current_staged_counts()
     {

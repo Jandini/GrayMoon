@@ -949,7 +949,7 @@ public sealed partial class WorkspaceRepositoryOperations(
     internal static IProgress<OperationProgress> BindProgress(IWorkspaceLockedOperation op, IProgress<OperationProgress>? progress) =>
         new SynchronousOperationProgress(p =>
         {
-            op.ReportProgress(p.Message);
+            op.ReportProgress(p);
             progress?.Report(p);
         });
 

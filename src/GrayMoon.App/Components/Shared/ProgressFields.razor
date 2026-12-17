@@ -1,0 +1,73 @@
+@inject TimeProvider Time
+@implements IDisposable
+
+@*
+    The labeled values of a progress report (Level 5 of 7, Waited 1:05, Time left 4:12, CI 3 of 10 done), each its
+    own field with the label styled apart from the value. Never grows with the number of repositories: their names
+    and CI state are only in the CI field's tooltip. While the report has a wait it re-renders every second, because
+    the times are drawn from the report's timestamps and the producer does not report again for a clock tick.
+*@
+@if (_fields.Count > 0)
+{
+    <div class="progress-fields @Variant">
+        @foreach (var field in _fields)
+        {
+            <span class="progress-field" title="@field.Tooltip">
+                <span class="progress-field__label">@field.Label</span>
+                <span class="progress-field__value">@field.Value@if (field.Alert is not null){<span class="progress-field__alert">@field.Alert</span>}</span>
+            </span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public OperationProgress? Progress { get; set; }
+
+    /// <summary>Optional CSS class of a variant defined in this component's stylesheet (for example <c>progress-fields--overlay</c>).</summary>
+    [Parameter] public string? Variant { get; set; }
+
+    private IReadOnlyList<ProgressField> _fields = [];
+    private ITimer? _clock;
+    private bool _disposed;
+
+    protected override void OnParametersSet()
+    {
+        _fields = OperationProgressView.Fields(Progress, Time.GetUtcNow());
+        if (OperationProgressView.HasClock(Progress))
+            _clock ??= Time.CreateTimer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        else
+            StopClock();
+    }
+
+    private void Tick()
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                    return;
+                _fields = OperationProgressView.Fields(Progress, Time.GetUtcNow());
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void StopClock()
+    {
+        _clock?.Dispose();
+        _clock = null;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        StopClock();
+    }
+}

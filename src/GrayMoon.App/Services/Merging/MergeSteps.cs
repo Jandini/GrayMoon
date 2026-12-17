@@ -50,7 +50,7 @@ public enum MergeChecksState
     Failed,
 }
 
-public sealed record MergeChecks(MergeChecksState State, string Detail);
+public sealed record MergeChecks(MergeChecksState State, string Detail, int Passed = 0, int Failed = 0, int Running = 0);
 
 /// <summary>
 /// One repository the merge run asked to return to the default branch. <paramref name="Settled"/> is true when it is
@@ -182,11 +182,11 @@ public sealed class MergeSteps(
         switch (c.State)
         {
             case ChecksState.Failed:
-                return new MergeChecks(MergeChecksState.Failed, counts);
+                return new MergeChecks(MergeChecksState.Failed, counts, c.Passed, c.Failed, c.Pending);
             case ChecksState.Pending:
-                return new MergeChecks(MergeChecksState.Pending, counts);
+                return new MergeChecks(MergeChecksState.Pending, counts, c.Passed, c.Failed, c.Pending);
             case ChecksState.Passed:
-                return new MergeChecks(MergeChecksState.Passed, counts);
+                return new MergeChecks(MergeChecksState.Passed, counts, c.Passed, c.Failed, c.Pending);
         }
 
         // No check run on the commit: either its CI has not started yet, or the branch has no CI at all.
@@ -267,7 +267,7 @@ public sealed class MergeSteps(
         return await updateAndPush.ExecuteAsync(
             new StartUpdateAndPush(workspaceId, contextId, maxLevel, CommitMessage: null, IncludeDepsInCommitMessage: true, RestorePackages: false,
                 Origin: "merge run", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds),
-            new UpdateAndPushObserver(ReportProgress: m => progress?.Report(new OperationProgress(m))),
+            new UpdateAndPushObserver(ReportProgress: m => progress?.Report(new OperationProgress(m)), Report: p => progress?.Report(p)),
             cancellationToken);
     }
 

@@ -201,7 +201,8 @@ public sealed class WorkspacePageJobDisciplineTests
     public void Git_Changes_page_jobs_lock_the_queued_context_with_a_named_intent()
     {
         var helper = ReadPage("WorkspaceGitChanges.JobHelper.cs");
-        Assert.Contains("JobService.StartWorkspaceJob(PageJobKey, label, descriptor, scope,", helper);
+        Assert.Contains("StartPageJobFor(PageJobKey, lockedContextId, label, descriptor, work, options);", helper);
+        Assert.Contains("JobService.StartWorkspaceJob(jobKey, label, descriptor, scope,", helper);
         Assert.Contains("OperationScope.Context(WorkspaceId, lockedContextId)", helper);
         Assert.DoesNotContain("JobService.StartJob(PageJobKey,", helper);
 
@@ -220,6 +221,69 @@ public sealed class WorkspacePageJobDisciplineTests
         Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesCommit.Structural);
         Assert.False(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesDiscard.Structural);
         Assert.True(GrayMoon.App.Services.Jobs.OperationDescriptors.ChangesCommitAndPush.Structural);
+    }
+
+    /// <summary>
+    /// Issue 3: the Repositories Fetch jobs took the structural lock (their key was the bare path), so work in any other
+    /// context, an AI operation included, refused them. Each now locks only the context captured when it is queued.
+    /// </summary>
+    [Theory]
+    [InlineData("WorkspaceRepositories.Branches.cs", "private Task FetchSwitchBranchModalAsync()", "OperationDescriptors.RepositoriesFetchBranches")]
+    [InlineData("WorkspaceRepositories.Branches.cs", "private async Task FetchCommonBranchesAcrossWorkspaceAsync()", "OperationDescriptors.RepositoriesFetchBranches")]
+    [InlineData("WorkspaceRepositories.Sync.cs", "private Task FetchForIdsAsync(", "OperationDescriptors.RepositoriesFetch")]
+    [InlineData("WorkspaceRepositories.Sync.cs", "private Task QuickFetchAsync()", "OperationDescriptors.RepositoriesFetch")]
+    public void Repositories_fetch_jobs_lock_only_the_context_they_were_queued_for(string file, string signature, string descriptor)
+    {
+        var body = MethodBody(ReadPage(file), signature);
+
+        Assert.Contains(descriptor + ", jobContextId,", body);
+        Assert.DoesNotContain("StartPageJob(", body);
+        Assert.DoesNotContain("JobService.StartJob(", body);
+        // The context is captured before the first await, so a switch while links load cannot retarget the fetch.
+        var capture = body.IndexOf("var jobContextId = RequireSelectedContextId();", StringComparison.Ordinal);
+        var firstAwait = body.IndexOf("await ", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && (firstAwait < 0 || capture < firstAwait), "The context must be captured before the first await.");
+
+        var helper = ReadPage("WorkspaceRepositories.JobHelper.cs");
+        Assert.Contains("JobService.StartWorkspaceJob(key, label, descriptor, OperationScope.Context(WorkspaceId, contextId), work);", helper);
+    }
+
+    /// <summary>
+    /// Issue 16a: the Repositories context selector was disabled by a person's job in any context, and the actions by
+    /// the Workspace-wide flag. The selector follows this page's own overlay job; the actions ask for the selected context.
+    /// </summary>
+    [Fact]
+    public void Repositories_selector_follows_its_own_job_and_the_actions_ask_for_the_selected_context()
+    {
+        var state = ReadPage("WorkspaceRepositories.State.cs");
+        Assert.Contains("private bool IsJobRunning => RepositoriesPageJobs.IsBusy(JobService, WorkspaceId, _selectedContextId, _isFeatureContext);", state);
+        Assert.Contains("RepositoriesPageJobs.IsContextSelectorLocked(JobService, new Uri(NavigationManager.Uri))", state);
+
+        var page = ReadPage("WorkspaceRepositories.razor");
+        Assert.Contains("IsContextSelectorLocked=\"@IsOwnPageJobRunning\"", page);
+
+        var header = File.ReadAllText(Path.Combine(PagesDirectory(), "..", "Shared", "WorkspaceRepositoriesHeader.razor"));
+        Assert.Contains("Disabled=\"@IsContextSelectorLocked\">", header);
+        Assert.DoesNotContain("Disabled=\"@(IsSyncing || IsUpdating || IsPushing)\">", header);
+    }
+
+    /// <summary>
+    /// Issue 16b: Commit with "Generate commit message" wrote the message as the first step of the commit job, so the
+    /// context lock was held for the whole AI CLI run. The message is now written first, with no lock.
+    /// </summary>
+    [Fact]
+    public void Commit_writes_the_AI_message_before_it_starts_the_locked_job()
+    {
+        var multiRepo = ReadPage("WorkspaceGitChanges.MultiRepo.cs");
+        var core = MethodBody(multiRepo, "private void CommitWorkspaceCoreAsync(");
+        Assert.Contains("WorkspaceCommitMessageFirst.TryStart(", core);
+        Assert.DoesNotContain("StartPageJob(", core);
+
+        var job = MethodBody(multiRepo, "private void StartCommitJob(");
+        Assert.DoesNotContain("GenerateCommitMessage", job);
+        Assert.Contains("messageWrittenForClick: messageWriter is not null", job);
+
+        Assert.DoesNotContain("GenerateCommitMessageInJobAsync", ReadPage("WorkspaceGitChanges.Ai.cs"));
     }
 
     private static string ReadPage(string fileName) => File.ReadAllText(Path.Combine(PagesDirectory(), fileName));

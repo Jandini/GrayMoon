@@ -188,7 +188,7 @@ public sealed class PushExecuteTool(
 
             var push = scope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>();
             var contextId = new WorkspaceFeatureContextId(context.ContextId);
-            var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
+            var progress = op.ToOperationProgress();
             IReadOnlySet<string> packages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (synchronized)
             {

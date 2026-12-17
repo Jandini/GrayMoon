@@ -1,4 +1,4 @@
-﻿/* Agents: a Workspace-page header (app.css .workspace-repos-*), tiles for what is running or needs a
+/* Agents: a Workspace-page header (app.css .workspace-repos-*), tiles for what is running or needs a
    person, and the standard grid card for Recent. Tile accents use the house status colors (app.css
    .action-badge-*): amber waits for you, blue runs, red is held, purple needs review, green is allowed. */
 
@@ -251,16 +251,23 @@
     color: var(--text-secondary);
 }
 
-/* The current step wraps up to three lines (the full text is the title); the repository it is on leads, in bold. */
 .ai-op-tile__progress-text {
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    height: 2.625rem;
+    line-height: 1.5;
     overflow: hidden;
     font-size: 0.875rem;
     color: var(--text-primary);
     overflow-wrap: anywhere;
+}
+
+.ai-op-tile__fields {
+    height: 1.25rem;
+    min-width: 0;
+    overflow: hidden;
 }
 
 .ai-op-tile__progress-step {

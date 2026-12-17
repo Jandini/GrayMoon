@@ -38,11 +38,13 @@ public sealed class NewPullRequestBranchLoadingTests
     }
 
     [Fact]
-    public void Resolve_uses_the_default_branch_when_the_parent_is_gone()
+    public void Resolve_selects_nothing_and_asks_to_push_the_parent_when_it_is_not_on_the_remote()
     {
+        // Decision 2026-12-17: never the default branch in place of a parent that is not on the remote.
         var r = NewPullRequestTargetBranch.Resolve(Target(parent: "old"), Snapshot("main", "origin/main", "origin/release"));
 
-        Assert.Equal("main", r.SelectedBase);
+        Assert.Equal(string.Empty, r.SelectedBase);
+        Assert.Equal("Push old first", r.Notice);
     }
 
     [Fact]

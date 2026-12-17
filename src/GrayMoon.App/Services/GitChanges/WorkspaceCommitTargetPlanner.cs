@@ -4,10 +4,15 @@ namespace GrayMoon.App.Services.GitChanges;
 /// <param name="Targets">Repositories to commit, as they are now.</param>
 /// <param name="LeftOut">Repositories that are not committed, each with the reason to report.</param>
 /// <param name="AddedSinceClick">Names of the targets that were not part of the click (they got changes afterwards).</param>
+/// <param name="LeftForNextCommit">
+/// Names of repositories that got changes after the click and are not committed, because the AI wrote the message for
+/// the click's repositories only (null or empty when nothing was left).
+/// </param>
 public sealed record WorkspaceCommitTargetPlan(
     IReadOnlyList<WorkspaceGitChangesRepositoryView> Targets,
     IReadOnlyList<(WorkspaceGitChangesRepositoryView Repository, string Reason)> LeftOut,
-    IReadOnlyList<string> AddedSinceClick);
+    IReadOnlyList<string> AddedSinceClick,
+    IReadOnlyList<string>? LeftForNextCommit = null);
 
 /// <summary>
 /// The click fixes the mode and what the user confirmed; the repositories are read again when the commit starts.
@@ -33,6 +38,12 @@ public static class WorkspaceCommitTargetPlanner
         return reference && onTag ? "read only or on a tag" : onTag ? "on a tag" : "read only";
     }
 
+    /// <summary>The report for <see cref="WorkspaceCommitTargetPlan.LeftForNextCommit"/>, for the toast and the terminal.</summary>
+    public static string DescribeLeftForNextCommit(IReadOnlyCollection<string> repositoryNames) =>
+        repositoryNames.Count == 1
+            ? $"{repositoryNames.First()} changed while the commit message was being written - left for the next commit."
+            : $"{repositoryNames.Count} repositories changed while the commit message was being written - left for the next commit ({string.Join(", ", repositoryNames)}).";
+
     public static bool IsOnDefaultBranch(WorkspaceGitChangesRepositoryView repository) =>
         !string.IsNullOrWhiteSpace(repository.DefaultBranchName)
         && string.Equals(repository.BranchName, repository.DefaultBranchName, StringComparison.Ordinal);
@@ -40,10 +51,16 @@ public static class WorkspaceCommitTargetPlanner
     /// <param name="mode">The mode of the click.</param>
     /// <param name="atClick">The targets of the click. Those on their default branch were confirmed by the user.</param>
     /// <param name="current">Every repository of the context as persisted now.</param>
+    /// <param name="messageWrittenForClick">
+    /// True when the AI wrote the message for the click's repositories before the commit started. A repository that got
+    /// changes in the meantime is then not committed under a message that does not describe it: it is named in
+    /// <see cref="WorkspaceCommitTargetPlan.LeftForNextCommit"/> and its changes stay for the next commit.
+    /// </param>
     public static WorkspaceCommitTargetPlan Plan(
         WorkspaceCommitMode mode,
         IReadOnlyList<WorkspaceGitChangesRepositoryView> atClick,
-        IReadOnlyList<WorkspaceGitChangesRepositoryView> current)
+        IReadOnlyList<WorkspaceGitChangesRepositoryView> current,
+        bool messageWrittenForClick = false)
     {
         var clickIds = atClick.Select(r => r.WorkspaceRepositoryId).ToHashSet();
         var confirmedOnDefaultBranch = atClick.Where(IsOnDefaultBranch).Select(r => r.WorkspaceRepositoryId).ToHashSet();
@@ -52,6 +69,7 @@ public static class WorkspaceCommitTargetPlanner
         var targets = new List<WorkspaceGitChangesRepositoryView>();
         var leftOut = new List<(WorkspaceGitChangesRepositoryView, string)>();
         var added = new List<string>();
+        var leftForNextCommit = new List<string>();
 
         foreach (var repository in current)
         {
@@ -60,6 +78,13 @@ public static class WorkspaceCommitTargetPlanner
             var wasClicked = clickIds.Contains(repository.WorkspaceRepositoryId);
             if (!wasClicked && !WorkspaceCommitModeHelper.IsRepositoryTarget(mode, repository.StagedCount, repository.ChangedCount))
                 continue;
+
+            // The AI's message describes the click's repositories only: one that changed while it was written waits.
+            if (!wasClicked && messageWrittenForClick)
+            {
+                leftForNextCommit.Add(repository.RepositoryName);
+                continue;
+            }
 
             // A read-only repository is never committed. It is named so its changes are not taken for committed.
             if (repository.IsReference)
@@ -90,6 +115,6 @@ public static class WorkspaceCommitTargetPlanner
         foreach (var repository in atClick.Where(r => !currentIds.Contains(r.WorkspaceRepositoryId)))
             leftOut.Add((repository, "it is no longer part of this context"));
 
-        return new WorkspaceCommitTargetPlan(targets, leftOut, added);
+        return new WorkspaceCommitTargetPlan(targets, leftOut, added, leftForNextCommit);
     }
 }

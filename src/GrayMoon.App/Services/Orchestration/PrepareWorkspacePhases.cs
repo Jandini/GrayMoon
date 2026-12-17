@@ -45,7 +45,7 @@ public interface IPrepareWorkspacePhases
         WorkspaceFeatureContextId contextId,
         string? commitMessage,
         bool restorePackages,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         CancellationToken cancellationToken);
@@ -121,7 +121,7 @@ public sealed class PrepareWorkspacePhases(
         WorkspaceFeatureContextId contextId,
         string? commitMessage,
         bool restorePackages,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         CancellationToken cancellationToken)
@@ -134,6 +134,6 @@ public sealed class PrepareWorkspacePhases(
                 IncludeDepsInCommitMessage: true,
                 restorePackages,
                 Origin: "PrepareWorkspace"),
-            new UpdateAndPushObserver(reportOverlay, setRepositoryError, setLevelError),
+            new UpdateAndPushObserver(SetRepositoryError: setRepositoryError, SetLevelError: setLevelError, Report: reportOverlay),
             cancellationToken);
 }

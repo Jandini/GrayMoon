@@ -1235,8 +1235,11 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<bool> IsCodeGraphEnabledAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         Task.FromResult(CodeGraphEnabled);
 
+    /// <summary>The definition has no <c>"codegraph"</c> key: the switch reads as absent (null), not false.</summary>
+    public bool CodeGraphSwitchAbsent { get; set; }
+
     public Task<bool?> GetCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<bool?>(CodeGraphEnabled);
+        Task.FromResult<bool?>(CodeGraphSwitchAbsent ? null : CodeGraphEnabled);
 
     public Task<GrayMoon.Application.OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
     {

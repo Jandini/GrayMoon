@@ -15,10 +15,23 @@ public sealed record McpRepositoryRow(
     string? DefaultBranch,
     WorkspaceRepositoryContextState? State,
     WorkspaceGitContextRepositoryStatus? Changes,
-    McpPullRequestRow? PullRequest);
+    McpPullRequestRow? PullRequest)
+{
+    /// <summary>The clone URL of the repository; Create PR covers GitHub repositories only.</summary>
+    public string? CloneUrl { get; init; }
+
+    /// <summary>In a Feature, the commit its branch was created at (<see cref="WorkspaceFeatureRepository.BaseCommitSha"/>); null in the Workspace context.</summary>
+    public string? BranchPointCommit { get; init; }
+}
 
 /// <summary>The stored pull request of a repository in a context.</summary>
-public sealed record McpPullRequestRow(int? Number, string? State, bool? Mergeable, string? MergeableState, string? Url, DateTimeOffset? MergedAt, DateTime LastCheckedAt);
+public sealed record McpPullRequestRow(int? Number, string? State, bool? Mergeable, string? MergeableState, string? Url, DateTimeOffset? MergedAt, DateTime LastCheckedAt)
+{
+    /// <summary>The pull request in the upstream repository of a fork, when there is one.</summary>
+    public int? ParentNumber { get; init; }
+
+    public string? ParentState { get; init; }
+}
 
 /// <summary>
 /// The stored facts of a context's repositories, for the read tools. The special Workspace context holds every linked
@@ -35,18 +48,18 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         if (repositoryIds is not null)
             links = links.Where(l => repositoryIds.Contains(l.RepositoryId));
 
-        Dictionary<int, bool>? featureMembers = null;
+        Dictionary<int, (bool IsReferenceSnapshot, string? BaseCommitSha)>? featureMembers = null;
         if (!context.IsWorkspace)
         {
             featureMembers = await db.WorkspaceFeatureRepositories.AsNoTracking()
                 .Where(r => r.WorkspaceFeatureContextId == context.ContextId && r.State != WorkspaceFeatureRepositoryState.Removed)
-                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.IsReferenceSnapshot, cancellationToken);
+                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => (r.IsReferenceSnapshot, (string?)r.BaseCommitSha), cancellationToken);
             var memberIds = featureMembers.Keys.ToList();
             links = links.Where(l => memberIds.Contains(l.WorkspaceRepositoryId));
         }
 
         var rows = await links
-            .Select(l => new { Link = l, l.Repository!.RepositoryName, l.Repository.OrgName })
+            .Select(l => new { Link = l, l.Repository!.RepositoryName, l.Repository.OrgName, l.Repository.CloneUrl })
             .ToListAsync(cancellationToken);
         var linkIds = rows.Select(r => r.Link.WorkspaceRepositoryId).ToList();
 
@@ -63,7 +76,11 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
             pullRequests = await db.WorkspaceRepositoryPullRequests.AsNoTracking()
                 .Where(p => linkIds.Contains(p.WorkspaceRepositoryId))
                 .ToDictionaryAsync(p => p.WorkspaceRepositoryId,
-                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt),
+                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt)
+                    {
+                        ParentNumber = p.ParentPullRequestNumber,
+                        ParentState = p.ParentState,
+                    },
                     cancellationToken);
         }
         else
@@ -71,7 +88,11 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
             pullRequests = await db.WorkspaceRepositoryContextPullRequests.AsNoTracking()
                 .Where(p => p.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(p.WorkspaceRepositoryId))
                 .ToDictionaryAsync(p => p.WorkspaceRepositoryId,
-                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt),
+                    p => new McpPullRequestRow(p.PullRequestNumber, p.State, p.Mergeable, p.MergeableState, p.HtmlUrl, p.MergedAt, p.LastCheckedAt)
+                    {
+                        ParentNumber = p.ParentPullRequestNumber,
+                        ParentState = p.ParentState,
+                    },
                     cancellationToken);
         }
 
@@ -82,11 +103,15 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
                 r.RepositoryName,
                 r.OrgName,
                 r.Link.Role == WorkspaceRepositoryRole.Workspace,
-                featureMembers is null ? r.Link.IsReference : featureMembers.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
+                featureMembers is null ? r.Link.IsReference : featureMembers.GetValueOrDefault(r.Link.WorkspaceRepositoryId).IsReferenceSnapshot,
                 r.Link.DefaultBranchName,
                 states.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
                 changes.GetValueOrDefault(r.Link.WorkspaceRepositoryId),
-                pullRequests.GetValueOrDefault(r.Link.WorkspaceRepositoryId)))
+                pullRequests.GetValueOrDefault(r.Link.WorkspaceRepositoryId))
+            {
+                CloneUrl = r.CloneUrl,
+                BranchPointCommit = featureMembers?.GetValueOrDefault(r.Link.WorkspaceRepositoryId).BaseCommitSha,
+            })
             .OrderBy(r => r.State?.DependencyLevel ?? int.MaxValue)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();

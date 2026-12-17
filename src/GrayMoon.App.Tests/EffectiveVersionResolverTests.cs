@@ -407,6 +407,98 @@ public sealed class EffectiveVersionResolverTests
         Assert.Null((await s.ReadStateAsync(s.ProducerLinkId)).EffectiveVersionKind);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_Feature_whose_parent_branch_published_nothing_uses_the_Workspace_version_for_the_same_commit(bool parentBranchMissing)
+    {
+        // Issues 7 and 8: a Feature cut from a Workspace branch that was never pushed decided its own version for every
+        // repository, so every dependency badge turned red although its code is the Workspace's. Decision 4: at the
+        // branch point it uses the version the Workspace inherited for the same commit, without a registry call.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await s.ResolveAsync();
+        var feature = await s.AddFeatureAsync();
+        if (parentBranchMissing)
+            s.RespondParentNotOnRemote();
+        else
+            s.RespondBranchPoint(success: true, version: null, onRemoteParent: false);
+        var lookups = s.Registry.Lookups;
+
+        var producer = (await s.ResolveAsync(feature)).Decisions.Single(d => d.RepositoryId == s.ProducerId);
+
+        Assert.Equal(EffectiveVersionKind.InheritedVerified, producer.Kind);
+        Assert.Equal(EffectiveVersionScenario.ParentVersion, producer.EffectiveVersion);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentContext, producer.ReasonCode);
+        Assert.Equal(lookups, s.Registry.Lookups);
+        var state = await s.ReadStateAsync(s.ProducerLinkId, feature);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentContext, state.EffectiveVersionReasonCode);
+        Assert.Equal(EffectiveVersionScenario.BaseSha, state.EffectiveVersionCommitSha);
+        Assert.NotNull(state.EffectiveVersionEvidenceKey);
+    }
+
+    [Fact]
+    public async Task A_Feature_whose_parent_branch_is_not_on_the_remote_keeps_its_own_version_when_the_Workspace_left_that_commit()
+    {
+        // I10: the Workspace's inheritance counts only for the commit it was resolved for.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await s.ResolveAsync();
+        var feature = await s.AddFeatureAsync();
+        await s.MutateStateAsync(s.ProducerLinkId, state => state.HeadCommit = EffectiveVersionScenario.MovedSha);
+        s.RespondParentNotOnRemote();
+
+        var producer = (await s.ResolveAsync(feature)).Decisions.Single(d => d.RepositoryId == s.ProducerId);
+
+        Assert.Equal(EffectiveVersionKind.Own, producer.Kind);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentBranchNotOnRemote, producer.ReasonCode);
+    }
+
+    [Fact]
+    public async Task A_Feature_whose_parent_branch_is_not_on_the_remote_keeps_its_own_version_when_the_Workspace_verified_other_packages()
+    {
+        // The second half of the evidence key: the Workspace's verification is about its own set of required packages.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await s.ResolveAsync();
+        var feature = await s.AddFeatureAsync();
+        await s.MutateStateAsync(s.ProducerLinkId, state =>
+            state.EffectiveVersionEvidenceKey = state.EffectiveVersionEvidenceKey![..EffectiveVersionResolver.BaselineKeyLength] + new string('0', EffectiveVersionResolver.BaselineKeyLength));
+        s.RespondParentNotOnRemote();
+
+        var producer = (await s.ResolveAsync(feature)).Decisions.Single(d => d.RepositoryId == s.ProducerId);
+
+        Assert.Equal(EffectiveVersionKind.Own, producer.Kind);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentBranchNotOnRemote, producer.ReasonCode);
+    }
+
+    [Fact]
+    public async Task A_version_taken_from_the_Workspace_is_not_reused_as_the_parent_version_once_the_parent_branch_is_pushed()
+    {
+        // The stored ParentContext version is the Workspace's, not the parent branch's: the Worker is asked again and the
+        // Feature inherits the published parent branch version under the usual reason.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await s.ResolveAsync();
+        var feature = await s.AddFeatureAsync();
+        s.RespondParentNotOnRemote();
+        await s.ResolveAsync(feature, bypassCache: false);
+        var branchPointCalls = s.BranchPointCalls;
+
+        s.RespondBranchPoint(success: true, version: EffectiveVersionScenario.ParentVersion, onRemoteParent: true);
+        var pushed = (await s.ResolveAsync(feature, bypassCache: false)).Decisions.Single(d => d.RepositoryId == s.ProducerId);
+
+        Assert.Equal(EffectiveVersionKind.InheritedVerified, pushed.Kind);
+        Assert.Equal(EffectiveVersionReasonCodes.Verified, pushed.ReasonCode);
+        Assert.Equal(branchPointCalls + 1, s.BranchPointCalls);
+    }
+
+    [Fact]
+    public void The_terminal_line_of_a_version_taken_from_the_Workspace_says_why()
+    {
+        var line = EffectiveVersionResolver.TerminalLine(new EffectiveVersionDecision(
+            1, 1, "graymoon-api", EffectiveVersionKind.InheritedVerified, "2.4.0", "2.3.1", "abc",
+            EffectiveVersionReasonCodes.ParentContext, null));
+
+        Assert.Equal("graymoon-api: uses the published parent version 2.4.0 (the parent branch is not published, so it uses the Workspace's version for the same commit)", line);
+    }
+
     [Fact]
     public async Task A_Feature_without_its_own_state_row_gets_no_decision()
     {

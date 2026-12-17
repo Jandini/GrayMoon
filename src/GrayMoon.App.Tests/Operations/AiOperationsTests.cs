@@ -1,4 +1,5 @@
 using GrayMoon.App.Components.AiOperations;
+using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Data;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.Jobs;
@@ -22,6 +23,7 @@ namespace GrayMoon.App.Tests.Operations;
 public sealed class AiOperationsTests : IAsyncLifetime
 {
     private const int WorkspaceId = 4;
+    private const int OtherWorkspaceId = 5;
     private static readonly WorkspaceFeatureContextId ContextA = new(11);
     private static readonly WorkspaceFeatureContextId ContextB = new(12);
     private static readonly OperationDescriptor Pull = new("workspace.pull", OperationRisk.Local, Structural: false, "Pulling...");
@@ -174,7 +176,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.Equal(operation.Id, Assert.Single(view.Active).Id);
         Assert.Equal(approval.ApprovalId, Assert.Single(view.Approvals).ApprovalId);
         Assert.Equal(authorization.AuthorizationId, Assert.Single(view.Authorizations).AuthorizationId);
-        Assert.Equal(3, view.AttentionCount);
+        AssertAttention(2, 1, ["Workspace 4"], view.Attention(WorkspaceId));
 
         Assert.True(await controls.ApproveAsync(approval.ApprovalId));
         Assert.True(await controls.DenyMergeAsync(authorization.AuthorizationId));
@@ -185,11 +187,116 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.Empty(view.Approvals);
         Assert.Empty(view.Authorizations);
         Assert.Equal(2, view.Holds.Count);
-        Assert.Equal(2, view.AttentionCount);
+        AssertAttention(2, 0, ["Workspace 4"], view.Attention(WorkspaceId));
 
         foreach (var hold in view.Holds)
             Assert.True(await controls.ResumeAsync(hold.HoldId));
-        Assert.Equal(0, (await controls.LoadAsync()).AttentionCount);
+        AssertAttention(0, 0, [], (await controls.LoadAsync()).Attention(WorkspaceId));
+    }
+
+    private static void AssertAttention(int needsPerson, int running, string[] workspaces, AiOperationsAttention actual)
+    {
+        Assert.Equal(needsPerson, actual.NeedsPerson);
+        Assert.Equal(running, actual.Running);
+        Assert.Equal(workspaces, actual.NeedsPersonWorkspaces);
+    }
+
+    private async Task AddWorkspaceAsync(int workspaceId, string name)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        db.Workspaces.Add(new GrayMoon.App.Models.Workspace { WorkspaceId = workspaceId, Name = name });
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task The_Workspace_dot_counts_only_its_own_Workspace()
+    {
+        // Issue 1: the Agents dot counted AI work in every Workspace, so work in Workspace 2 lit the dot in Workspace 1.
+        await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(OtherWorkspaceId, ContextB), "args", "evidence", "Merge pull request 7");
+        var release = Latch();
+        var entered = Latch();
+        Assert.True(_coordinator.TryAdmit(
+            new OperationRequest(Pull, OperationScope.Context(OtherWorkspaceId, ContextB), Agent),
+            async (_, ct) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(ct).ContinueWith(_ => { }, TaskScheduler.Default);
+                return OperationOutcomeReport.Succeeded();
+            },
+            out var operation,
+            out _));
+        await entered.Task;
+        using var controls = Controls();
+
+        var view = await controls.LoadAsync();
+
+        AssertAttention(0, 0, [], view.Attention(WorkspaceId));
+        Assert.Null(AiOperationsNotificationDot.Determine(view.Attention(WorkspaceId), WorkspaceId));
+        AssertAttention(1, 1, ["Workspace 5"], view.Attention(OtherWorkspaceId));
+
+        release.SetResult();
+        await operation!.WhenCompleted;
+    }
+
+    [Fact]
+    public async Task An_approval_in_this_Workspace_shows_the_solid_dot()
+    {
+        await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(WorkspaceId, ContextA), "args", "evidence", "Merge pull request 7");
+        using var controls = Controls();
+
+        var attention = (await controls.LoadAsync()).Attention(WorkspaceId);
+
+        AssertAttention(1, 0, ["Workspace 4"], attention);
+        var dot = AiOperationsNotificationDot.Determine(attention, WorkspaceId);
+        Assert.Equal(AiOperationsNotificationDot.NeedsPersonClass, dot?.CssClass);
+        Assert.Equal("1 AI item needs your attention", dot?.Title);
+    }
+
+    [Fact]
+    public async Task Running_AI_work_shows_the_hollow_dot_and_needs_no_person()
+    {
+        // Issue 1: running work counted as "needs your attention", the same as an approval.
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+        using var controls = Controls();
+
+        var attention = (await controls.LoadAsync()).Attention(WorkspaceId);
+
+        AssertAttention(0, 1, [], attention);
+        var dot = AiOperationsNotificationDot.Determine(attention, WorkspaceId);
+        Assert.Equal(AiOperationsNotificationDot.RunningClass, dot?.CssClass);
+        Assert.Equal("1 AI operation is running", dot?.Title);
+        // The main menu shows only what needs a person.
+        Assert.Null(AiOperationsNotificationDot.Determine((await controls.LoadAsync()).Attention(null), null));
+
+        release.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    [Fact]
+    public async Task The_main_menu_dot_counts_every_Workspace_and_names_them()
+    {
+        await AddWorkspaceAsync(WorkspaceId, "Beta");
+        await AddWorkspaceAsync(OtherWorkspaceId, "Alpha");
+        await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(WorkspaceId, ContextA), "args", "evidence", "Merge pull request 7");
+        await _authorizations.RequestAsync(1, OtherWorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
+        using var controls = Controls();
+
+        var attention = (await controls.LoadAsync()).Attention(null);
+
+        AssertAttention(2, 0, ["Alpha", "Beta"], attention);
+        var dot = AiOperationsNotificationDot.Determine(attention, null);
+        Assert.Equal(AiOperationsNotificationDot.NeedsPersonClass, dot?.CssClass);
+        Assert.Equal("2 AI items need your attention in Alpha, Beta", dot?.Title);
+    }
+
+    [Fact]
+    public void Both_menus_pass_the_right_scope_to_the_Agents_dot()
+    {
+        var markup = File.ReadAllText(Path.Combine(GrayMoon.App.Tests.Conventions.ConventionSource.AppDirectory, "Components", "Layout", "NavMenu.razor"));
+        var dots = System.Text.RegularExpressions.Regex.Matches(markup, "<AiOperationsNotificationDot[^>]*/>").Select(m => m.Value).ToList();
+
+        Assert.Equal(["<AiOperationsNotificationDot WorkspaceId=\"workspaceId.Value\" />", "<AiOperationsNotificationDot />"], dots);
     }
 
     [Fact]

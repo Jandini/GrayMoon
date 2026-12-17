@@ -15,7 +15,10 @@ public static class WorkspaceJobKeys
         if (string.IsNullOrWhiteSpace(jobKey) || IsScanKey(jobKey))
             return false;
 
-        var parts = jobKey.Trim().Trim('/').ToLowerInvariant().Split('/');
+        // A per-context page key carries the URL's ?context= (ContextPageKey); on the Repositories page it follows
+        // the Workspace id directly (/workspaces/4?context=11), so the path is read without it.
+        var path = jobKey.Split('?', 2)[0];
+        var parts = path.Trim().Trim('/').ToLowerInvariant().Split('/');
         if (parts.Length < 2 || parts[0] != "workspaces")
             return false;
 
@@ -50,6 +53,27 @@ public static class WorkspaceJobKeys
 
     public static string RepositoriesOverlayKey(int workspaceId)
         => NormalizeOverlayKey($"/workspaces/{workspaceId}");
+
+    /// <summary>
+    /// The key of a per-context job on the Repositories page: what <see cref="ContextPageKey"/> builds from the page's
+    /// URL once it names the context (<c>/workspaces/{id}?context={contextId}</c> for a Feature, the bare path for the
+    /// special Workspace). Built from the selection rather than the URL, because the selector changes the context a
+    /// moment before the URL follows.
+    /// </summary>
+    public static string RepositoriesContextKey(int workspaceId, int contextId, bool isFeatureContext)
+        => isFeatureContext
+            ? RepositoriesOverlayKey(workspaceId) + "?context=" + contextId
+            : RepositoriesOverlayKey(workspaceId);
+
+    /// <summary>
+    /// True when an operation's overlay key is the Repositories page of the Workspace, in any context: the bare path
+    /// (structural work and the special Workspace) or the path plus <c>?context=</c> (a Feature's per-context work).
+    /// </summary>
+    public static bool IsRepositoriesOverlay(string overlayKey, int workspaceId)
+        => string.Equals(
+            NormalizeOverlayKey(overlayKey.Split('?', 2)[0]),
+            RepositoriesOverlayKey(workspaceId),
+            StringComparison.Ordinal);
 
     /// <summary>
     /// Lock for the "new repositories are locked as read only" switch. Not a page path, so the

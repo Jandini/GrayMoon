@@ -55,7 +55,10 @@ public sealed record EffectiveVersionResolution(IReadOnlyList<EffectiveVersionDe
 /// <c>origin/&lt;parent&gt;</c>, and every package a consumer in the context requires is available at the parent version on
 /// its mapped connector. A repository that only version-file <c>{@Repo}</c> tokens use has no package to look up and
 /// inherits on the first two conditions alone (<see cref="EffectiveVersionKind.InheritedUnverified"/>). A confirmed
-/// missing package gives the repository its own version; any other registry answer leaves it unresolved. A read only
+/// missing package gives the repository its own version; any other registry answer leaves it unresolved. A Feature
+/// repository on its branch point whose parent branch published nothing (not on the remote, or the branch point not on
+/// it) uses the version the special Workspace inherited for the same commit, when it has a valid one
+/// (<see cref="EffectiveVersionReasonCodes.ParentContext"/>); otherwise it keeps its own. A read only
 /// snapshot of a Feature is detached and has no branch point: its effective version is the version of the branch it was
 /// taken from at its commit (<see cref="EffectiveVersionReasonCodes.ReferenceSnapshot"/>), without a registry lookup;
 /// when that cannot be calculated and something uses its version, it is unresolved. The Worker is
@@ -193,7 +196,7 @@ public sealed class EffectiveVersionResolver(
 
         if (probes.Count > 0)
         {
-            foreach (var decision in await ProbeAsync(workspaceId, contextId, probes, bypassCache, progress, cancellationToken))
+            foreach (var decision in await ProbeAsync(workspaceId, contextId, isSpecialWorkspace.Value, capabilities.UsesNuGetPackages, probes, bypassCache, progress, cancellationToken))
                 decisions[decision.RepositoryId] = decision with { EvidenceKey = evidenceKeys.GetValueOrDefault(decision.RepositoryId) };
         }
 
@@ -210,7 +213,9 @@ public sealed class EffectiveVersionResolver(
                 terminal.Append(TerminalLabel, decision.Kind == EffectiveVersionKind.Unresolved ? WorkerCommandStreamKind.Stderr : WorkerCommandStreamKind.Stdout, TerminalLine(decision));
         }
 
-        foreach (var decision in ordered.Where(d => d.Kind != EffectiveVersionKind.Own || d.ReasonCode is EffectiveVersionReasonCodes.PackageNotPublished))
+        // Every decision with its reason, an own version too: why a Feature's badges compare against its own version
+        // (for example a parent branch that is not on the remote) must be readable from the log.
+        foreach (var decision in ordered)
         {
             logger.LogInformation(
                 "Effective version: context {ContextId}, repository {Repository}, commit {Commit}, calculated {Calculated}, effective {Effective}, kind {Kind}, reason {Reason}",
@@ -229,6 +234,8 @@ public sealed class EffectiveVersionResolver(
     private async Task<List<EffectiveVersionDecision>> ProbeAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
+        bool isSpecialWorkspace,
+        bool usesNuGetPackages,
         List<Probe> probes,
         bool bypassCache,
         IProgress<OperationProgress>? progress,
@@ -266,6 +273,7 @@ public sealed class EffectiveVersionResolver(
             probes.Count - toCalculate.Count, toCalculate.Count);
 
         var lookups = new List<(Candidate Candidate, string ParentVersion, IReadOnlyList<RequiredPackage> Required)>();
+        var withoutPublishedParent = new List<(Probe Probe, string OwnReason)>();
         foreach (var probe in probes)
         {
             var (candidate, baseline, required) = (probe.Candidate, probe.Baseline, probe.Required);
@@ -276,10 +284,10 @@ public sealed class EffectiveVersionResolver(
             {
                 // No origin/<parent>: nothing published to inherit. Stored under a reason that is never reused, so the
                 // parent branch is looked for again after it is pushed, while this branch point stays the same.
-                results.Add(Own(candidate, EffectiveVersionReasonCodes.ParentBranchNotOnRemote, null));
+                withoutPublishedParent.Add((probe, EffectiveVersionReasonCodes.ParentBranchNotOnRemote));
             }
             else if (parent.OnRemoteParent == false)
-                results.Add(Own(candidate, EffectiveVersionReasonCodes.BaselineNotOnRemoteParent, null));
+                withoutPublishedParent.Add((probe, EffectiveVersionReasonCodes.BaselineNotOnRemoteParent));
             else if (string.IsNullOrWhiteSpace(parent.Version))
             {
                 logger.LogInformation(
@@ -300,6 +308,9 @@ public sealed class EffectiveVersionResolver(
             else
                 lookups.Add((candidate, parent.Version!.Trim(), required));
         }
+
+        if (withoutPublishedParent.Count > 0)
+            results.AddRange(await DecideWithoutPublishedParentAsync(workspaceId, isSpecialWorkspace, usesNuGetPackages, withoutPublishedParent, cancellationToken));
 
         if (lookups.Count == 0)
             return results;
@@ -362,6 +373,109 @@ public sealed class EffectiveVersionResolver(
             results.Add(Decide(candidate, parentVersion, packages, outcomes));
 
         return results;
+    }
+
+    /// <summary>
+    /// The decisions of repositories on their branch point whose parent branch published nothing to inherit (the parent
+    /// branch is not on the remote, or the branch point is not on it). In a Feature, a repository whose HEAD is the
+    /// commit the parent context (the special Workspace) stores a valid inheritance for (I10), uses that version under
+    /// <see cref="EffectiveVersionReasonCodes.ParentContext"/>: its code is the Workspace's, and the Workspace's
+    /// dependents already use that version. The Workspace's decision must still be the one for its current consumers
+    /// (the second half of its evidence key), and it must cover every package the Feature requires. A database read
+    /// only, no Worker or registry call. Anything else keeps its own version under <paramref name="items"/>' reason, as
+    /// before.
+    /// </summary>
+    private async Task<List<EffectiveVersionDecision>> DecideWithoutPublishedParentAsync(
+        int workspaceId,
+        bool isSpecialWorkspace,
+        bool usesNuGetPackages,
+        List<(Probe Probe, string OwnReason)> items,
+        CancellationToken cancellationToken)
+    {
+        var parent = isSpecialWorkspace
+            ? null
+            : await LoadParentContextAsync(workspaceId, items.Select(i => i.Probe.Candidate.WorkspaceRepositoryId).ToList(), cancellationToken);
+
+        var results = new List<EffectiveVersionDecision>(items.Count);
+        foreach (var (probe, ownReason) in items)
+        {
+            var candidate = probe.Candidate;
+            if (parent is not null
+                && parent.States.TryGetValue(candidate.WorkspaceRepositoryId, out var parentState)
+                && FromParentContext(probe, parentState, ParentRequired(parent, candidate.RepositoryId, usesNuGetPackages)) is { } inherited)
+            {
+                results.Add(inherited);
+                continue;
+            }
+
+            logger.LogInformation(
+                "Effective version: {Repository} keeps its own version ({Reason}); the Workspace has no valid inherited version for commit {Commit}",
+                candidate.RepositoryName, ownReason, candidate.HeadCommit);
+            results.Add(Own(candidate, ownReason, null));
+        }
+
+        return results;
+    }
+
+    /// <summary>The special Workspace's stored state rows for the given repositories (keyed by WorkspaceRepositoryId) and its version consumers (keyed by RepositoryId).</summary>
+    private sealed record ParentContextFacts(Dictionary<int, StoredState> States, Dictionary<int, VersionConsumers> Consumers);
+
+    private async Task<ParentContextFacts?> LoadParentContextAsync(int workspaceId, List<int> linkIds, CancellationToken cancellationToken)
+    {
+        var specialId = await dbContext.WorkspaceFeatureContexts
+            .AsNoTracking()
+            .Where(c => c.WorkspaceId == workspaceId && c.Kind == WorkspaceFeatureContextKind.Workspace)
+            .Select(c => (int?)c.WorkspaceFeatureContextId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (specialId is null)
+            return null;
+
+        var states = await dbContext.WorkspaceRepositoryContextStates
+            .AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == specialId.Value && linkIds.Contains(s.WorkspaceRepositoryId))
+            .Select(s => new StoredState(s.WorkspaceRepositoryId, s.HeadCommit, s.GitVersion, s.BranchName, s.EffectiveVersion, s.EffectiveVersionKind, s.EffectiveVersionCommitSha, s.EffectiveVersionReasonCode, s.EffectiveVersionEvidenceKey))
+            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
+        if (states.Count == 0)
+            return null;
+
+        var consumers = await VersionConsumerReader.LoadAsync(dbContext, workspaceId, specialId.Value, isSpecialWorkspace: true, cancellationToken);
+        return new ParentContextFacts(states, consumers);
+    }
+
+    /// <summary>The packages the Workspace's dependents require of a repository, as its own resolution reads them.</summary>
+    private static IReadOnlyList<RequiredPackage> ParentRequired(ParentContextFacts parent, int repositoryId, bool usesNuGetPackages)
+        => usesNuGetPackages ? parent.Consumers.GetValueOrDefault(repositoryId, VersionConsumers.None).RequiredPackages : [];
+
+    /// <summary>
+    /// The <see cref="EffectiveVersionReasonCodes.ParentContext"/> decision, or null when the Workspace's stored state does
+    /// not give one: its HEAD is another commit, its inheritance is not valid for its HEAD (I10), it was made for other
+    /// consumers than the Workspace has now or before the evidence key existed (the second half of the key, with the
+    /// Workspace's own registry mapping), or the Feature requires a package the Workspace did not verify. The kind is the
+    /// Workspace's (verified, or token consumers only when neither requires a package).
+    /// </summary>
+    private static EffectiveVersionDecision? FromParentContext(Probe probe, StoredState parentState, IReadOnlyList<RequiredPackage> parentRequired)
+    {
+        var candidate = probe.Candidate;
+        if (string.IsNullOrWhiteSpace(candidate.HeadCommit)
+            || !string.Equals(parentState.HeadCommit?.Trim(), candidate.HeadCommit.Trim(), StringComparison.OrdinalIgnoreCase)
+            || parentState.EffectiveVersionReasonCode == EffectiveVersionReasonCodes.ParentContext
+            || !EffectiveVersionRules.IsInherited(parentState.EffectiveVersionKind, parentState.EffectiveVersion, parentState.EffectiveVersionCommitSha, parentState.HeadCommit))
+            return null;
+
+        var parentPackagesKey = EvidenceKeyOf(probe.Baseline, parentRequired)[BaselineKeyLength..];
+        if (parentState.EffectiveVersionEvidenceKey is not { Length: 2 * BaselineKeyLength } parentKey
+            || !string.Equals(parentKey[BaselineKeyLength..], parentPackagesKey, StringComparison.Ordinal))
+            return null;
+
+        // A Feature's own project rows carry no registry mapping yet, so packages are compared by id.
+        var verified = parentRequired.Select(p => p.PackageId.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!probe.Required.All(p => verified.Contains(p.PackageId.Trim())))
+            return null;
+
+        return new EffectiveVersionDecision(
+            candidate.RepositoryId, candidate.WorkspaceRepositoryId, candidate.RepositoryName,
+            EffectiveVersionRules.KindOf(parentState.EffectiveVersionKind)!.Value, parentState.EffectiveVersion!.Trim(), candidate.GitVersion, candidate.HeadCommit,
+            EffectiveVersionReasonCodes.ParentContext, null);
     }
 
     /// <summary>
@@ -508,10 +622,13 @@ public sealed class EffectiveVersionResolver(
     /// <remarks>
     /// It is the version of one parent branch at one commit: a decision stored for another parent branch or branch
     /// point (the first half of the evidence key differs) does not give it. A decision stored before the key existed
-    /// has no key to compare and keeps the rule it was made under, the commit alone.
+    /// has no key to compare and keeps the rule it was made under, the commit alone. A version inherited from the parent
+    /// context (<see cref="EffectiveVersionReasonCodes.ParentContext"/>) is the Workspace's, not the parent branch's:
+    /// it never gives one, so the Worker is asked and the parent branch is inherited once it is published.
     /// </remarks>
     private static string? StoredParentVersion(Candidate candidate, StoredState state, string evidenceKey) =>
-        EffectiveVersionRules.IsInherited(state.EffectiveVersionKind, state.EffectiveVersion, state.EffectiveVersionCommitSha, candidate.HeadCommit)
+        state.EffectiveVersionReasonCode != EffectiveVersionReasonCodes.ParentContext
+        && EffectiveVersionRules.IsInherited(state.EffectiveVersionKind, state.EffectiveVersion, state.EffectiveVersionCommitSha, candidate.HeadCommit)
         && (state.EffectiveVersionEvidenceKey is not { Length: >= BaselineKeyLength } storedKey
             || string.Equals(storedKey[..BaselineKeyLength], evidenceKey[..BaselineKeyLength], StringComparison.Ordinal))
             ? state.EffectiveVersion!.Trim()

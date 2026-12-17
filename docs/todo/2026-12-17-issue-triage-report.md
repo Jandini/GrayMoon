@@ -9,6 +9,15 @@ Status legend:
 - **PLAUSIBLE**: must be shown by a failing test before it is fixed (workspace rule).
 - **Design**: a product or design decision, not a defect.
 
+## Implementation status (2026-12-17)
+
+Phase 1 and Phase 2 are implemented and uncommitted: issues 1-10, 14, 15 and 16, and the five MCP defaults of Phase 1 item 7. Follow-ups found while building:
+
+- **#3, not complete:** AI push, update-and-push, merge and PR create still take the structural (Workspace-wide) lock, so a person's Fetch is still refused in every context while one of them runs. Only context-scoped AI work (restore, commit, PR merge, Feature remove) leaves other contexts free. Making those intents per-context is a separate change.
+- **#16, per repository:** the commit with a generated message leaves out repositories that changed while it was written, but not single files inside a repository it was written for. Per-file commits would need a Worker commit-by-paths command.
+- **Confirmed and left unchanged:** Create Feature, from the UI or MCP, stores the new Feature as the Workspace's selected context (a database row per Workspace). The next page opened without `?context=` shows it.
+- **Scoped CSS budget:** `ScopedCssBudgetTests` is about 50 bytes under its limit after this round.
+- **Merge CI progress:** no `Time left` for the CI wait yet. The readiness timeout applies per pull request, one after another, so a level has no single deadline.
 ## Rule: MCP works like the UI by default
 
 Decided on 2026-12-17: a GrayMoon MCP tool, called with no optional arguments, must do what the same action does in the UI with its default choices. When the UI runs a step by default, MCP runs it too. For example, Create Feature indexes CodeGraph when the CLI is installed and the Workspace switch is not `false`, so `gm_feature_create` does the same. When the UI computes a value (the PR base branch, the eligible repositories, the order by level), MCP computes it the same way, and the AI does not pass it. A parameter is kept only when the UI gives the user that same choice. Issues 6, 14 and 15 apply this rule.

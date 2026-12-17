@@ -98,6 +98,34 @@ public sealed class McpGitEvidenceToolTests
     }
 
     [Fact]
+    public async Task Pull_request_evidence_without_a_base_compares_with_the_branch_the_head_was_created_from()
+    {
+        var (server, workspaceId, contextId, repositoryId, calls, _) = await StartAsync();
+        await using var owned = server;
+        await using (var db = await server.CreateDbAsync())
+        {
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);
+            db.WorkspaceRepositoryBranchBaselines.Add(new WorkspaceRepositoryBranchBaseline
+            {
+                WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "topic",
+                ParentBranchName = "release/2.4", BaseCommitSha = "abc123", CreatedAtUtc = DateTime.UtcNow,
+            });
+            db.RepositoryBranches.AddRange(
+                new RepositoryBranch { WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "origin/main", IsRemote = true, IsDefault = true },
+                new RepositoryBranch { WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "origin/release/2.4", IsRemote = true });
+            await db.SaveChangesAsync();
+        }
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Read));
+
+        var (status, _) = McpResultReader.Read(await Call(client, "gm_git_evidence",
+            new { workspaceId, purpose = "pull_request", repositoryIds = new[] { repositoryId } }));
+
+        Assert.StartsWith("result=matches", status);
+        var scope = Assert.Single((IReadOnlyList<GitEvidenceRepositoryScope>)Assert.Single(calls)[4]!);
+        Assert.Equal(("topic", "release/2.4"), (scope.HeadBranch, scope.BaseBranch));
+    }
+
+    [Fact]
     public async Task A_summary_has_no_patches_and_the_same_Git_state_has_the_same_evidence_id()
     {
         var (server, workspaceId, _, repositoryId, _, _) = await StartAsync();

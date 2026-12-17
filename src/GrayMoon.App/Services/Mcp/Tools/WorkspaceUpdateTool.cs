@@ -11,7 +11,8 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// <summary>
 /// <c>gm_workspace_update</c>: the existing Update dependencies of a context, level by level. It rewrites package
 /// references and version files and commits each level, as the page does; it never pushes and never restores.
-/// Structural, like the REST update: it writes the dependency rows every context reads.
+/// Structural, like the REST update: it writes the dependency rows every context reads. As on the page, commits onto a
+/// default branch are refused with ask_user until the caller passes <c>allowDefaultBranch</c> after asking the user.
 /// </summary>
 public sealed class WorkspaceUpdateTool(
     McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities) : IMcpTool
@@ -21,12 +22,13 @@ public sealed class WorkspaceUpdateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_update",
         "Update dependencies",
-        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level. Never edit versions or order repositories yourself. Never pushes; to publish too, call gm_workspace_update_push instead. .NET Dependency workspaces only.",
+        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level; asks before a default branch. Never edit versions or order repositories yourself. Never pushes; to publish too, call gm_workspace_update_push instead. .NET Dependency workspaces only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for every repository that needs an update.", maxItems: 200),
             McpProperty.String("commitMessage", "Commit message. Omit for GrayMoon's default.", maxLength: 5000),
+            McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed."),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.Commit,
@@ -47,6 +49,23 @@ public sealed class WorkspaceUpdateTool(
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
+        // The page warns a person before dependency commits land on a default branch (the repositories on their default
+        // branch that have an update); here the agent has to ask them, as gm_workspace_update_push does.
+        IReadOnlyList<UpdateAndPushDefaultBranchTarget> onDefault;
+        await using (var reviewScope = scopeFactory.CreateAsyncScope())
+        {
+            var review = await reviewScope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>()
+                .GetDefaultBranchReviewAsync(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), null, cancellationToken);
+            onDefault = review.Targets.Where(t => repositoryIds is null || repositoryIds.Contains(t.RepositoryId)).ToList();
+        }
+
+        if (onDefault.Count > 0 && call.Arguments.BoolOrNull("allowDefaultBranch") != true)
+        {
+            return McpResult.Refused("DefaultBranchCommits", McpNextAction.AskUser,
+                "Update would commit dependency updates on the default branch of these repositories. Ask the user; pass allowDefaultBranch: true only when they agree. Nothing was changed.",
+                new { repositories = onDefault.Select(t => new { repositoryId = t.RepositoryId, name = t.RepositoryName, branch = t.DefaultBranchName }) });
+        }
+
         var commitMessage = call.Arguments.StringOrNull("commitMessage") is { } m && !string.IsNullOrWhiteSpace(m) ? m : null;
         return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
         {
@@ -56,7 +75,7 @@ public sealed class WorkspaceUpdateTool(
             var levelErrors = new ConcurrentDictionary<int, string>();
             var result = await update.UpdateAsync(
                 context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), ct,
-                new SynchronousOperationProgress(p => op.ReportProgress(p.Message)),
+                op.ToOperationProgress(),
                 (id, error) => repositoryErrors[id] = error,
                 (level, error) => levelErrors[level] = error,
                 repoIdsToUpdate: repositoryIds?.ToHashSet(),

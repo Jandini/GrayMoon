@@ -1,6 +1,7 @@
 using GrayMoon.Abstractions.Exceptions;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services;
+using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
 
 namespace GrayMoon.App.Components.Pages;
@@ -53,7 +54,7 @@ public sealed partial class WorkspaceRepositories
         if (repoIds.Count == 0) return Task.CompletedTask;
         var label = $"Fetching {repoIds.Count} {(repoIds.Count == 1 ? "repository" : "repositories")}...";
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(label, async (job, ct) =>
+        StartContextPageJob(label, OperationDescriptors.RepositoriesFetch, jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(
                 svc => svc.QuickFetchAsync(
@@ -83,7 +84,8 @@ public sealed partial class WorkspaceRepositories
 
         var jobContextGeneration = _contextGeneration;
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, "Fetching commits...", async (job, ct) =>
+        // Fetch locks only the selected context: a Fetch or a person's work in another context runs beside it.
+        StartContextJob("Fetching commits...", OperationDescriptors.RepositoriesFetch, jobContextId, async (job, ct) =>
         {
             try
             {

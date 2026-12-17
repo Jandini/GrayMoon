@@ -27,7 +27,7 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
     }
 
     private static Task<UpdateAndPushResult> Run(
-        UpdateAndPushOrchestrator orchestrator, Action<int, string>? levelError = null, Action<string>? overlay = null)
+        UpdateAndPushOrchestrator orchestrator, Action<int, string>? levelError = null, Action<OperationProgress>? overlay = null)
         => orchestrator.RunAsync(WorkspaceId, Context, CancellationToken.None, overlay ?? (_ => { }), (_, _) => { }, levelError ?? ((_, _) => { }));
 
     [Fact]
@@ -318,7 +318,7 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
 
         public Task<int> RunPushLaneAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, ChannelReader<DependencyLevelCompletion> completedLevels,
-            Action<string>? onProgressMessage = null, Action<int, string>? onRepoError = null, Action<int, string>? onLevelError = null,
+            IProgress<OperationProgress>? progress = null, Action<int, string>? onRepoError = null, Action<int, string>? onLevelError = null,
             bool restorePackages = true, string? runId = null, CancellationToken cancellationToken = default,
             Action<IReadOnlyList<RepositorySkip>>? onSkipped = null,
             Action<int, IReadOnlyList<int>>? onLevelPushed = null)

@@ -23,7 +23,6 @@ public sealed class PushOrchestrator(
             "[PushOrchestrator {RunId}] Workspace {WorkspaceId}: starting push. Strategy={Strategy}, Mode={Mode}, RepoCount={RepoCount}, RequiredPackages={RequiredPackages}",
             run.RunId, run.WorkspaceId, strategy.GetType().Name, run.SynchronizedPush ? "synchronized" : "parallel", run.RepositoryIds.Count, run.RequiredPackageIds.Count);
 
-        var setProgress = progress.ToMessageAction();
         var repoErrors = new System.Collections.Concurrent.ConcurrentDictionary<int, string>();
         var levelErrors = new System.Collections.Concurrent.ConcurrentDictionary<int, string>();
         var sink = new OperationErrorSink(
@@ -34,7 +33,7 @@ public sealed class PushOrchestrator(
 
         try
         {
-            await strategy.PushAsync(run, setProgress, sink.Repository, sink.Level, onAppSideComplete, cancellationToken);
+            await strategy.PushAsync(run, progress, sink.Repository, sink.Level, onAppSideComplete, cancellationToken);
         }
         catch (SynchronizedPushNotPossibleException)
         {
@@ -66,7 +65,7 @@ public sealed class PushOrchestrator(
             contextId,
             repositoryId,
             branchName,
-            progress.ToMessageAction(),
+            progress,
             cancellationToken);
         return success
             ? OperationResult.Ok()

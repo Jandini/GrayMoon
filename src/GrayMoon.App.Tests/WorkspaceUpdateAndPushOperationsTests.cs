@@ -544,7 +544,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
             => throw new InvalidOperationException("Update Only must not run for Update and Push.");
 
         public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(
-            int workspaceId, WorkspaceFeatureContextId contextId, string? commitMessage, bool restorePackages, Action<string> reportOverlay,
+            int workspaceId, WorkspaceFeatureContextId contextId, string? commitMessage, bool restorePackages, Action<OperationProgress> reportOverlay,
             Action<int, string> setRepositoryError, Action<int, string> setLevelError, CancellationToken cancellationToken)
             => real.UpdateAndPushAsync(workspaceId, contextId, commitMessage, restorePackages, reportOverlay, setRepositoryError, setLevelError, cancellationToken);
     }
@@ -638,7 +638,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         }
 
         public Task<UpdateAndPushResult> UpdateAndPushAsync(
-            int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken, Action<string> reportOverlay,
+            int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken, Action<OperationProgress> reportOverlay,
             Action<int, string> setRepositoryError, Action<int, string> setLevelError, string? commitMessage = null,
             bool includeDepsInCommitMessage = true, int? maxLevel = null, bool restorePackages = true, string? runId = null,
             Action<UpdateAndPushLevelProgress>? onLevel = null)

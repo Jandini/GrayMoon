@@ -520,11 +520,9 @@
 
     internal static bool HasLockedWorktree(RemoveFeatureRepositoryPlan repo) => repo.IsLocked;
 
-    internal static bool HasLocalFeatureBranchToDelete(RemoveFeatureRepositoryPlan repo) =>
-        repo.FeatureBranchName is not null && repo.FeatureBranchExists != false;
+    internal static bool HasLocalFeatureBranchToDelete(RemoveFeatureRepositoryPlan repo) => repo.HasLocalFeatureBranchToDelete;
 
-    internal static bool HasRemoteFeatureBranchToDelete(RemoveFeatureRepositoryPlan repo) =>
-        repo.FeatureBranchName is not null && repo.FeatureBranchHasUpstream == true;
+    internal static bool HasRemoteFeatureBranchToDelete(RemoveFeatureRepositoryPlan repo) => repo.HasRemoteFeatureBranchToDelete;
 
     /// <summary>
     /// True when <see cref="DescribeRepository"/> would only say "Up to date with nothing pending" (D6).

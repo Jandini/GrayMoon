@@ -91,7 +91,7 @@ public sealed class McpFirstOrchestrationTests
     }
 
     /// <summary>A Workspace of two repositories, each with one changed file GrayMoon has stored and a pushed branch.</summary>
-    private static async Task<(int WorkspaceId, int ContextId, int[] RepositoryIds)> SeedAsync(McpTestServer server, bool secondPushed = true)
+    private static async Task<(int WorkspaceId, int ContextId, int[] RepositoryIds)> SeedAsync(McpTestServer server)
     {
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 2);
         await using var db = await server.CreateDbAsync();
@@ -102,7 +102,7 @@ public sealed class McpFirstOrchestrationTests
             db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
             {
                 WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId,
-                BranchName = "topic", BranchHasUpstream = i == 0 || secondPushed,
+                BranchName = "topic", BranchHasUpstream = true, DefaultBranchAheadCommits = 1,
             });
             db.WorkspaceGitContextRepositoryStatuses.Add(new WorkspaceGitContextRepositoryStatus
             {
@@ -164,7 +164,7 @@ public sealed class McpFirstOrchestrationTests
             message = "m",
             repositories = new[] { Good(), new { repositoryId = foreignRepositoryId } },
         })));
-        Assert.Equal("ScopeRequired", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m" })));
+        Assert.Equal("EmptyScope", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = Array.Empty<object>() })));
         Assert.Equal("RepositoryRepeated", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = new[] { Good(), Good() } })));
         Assert.Equal("ContextNotFound", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, contextId = otherContextId, message = "m", repositories = new[] { Good() } })));
 
@@ -193,7 +193,8 @@ public sealed class McpFirstOrchestrationTests
         Assert.Equal(["Succeeded", "Failed"], targets.Select(t => t.GetProperty("status").GetString()));
         Assert.Contains($"{seed.RepositoryIds[0]:x8}89ab", targets[0].GetProperty("message").GetString());
         Assert.Contains("Not pushed", targets[0].GetProperty("message").GetString());
-        Assert.Equal([("Shared message", false), ("Own message", false)], changes.Seen.Select(s => (s.Message!, s.StageAll)));
+        // Nothing is staged in either repository, so the commit stages every change, as the Changes page's Commit All.
+        Assert.Equal([("Shared message", true), ("Own message", true)], changes.Seen.Select(s => (s.Message!, s.StageAll)));
 
         // No message for one repository: nothing is committed anywhere.
         changes.Seen.Clear();
@@ -224,6 +225,92 @@ public sealed class McpFirstOrchestrationTests
         Assert.True(Assert.Single(changes.Seen).StageAll);
     }
 
+    // MCP parity (2026-12-17): with no list the commit used to be refused, and with stageAll left out an unstaged edit
+    // committed nothing. It now commits what the Changes page's Commit button commits, in the mode the page offers.
+    [Fact]
+    public async Task With_no_list_the_commit_takes_the_Changes_page_targets_and_mode_and_leaves_out_read_only_and_tag_pinned_repositories()
+    {
+        var changes = new RecordingGitChanges();
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 4);
+        int[] ids;
+        await using (var db = await server.CreateDbAsync())
+        {
+            var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).OrderBy(l => l.WorkspaceRepositoryId).ToListAsync();
+            links[3].IsReference = true;
+            var now = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+            // repo0: an unstaged edit. repo1: staged files. repo2: an edit on a tag. repo3: read only, with staged files.
+            (int Staged, int Changed, string? Tag)[] seeds = [(0, 1, null), (2, 0, null), (0, 1, "v1.0.0"), (1, 0, null)];
+            for (var i = 0; i < links.Count; i++)
+            {
+                db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId,
+                    BranchName = seeds[i].Tag is null ? "topic" : null, CheckedOutTag = seeds[i].Tag,
+                });
+                db.WorkspaceGitContextRepositoryStatuses.Add(new WorkspaceGitContextRepositoryStatus
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId, WorkerScannedAt = now, PersistedAt = now,
+                    StagedCount = seeds[i].Staged, ChangedCount = seeds[i].Changed,
+                });
+            }
+
+            await db.SaveChangesAsync();
+            ids = links.Select(l => l.RepositoryId).ToArray();
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
+
+        // Something is staged (repo1), so the page offers Commit Staged: only repo1, without staging anything.
+        var staged = Payload(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", waitMs = 15000 }));
+        Assert.Equal("Succeeded", staged.GetProperty("outcome").GetString());
+        Assert.Equal([(ids[1], false)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)));
+        var skipped = staged.GetProperty("targets").EnumerateArray().Where(t => t.GetProperty("status").GetString() == "Skipped").ToList();
+        Assert.Equal(["alpha-repo3"], skipped.Select(t => t.GetProperty("target").GetString()));
+        Assert.Contains("read only", skipped[0].GetProperty("message").GetString());
+
+        // Nothing staged any more: the page offers Commit All, every repository with changes that may be committed.
+        await using (var db = await server.CreateDbAsync())
+        {
+            await db.WorkspaceGitContextRepositoryStatuses.ExecuteUpdateAsync(s => s.SetProperty(r => r.StagedCount, 0).SetProperty(r => r.ChangedCount, 1));
+        }
+
+        changes.Seen.Clear();
+        var all = Payload(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", idempotencyKey = "second", waitMs = 15000 }));
+        Assert.Equal("Succeeded", all.GetProperty("outcome").GetString());
+        Assert.Equal([(ids[0], true), (ids[1], true)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)));
+        Assert.Equal(["alpha-repo2", "alpha-repo3"], all.GetProperty("targets").EnumerateArray()
+            .Where(t => t.GetProperty("status").GetString() == "Skipped").Select(t => t.GetProperty("target").GetString()));
+    }
+
+    // MCP parity (2026-12-17): the Changes page warns before a commit lands on a default branch; MCP committed silently.
+    [Fact]
+    public async Task A_commit_onto_a_default_branch_asks_the_user_first()
+    {
+        var changes = new RecordingGitChanges();
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        var seed = await SeedAsync(server);
+        await using (var db = await server.CreateDbAsync())
+        {
+            var first = await db.WorkspaceRepositories.Where(l => l.RepositoryId == seed.RepositoryIds[0]).Select(l => l.WorkspaceRepositoryId).SingleAsync();
+            await db.WorkspaceRepositoryContextStates.Where(s => s.WorkspaceRepositoryId == first)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.BranchName, "main"));
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
+
+        var refused = await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m" });
+        Assert.Equal("DefaultBranchCommits", Reason(refused));
+        Assert.Equal("ask_user", Payload(refused).GetProperty("nextAction").GetString());
+        var listed = Payload(refused).GetProperty("details").GetProperty("repositories").EnumerateArray().Single();
+        Assert.Equal(("alpha-repo0", "main"), (listed.GetProperty("name").GetString(), listed.GetProperty("branch").GetString()));
+        Assert.Empty(changes.Seen);
+
+        var receipt = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", allowDefaultBranch = true, waitMs = 15000 }));
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Equal(seed.RepositoryIds, changes.Seen.Select(s => s.RepositoryId).ToArray());
+    }
+
     [Fact]
     public async Task Pull_requests_of_several_repositories_are_created_in_one_batch_and_a_retry_opens_no_second_one()
     {
@@ -231,22 +318,14 @@ public sealed class McpFirstOrchestrationTests
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests));
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
-        object Arguments() => new
-        {
-            workspaceId = seed.WorkspaceId,
-            pullRequests = new object[]
-            {
-                new { repositoryId = seed.RepositoryIds[0], title = "First", body = "Why." },
-                new { repositoryId = seed.RepositoryIds[1], title = "Second", draft = true },
-            },
-            waitMs = 15000,
-        };
+        // No repository list: every repository the New Pull Request dialog would offer, one title and body for all.
+        object Arguments() => new { workspaceId = seed.WorkspaceId, title = "Shared", body = "Why.", waitMs = 15000 };
 
         var receipt = Payload(await Call(client, "gm_pull_request_create", Arguments()));
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         var batch = Assert.Single(pullRequests.Batches);
-        Assert.Equal([("First", "topic", "main", false), ("Second", "topic", "main", true)], batch.Select(r => (r.Title, r.HeadBranch, r.BaseBranch, r.IsDraft)));
+        Assert.Equal([("Shared", "Why.", "topic", "main"), ("Shared", "Why.", "topic", "main")], batch.Select(r => (r.Title, r.Body, r.HeadBranch, r.BaseBranch)));
 
         // The first repository's pull request is stored now, as a sync would store it. The same request again skips it.
         await using (var db = await server.CreateDbAsync())
@@ -260,25 +339,36 @@ public sealed class McpFirstOrchestrationTests
         }
 
         var retry = Payload(await Call(client, "gm_pull_request_create", Arguments()));
-        Assert.Equal(["Skipped", "Succeeded"], retry.GetProperty("targets").EnumerateArray().Select(t => t.GetProperty("status").GetString()));
+        var targets = retry.GetProperty("targets").EnumerateArray().ToList();
+        Assert.Equal(["Succeeded", "Skipped"], targets.Select(t => t.GetProperty("status").GetString()));
+        Assert.StartsWith("PullRequestOpen", targets[1].GetProperty("message").GetString());
         Assert.Equal([seed.RepositoryIds[1]], pullRequests.Batches[1].Select(r => r.RepositoryId));
     }
 
     [Fact]
-    public async Task One_pull_request_that_cannot_be_opened_refuses_the_whole_batch_before_anything_is_sent()
+    public async Task One_pull_request_without_a_base_refuses_the_whole_batch_before_anything_is_sent()
     {
         var pullRequests = new RecordingPullRequests();
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests));
-        var seed = await SeedAsync(server, secondPushed: false);
+        var seed = await SeedAsync(server);
+        await using (var db = await server.CreateDbAsync())
+        {
+            // The second repository's branch was created from release/2, which was never pushed.
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.RepositoryId == seed.RepositoryIds[1]);
+            db.WorkspaceRepositoryBranchBaselines.Add(new WorkspaceRepositoryBranchBaseline
+            {
+                WorkspaceFeatureContextId = seed.ContextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "topic",
+                ParentBranchName = "release/2", BaseCommitSha = "abc123", CreatedAtUtc = DateTime.UtcNow,
+            });
+            db.RepositoryBranches.Add(new RepositoryBranch { WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "origin/main", IsRemote = true, IsDefault = true });
+            await db.SaveChangesAsync();
+        }
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var refused = await Call(client, "gm_pull_request_create", new
-        {
-            workspaceId = seed.WorkspaceId,
-            pullRequests = new[] { new { repositoryId = seed.RepositoryIds[0], title = "First" }, new { repositoryId = seed.RepositoryIds[1], title = "Second" } },
-        });
+        var refused = await Call(client, "gm_pull_request_create", new { workspaceId = seed.WorkspaceId, title = "Shared" });
 
-        Assert.Equal("BranchNotPushed", Reason(refused));
+        Assert.Equal("ParentBranchNotPublished", Reason(refused));
+        Assert.Equal("ask_user", Payload(refused).GetProperty("nextAction").GetString());
         Assert.Equal(seed.RepositoryIds[1], Assert.Single(Payload(refused).GetProperty("details").GetProperty("problems").EnumerateArray()).GetProperty("repositoryId").GetInt32());
         Assert.Empty(pullRequests.Batches);
     }
@@ -453,7 +543,7 @@ public sealed class McpFirstOrchestrationTests
         var one = new[] { new { repositoryId = seed.RepositoryIds[0] } };
 
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = one })));
-        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_pull_request_create", new { workspaceId = seed.WorkspaceId, pullRequests = new[] { new { repositoryId = seed.RepositoryIds[0], title = "t" } } })));
+        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_pull_request_create", new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[0] }, title = "t" })));
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId })));
 
         Assert.Empty(changes.Seen);

@@ -9,6 +9,7 @@
     @* Cancelling: the work was asked to stop and still runs; the overlay stays until it has, without a second Abort. *@
     <LoadingOverlay IsVisible="true"
                     Message="@(_job.IsCancelling ? CancellingMessage : _job.DisplayMessage)"
+                    Progress="@(_job.IsCancelling ? null : _job.Progress)"
                     TerminalBuffer="@_job.Terminal"
                     OnAbort="@(_job.IsCancelling ? default : EventCallback.Factory.Create(this, HandleAbort))"
                     OnBackground="@(_job.CanRunInBackground ? EventCallback.Factory.Create(this, HandleBackground) : default)" />

@@ -269,6 +269,64 @@ public sealed class McpDestructiveToolTests
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
     }
 
+    private static RemoveFeaturePlan PushedPlan() => new()
+    {
+        Success = true,
+        Classification = RemoveFeatureClassification.Completed,
+        Summary = "Every pull request is merged.",
+        Repositories = [new RemoveFeatureRepositoryPlan
+        {
+            WorkspaceRepositoryId = 1, RepositoryName = "alpha-repo0", BranchName = "feature-one", HeadCommit = Head,
+            WorktreeExists = true, LiveStatusEstablished = true, PullRequestNumber = 3, PullRequestMerged = true,
+            FeatureBranchName = "feature-one", FeatureBranchExists = true, FeatureBranchHasUpstream = true, FeatureBranchSha = Head,
+        }],
+    };
+
+    // MCP parity (2026-12-17): the Remove dialog ticks "Delete remote branches" when a Feature branch was pushed;
+    // gm_feature_remove never deleted them.
+    [Fact]
+    public async Task An_approved_removal_deletes_the_pushed_Feature_branches_on_the_remote_as_the_dialog_does()
+    {
+        var (server, workspaceId, contextId, queue, plan, _) = await StartRemovalAsync();
+        plan[0] = PushedPlan;
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge | McpCapabilities.RemotePush));
+
+        var requested = McpResultReader.Read(await Call(client, "gm_feature_remove_plan", new { workspaceId, contextId })).Payload;
+        Assert.True(requested.GetProperty("repositories").EnumerateArray().Single().GetProperty("deletesRemoteBranch").GetBoolean());
+        var approvalId = requested.GetProperty("approvalId").GetString()!;
+        Assert.True(await ApproveAsync(server, approvalId));
+        await Call(client, "gm_feature_remove", new { workspaceId, contextId, approvalId, waitMs = 0 });
+        await queue.Enqueue.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var (_, options) = Assert.Single(queue.Enqueued);
+        Assert.True(options.DeleteRemoteBranches);
+        Assert.False(options.AllowDiscardUncommitted || options.AllowForceDeleteLocalBranches || options.AllowUnlockWorktrees);
+        queue.Complete(workspaceId, new WorkspaceFeatureContextId(contextId), new OperationResult(true));
+    }
+
+    [Fact]
+    public async Task Without_the_push_permission_the_removal_keeps_the_remote_branches_and_says_so()
+    {
+        var (server, workspaceId, contextId, queue, plan, _) = await StartRemovalAsync();
+        plan[0] = PushedPlan;
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge));
+
+        var requested = McpResultReader.Read(await Call(client, "gm_feature_remove_plan", new { workspaceId, contextId })).Payload;
+        Assert.Contains("remote step is skipped", requested.GetProperty("remoteStep").GetString());
+        var approvalId = requested.GetProperty("approvalId").GetString()!;
+        Assert.True(await ApproveAsync(server, approvalId));
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_remove", new { workspaceId, contextId, approvalId, waitMs = 0 })).Payload;
+        await queue.Enqueue.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(Assert.Single(queue.Enqueued).Options.DeleteRemoteBranches);
+        queue.Complete(workspaceId, new WorkspaceFeatureContextId(contextId), new OperationResult(true));
+        var settled = McpResultReader.Read(await Call(client, "gm_operation_status",
+            new { operationId = receipt.GetProperty("operationId").GetString(), waitMs = 15000 })).Payload;
+        Assert.Contains("remote step is skipped", settled.GetProperty("summary").GetString());
+    }
+
     [Fact]
     public async Task A_removal_called_before_the_person_decided_waits_for_the_approval_and_then_runs()
     {

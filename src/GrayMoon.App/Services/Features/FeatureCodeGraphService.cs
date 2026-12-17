@@ -10,9 +10,10 @@ namespace GrayMoon.App.Services.Features;
 /// <summary>
 /// CodeGraph support for Features. <c>"codegraph"</c> in <c>graymoon.json</c> is the workspace-wide switch: true
 /// maintains <c>codegraph.json</c> and the managed <c>.gitignore</c> entry, and Repair Feature starts an index.
-/// Create Feature does not read that switch. The New Feature dialog offers the index when the CodeGraph CLI is
-/// installed, including when the Workspace has no Workspace repository and no definition; an explicit
-/// <c>"codegraph": false</c> hides that offer. Workspace settings indexes the Workspace folder itself when Use
+/// Create Feature indexes by default (<see cref="ShouldIndexByDefaultAsync"/>) when the CodeGraph CLI is installed
+/// and the switch is not an explicit <c>false</c>, including when the Workspace has no Workspace repository and no
+/// definition. The New Feature dialog shows that default as its ticked checkbox; <c>gm_feature_create</c> always uses
+/// it. Workspace settings indexes the Workspace folder itself when Use
 /// CodeGraph is saved on and the Worker says an index is missing. Remove and Roll back always drop a Feature index
 /// before any worktree goes, because a ticked box can leave one behind while the switch is off. Turning the switch
 /// off does not delete an index. CodeGraph is optional for Feature create and repair: every failure is logged and
@@ -23,7 +24,8 @@ public sealed class FeatureCodeGraphService(
     IWorkerBridge workerBridge,
     IWorkspaceContextPathResolver pathResolver,
     IWorkspaceFeatureContextResolver contextResolver,
-    ILogger<FeatureCodeGraphService> logger)
+    ILogger<FeatureCodeGraphService> logger,
+    HostInfoCache hostInfo)
 {
     /// <summary>Outcome when the Workspace definition does not turn CodeGraph on; nothing was sent to the Worker.</summary>
     public const string Disabled = "Disabled";
@@ -37,6 +39,21 @@ public sealed class FeatureCodeGraphService(
 
     /// <summary>The Worker has a build to watch. An index that is already there does not open the overlay.</summary>
     public static bool ShouldWatch(string? outcome) => outcome is Started or AlreadyRunning;
+
+    /// <summary>
+    /// Whether Create Feature indexes the new Feature root when nobody chose otherwise: the CodeGraph CLI is installed
+    /// (the last host check) and the Workspace definition switch is not an explicit <c>false</c>. An absent switch
+    /// counts as on, so a Workspace without a Workspace repository or definition is indexed too. The New Feature dialog
+    /// offers its checkbox, ticked, exactly when this is true; <c>gm_feature_create</c> has no CodeGraph argument and
+    /// uses this rule, so an agent gets what Create with the dialog's defaults gives.
+    /// </summary>
+    public async Task<bool> ShouldIndexByDefaultAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        var installedTask = hostInfo.GetAsync(workerBridge, refresh: false, cancellationToken);
+        var codeGraphSwitch = await manifestService.GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
+        var installed = (await installedTask).Read?.IsCodeGraphInstalled == true;
+        return installed && codeGraphSwitch != false;
+    }
 
     /// <summary>
     /// Writes <c>codegraph.json</c> in the Workspace and Feature roots, then asks the Worker to start indexing the

@@ -35,7 +35,13 @@
         {
             <div class="workspace-action-card">
                 <div class="workspace-action-card__header">
-                    <a class="workspace-action-card__title" href="/workspaces/@n.WorkspaceId">@n.WorkspaceName</a>
+                    <a class="workspace-action-card__title" href="@CardHref(n)">
+                        <span class="workspace-action-card__workspace" title="@n.WorkspaceName">@n.WorkspaceName</span>
+                        @if (n.FeatureName is { } featureName)
+                        {
+                            <span class="workspace-action-card__feature small fw-normal text-muted" title="@featureName">@featureName</span>
+                        }
+                    </a>
                     <button class="btn-close btn-close-white"
                             style="font-size: 0.7rem; flex-shrink: 0;"
                             aria-label="Dismiss"
@@ -75,8 +81,8 @@
                         }
                         @if (n.TotalActionRepoCount > n.Repos.Count)
                         {
-                            <div class="notif-repo-row notif-repo-row--more">
-                                <a class="notif-repo-more-link" href="/workspaces/@n.WorkspaceId">... and more</a>
+                            <div class="notif-repo-row">
+                                <a class="notif-repo-more-link" href="@CardHref(n)">... and more</a>
                             </div>
                         }
                     </div>
@@ -481,6 +487,14 @@
         return Task.CompletedTask;
     }
 
+    /// <summary>The Repositories page of the card's context: a Feature card opens that Feature.</summary>
+    private static string CardHref(WorkspaceNotification n) =>
+        n.ContextId is { } contextId ? $"/workspaces/{n.WorkspaceId}?context={contextId}" : $"/workspaces/{n.WorkspaceId}";
+
+    /// <summary>What the card's messages name: the Feature for a Feature card, the Workspace otherwise.</summary>
+    private static string ScopeLabel(WorkspaceNotification n) =>
+        n.FeatureName is { } featureName ? $"Feature '{featureName}'" : $"workspace '{n.WorkspaceName}'";
+
     private static string GetDescription(WorkspaceNotification n)
     {
         var parts = new List<string>(3);
@@ -527,7 +541,7 @@
         // The agent is done: what is left to do comes from the state it leaves, read now.
         lock (_aiWorkspaces)
             _aiWorkspaces.Remove(workspaceId);
-        _ = RefreshWorkspaceAsync(workspaceId);
+        _ = RefreshWorkspaceAsync(workspaceId, NotificationRefreshTrigger.StateChange);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -536,6 +550,9 @@
         Corner.SetFixedCount("workspace-actions", _visibleCount);
 
         if (!firstRender) return;
+
+        // The tab opened or reloaded: the card of the page's Workspace shows as before. Later page changes never add one.
+        _ = RefreshForLocationAsync(NavigationManager.Uri, NotificationRefreshTrigger.Initial);
 
         _hubConnection = WorkspaceSyncHubConnectionHelper.Create(NavigationManager);
 
@@ -610,24 +627,27 @@
         _ = RefreshForLocationAsync(e.Location);
     }
 
-    /// <summary>Switching Feature context navigates within the same workspace, so recompute its notification for the newly selected context.</summary>
-    private async Task RefreshForLocationAsync(string location)
+    /// <summary>
+    /// Switching Feature context navigates within the same workspace, so the card shown for it is updated for the
+    /// newly selected context, or removed. A navigation never adds a card: only the first load, a sync or a finished operation does.
+    /// </summary>
+    private async Task RefreshForLocationAsync(string location, NotificationRefreshTrigger trigger = NotificationRefreshTrigger.Navigation)
     {
         var segments = new Uri(location).AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length < 2 || !string.Equals(segments[0], "workspaces", StringComparison.OrdinalIgnoreCase)
             || !int.TryParse(segments[1], out var workspaceId))
             return;
-        await RefreshWorkspaceAsync(workspaceId);
+        await RefreshWorkspaceAsync(workspaceId, trigger);
     }
 
-    private async Task RefreshWorkspaceAsync(int workspaceId)
+    private async Task RefreshWorkspaceAsync(int workspaceId, NotificationRefreshTrigger trigger)
     {
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
             var workspaceRepo = scope.ServiceProvider.GetRequiredService<WorkspaceRepository>();
             var projectRepo = scope.ServiceProvider.GetRequiredService<WorkspaceProjectRepository>();
-            await PendingActionsService.RefreshAsync(workspaceId, workspaceRepo, projectRepo);
+            await PendingActionsService.RefreshAsync(workspaceId, workspaceRepo, projectRepo, trigger);
         }
         catch (Exception ex)
         {
@@ -665,7 +685,7 @@
         if (defaultBranchRepos.Count > 0)
         {
             ShowDefaultBranchWarning(
-                $"Update on workspace '{n.WorkspaceName}' will commit dependency changes directly to the default (protected) branch.",
+                $"Update on {ScopeLabel(n)} will commit dependency changes directly to the default (protected) branch.",
                 defaultBranchRepos,
                 () => StartUpdateJobAsync(workspaceId, contextId));
             return;
@@ -765,7 +785,7 @@
         {
             var scopeText = maxLevel is { } l ? $" (up to Level {l})" : "";
             ShowDefaultBranchWarning(
-                $"Update on workspace '{n.WorkspaceName}'{scopeText} will commit dependency changes directly to the default (protected) branch.",
+                $"Update on {ScopeLabel(n)}{scopeText} will commit dependency changes directly to the default (protected) branch.",
                 defaultBranchReview.Targets.Select(t => new DefaultBranchWarningItem(t.RepositoryName, t.DefaultBranchName)).ToList(),
                 () => { StartUpdateAndPushJob(command, title); return Task.CompletedTask; });
             return;
@@ -909,7 +929,7 @@
         if (defaultBranchRepos.Count > 0)
         {
             ShowDefaultBranchWarning(
-                $"Pushing workspace '{n.WorkspaceName}' will commit directly to the default (protected) branch.",
+                $"Pushing {ScopeLabel(n)} will commit directly to the default (protected) branch.",
                 defaultBranchRepos,
                 () => StartPushJobAsync(workspaceId, contextId));
             return;

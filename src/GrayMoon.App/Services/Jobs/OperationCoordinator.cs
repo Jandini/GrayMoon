@@ -64,6 +64,15 @@ public static class OperationDescriptors
     /// <summary>Git Changes: undo (discard) working-tree changes of the selected context. Destructive for that work, confirmed in the page.</summary>
     public static OperationDescriptor ChangesDiscard { get; } = new("changes.discard", OperationRisk.Destructive, Structural: false, "Undoing changes...", ChangesScopeReason);
 
+    private const string FetchScopeReason =
+        "Fetches the context's own checkouts and writes only what a fetch changes for that context (commit counts, upstream flag, tag and branch rows); nothing says what is checked out.";
+
+    /// <summary>Repositories: Fetch of all, one level or chosen repositories of the selected context (no pull, no Sync).</summary>
+    public static OperationDescriptor RepositoriesFetch { get; } = new("repositories.fetch", OperationRisk.Local, Structural: false, "Fetching...", FetchScopeReason);
+
+    /// <summary>Repositories: Fetch branches of one repository or of all repositories of the selected context (branch dialogs).</summary>
+    public static OperationDescriptor RepositoriesFetchBranches { get; } = new("repositories.fetch-branches", OperationRisk.Local, Structural: false, "Fetching branches...", FetchScopeReason);
+
     /// <summary>An application facade that takes the structural lock itself (Create Feature, enable the Workspace repository, ...).</summary>
     public static OperationDescriptor Facade(string operationKind, string displayMessage) =>
         new(operationKind, OperationRisk.Local, Structural: true, displayMessage);
@@ -417,6 +426,7 @@ public sealed class OperationCoordinator(
         public Task WhenCompleted => _completed.Task;
         public CancellationToken CancellationToken => _owner.CancellationToken;
         public void ReportProgress(string message) => _owner.ReportProgress(message);
+        public void ReportProgress(OperationProgress progress) => _owner.ReportProgress(progress);
         public Task RunBackgroundableAsync(Func<CancellationToken, Task> work) => _owner.RunBackgroundableAsync(work);
     }
 }

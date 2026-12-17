@@ -46,7 +46,7 @@ public interface IPushLane
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         ChannelReader<DependencyLevelCompletion> completedLevels,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action<int, string>? onLevelError = null,
         bool restorePackages = true,

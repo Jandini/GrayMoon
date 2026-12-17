@@ -88,7 +88,7 @@ public sealed class WorkspaceRefreshTool(McpWorkspaceAccess access, McpOperation
             await using var scope = scopeFactory.CreateAsyncScope();
             var sync = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
             var statuses = new ConcurrentDictionary<int, RepoSyncStatus>();
-            var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
+            var progress = op.ToOperationProgress();
             var versions = await sync.SyncAsync(
                 context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), repositoryIds,
                 skipDependencyLevelPersistence: false, ct, progress, (_, _) => { }, (id, status) => statuses[id] = status);
@@ -196,7 +196,7 @@ public sealed class WorkspaceRestoreTool(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var update = scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateOperations>();
-            var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
+            var progress = op.ToOperationProgress();
             var count = await update.RestorePackagesAsync(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), progress, ct);
             return OperationOutcomeReport.Succeeded($"Restored {count} repositories.");
         }, cancellationToken);
@@ -212,7 +212,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Local only.",
+        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. Local only.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
@@ -237,8 +237,12 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
-            var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
-            var result = await features.CreateFeatureAsync(workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct);
+            var progress = op.ToOperationProgress();
+            // No CodeGraph argument: the default rule decides, as New Feature with its defaults does. The build is not
+            // followed in the overlay terminal, so the operation ends when the Feature is ready.
+            var result = await features.CreateFeatureAsync(
+                workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
+                createCodeGraphIndex: null, watchCodeGraphBuild: false);
             return ToReport(result);
         }, cancellationToken);
     }
@@ -290,7 +294,7 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
-                var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
+                var progress = op.ToOperationProgress();
                 var result = await features.RepairFeatureAsync(new WorkspaceFeatureContextId(context.ContextId), progress, ct);
                 var targets = result.Repositories.Select(r => new OperationTargetResult(r.RepositoryName, r.Outcome switch
                 {

@@ -487,7 +487,7 @@ public sealed class WorkspacePushStrategyTests
         await using (var scope = ctx.CreateScope())
         {
             result = await scope.ServiceProvider.GetRequiredService<UpdateAndPushOrchestrator>().RunAsync(
-                ctx.WorkspaceId, special, CancellationToken.None, overlay.Enqueue, (_, _) => { }, (_, _) => { });
+                ctx.WorkspaceId, special, CancellationToken.None, p => overlay.Enqueue(p.Message), (_, _) => { }, (_, _) => { });
         }
 
         Assert.False(result.Pipelined);
@@ -807,7 +807,7 @@ public sealed class WorkspacePushStrategyTests
             ctx.WorkspaceId,
             special,
             levels,
-            onProgressMessage: null,
+            progress: null,
             onRepoError: (id, message) => repoErrors[id] = message,
             onLevelError: (level, message) => levelErrors[level] = message);
         return new LaneResult(count, repoErrors, levelErrors);

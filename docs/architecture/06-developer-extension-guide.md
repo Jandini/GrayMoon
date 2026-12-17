@@ -322,7 +322,7 @@ notifications
 restore planning
 ```
 
-Changing only the graph page is not enough. Dependency state exists only when the profile `UsesDependencyGraph` (section 20C), and Feature edges into a repository whose context `GitVersionPending` is true are pending, never matched or mismatched.
+Changing only the graph page is not enough. Dependency state exists only when the profile `UsesDependencyGraph` (section 20C), and Feature edges into a repository whose context `GitVersionPending` is true are pending, never matched or mismatched, unless its stored inheritance is valid for its HEAD (`EffectiveVersionRules.IsInherited`).
 
 ---
 

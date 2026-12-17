@@ -5,6 +5,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.Ai;
+using GrayMoon.App.Services.PullRequests;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 
@@ -42,64 +43,60 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenPullRequestDialogCoreAsync(IEnumerable<WorkspaceRepositoryLink> links)
     {
-        IReadOnlyDictionary<int, string?> parentByRepoId = new Dictionary<int, string?>();
-        if (_isFeatureContext && _selectedContextId is { } featureContextId)
-        {
-            try
-            {
-                parentByRepoId = await FeatureOperations.GetParentBranchNamesByRepositoryIdAsync(featureContextId);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogDebug(ex, "Failed to load Feature parent branches for New PR");
-            }
-        }
-
-        var targets = new List<NewPrTargetRepo>();
+        // The same eligibility rule gm_pull_request_create uses (PullRequestEligibility).
+        var eligible = new List<(WorkspaceRepositoryLink Link, string Owner, string RepositoryName)>();
         foreach (var wr in links)
         {
             var repo = wr.Repository;
             if (repo == null) continue;
-            if (!Allows(wr, RepositoryOperation.CreatePullRequest)) continue;
-            if (string.IsNullOrWhiteSpace(wr.BranchName)) continue;
-            if (string.IsNullOrWhiteSpace(wr.DefaultBranchName)) continue;
-            if (string.Equals(wr.BranchName, wr.DefaultBranchName, StringComparison.Ordinal)) continue;
-            // Feature Create PR targets the parent branch - require ahead of that base
-            // (DefaultBranchAheadCommits is vs parent on Feature contexts).
-            if ((wr.DefaultBranchAheadCommits ?? 0) <= 0
-                && (string.IsNullOrWhiteSpace(wr.FeatureBaseCommitSha)
-                    || string.IsNullOrWhiteSpace(wr.HeadCommit)
-                    || string.Equals(wr.HeadCommit.Trim(), wr.FeatureBaseCommitSha.Trim(), StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
-            if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(repo.CloneUrl, out var owner, out var repoName) || owner == null || repoName == null)
-                continue;
-
-            // An open pull request in the cloned repository or in its upstream (fork) already covers this branch.
-            var hasOpenPr = wr.PullRequest != null
-                && (string.Equals(wr.PullRequest.State, "open", StringComparison.OrdinalIgnoreCase)
-                    || (wr.PullRequest.ParentPullRequestNumber.HasValue
-                        && string.Equals(wr.PullRequest.ParentState, "open", StringComparison.OrdinalIgnoreCase)));
-            if (hasOpenPr) continue;
-
-            parentByRepoId.TryGetValue(wr.RepositoryId, out var parentBranch);
-
-            targets.Add(new NewPrTargetRepo(
-                RepositoryId: wr.RepositoryId,
-                Owner: owner,
-                RepositoryName: repoName,
-                HeadBranch: wr.BranchName!,
-                DefaultBranch: wr.DefaultBranchName!,
-                ParentBranchName: parentBranch,
-                CloneUrl: repo.CloneUrl));
+            var check = PullRequestEligibility.Check(new PullRequestEligibilityFacts(
+                PolicyAllows: Allows(wr, RepositoryOperation.CreatePullRequest),
+                BranchName: wr.BranchName,
+                DefaultBranch: wr.DefaultBranchName,
+                // On a Feature context DefaultBranchAheadCommits is against the parent branch.
+                AheadOfBase: wr.DefaultBranchAheadCommits,
+                HeadCommit: wr.HeadCommit,
+                BranchPointCommit: wr.FeatureBaseCommitSha,
+                CloneUrl: repo.CloneUrl,
+                HasOpenPullRequest: wr.PullRequest != null
+                    && PullRequestEligibility.HasOpenPullRequest(wr.PullRequest.State, wr.PullRequest.ParentPullRequestNumber, wr.PullRequest.ParentState)));
+            if (check.IsEligible)
+                eligible.Add((wr, check.Owner!, check.RepositoryName!));
         }
 
-        if (targets.Count == 0)
+        if (eligible.Count == 0)
         {
             ToastService.Show("No eligible repositories to create a pull request from.");
             return;
         }
+
+        // The parent branch the PR targets: the Feature's parent, or in the Workspace context the branch baseline
+        // (PullRequestBaseResolver, shared with gm_pull_request_create).
+        IReadOnlyDictionary<int, string> parentByRepoId = new Dictionary<int, string>();
+        if (_selectedContextId is { } contextId)
+        {
+            try
+            {
+                await using var db = await DbContextFactory.CreateDbContextAsync();
+                parentByRepoId = await PullRequestBaseResolver.LoadParentBranchesAsync(
+                    db, contextId.Value, eligible.ToDictionary(e => e.Link.RepositoryId, e => e.Link.BranchName), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogDebug(ex, "Failed to load parent branches for New PR");
+            }
+        }
+
+        var targets = eligible
+            .Select(e => new NewPrTargetRepo(
+                RepositoryId: e.Link.RepositoryId,
+                Owner: e.Owner,
+                RepositoryName: e.RepositoryName,
+                HeadBranch: e.Link.BranchName!,
+                DefaultBranch: e.Link.DefaultBranchName!,
+                ParentBranchName: parentByRepoId.GetValueOrDefault(e.Link.RepositoryId),
+                CloneUrl: e.Link.Repository!.CloneUrl))
+            .ToList();
 
         _newPrModal = new NewPullRequestModalState
         {

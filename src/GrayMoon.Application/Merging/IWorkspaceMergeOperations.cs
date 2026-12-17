@@ -14,8 +14,11 @@ namespace GrayMoon.Application.Merging;
 /// In a Feature nothing is deleted; the finished Feature is removed afterwards. In the Workspace context (the main
 /// checkouts) a merged producer's version is only known once its checkout is on the default branch, so every merged
 /// repository returns to the default branch right after its wave, and when nothing is left to merge every other
-/// repository still on the merged branch returns too. A return runs only where no commit can be lost (the rules of
-/// Return to Default for AI agents); anything else stops the run for a person.
+/// repository still on the merged branch returns too. Before each wave's Update and Push, the repositories at or
+/// below its level that are still on the branch with nothing to merge (<see cref="MergeTarget.ReturnsToDefault"/>)
+/// return first, so the level never pins a branch version of a producer. With no open pull request at all the plan
+/// is a return to the default branch, lowest level first. A return runs only where no commit can be lost (the rules
+/// of Return to Default for AI agents); anything else stops the run for a person.
 /// </para>
 /// <para>
 /// A repository with commits beyond its default branch on the merged branch but no open pull request would end the
@@ -56,6 +59,11 @@ public enum MergeTargetState
     NeedsPullRequest,
 }
 
+/// <param name="ReturnsToDefault">
+/// The main checkouts only: on the merged branch with nothing to merge and safe to return (no pull request and no
+/// commits beyond the default branch, or its pull request merged; not read only). It returns to the default branch
+/// before the Update and Push of the first wave at or above its level, or at the end of the run.
+/// </param>
 public sealed record MergeTarget(
     int RepositoryId,
     string RepositoryName,
@@ -66,16 +74,29 @@ public sealed record MergeTarget(
     string? Reason = null,
     string? Branch = null,
     string? DefaultBranch = null,
-    int UncommittedChanges = 0);
+    int UncommittedChanges = 0,
+    bool ReturnsToDefault = false);
 
 /// <param name="IsWorkspaceContext">The main checkouts: merged repositories return to the default branch.</param>
 public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targets, bool IsWorkspaceContext = false)
 {
-    /// <summary>True when the plan can start: a pull request to merge, and no repository that needs one first.</summary>
+    /// <summary>
+    /// True when the plan can start: a pull request to merge (or, in the main checkouts, a repository to return to the
+    /// default branch), and no repository that needs a pull request first.
+    /// </summary>
     public bool CanRun => Refusal is null
-        && Targets.Any(t => t.State == MergeTargetState.Pending)
+        && (HasPullRequestsToMerge || IsWorkspaceContext && Targets.Any(t => t.ReturnsToDefault))
         && !Targets.Any(t => t.State == MergeTargetState.NeedsPullRequest)
         && Uncommitted.Count == 0;
+
+    /// <summary>At least one open pull request to merge; false for a plan that only returns repositories to the default branch.</summary>
+    public bool HasPullRequestsToMerge => Targets.Any(t => t.State == MergeTargetState.Pending);
+
+    /// <summary>
+    /// The branches the plan treats as merged: those of the repositories with a pull request or, in the main checkouts
+    /// without any, the branches its writable repositories are on other than their default branch.
+    /// </summary>
+    public IReadOnlySet<string> Branches { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
     /// Repositories on a merged branch with uncommitted changes (staged, changed or in conflict). The run commits,

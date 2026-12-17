@@ -89,7 +89,7 @@ public sealed class WorkspaceUpdateAndPushTool(
             var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>().ExecuteAsync(
                 command,
                 new UpdateAndPushObserver(
-                    message => op.ReportProgress(lanes.Describe(message)),
+                    ReportProgress: null,
                     (id, error) => repositoryErrors[id] = error,
                     (level, error) => levelErrors[level] = error,
                     level =>
@@ -97,8 +97,9 @@ public sealed class WorkspaceUpdateAndPushTool(
                         // A pushed repository is a fact on the remote: it becomes a target now, not when the run ends.
                         foreach (var target in lanes.Record(level))
                             op.ReportTarget(target);
-                        op.ReportProgress(lanes.Describe(null));
-                    }),
+                        op.ReportProgress(lanes.DescribeProgress(null));
+                    },
+                    Report: progress => op.ReportProgress(lanes.DescribeProgress(progress))),
                 ct);
             return ToReport(result, repositoryErrors, levelErrors, lanes);
         }, cancellationToken);
@@ -116,6 +117,7 @@ public sealed class WorkspaceUpdateAndPushTool(
         private int _updatedThroughLevel;
         private int _pushedThroughLevel;
         private string? _lastMessage;
+        private OperationProgress? _lastProgress;
 
         public string NameOf(int repositoryId) => names.GetValueOrDefault(repositoryId) ?? $"repository {repositoryId}";
 
@@ -157,6 +159,21 @@ public sealed class WorkspaceUpdateAndPushTool(
                 var lanes = $"update: committed through level {_updatedThroughLevel}; push: {_pushedLevelByRepository.Count} pushed"
                             + (_pushedThroughLevel > 0 ? $" through level {_pushedThroughLevel}" : string.Empty);
                 return _lastMessage is null ? lanes : $"{lanes}. {_lastMessage}";
+            }
+        }
+
+        /// <summary>
+        /// The whole progress record: the latest lane report (its level, wait and repository rows) with
+        /// <see cref="Describe"/> as its one-line message. Null keeps the last report and refreshes the line.
+        /// </summary>
+        public OperationProgress DescribeProgress(OperationProgress? progress)
+        {
+            lock (_gate)
+            {
+                if (progress is not null && !string.IsNullOrWhiteSpace(progress.Message))
+                    _lastProgress = progress;
+                var line = Describe(progress?.Message);
+                return (_lastProgress ?? new OperationProgress(line)) with { Message = line };
             }
         }
 

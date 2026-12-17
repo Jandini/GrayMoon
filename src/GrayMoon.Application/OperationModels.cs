@@ -3,7 +3,218 @@ using GrayMoon.Application.Repositories.Policy;
 
 namespace GrayMoon.Application;
 
-public sealed record OperationProgress(string Message, int? Completed = null, int? Total = null);
+/// <summary>
+/// One progress report of a running operation. <see cref="Message"/> is the short single line every reader can show.
+/// The structured parts are optional and are what a reader shows apart from the message: <see cref="Stage"/> (the
+/// dependency level or merge wave), <see cref="Wait"/> (what the operation waits for, since when and until when) and
+/// <see cref="Repositories"/> (one row per repository the current step is about). Times are timestamps, never a
+/// countdown: a reader draws the clock, so a producer reports again only when the state really changes.
+/// Each report replaces the previous one as a whole.
+/// </summary>
+public sealed record OperationProgress(string Message, int? Completed = null, int? Total = null)
+{
+    public OperationStage? Stage { get; init; }
+
+    public OperationWait? Wait { get; init; }
+
+    public IReadOnlyList<OperationRepositoryProgress>? Repositories { get; init; }
+
+    /// <summary>True when the report carries any structured part beside the message.</summary>
+    [JsonIgnore]
+    public bool HasDetail => Stage is not null || Wait is not null || Repositories is { Count: > 0 };
+
+    /// <summary>
+    /// Value equality that also compares <see cref="Repositories"/> row by row (a record compares the list by
+    /// reference). A producer or an operation uses it to tell a real change from a repeated report.
+    /// </summary>
+    public bool SameAs(OperationProgress? other)
+    {
+        if (other is null)
+            return false;
+        if (ReferenceEquals(this, other))
+            return true;
+        return Message == other.Message
+            && Completed == other.Completed
+            && Total == other.Total
+            && Stage == other.Stage
+            && Wait == other.Wait
+            && (Repositories ?? []).SequenceEqual(other.Repositories ?? []);
+    }
+
+    /// <summary>
+    /// The report for a wait on CI checks: message "Waiting for CI", a <see cref="OperationWaitReason.Checks"/> wait whose
+    /// found and needed are the repositories done and all <paramref name="repositories"/>, and the rows themselves.
+    /// </summary>
+    public static OperationProgress WaitingForChecks(
+        OperationStage? stage,
+        DateTimeOffset since,
+        DateTimeOffset? deadline,
+        IReadOnlyList<OperationRepositoryProgress> repositories)
+        => new("Waiting for CI")
+        {
+            Stage = stage,
+            Wait = new OperationWait(OperationWaitReason.Checks, since, deadline, repositories.Count(r => r.ChecksDone), repositories.Count),
+            Repositories = repositories,
+        };
+}
+
+/// <summary>What <see cref="OperationStage.Number"/> counts.</summary>
+public enum OperationStageKind
+{
+    /// <summary>A dependency level (update, push, merge).</summary>
+    Level,
+
+    /// <summary>A merge wave.</summary>
+    Wave,
+}
+
+/// <summary>Where a multi-step operation is: dependency level 5 of 7, or wave 2. <see cref="Of"/> is the highest one of the run, when known.</summary>
+public sealed record OperationStage(OperationStageKind Kind, int Number, int? Of = null)
+{
+    public static OperationStage Level(int level, int? of = null) => new(OperationStageKind.Level, level, of is { } o && o >= level ? o : null);
+
+    public static OperationStage Wave(int wave, int? of = null) => new(OperationStageKind.Wave, wave, of is { } o && o >= wave ? o : null);
+}
+
+/// <summary>What an operation waits for.</summary>
+public enum OperationWaitReason
+{
+    /// <summary>Packages to appear in their registry (synchronized push).</summary>
+    Packages,
+
+    /// <summary>CI checks on pushed commits or pull requests.</summary>
+    Checks,
+}
+
+/// <summary>
+/// A wait: why, since when, until when it gives up (<see cref="Deadline"/>, null when it has no timeout), and how many of
+/// the awaited things are there (<see cref="Found"/> of <see cref="Needed"/>).
+/// </summary>
+public sealed record OperationWait(
+    OperationWaitReason Reason,
+    DateTimeOffset Since,
+    DateTimeOffset? Deadline = null,
+    int? Found = null,
+    int? Needed = null);
+
+/// <summary>Where one repository is in the current step.</summary>
+public enum OperationRepositoryPhase
+{
+    Pending,
+    Pushing,
+    Pushed,
+    WaitingForChecks,
+    ChecksPassed,
+    ChecksFailed,
+    Merging,
+    Merged,
+    Failed,
+}
+
+/// <summary>
+/// One repository of the current step: its phase, the pull request and full commit SHA it is about, and its CI check
+/// counts. A reader shows these only in details (a tooltip, an expandable list, the MCP receipt), never as rows that
+/// grow a fixed-size tile.
+/// </summary>
+public sealed record OperationRepositoryProgress(
+    string Name,
+    OperationRepositoryPhase Phase,
+    int? PullRequestNumber = null,
+    string? Sha = null,
+    int Passed = 0,
+    int Failed = 0,
+    int Running = 0)
+{
+    /// <summary>True once this repository's checks have finished, passed or failed.</summary>
+    [JsonIgnore]
+    public bool ChecksDone => Phase is OperationRepositoryPhase.ChecksPassed or OperationRepositoryPhase.ChecksFailed
+        or OperationRepositoryPhase.Merging or OperationRepositoryPhase.Merged;
+
+    /// <summary>True when a check of this repository failed.</summary>
+    [JsonIgnore]
+    public bool ChecksFailed => Failed > 0 || Phase == OperationRepositoryPhase.ChecksFailed;
+
+    /// <summary>
+    /// A row for a repository whose CI checks are counted: still waiting while any check runs or none was seen yet,
+    /// failed when one failed, passed otherwise.
+    /// </summary>
+    public static OperationRepositoryProgress Checks(string name, int? pullRequestNumber, string? sha, int passed, int failed, int running)
+    {
+        var phase = running > 0 || passed + failed == 0
+            ? OperationRepositoryPhase.WaitingForChecks
+            : failed > 0 ? OperationRepositoryPhase.ChecksFailed : OperationRepositoryPhase.ChecksPassed;
+        return new OperationRepositoryProgress(name, phase, pullRequestNumber, sha, passed, failed, running);
+    }
+}
+
+/// <summary>
+/// Tracks one CI wait over several repositories and reports it through <paramref name="progress"/> as
+/// <see cref="OperationProgress.WaitingForChecks"/>. <see cref="Seed"/> creates one row per repository; each
+/// <see cref="Update"/> changes that row in place, so the rows of the other repositories stay. A report goes out only
+/// when a row really changed, so a polling caller can call <see cref="Update"/> on every poll. Thread-safe.
+/// </summary>
+public sealed class ChecksWaitProgress(
+    IProgress<OperationProgress>? progress,
+    OperationStage? stage,
+    DateTimeOffset since,
+    DateTimeOffset? deadline = null)
+{
+    private readonly object _gate = new();
+    private readonly List<OperationRepositoryProgress> _rows = [];
+    private OperationProgress? _last;
+
+    /// <summary>Adds a waiting row for each repository not yet tracked, then reports.</summary>
+    public void Seed(IEnumerable<(string Name, int? PullRequestNumber, string? Sha)> repositories)
+    {
+        lock (_gate)
+        {
+            foreach (var (name, pr, sha) in repositories)
+            {
+                if (_rows.All(r => !string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    _rows.Add(new OperationRepositoryProgress(name, OperationRepositoryPhase.WaitingForChecks, pr, sha));
+            }
+
+            PublishLocked();
+        }
+    }
+
+    /// <summary>Sets one repository's check counts (adding its row when it was not seeded) and reports when anything changed.</summary>
+    public void Update(string name, int? pullRequestNumber, string? sha, int passed, int failed, int running)
+        => Set(OperationRepositoryProgress.Checks(name, pullRequestNumber, sha, passed, failed, running));
+
+    /// <summary>Replaces one repository's row (for example with <see cref="OperationRepositoryPhase.Merged"/>) and reports when it changed.</summary>
+    public void Set(OperationRepositoryProgress row)
+    {
+        lock (_gate)
+        {
+            var index = _rows.FindIndex(r => string.Equals(r.Name, row.Name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                _rows.Add(row);
+            else
+                _rows[index] = row;
+            PublishLocked();
+        }
+    }
+
+    /// <summary>The current report; null before the first <see cref="Seed"/> or <see cref="Update"/>.</summary>
+    public OperationProgress? Current
+    {
+        get
+        {
+            lock (_gate)
+                return _last;
+        }
+    }
+
+    private void PublishLocked()
+    {
+        var next = OperationProgress.WaitingForChecks(stage, since, deadline, _rows.ToArray());
+        if (next.SameAs(_last))
+            return;
+        _last = next;
+        progress?.Report(next);
+    }
+}
 
 public sealed record OperationResult(
     bool Success,
@@ -213,8 +424,19 @@ public static class OperationProgressExtensions
     public static Action<string> ToMessageAction(this IProgress<OperationProgress>? progress)
         => message => progress.Report(message);
 
+    /// <summary>
+    /// Message-only adapter for a caller that has nothing but a string sink. Drops the structured parts; a caller that
+    /// can keep them reports the <see cref="OperationProgress"/> itself.
+    /// </summary>
     public static IProgress<OperationProgress> ToOperationProgress(this Action<string> report)
         => new SynchronousOperationProgress(p => report(p.Message));
+
+    /// <summary>
+    /// Stamps <paramref name="stage"/> on every report that has no stage of its own, so the steps of one dependency
+    /// level (or wave) report plain messages and the reader still sees the level apart from the message.
+    /// </summary>
+    public static IProgress<OperationProgress>? WithStage(this IProgress<OperationProgress>? progress, OperationStage stage)
+        => progress is null ? null : new SynchronousOperationProgress(p => progress.Report(p.Stage is null ? p with { Stage = stage } : p));
 
     /// <summary>
     /// Reports a result's errors. A successful result that carries warnings is not an error: its one-line summary

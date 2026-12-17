@@ -163,7 +163,7 @@ public static class WorkspaceOperationsEndpoints
                     body?.RestorePackages ?? true,
                     Origin: "Rest",
                     ReviewedDefaultBranchRepoIds: body?.ReviewedDefaultBranchRepoIds?.ToHashSet()),
-                new UpdateAndPushObserver(message => progress.Report(message)),
+                new UpdateAndPushObserver(Report: progress.Report),
                 ct);
             return MapCombined(result);
         }, cancellationToken);
@@ -184,7 +184,7 @@ public static class WorkspaceOperationsEndpoints
             var contextId = await SpecialContextAsync(workspaceId, contextResolver, ct);
             var result = await operations.ExecuteAsync(
                 new ApproveNormalPushContinuation(workspaceId, contextId, body.PendingApprovalId),
-                new UpdateAndPushObserver(message => progress.Report(message)),
+                new UpdateAndPushObserver(Report: progress.Report),
                 ct);
             return MapCombined(result);
         }, cancellationToken);

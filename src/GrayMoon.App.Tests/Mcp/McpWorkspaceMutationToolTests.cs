@@ -92,6 +92,49 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Empty(server.Services.GetRequiredService<OperationCoordinator>().ListActive(workspaceId));
     }
 
+    /// <summary>Records how Create Feature was asked for; every other member is not used by these tests.</summary>
+    private sealed class RecordingFeatureOperations : IWorkspaceFeatureOperations
+    {
+        public List<(bool? CreateCodeGraphIndex, bool WatchCodeGraphBuild)> Creates { get; } = [];
+
+        public Task<CreateFeatureResult> CreateFeatureAsync(
+            int workspaceId, string featureName, WorkspaceFeatureBaseKindApplication baseKind, IProgress<OperationProgress>? progress = null,
+            CancellationToken cancellationToken = default, bool? createCodeGraphIndex = null, bool watchCodeGraphBuild = true)
+        {
+            Creates.Add((createCodeGraphIndex, watchCodeGraphBuild));
+            return Task.FromResult(new CreateFeatureResult { Success = true, ContextId = new WorkspaceFeatureContextId(99) });
+        }
+
+        public Task<RemoveFeatureSummary> GetRemoveFeatureSummaryAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<RemoveFeaturePlan> AnalyzeRemoveFeatureAsync(WorkspaceFeatureContextId c, CancellationToken t = default, IProgress<OperationProgress>? p = null) => throw new NotSupportedException();
+        public Task<OperationResult> RemoveFeatureAsync(WorkspaceFeatureContextId c, RemoveFeatureOptions o, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<WorkspaceFeatureContextInfo>> ListFeaturesAsync(int w, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<IReadOnlyDictionary<int, string?>> GetParentBranchNamesByRepositoryIdAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<bool> IsRemoveIncompleteAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<FeatureStatusSnapshot?> GetFeatureStatusAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<RepairFeatureResult> RepairFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<RollbackFeatureResult> RollbackFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Create_feature_uses_the_New_Feature_CodeGraph_default_and_does_not_follow_the_index_build()
+    {
+        // Issue 6: the tool passed no CodeGraph choice, which was "no index", while New Feature indexes by default. It
+        // now leaves the choice to the default rule (null) and offers no argument for it, so an agent gets what Create
+        // with the dialog's defaults gives. The build is not followed, so the operation ends when the Feature is ready.
+        var features = new RecordingFeatureOperations();
+        await using var server = await McpTestServer.StartAsync(s => s.AddScoped<IWorkspaceFeatureOperations>(_ => features));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_create", new { workspaceId, name = "login", waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Equal((null, false), Assert.Single(features.Creates));
+        var tool = (await client.ListToolsAsync()).Single(t => t.Name == "gm_feature_create");
+        Assert.DoesNotContain("codegraph", tool.ProtocolTool.InputSchema.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Refresh_locks_the_workspace_passes_the_selection_and_reports_each_repository()
     {

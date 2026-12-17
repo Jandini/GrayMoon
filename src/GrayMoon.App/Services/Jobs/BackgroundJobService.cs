@@ -266,7 +266,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             AiConflictKey,
             MessageSeverity.Warning,
             "An AI agent is working here, so this was not started",
-            $"{operation.Actor.Label} is running \"{operation.DisplayMessage}\". Wait for it to finish and try again, or abort it.",
+            AiConflictText(operation),
             [],
             DateTime.UtcNow,
             Actions:
@@ -274,6 +274,21 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
                 new CornerAction("View Agents", Href: "ai-operations"),
                 new CornerAction("Abort AI operation", OnClick: () => _coordinator.RequestCancel(id, OperationActor.Human, "Aborted by a person in GrayMoon."), Danger: true),
             ]));
+    }
+
+    /// <summary>
+    /// The card's text: the agent, the operation it runs (its intent's label, which stays the same for the whole run)
+    /// and, when the operation reported one, where it is now (its level, or what it waits for), so the person can
+    /// judge whether to wait or abort.
+    /// </summary>
+    internal static string AiConflictText(WorkspaceOperation operation)
+    {
+        var label = operation.Descriptor.DisplayText.Trim();
+        var progress = operation.DisplayMessage.Trim();
+        var now = progress.Length == 0 || string.Equals(progress, label, StringComparison.Ordinal)
+            ? ""
+            : $", now \"{progress}\"";
+        return $"{operation.Actor.Label} is running \"{label}\"{now}. Wait for it to finish and try again, or abort it.";
     }
 
     private bool TryGetMatchingOperation(string jobKey, out WorkspaceOperation? operation)

@@ -119,7 +119,11 @@ public sealed record OperationOutcomeReport(
     public static OperationOutcomeReport Failed(string message) => new(OperationOutcomeStatus.Failed, message);
 }
 
-/// <summary>An immutable picture of one operation, for every reader (pages, REST, MCP).</summary>
+/// <summary>
+/// An immutable picture of one operation, for every reader (pages, REST, MCP). <see cref="Progress"/> is the latest
+/// progress message; <see cref="ProgressDetail"/> is the whole latest report, with its stage, wait and repository rows
+/// (null before the first report).
+/// </summary>
 public sealed record OperationSnapshot(
     OperationId Id,
     string Intent,
@@ -134,7 +138,8 @@ public sealed record OperationSnapshot(
     long Sequence,
     DateTimeOffset StartedAt,
     DateTimeOffset? SettledAt,
-    IReadOnlyList<OperationTargetResult> Targets);
+    IReadOnlyList<OperationTargetResult> Targets,
+    OperationProgress? ProgressDetail = null);
 
 /// <summary>
 /// A request to start one operation. <see cref="IdempotencyKey"/> and <see cref="ArgumentsFingerprint"/> are an MCP
@@ -198,10 +203,20 @@ public interface IOperationContext
 
     void ReportProgress(string message);
 
+    /// <summary>Reports the whole progress record (stage, wait, repositories). The default keeps only the message.</summary>
+    void ReportProgress(OperationProgress progress) => ReportProgress(progress.Message);
+
     /// <summary>Records the result of one target; kept in the snapshot and used to tell Cancelled from Partial.</summary>
     void ReportTarget(OperationTargetResult result);
 
     Task RunBackgroundableAsync(Func<CancellationToken, Task> work);
+}
+
+public static class OperationContextExtensions
+{
+    /// <summary>A progress sink that keeps the whole record (stage, wait, repositories) on the operation.</summary>
+    public static IProgress<OperationProgress> ToOperationProgress(this IOperationContext operation)
+        => new SynchronousOperationProgress(operation.ReportProgress);
 }
 
 /// <summary>

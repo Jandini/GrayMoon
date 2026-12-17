@@ -1,6 +1,7 @@
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 
 namespace GrayMoon.App.Components.Pages;
@@ -93,13 +94,29 @@ public sealed partial class WorkspaceGitChanges
         Func<BackgroundJobHandle, CancellationToken, Task> work,
         PageJobOptions? options = null)
     {
-        options ??= new PageJobOptions();
         // Captured when the job is queued - never re-read inside the job.
         var lockedContextId = RequireSelectedContextId();
+        StartPageJobFor(PageJobKey, lockedContextId, label, descriptor, work, options);
+    }
+
+    /// <summary>
+    /// <see cref="StartPageJob"/> with the key and context the caller captured earlier: a commit whose message the AI
+    /// wrote first starts when the message is ready, maybe after the user switched context or left the page, and it
+    /// still commits in the context, and shows under the key, of the click.
+    /// </summary>
+    private void StartPageJobFor(
+        string jobKey,
+        WorkspaceFeatureContextId lockedContextId,
+        string label,
+        OperationDescriptor descriptor,
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        PageJobOptions? options = null)
+    {
+        options ??= new PageJobOptions();
         var scope = descriptor.Structural
             ? OperationScope.Structural(WorkspaceId)
             : OperationScope.Context(WorkspaceId, lockedContextId);
-        JobService.StartWorkspaceJob(PageJobKey, label, descriptor, scope, async (job, ct) =>
+        JobService.StartWorkspaceJob(jobKey, label, descriptor, scope, async (job, ct) =>
         {
             try
             {

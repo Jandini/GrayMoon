@@ -42,8 +42,13 @@
     </div>
     <div class="loading-overlay-content">
         @{
-            var hasMessage = !string.IsNullOrEmpty(Message);
-            var parsed = hasMessage ? ParseOverlayMessage(Message!) : default;
+            // A structured report shows its message and its labeled fields (Level, Waited, Time left, CI). A plain
+            // string is still split the old way, as a fallback for producers that report text only.
+            var structured = Progress is { HasDetail: true } ? Progress : null;
+            var hasMessage = structured is not null ? !string.IsNullOrEmpty(structured.Message) : !string.IsNullOrEmpty(Message);
+            var parsed = structured is not null
+                ? new OverlayMessageParts(structured.Message, null, null)
+                : hasMessage ? ParseOverlayMessage(Message!) : default;
         }
         <div class="loading-overlay-body">
             @if (hasMessage && !string.IsNullOrEmpty(parsed.LevelCaption))
@@ -69,6 +74,10 @@
                 }
                 <p class="loading-overlay-message">@parsed.Primary</p>
             }
+            @if (structured is not null)
+            {
+                <ProgressFields Progress="structured" Variant="progress-fields--overlay" />
+            }
             @if (OnBackground.HasDelegate)
             {
                 <button type="button" class="btn btn-sm loading-overlay-abort" @onclick="BackgroundClicked">Background</button>
@@ -85,6 +94,13 @@
 @code {
     [Parameter] public bool IsVisible { get; set; }
     [Parameter] public string? Message { get; set; }
+
+    /// <summary>
+    /// The job's whole progress report. When it has a stage, a wait or repository rows, the overlay shows its message
+    /// and those labeled fields instead of parsing <see cref="Message"/>.
+    /// </summary>
+    [Parameter] public OperationProgress? Progress { get; set; }
+
     [Parameter] public EventCallback OnAbort { get; set; }
 
     /// <summary>
@@ -249,6 +265,7 @@
 
     private readonly record struct OverlayMessageParts(string Primary, string? LevelCaption, string? CountdownBody);
 
+    /// <summary>Fallback for a plain message: the first line, a "Level n" line and any other lines.</summary>
     private static OverlayMessageParts ParseOverlayMessage(string message)
     {
         var idx = message.IndexOf('\n');

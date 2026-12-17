@@ -21,11 +21,15 @@ public sealed class BackgroundJobHandle
     private readonly WorkspaceOperation? _operation;
     private readonly JobTerminalBuffer? _ownedTerminal;
     private string _displayMessage;
+    private OperationProgress? _progress;
     private BackgroundJobState _state = BackgroundJobState.Running;
     private Exception? _fault;
 
     public string JobKey { get; }
     public string DisplayMessage => _view?.DisplayMessage ?? _operation?.DisplayMessage ?? _displayMessage;
+
+    /// <summary>The whole latest progress report (stage, wait, repositories); null before the first report or when it was a plain message.</summary>
+    public OperationProgress? Progress => _view != null ? _view.Progress : _operation != null ? _operation.Progress : _progress;
     public BackgroundJobState State => _view?.State ?? _operation?.State ?? _state;
     public Exception? Fault => _view != null ? _view.Fault : _operation?.Fault ?? _fault;
     public JobTerminalBuffer Terminal => _view?.Terminal ?? _operation?.Terminal ?? _ownedTerminal!;
@@ -92,7 +96,10 @@ public sealed class BackgroundJobHandle
     /// <summary>Returns a handle that shows this running job with <see cref="WasStarted"/> false.</summary>
     internal BackgroundJobHandle AsNotStarted() => new(_view ?? this);
 
-    public void ReportProgress(string message)
+    public void ReportProgress(string message) => ReportProgress(new OperationProgress(message));
+
+    /// <summary>Replaces the progress with the whole record; the message is what <see cref="DisplayMessage"/> shows.</summary>
+    public void ReportProgress(OperationProgress progress)
     {
         // A refused start has no work of its own; it must not overwrite the running job's message.
         if (_view != null)
@@ -100,16 +107,17 @@ public sealed class BackgroundJobHandle
 
         if (_operation != null)
         {
-            _operation.ReportProgress(message);
+            _operation.ReportProgress(progress);
             return;
         }
 
-        _displayMessage = message;
+        _displayMessage = progress.Message;
+        _progress = progress;
         _changed?.Invoke();
     }
 
     public IProgress<OperationProgress> ToOperationProgress()
-        => new SynchronousOperationProgress(p => ReportProgress(p.Message));
+        => new SynchronousOperationProgress(ReportProgress);
 
     /// <summary>True while the bound operation has been asked to stop and has not settled yet.</summary>
     public bool IsCancelling => _view is null && _operation?.IsCancelling == true;

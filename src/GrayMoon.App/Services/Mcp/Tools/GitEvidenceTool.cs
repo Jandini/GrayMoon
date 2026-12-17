@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using GrayMoon.App.Data;
+using GrayMoon.App.Services.PullRequests;
 using GrayMoon.Application.Ai;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Ai;
@@ -30,7 +31,7 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
             McpProperty.Enum("purpose", "commit or pull_request.", ["commit", "pull_request"], required: true),
             McpProperty.IntegerArray("repositoryIds", "Repositories to describe.", maxItems: MaxRepositories, required: true),
             McpProperty.Enum("mode", "commit only: staged (default) or all changes.", ["staged", "all"]),
-            McpProperty.String("baseBranch", "pull_request only: the target branch. Omit for the default branch of each repository.", maxLength: 250),
+            McpProperty.String("baseBranch", "pull_request only: the target branch. Omit for the base gm_pull_request_create uses (the parent branch, else the default branch).", maxLength: 250),
             McpProperty.Enum("detail", "summary (default) or standard (adds patch excerpts).", ["summary", "standard"]),
             McpProperty.Integer("maxFiles", "Files listed per repository (default 30).", minimum: 1, maximum: 100)),
         McpCapabilities.Read,
@@ -60,6 +61,17 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
             return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments, $"Not in this context: {string.Join(", ", missing)}.");
 
         var baseBranch = call.Arguments.StringOrNull("baseBranch")?.Trim();
+        // Without a named base, each repository compares with the base gm_pull_request_create and the New Pull Request
+        // dialog choose (PullRequestBaseResolver): the parent branch it was created from, else the default branch.
+        Dictionary<int, string> parents = [];
+        Dictionary<int, List<string>> remotes = [];
+        if (kind == GitEvidenceKind.PullRequest && string.IsNullOrEmpty(baseBranch))
+        {
+            parents = await PullRequestBaseResolver.LoadParentBranchesAsync(
+                db, context!.ContextId, rows.ToDictionary(r => r.RepositoryId, r => r.BranchName), cancellationToken);
+            remotes = await PullRequestBaseResolver.LoadRemoteBranchesAsync(db, context.Workspace.WorkspaceId, repositoryIds, cancellationToken);
+        }
+
         var scopes = new List<GitEvidenceRepositoryScope>();
         foreach (var row in rows.OrderBy(r => r.RepositoryId))
         {
@@ -67,7 +79,18 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
             if (kind == GitEvidenceKind.PullRequest)
             {
                 scope.HeadBranch = row.BranchName;
-                scope.BaseBranch = string.IsNullOrEmpty(baseBranch) ? row.DefaultBranchName : baseBranch;
+                if (string.IsNullOrEmpty(baseBranch) && !string.IsNullOrWhiteSpace(row.BranchName))
+                {
+                    var remote = remotes.GetValueOrDefault(row.RepositoryId) ?? [];
+                    var choice = PullRequestBaseResolver.Choose(
+                        parents.GetValueOrDefault(row.RepositoryId), row.DefaultBranchName, row.BranchName,
+                        PullRequestBaseResolver.Candidates(remote, row.DefaultBranchName), remoteBranchesKnown: remote.Count > 0);
+                    if (choice.Problem is { } problem)
+                        return McpResult.Refused(problem.ToString(), McpNextAction.AskUser, $"Repository {row.RepositoryId}: {choice.Message}");
+                    scope.BaseBranch = choice.BaseBranch;
+                }
+                else
+                    scope.BaseBranch = string.IsNullOrEmpty(baseBranch) ? row.DefaultBranchName : baseBranch;
                 if (string.IsNullOrWhiteSpace(scope.HeadBranch) || string.IsNullOrWhiteSpace(scope.BaseBranch)
                     || string.Equals(scope.HeadBranch, scope.BaseBranch, StringComparison.Ordinal))
                 {

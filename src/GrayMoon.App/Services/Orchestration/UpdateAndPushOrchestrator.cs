@@ -28,12 +28,12 @@ public sealed class UpdateAndPushOrchestrator(
     /// reachable). A package created by a repository this run pushes is matched after that level is pushed. The caller
     /// then runs the sequential update-then-push, whose own checks and confirm dialog handle the refused case.
     /// </summary>
-    /// <param name="reportOverlay">Receives the combined two-lane overlay message every time either lane reports.</param>
+    /// <param name="reportOverlay">Receives the combined two-lane overlay report (message, level, wait) every time either lane reports.</param>
     public async Task<UpdateAndPushResult> RunAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         string? commitMessage = null,
@@ -73,7 +73,7 @@ public sealed class UpdateAndPushOrchestrator(
                     workspaceId,
                     contextId,
                     laneReader,
-                    progress.Push,
+                    progress.PushLane,
                     (repoId, message) =>
                     {
                         pushRepoErrors[repoId] = message;
@@ -106,7 +106,7 @@ public sealed class UpdateAndPushOrchestrator(
                 workspaceId,
                 contextId,
                 cancellationToken,
-                new SynchronousProgress(progress.Update),
+                progress.UpdateLane,
                 setRepositoryError,
                 setLevelError,
                 onAppSideComplete: null,

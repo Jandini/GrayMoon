@@ -36,7 +36,7 @@ public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAc
     public McpToolDefinition Definition { get; } = new(
         "gm_operation_status",
         "Operation status",
-        "Follow an operation this client started: state, outcome, progress, per-target counts and first results, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence. targets returns every per-repository result, or only the problems, paged.",
+        "Follow an operation this client started: state, outcome, progress (a one-line message plus its stage, wait and per-repository CI rows), per-target counts and first results, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence. targets returns every per-repository result, or only the problems, paged.",
         McpSchema.Object(
             McpOperationArguments.OperationId,
             McpOperationArguments.WaitMs,

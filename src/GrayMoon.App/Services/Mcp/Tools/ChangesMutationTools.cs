@@ -1,14 +1,18 @@
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Policy;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
+using GrayMoon.Application.Repositories.Policy;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// The shared part of the Git Changes mutation tools. One call names one or many repositories of a context; the whole
-/// selection is checked before anything starts (every repository in the context), then one operation with one receipt does the work, repository by repository, through
+/// The shared part of the Git Changes mutation tools. One call names one or many repositories of a context, or none for
+/// every repository the Changes page would commit; the whole selection is checked before anything starts (every
+/// repository in the context), then one operation with one receipt does the work, repository by repository, through
 /// <see cref="IWorkspaceGitChangesOperations"/> with the intent descriptor the Git Changes page uses.
 /// </summary>
 internal static class McpChangesMutation
@@ -22,7 +26,7 @@ internal static class McpChangesMutation
 
     public static McpProperty CommitSelections { get; } = McpProperty.ObjectArray(
         "repositories",
-        "Repositories to commit.",
+        "Only these. Omit for every repository the Changes page would commit.",
         MaxRepositories,
         McpSchema.Object(
             ItemRepositoryId,
@@ -31,16 +35,28 @@ internal static class McpChangesMutation
     /// <summary>One repository of a call, as the caller asked for it.</summary>
     public sealed record Selection(McpRepositoryRow Repository, string Message);
 
-    /// <summary>The items of a call: the <c>repositories</c> array, or the one repository of the earlier form.</summary>
+    /// <summary>
+    /// The items of a call: the <c>repositories</c> array, or the one repository of the earlier form. Null items with no
+    /// refusal means the call named none: the caller then takes the Changes page's targets.
+    /// </summary>
     public static (IReadOnlyList<McpArguments>? Items, CallToolResult? Refusal) Items(McpArguments arguments)
     {
         var items = arguments.ObjectListOrNull("repositories");
         var legacy = arguments.Has("repositoryId");
-        if (items is { Count: > 0 } == legacy)
+        if (items is { Count: > 0 } && legacy)
         {
             return (null, McpResult.Refused("ScopeRequired", McpNextAction.FixArguments,
-                "Name the repositories in the repositories array, at least one."));
+                "Name the repositories either in the repositories array or with repositoryId, not both."));
         }
+
+        if (items is { Count: 0 })
+        {
+            return (null, McpResult.Refused("EmptyScope", McpNextAction.FixArguments,
+                "repositories is empty. Omit it to commit every repository the Changes page would commit."));
+        }
+
+        if (items is null && !legacy)
+            return (null, null);
 
         items ??= [arguments];
         var duplicate = items.GroupBy(i => i.Int("repositoryId")).FirstOrDefault(g => g.Count() > 1);
@@ -72,10 +88,13 @@ internal static class McpChangesMutation
     /// <summary>
     /// Runs <paramref name="one"/> for each selection in turn inside the one admitted operation and reports every
     /// repository on its own. A cancel stops before the next repository; what was done stays reported as done.
+    /// <paramref name="leftOut"/> are repositories the call did not run on (read only or on a tag): reported as skipped,
+    /// never counted as done.
     /// </summary>
     public static async Task<OperationOutcomeReport> RunAsync(
         IOperationContext operation, IReadOnlyList<Selection> selections, string verb,
-        Func<Selection, CancellationToken, Task<(bool Success, string? Message)>> one, CancellationToken cancellationToken)
+        Func<Selection, CancellationToken, Task<(bool Success, string? Message)>> one, CancellationToken cancellationToken,
+        IReadOnlyList<OperationTargetResult>? leftOut = null)
     {
         var targets = new List<OperationTargetResult>();
         foreach (var selection in selections)
@@ -100,14 +119,23 @@ internal static class McpChangesMutation
         var summary = targets.Count == 1
             ? targets[0].Message ?? (succeeded == 1 ? "Done." : "The Worker reported a failure.")
             : $"{verb}: {succeeded} of {targets.Count} repositories.";
+        if (leftOut is { Count: > 0 })
+        {
+            summary += $" {leftOut.Count} with changes left out (read only or on a tag).";
+            targets.AddRange(leftOut);
+        }
+
         return new OperationOutcomeReport(status, summary, targets);
     }
 }
 
 /// <summary>
-/// <c>gm_changes_commit</c>: commits one or many repositories of a context in one operation, with a shared message or
-/// one per repository. It commits what is staged; <c>stageAll</c> stages every change of each named repository first,
-/// only when the caller says so and may also change local files. It never pushes.
+/// <c>gm_changes_commit</c>: the Changes page's Commit button for an agent. With no repository list it commits every
+/// repository the page would commit (<see cref="WorkspaceCommitModeHelper.IsRepositoryTarget(WorkspaceCommitMode, int, int)"/>;
+/// read-only and tag-pinned ones are left out by <see cref="RepositoryOperationPolicy"/>), in the mode the page offers:
+/// every change when nothing is staged, else only what is staged (<see cref="WorkspaceCommitModeHelper.ResolveOfferedMode(bool)"/>).
+/// <c>stageAll</c> overrides the mode. As the page warns, a commit onto a default branch is refused with ask_user until the
+/// caller passes <c>allowDefaultBranch</c>. It never pushes.
 /// </summary>
 public sealed class ChangesCommitTool(
     McpWorkspaceAccess access, McpContextReads reads, McpOperations operations, IServiceScopeFactory scopeFactory) : IMcpTool
@@ -117,11 +145,12 @@ public sealed class ChangesCommitTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_commit",
         "Commit changes",
-        "Commit one or many repositories of a context in one operation, instead of git commit each, with a shared message or one each. Commits what is staged; stageAll only on request. Never pushes. Reports each commit.",
+        "Commit a context like the Changes page's Commit, instead of git commit each: every repository with changes (or only those named), all changes when nothing is staged, else what is staged. Asks before a default branch. Shared message or one each. Never pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpChangesMutation.CommitSelections,
             McpProperty.String("message", "Shared commit message.", maxLength: MaxMessageLength),
-            McpProperty.Boolean("stageAll", "True to stage every change of the named repositories first. Never assumed."),
+            McpProperty.Boolean("stageAll", "Overrides the mode: true stages every change first, false commits only what is staged."),
+            McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed."),
             McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs)
             .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
         McpCapabilities.Commit,
@@ -133,45 +162,113 @@ public sealed class ChangesCommitTool(
         var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
-        var stageAll = call.Arguments.BoolOrNull("stageAll") == true;
-        if (stageAll && !call.Caller.Has(McpCapabilities.LocalMutation))
-        {
-            var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.LocalMutation);
-            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage("stageAll", missing), new { missing });
-        }
+        var explicitStageAll = call.Arguments.BoolOrNull("stageAll");
+        if (explicitStageAll == true && !call.Caller.Has(McpCapabilities.LocalMutation))
+            return MissingLocalChanges(call.Caller, "stageAll");
 
         var (items, itemsRefusal) = McpChangesMutation.Items(call.Arguments);
         if (itemsRefusal is not null)
             return itemsRefusal;
-        var (rows, missingRows) = await McpChangesMutation.RowsAsync(reads, context!, items!.Select(i => i.Int("repositoryId")).ToList(), cancellationToken);
-        if (missingRows is not null)
-            return missingRows;
 
         var shared = call.Arguments.StringOrNull("message");
-        var selections = new List<McpChangesMutation.Selection>();
-        foreach (var item in items!)
+        var isFeature = !context!.IsWorkspace;
+        List<McpRepositoryRow> chosen;
+        var leftOut = new List<OperationTargetResult>();
+        WorkspaceCommitMode mode;
+        if (items is not null)
         {
-            var row = rows![item.Int("repositoryId")];
+            var (rows, missingRows) = await McpChangesMutation.RowsAsync(reads, context, items.Select(i => i.Int("repositoryId")).ToList(), cancellationToken);
+            if (missingRows is not null)
+                return missingRows;
+            chosen = items.Select(i => rows![i.Int("repositoryId")]).ToList();
+            mode = ModeOf(explicitStageAll, chosen.Where(r => MayCommit(r, isFeature)));
+        }
+        else
+        {
+            // No list: the repositories the Changes page's Commit button commits, in the mode it offers.
+            var all = await reads.LoadAsync(context, null, cancellationToken);
+            var allowed = all.Where(r => MayCommit(r, isFeature)).ToList();
+            mode = ModeOf(explicitStageAll, allowed);
+            chosen = allowed.Where(r => IsTarget(mode, r)).ToList();
+            leftOut.AddRange(all.Where(r => !MayCommit(r, isFeature) && IsTarget(mode, r)).Select(r => new OperationTargetResult(
+                r.Name, OperationOutcomeStatus.Skipped,
+                Decide(r, isFeature).Reason == RepositoryOperationReason.OnTag
+                    ? "Left out: " + WorkspaceCommitTargetPlanner.OnTagReason + "."
+                    : "Left out: " + WorkspaceCommitTargetPlanner.ReferenceReason + ".")));
+            if (chosen.Count == 0)
+            {
+                return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new
+                {
+                    message = "Nothing to commit: no repository of this context that may be committed has changes. Nothing was committed.",
+                    leftOut = leftOut.Count > 0 ? leftOut.Select(t => new { repository = t.Target, reason = t.Message }) : null,
+                });
+            }
+        }
+
+        var stageAll = WorkspaceCommitModeHelper.StageAllFirst(mode);
+        if (stageAll && !call.Caller.Has(McpCapabilities.LocalMutation))
+            return MissingLocalChanges(call.Caller, "Committing every change (nothing is staged)");
+
+        var selections = new List<McpChangesMutation.Selection>();
+        var itemById = items?.ToDictionary(i => i.Int("repositoryId"));
+        foreach (var row in chosen)
+        {
             // In the earlier single-repository form the item is the call itself, so its message is the shared one.
-            var message = item.StringOrNull("message") ?? shared;
+            var message = itemById?[row.RepositoryId].StringOrNull("message") ?? shared;
             if (string.IsNullOrWhiteSpace(message))
                 return McpResult.Refused("MessageRequired", McpNextAction.FixArguments, $"Repository {row.RepositoryId} has no commit message. Nothing was committed.");
             selections.Add(new McpChangesMutation.Selection(row, message));
         }
 
-        return await operations.StartAsync(McpChangesMutation.Start(call, OperationDescriptors.ChangesCommit, context!), async (op, ct) =>
+        // The page warns before a commit lands on a default branch; here the agent has to ask the user.
+        var onDefault = chosen.Where(r => MayCommit(r, isFeature) && IsOnDefaultBranch(r)).ToList();
+        if (onDefault.Count > 0 && call.Arguments.BoolOrNull("allowDefaultBranch") != true)
+        {
+            return McpResult.Refused("DefaultBranchCommits", McpNextAction.AskUser,
+                "These repositories are on their default branch: the commit would write directly to it. Ask the user; pass allowDefaultBranch: true only when they agree. Nothing was committed.",
+                new { repositories = onDefault.Select(r => new { repositoryId = r.RepositoryId, name = r.Name, branch = r.DefaultBranch }) });
+        }
+
+        return await operations.StartAsync(McpChangesMutation.Start(call, OperationDescriptors.ChangesCommit, context), async (op, ct) =>
         {
             await using var workScope = scopeFactory.CreateAsyncScope();
             var changes = workScope.ServiceProvider.GetRequiredService<IWorkspaceGitChangesOperations>();
             return await McpChangesMutation.RunAsync(op, selections, "Committing", async (selection, token) =>
             {
                 var result = await changes.CommitAsync(
-                    context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), selection.Repository.RepositoryId,
+                    context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), selection.Repository.RepositoryId,
                     selection.Message, stageAllFirst: stageAll, token);
                 return result.Success
                     ? (true, result.CommitSha is { } sha ? $"Committed {sha[..Math.Min(12, sha.Length)]}. Not pushed." : "Committed. Not pushed.")
                     : (false, result.ErrorMessage ?? result.ErrorCode ?? "The Worker reported a failure.");
-            }, ct);
+            }, ct, leftOut);
         }, cancellationToken);
+    }
+
+    /// <summary>The caller's choice, else the mode the Changes page offers: staged only when any repository has staged files.</summary>
+    internal static WorkspaceCommitMode ModeOf(bool? stageAll, IEnumerable<McpRepositoryRow> committable) => stageAll switch
+    {
+        true => WorkspaceCommitMode.All,
+        false => WorkspaceCommitMode.Staged,
+        null => WorkspaceCommitModeHelper.ResolveOfferedMode(committable.Any(r => r.Changes?.StagedCount > 0)),
+    };
+
+    private static bool IsTarget(WorkspaceCommitMode mode, McpRepositoryRow row) =>
+        row.Changes is { } changes && WorkspaceCommitModeHelper.IsRepositoryTarget(mode, changes.StagedCount, changes.ChangedCount);
+
+    private static RepositoryOperationDecision Decide(McpRepositoryRow row, bool isFeatureContext) =>
+        RepositoryOperationPolicy.Evaluate(RepositoryOperation.CommitGitChanges, RepositoryOperationScope.Bulk, row.ToPolicySubject(isFeatureContext));
+
+    /// <summary>Read only (a reference repository or snapshot) and tag-pinned repositories are never committed.</summary>
+    private static bool MayCommit(McpRepositoryRow row, bool isFeatureContext) => Decide(row, isFeatureContext).IsAllowed;
+
+    private static bool IsOnDefaultBranch(McpRepositoryRow row) =>
+        !string.IsNullOrWhiteSpace(row.DefaultBranch)
+        && string.Equals(row.State?.BranchName, row.DefaultBranch, StringComparison.Ordinal);
+
+    private static CallToolResult MissingLocalChanges(McpCaller caller, string what)
+    {
+        var missing = McpCapabilityPresets.MissingFor(caller, McpCapabilities.LocalMutation);
+        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage(what, missing), new { missing });
     }
 }

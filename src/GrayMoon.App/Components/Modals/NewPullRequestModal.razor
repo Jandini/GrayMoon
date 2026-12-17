@@ -214,10 +214,18 @@
                                                         aria-label="@($"Target branch for {target.RepositoryName}")"
                                                         aria-haspopup="listbox"
                                                         aria-expanded="@menuOpen"
-                                                        title="@state.SelectedBase"
+                                                        title="@(string.IsNullOrEmpty(state.SelectedBase) ? state.NoticeDetail : state.SelectedBase)"
                                                         disabled="@(IsBusy || state.IsLoading)"
                                                         @onclick="() => ToggleTargetMenu(target.RepositoryId)">
-                                                    <span class="new-pr-branch-select-text text-truncate">@state.SelectedBase</span>
+                                                    @if (string.IsNullOrEmpty(state.SelectedBase))
+                                                    {
+                                                        @* The parent branch is not on the remote: nothing is preselected, never the default branch instead. *@
+                                                        <span class="new-pr-branch-select-text text-muted fw-normal text-truncate">@(state.Notice ?? "Choose a target")</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="new-pr-branch-select-text text-truncate">@state.SelectedBase</span>
+                                                    }
                                                 </button>
                                                 <span class="new-pr-branch-chevron" aria-hidden="true"></span>
                                                 @if (menuOpen)
@@ -642,6 +650,8 @@
                     IsLoading = resolution.Candidates.Count == 0 && resolution.NeedsRefresh,
                     Candidates = resolution.Candidates,
                     SelectedBase = resolution.SelectedBase,
+                    Notice = resolution.Notice,
+                    NoticeDetail = resolution.NoticeDetail,
                 };
             }
 
@@ -746,6 +756,8 @@
                     IsLoading = false,
                     Candidates = resolution.Candidates,
                     SelectedBase = resolution.SelectedBase,
+                    Notice = resolution.Notice,
+                    NoticeDetail = resolution.NoticeDetail,
                     Error = resolution.Candidates.Count == 0
                         ? (failed.Contains(target.RepositoryId) ? "Could not load branches" : "No target branches available")
                         : null,
@@ -952,6 +964,9 @@
         public bool IsLoading { get; init; }
         public IReadOnlyList<string> Candidates { get; init; } = Array.Empty<string>();
         public string SelectedBase { get; init; } = "";
+        /// <summary>Shown in place of the target while nothing is selected (the parent branch is not on the remote).</summary>
+        public string? Notice { get; init; }
+        public string? NoticeDetail { get; init; }
         public string? Error { get; init; }
     }
 }

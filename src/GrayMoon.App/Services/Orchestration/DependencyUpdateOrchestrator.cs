@@ -220,7 +220,9 @@ public sealed class DependencyUpdateOrchestrator(
                 return;
             }
 
-            Action<string> levelProgress = msg => setProgress($"{msg}\nLevel {level}");
+            // The level is the report's stage, shown apart from the one-line message.
+            var levelStage = OperationStage.Level(level, levelRepoIds[^1].Level);
+            Action<string> levelProgress = msg => progress?.Report(new OperationProgress(msg) { Stage = levelStage });
 
             // Version files must be committed first because those commits can change
             // versions consumed by dependency updates at this and higher levels.

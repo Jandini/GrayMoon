@@ -36,6 +36,20 @@ public static class RepositoryPolicySubjectExtensions
             isReferenceSnapshot: row.IsReferenceSnapshot,
             isArchived: row.Archived);
 
+    /// <summary>
+    /// The subject of a row the MCP tools read (<see cref="Mcp.McpContextReads"/>): the context's stored branch and tag.
+    /// Its read-only flag is the link's in the Workspace context and the snapshot's in a Feature. Archived is not stored
+    /// on the row; the service decides that when the operation runs.
+    /// </summary>
+    public static RepositoryPolicySubject ToPolicySubject(this Mcp.McpRepositoryRow row, bool isFeatureContext) =>
+        RepositoryPolicySubject.ForCheckout(
+            row.State?.BranchName,
+            row.State?.CheckedOutTag,
+            isWorkspaceRepository: row.IsWorkspaceRepository,
+            isFeatureContext: isFeatureContext,
+            isReference: !isFeatureContext && row.IsReadOnly,
+            isReferenceSnapshot: isFeatureContext && row.IsReadOnly);
+
     /// <summary>True when <paramref name="operation"/> may run on the repository this link describes.</summary>
     public static bool Allows(
         this WorkspaceRepositoryLink link,

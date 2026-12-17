@@ -1,0 +1,46 @@
+/* ProgressFields (Components/Shared/ProgressFields.razor), shown by the loading overlay and the Agents tile. Global so the
+   scoped budget is not spent on it. One row of labeled values. The row never wraps and never grows: what does not fit is cut, and the details are in the tooltip. */
+.progress-fields {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: baseline;
+    gap: 1rem;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 0.8125rem;
+}
+
+.progress-field {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.375rem;
+    flex: 0 0 auto;
+}
+
+.progress-field__label {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.progress-field__value {
+    color: var(--text-primary);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.progress-field__alert {
+    color: var(--error);
+}
+
+/* Loading overlay: centered under the message, a little larger, with the overlay's lighter label gray */
+.progress-fields--overlay {
+    justify-content: center;
+    margin: 0.5rem 0 0;
+    font-size: 1rem;
+}
+
+.progress-fields--overlay .progress-field__label {
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}

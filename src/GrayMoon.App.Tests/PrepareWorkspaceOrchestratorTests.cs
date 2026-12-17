@@ -319,7 +319,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
         {
             Branches = Outcome(created: [RepoA, RepoB]),
             Pipeline = Combined(UpdateAndPushStatus.PushFailed, DependencyUpdateRunResult.Ok(Set(RepoA)), OperationResult.Fail("push failed", pushErrors)),
-            OnPipeline = overlay => overlay("Pushing Level 1"),
+            OnPipeline = overlay => overlay(new OperationProgress("Pushing Level 1")),
         };
         var progress = new List<string>();
 
@@ -460,7 +460,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
         public DependencyUpdateRunResult Update { get; init; } = DependencyUpdateRunResult.Ok();
         public UpdateAndPushExecutionResult Pipeline { get; init; } = Combined(UpdateAndPushStatus.Completed, DependencyUpdateRunResult.Ok(), OperationResult.Ok());
         public Exception? PipelineException { get; init; }
-        public Action<Action<string>>? OnPipeline { get; init; }
+        public Action<Action<OperationProgress>>? OnPipeline { get; init; }
 
         public IReadOnlyDictionary<int, string> FetchErrors { get; init; } = new Dictionary<int, string>();
         public Exception? FetchException { get; init; }
@@ -526,7 +526,7 @@ public sealed class PrepareWorkspaceOrchestratorTests
             WorkspaceFeatureContextId contextId,
             string? commitMessage,
             bool restorePackages,
-            Action<string> reportOverlay,
+            Action<OperationProgress> reportOverlay,
             Action<int, string> setRepositoryError,
             Action<int, string> setLevelError,
             CancellationToken cancellationToken)

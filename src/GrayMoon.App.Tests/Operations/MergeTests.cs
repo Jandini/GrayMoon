@@ -1,4 +1,4 @@
-﻿using GrayMoon.App.Data;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Merging;
 using GrayMoon.App.Services.Operations;
@@ -93,7 +93,8 @@ public sealed class MergeEngineTests
             if (Checks.TryGetValue(repositoryId, out var answers))
                 state = answers.Count > 1 ? answers.Dequeue() : answers.Peek();
             Log.Add($"checks {repositoryId} {state}");
-            return Task.FromResult<MergeChecks?>(new(state, "1 passed, 0 failed, 0 running"));
+            var (passed, failed, running) = state switch { MergeChecksState.Pending => (0, 0, 1), MergeChecksState.Failed => (0, 1, 0), MergeChecksState.Passed => (1, 0, 0), _ => (0, 0, 0) };
+            return Task.FromResult<MergeChecks?>(new(state, $"{passed} passed, {failed} failed, {running} running", passed, failed, running));
         }
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
@@ -124,9 +125,13 @@ public sealed class MergeEngineTests
         /// still on the branch gets a dependency commit and is pushed (its pushed head and the provider's head move
         /// together). Nothing merged yet: nothing to update.
         /// </summary>
+        /// <summary>Per Update and Push (by its level): the repositories below that level still off the default branch when it ran.</summary>
+        public Dictionary<int, List<int>> BelowStillOnBranch { get; } = [];
+
         public Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
             Log.Add($"update-and-push {maxLevel}");
+            BelowStillOnBranch[maxLevel] = [.. Repos.Values.Where(r => r.Level < maxLevel && r.BranchName != "main").Select(r => r.RepositoryId).Order()];
             if (UpdateAnswer is { } answer)
                 return Task.FromResult(answer);
             var merged = Repos.Values.Where(r => r.PullRequestMerged).ToList();
@@ -371,8 +376,8 @@ public sealed class MergeEngineTests
     [Fact]
     public async Task In_the_Workspace_context_each_wave_returns_its_whole_level_to_default_before_its_dependents_update_and_the_rest_return_at_the_end()
     {
-        // Like the merge dialog's Return To Default for all repositories of the level: example-docs has no pull request
-        // but sits on the branch at level 1, so it returns with example-core; example-site (level 4, no wave) at the end.
+        // example-docs has no pull request and no commits but sits on the branch at level 1, so it returns before the
+        // Update and Push of level 1; example-core returns after its merge; example-site (level 4, no wave) at the end.
         var steps = new FakeSteps { IsFeature = false };
         steps.AddUnchanged(4, "example-docs", 1);
         steps.AddUnchanged(5, "example-site", 4);
@@ -385,7 +390,7 @@ public sealed class MergeEngineTests
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo));
         Assert.Equal(
-            ["update-and-push 1", "merge 1", "return 1,4", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 5"],
+            ["return 4", "update-and-push 1", "merge 1", "return 1", "refresh", "update-and-push 2", "merge 2", "return 2", "refresh", "update-and-push 3", "merge 3", "return 3", "refresh", "return 5"],
             steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
         Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
         Assert.Contains("Every repository is back on its default branch", result.Summary);
@@ -426,19 +431,20 @@ public sealed class MergeEngineTests
     }
 
     [Fact]
-    public async Task In_the_Workspace_context_a_repository_of_the_level_without_a_pull_request_that_cannot_return_stops_the_next_level()
+    public async Task In_the_Workspace_context_a_repository_of_the_level_without_a_pull_request_that_cannot_return_stops_the_run_before_its_level_updates()
     {
         var steps = new FakeSteps { IsFeature = false };
         steps.AddUnchanged(4, "example-docs", 1);
-        steps.NotSafeToReturn[4] = "2 files with uncommitted changes";
+        steps.NotSafeToReturn[4] = "the branch has no upstream, so its commits may exist only here";
 
         var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
 
-        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
-        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
-        Assert.Equal("main", steps.Repos[1].BranchName);
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Equal(["return 4"], steps.Log);
+        Assert.Equal(Branch, steps.Repos[4].BranchName);
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Targets.Single(t => t.Target == "example-docs").Status);
-        Assert.DoesNotContain("update-and-push 2", steps.Log);
+        Assert.Contains("example-docs", result.Summary);
     }
 
     [Fact]
@@ -475,6 +481,85 @@ public sealed class MergeEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
         Assert.DoesNotContain(steps.Log, l => l.StartsWith("return", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Regression (issue 2, 2026-12-17): a level 1 repository still on the branch with no pull request and no commits
+    /// of its own stayed there while level 2's Update and Push ran, so level 2 could pin its branch version; it
+    /// returned only at the very end. In the main checkouts it now returns before the Update and Push of level 2.
+    /// </summary>
+    [Fact]
+    public async Task In_the_Workspace_context_a_lower_level_without_a_pull_request_returns_before_the_next_levels_Update_and_Push()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.AddUnchanged(1, "example-core", 1);
+
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: [2, 3]), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Empty(steps.BelowStillOnBranch[2]);
+        var log = steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)).ToList();
+        Assert.True(log.IndexOf("return 1") >= 0 && log.IndexOf("return 1") < log.IndexOf("update-and-push 2"), string.Join(" | ", log));
+        Assert.Equal("main", steps.Repos[1].BranchName);
+        Assert.Equal([2, 3], steps.Merges.Select(m => m.Repo));
+    }
+
+    /// <summary>
+    /// Regression (issue 2, 2026-12-17): with no open pull request at all the plan said "nothing to merge" and the
+    /// branch-only repositories were left behind. The plan now returns them, lowest level first.
+    /// </summary>
+    [Fact]
+    public async Task In_the_Workspace_context_without_pull_requests_the_plan_returns_the_branch_lowest_level_first()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.Repos.Clear();
+        steps.AddUnchanged(2, "example-api", 2);
+        steps.AddUnchanged(1, "example-core", 1);
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: []), null, CancellationToken.None);
+
+        Assert.True(plan.CanRun);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal(["return 1", "return 2"], steps.Log);
+        Assert.All(steps.Repos.Values, r => Assert.Equal("main", r.BranchName));
+        Assert.Empty(steps.Merges);
+    }
+
+    [Fact]
+    public async Task In_the_Workspace_context_without_pull_requests_commits_on_the_branch_still_need_a_pull_request()
+    {
+        var steps = new FakeSteps { IsFeature = false };
+        steps.Repos.Clear();
+        steps.AddUnchanged(1, "example-core", 1);
+        steps.AddUnchanged(2, "example-api", 2);
+        steps.Repos[2] = steps.Repos[2] with { AheadOfDefault = 3 };
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: []), null, CancellationToken.None);
+
+        Assert.False(plan.CanRun);
+        Assert.Equal(MergeTargetState.NeedsPullRequest, plan.Targets.Single(t => t.RepositoryId == 2).State);
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Log);
+    }
+
+    [Fact]
+    public async Task In_a_Feature_a_lower_level_without_a_pull_request_stays_on_the_branch()
+    {
+        var steps = new FakeSteps();
+        steps.AddUnchanged(1, "example-core", 1);
+
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: [2, 3]), null, CancellationToken.None);
+        var withoutPullRequests = new FakeSteps();
+        withoutPullRequests.Repos.Clear();
+        withoutPullRequests.AddUnchanged(1, "example-core", 1);
+        var plan = await Engine(withoutPullRequests).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.DoesNotContain(steps.Log, l => l.StartsWith("return", StringComparison.Ordinal));
+        Assert.Equal(Branch, steps.Repos[1].BranchName);
+        Assert.False(plan.CanRun);
     }
 
     /// <summary>
@@ -519,6 +604,44 @@ public sealed class MergeEngineTests
         Assert.Equal(["checks 1 NotStarted", "checks 1 Pending", "checks 1 Passed", "merge 1"], steps.Log.Where(l => l.StartsWith("checks", StringComparison.Ordinal) || l.StartsWith("merge", StringComparison.Ordinal)));
     }
 
+    /// <summary>
+    /// Regression (issue 4, 2026-12-17): each pull request's CI wait replaced the previous one's progress line
+    /// ("Repo: waiting for CI on 349476359197 (0 passed, 0 failed, 1 running)"). The level now reports one structured
+    /// record: its stage, a checks wait, and a row per pull request updated in place, with no commit id in the text.
+    /// </summary>
+    [Fact]
+    public async Task A_level_waiting_for_CI_reports_one_row_per_pull_request_and_no_commit_id_in_the_message()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[4] = new(4, "example-cli", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        steps.Checks[1] = new([MergeChecksState.Pending, MergeChecksState.Passed]);
+        var reports = new List<OperationProgress>();
+        var clock = new ManualClock();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+
+        var run = engine.RunAsync(Run(maxWaves: 1, repositoryIds: [1, 2, 3, 4]), new SynchronousOperationProgress(reports.Add), CancellationToken.None);
+        while (!run.IsCompleted)
+        {
+            clock.Advance(TimeSpan.FromSeconds(15));
+            await Task.WhenAny(run, Task.Delay(10));
+        }
+
+        await run;
+        Assert.Equal([1, 4], steps.Merges.Select(m => m.Repo).Order());
+        var checkReports = reports.Where(r => r.Wait is not null).ToList();
+        Assert.NotEmpty(checkReports);
+        Assert.All(checkReports, r =>
+        {
+            Assert.Equal(OperationStage.Level(1, 3), r.Stage);
+            Assert.Equal(2, r.Repositories!.Count);
+        });
+        var waiting = checkReports.First(r => r.Repositories!.Any(row => row.Running > 0));
+        Assert.Equal(["example-cli", "example-core"], waiting.Repositories!.Select(row => row.Name).Order());
+        Assert.Contains(checkReports, r => r.Repositories!.All(row => row.Phase == OperationRepositoryPhase.Merged));
+        Assert.DoesNotContain(reports, r => r.Message.Contains(FakeSteps.Sha('a')[..12], StringComparison.Ordinal));
+    }
     /// <summary>A required review makes GitHub report "blocked", but the person's token may override it: the merge is tried.</summary>
     [Fact]
     public async Task A_pull_request_blocked_by_a_review_is_tried_and_merges_when_GitHub_allows_it()

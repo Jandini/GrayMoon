@@ -16,7 +16,7 @@ internal static class McpMerge
     public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
 
     public static string Fingerprint(MergePlan plan) => McpApprovalGate.Hash(
-        [.. plan.Targets.OrderBy(t => t.RepositoryId).Select(t => string.Join("|", t.RepositoryId, t.Level, t.PullRequestNumber, t.HeadCommit, t.State))]);
+        [.. plan.Targets.OrderBy(t => t.RepositoryId).Select(t => string.Join("|", t.RepositoryId, t.Level, t.PullRequestNumber, t.HeadCommit, t.State, t.ReturnsToDefault))]);
 
     public static CallToolResult? RefuseWithoutCapabilities(McpCaller caller) =>
         caller.Has(Needed)
@@ -27,7 +27,7 @@ internal static class McpMerge
 
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
     public static string Effects(bool isWorkspaceContext) => isWorkspaceContext
-        ? "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run), then the merged repositories and the level's others still on the merged branch return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too). When nothing is left to merge, every other repository still on the merged branch returns too. A return runs only where no commit can be lost; any other stops the run for a person. With returnToDefault false nothing returns and one level is merged. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
+        ? "Merges one dependency level per wave, lowest first. Each wave: first the repositories at or below the level still on the merged branch with no pull request and no commits of their own (or a merged pull request) return to the default branch, so the level never pins their branch versions; then Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run), then the merged repositories and the level's others still on the merged branch return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too). When nothing is left to merge, every other repository still on the merged branch returns too, lowest level first; with no open pull request at all the run is only that return. A return runs only where no commit can be lost; any other stops the run for a person. With returnToDefault false nothing returns and one level is merged. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
         : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
 }
 
@@ -42,7 +42,7 @@ public sealed class MergePlanTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_merge_plan",
         "Plan merge run",
-        "Plan merging the pull requests of a Feature or the main checkouts in dependency waves, instead of one by one, and request one person's authorization in GrayMoon. Changes nothing.",
+        "Plan merging the pull requests of a Feature or the main checkouts in dependency waves, instead of one by one (main checkouts with none open: returning the branch to default), and request one person's authorization in GrayMoon. Changes nothing.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -88,6 +88,7 @@ public sealed class MergePlanTool(
             State = McpResult.Name(t.State),
             t.Reason,
             Uncommitted = t.UncommittedChanges > 0 ? t.UncommittedChanges : (int?)null,
+            ReturnsToDefault = plan.IsWorkspaceContext && returnToDefault && t.ReturnsToDefault ? true : (bool?)null,
         }).ToList();
         if (plan.Uncommitted.Count > 0)
         {
@@ -107,8 +108,13 @@ public sealed class MergePlanTool(
         }
 
         var where = context.IsWorkspace ? "the main checkouts" : $"Feature {context.FeatureName}";
-        if (!plan.CanRun)
+        if (!plan.CanRun || !plan.HasPullRequestsToMerge && !returnToDefault)
             return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { Message = $"No pull request in {where} is open and pushed; there is nothing to merge.", Targets = targets });
+
+        // The main checkouts with no open pull request: the run only returns the repositories still on the branch to
+        // the default branch, lowest level first, as the merge would at its end.
+        if (!plan.HasPullRequestsToMerge)
+            return await RequestReturnOnlyAsync(call, context, contextId, plan, method, maxWaves, targets, cancellationToken);
 
         var scope = plan.Targets.Where(t => t.State is MergeTargetState.Pending or MergeTargetState.Blocked).Select(t => t.RepositoryId).ToList();
         var byLevel = plan.Targets.Where(t => scope.Contains(t.RepositoryId)).GroupBy(t => t.Level).OrderBy(g => g.Key ?? int.MaxValue).ToList();
@@ -130,6 +136,7 @@ public sealed class MergePlanTool(
         else if (plan.IsWorkspaceContext)
         {
             var branches = WorkspaceMergeOperations.MergedBranches(plan.Targets.Where(t => scope.Contains(t.RepositoryId)));
+            summary += " Before each level's Update and Push, the repositories up to that level still on the branch with no pull request and no commits of their own return to the default branch.";
             summary += " Each merged level returns to the default branch like the merge dialog's Return To Default: local branches are deleted, and remote branches of merged pull requests too";
             summary += later > 0
                 ? "."
@@ -159,6 +166,35 @@ public sealed class MergePlanTool(
             Effects = McpMerge.Effects(plan.IsWorkspaceContext),
             Lifetime = $"The person's authorization lasts {MergeAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
             Message = "Show the waves to the user and tell them to authorize the merge run once in GrayMoon, on the Agents page. Call gm_merge_execute with the authorizationId now: the run waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.",
+        });
+    }
+
+    /// <summary>A plan of the main checkouts with no open pull request: one authorization for returning the branch, lowest level first.</summary>
+    private async Task<CallToolResult> RequestReturnOnlyAsync(
+        McpToolCall call, McpContextRef context, WorkspaceFeatureContextId contextId, MergePlan plan, MergeMethod method, int maxWaves, object targets, CancellationToken cancellationToken)
+    {
+        var returning = plan.Targets.Where(t => t.ReturnsToDefault).ToList();
+        var levels = returning.GroupBy(t => t.Level).OrderBy(g => g.Key ?? int.MaxValue).Select(g => new
+        {
+            Level = g.Key,
+            Repositories = g.Select(t => t.RepositoryName).ToList(),
+        }).ToList();
+        var summary = $"Return {returning.Count} repositories of the main checkouts of {context.Workspace.Name} on {string.Join(", ", plan.Branches.Order(StringComparer.Ordinal))} to the default branch, lowest level first. "
+            + "No pull request is open, so nothing is merged or pushed. Like the merge dialog's Return To Default: local branches are deleted, where no commit can be lost.";
+        var authorization = await authorizations.RequestAsync(call.Caller.GrantId, context.Workspace.WorkspaceId, contextId, [], method, maxWaves, returnToDefault: true,
+            McpMerge.Fingerprint(plan), summary, cancellationToken);
+
+        return McpResult.ApprovalRequested(authorization.AuthorizationId, new
+        {
+            authorization.AuthorizationId,
+            authorization.ExpiresAt,
+            ReturnToDefault = true,
+            Waves = Array.Empty<object>(),
+            Returns = levels,
+            Targets = targets,
+            Effects = McpMerge.Effects(isWorkspaceContext: true),
+            Lifetime = $"The person's authorization lasts {MergeAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.",
+            Message = "No pull request is open: the run only returns these repositories to the default branch, lowest level first. Show them to the user and tell them to authorize it once in GrayMoon, on the Agents page. Call gm_merge_execute with the authorizationId now and follow it with gm_operation_status until it settles.",
         });
     }
 }
@@ -280,7 +316,7 @@ public sealed class MergeExecuteTool(
                 var result = await merging.RunAsync(
                     new MergeRun(workspaceId, contextId, authorization.RepositoryIds, authorization.Method, authorization.MaxWaves, authorization.ReturnToDefault,
                         token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token)),
-                    new SynchronousOperationProgress(p => op.ReportProgress(p.Message)),
+                    op.ToOperationProgress(),
                     ct);
                 return new OperationOutcomeReport(result.Status, result.Summary, result.Targets);
             }

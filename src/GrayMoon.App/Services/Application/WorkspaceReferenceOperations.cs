@@ -272,7 +272,7 @@ public sealed class WorkspaceReferenceOperations(
     {
         public void Report(OperationProgress value)
         {
-            operation.ReportProgress(value.Message);
+            operation.ReportProgress(value);
             inner?.Report(value);
         }
     }

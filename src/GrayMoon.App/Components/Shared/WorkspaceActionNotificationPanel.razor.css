@@ -18,16 +18,25 @@
 }
 
 .workspace-action-card__title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    min-width: 0;
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--gm-msg-title);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     flex: 1;
     margin-right: 0.5rem;
     text-decoration: none;
 }
+
+.workspace-action-card__workspace,
+.workspace-action-card__feature {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 
 .workspace-action-card__title:hover {
     color: #ffffff;
@@ -70,10 +79,6 @@
     white-space: nowrap;
     color: var(--text-primary, #cccccc);
     font-size: 0.75rem;
-}
-
-.notif-repo-row--more {
-    justify-content: flex-start;
 }
 
 .notif-repo-more-link {
@@ -142,7 +147,6 @@
     color: #aaa;
     font-size: 0.72rem;
 }
-
 
 .btn-group > .btn-warning + .btn-outline-secondary.dropdown-toggle-split,
 .btn-group > .btn-danger + .btn-outline-secondary.dropdown-toggle-split {

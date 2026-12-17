@@ -3,6 +3,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Options;
@@ -189,46 +190,101 @@ public sealed partial class WorkspaceGitChanges
         }
 
         // Decided here, when the commit actually starts (after any default-branch confirmation), from the box as it is now:
-        // a typed message is committed as typed; an empty one only when the AI writes it as the job's first step.
+        // a typed message is committed as typed; an empty one only once the AI has written it.
         var typedMessage = _workspaceCommitMessage;
         var committedContextId = RequireSelectedContextId();
-        CommitMessageGeneration? generation = null;
-        if (string.IsNullOrWhiteSpace(typedMessage))
+        // This context's page key, captured with the context: a commit that waits for the AI's message still shows there.
+        var jobKey = PageJobKey;
+        var descriptor = pushAfterCommit ? OperationDescriptors.ChangesCommitAndPush : OperationDescriptors.ChangesCommit;
+        if (!string.IsNullOrWhiteSpace(typedMessage))
         {
-            if (CommitMessageWriter is not { } writer)
-            {
-                ToastService.ShowError("Enter a commit message.");
-                return;
-            }
+            StartCommitJob(jobKey, committedContextId, descriptor, mode, pushAfterCommit, clickedTargets, typedMessage, messageWriter: null);
+            return;
+        }
 
-            generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mode, clickedTargets));
+        if (CommitMessageWriter is not { } writer)
+        {
+            ToastService.ShowError("Enter a commit message.");
+            return;
+        }
+
+        // The message is written first, with no lock (the AI CLI can take minutes); the commit job, which takes the
+        // context lock, starts only when the message is ready, and commits only the repositories it was written for.
+        var generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mode, clickedTargets));
+        var key = new WorkspaceGitChangesCommitGeneration.Key(WorkspaceId, committedContextId.Value);
+        _aiLocalError = null;
+        var started = WorkspaceCommitMessageFirst.TryStart(
+            CommitGeneration,
+            key,
+            ct => WriteCommitMessageAsync(generation, ct),
+            message => InvokeAsync(() =>
+                StartCommitJob(jobKey, committedContextId, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
+            Logger);
+        if (!started)
+        {
+            ToastService.Show("The commit message is already being written; commit when it is ready.");
+        }
+    }
+
+    /// <summary>
+    /// The locked commit job: commits <paramref name="message"/> in <paramref name="committedContextId"/> under
+    /// <paramref name="jobKey"/>, both captured at the click. <paramref name="messageWriter"/> names the AI provider when
+    /// the AI wrote the message for <paramref name="clickedTargets"/>; a repository that changed after the click is then
+    /// left for the next commit and reported, never committed under a message that does not describe it.
+    /// Runs on the dispatcher.
+    /// </summary>
+    private void StartCommitJob(
+        string jobKey,
+        WorkspaceFeatureContextId committedContextId,
+        OperationDescriptor descriptor,
+        WorkspaceCommitMode mode,
+        bool pushAfterCommit,
+        List<WorkspaceGitChangesRepositoryView> clickedTargets,
+        string message,
+        string? messageWriter)
+    {
+        if (messageWriter is not null)
+        {
+            // Memory first: the page may be gone or on another context, and the message must stay for that context
+            // (to review, or to commit again if this commit is refused or fails).
+            CommitMessageMemory.Set(WorkspaceId, committedContextId.Value, message);
+            if (!_disposed && _selectedContextId == committedContextId)
+            {
+                ApplyCommitMessage(message);
+                StateHasChanged();
+            }
         }
 
         var stageAllFirst = WorkspaceCommitModeHelper.StageAllFirst(mode);
         var committingLabel = $"Committing in {clickedTargets.Count} repositor{(clickedTargets.Count == 1 ? "y" : "ies")}...";
-        var label = generation is null ? committingLabel : $"Writing the commit message with {generation.Provider.Label}...";
 
-        StartPageJob(label, pushAfterCommit ? OperationDescriptors.ChangesCommitAndPush : OperationDescriptors.ChangesCommit, async (job, ct) =>
+        StartPageJobFor(jobKey, committedContextId, committingLabel, descriptor, async (job, ct) =>
         {
-            var message = generation is null
-                ? typedMessage
-                : await GenerateCommitMessageInJobAsync(job, generation, ct);
-            if (message is null)
+            if (messageWriter is not null)
             {
-                return;
+                job.Terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stdout, $"Commit message by {messageWriter}:");
+                foreach (var line in message.Split('\n'))
+                    job.Terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stdout, $"  {line.TrimEnd('\r')}");
             }
 
             // The click is minutes old when the AI wrote the message, and older still after the default-branch
             // dialog: decide the targets now, from the persisted state of the context the job was queued with.
-            var plan = await PlanCommitTargetsAsync(job, mode, clickedTargets, committedContextId, ct);
+            var plan = await PlanCommitTargetsAsync(job, mode, clickedTargets, committedContextId, messageWrittenForClick: messageWriter is not null, ct);
             var targets = plan.Targets;
             if (plan.AddedSinceClick.Count > 0)
             {
                 job.Terminal.Append(
                     "commit",
                     WorkerCommandStreamKind.Stdout,
-                    $"Also committing {string.Join(", ", plan.AddedSinceClick)}: changed after the commit was started."
-                    + (generation is null ? "" : " The commit message was written before that and does not describe these changes."));
+                    $"Also committing {string.Join(", ", plan.AddedSinceClick)}: changed after the commit was started.");
+            }
+
+            var leftForNextCommit = plan.LeftForNextCommit ?? [];
+            if (leftForNextCommit.Count > 0)
+            {
+                var leftText = WorkspaceCommitTargetPlanner.DescribeLeftForNextCommit(leftForNextCommit);
+                job.Terminal.Append("commit", WorkerCommandStreamKind.Stdout, leftText);
+                SafeInvoke(() => ToastService.ShowWarning(leftText));
             }
 
             job.ReportProgress($"Committing in {targets.Count} repositor{(targets.Count == 1 ? "y" : "ies")}...");
@@ -410,12 +466,13 @@ public sealed partial class WorkspaceGitChanges
         WorkspaceCommitMode mode,
         List<WorkspaceGitChangesRepositoryView> clickedTargets,
         WorkspaceFeatureContextId contextId,
+        bool messageWrittenForClick,
         CancellationToken cancellationToken)
     {
         try
         {
             var summaries = await ReadService.GetContextSummariesAsync(WorkspaceId, contextId, cancellationToken);
-            return WorkspaceCommitTargetPlanner.Plan(mode, clickedTargets, GitChangesTreeBuilder.ViewFromSummaries(summaries).Repositories);
+            return WorkspaceCommitTargetPlanner.Plan(mode, clickedTargets, GitChangesTreeBuilder.ViewFromSummaries(summaries).Repositories, messageWrittenForClick);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

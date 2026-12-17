@@ -31,15 +31,28 @@ public sealed record AiOperationsView(
     public string ClientName(int grantId) => ClientNames.TryGetValue(grantId, out var name) ? name : "a client whose access was revoked";
 
     /// <summary>
-    /// Items that wait for a person or that a person may want to stop: running AI work, requests to approve,
-    /// holds to resume and operations to review after a restart. The navigation item shows this number.
+    /// What the Agents navigation dot shows. <paramref name="workspaceId"/> limits it to one Workspace (the Workspace
+    /// menu); null counts every Workspace (the main menu). Items that need a person are requests to approve, merge
+    /// authorizations to decide, holds to resume and operations to review after a restart. Running AI work needs
+    /// no person and is counted apart.
     /// </summary>
-    public int AttentionCount =>
-        Active.Count
-        + Approvals.Count
-        + Authorizations.Count(a => a.State == MergeAuthorizationState.Pending)
-        + Holds.Count
-        + NeedsReview.Count;
+    public AiOperationsAttention Attention(int? workspaceId)
+    {
+        bool InScope(int id) => workspaceId is not { } wanted || id == wanted;
+
+        var needsPerson = Approvals.Select(a => a.Scope.WorkspaceId)
+            .Concat(Authorizations.Where(a => a.State == MergeAuthorizationState.Pending).Select(a => a.WorkspaceId))
+            .Concat(Holds.Select(h => h.WorkspaceId))
+            .Concat(NeedsReview.Select(r => r.Scope.WorkspaceId))
+            .Where(InScope)
+            .ToList();
+        var running = Active.Count(s => InScope(s.Scope.WorkspaceId));
+        var workspaces = needsPerson.Distinct()
+            .Select(id => WorkspaceNames.TryGetValue(id, out var name) ? name : $"Workspace {id}")
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new AiOperationsAttention(needsPerson.Count, running, workspaces);
+    }
 
     public string ScopeName(OperationScope scope) => ScopeName(scope.WorkspaceId, scope.ContextId?.Value);
 
@@ -50,6 +63,16 @@ public sealed record AiOperationsView(
             return workspace;
         return ContextNames.TryGetValue(id, out var context) ? $"{workspace} / {context}" : $"{workspace} / context {id}";
     }
+}
+
+/// <summary>
+/// The Agents navigation dot's counts: <see cref="NeedsPerson"/> items wait for a person (solid dot), and
+/// <see cref="Running"/> AI operations only run (hollow dot). <see cref="NeedsPersonWorkspaces"/> names the
+/// Workspaces of the items that need a person, sorted by name.
+/// </summary>
+public sealed record AiOperationsAttention(int NeedsPerson, int Running, IReadOnlyList<string> NeedsPersonWorkspaces)
+{
+    public static AiOperationsAttention None { get; } = new(0, 0, []);
 }
 
 /// <summary>

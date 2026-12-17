@@ -17,6 +17,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     private readonly TimeProvider _time;
     private readonly List<OperationTargetResult> _targets = [];
     private string _displayMessage;
+    private OperationProgress? _progress;
     private ExecutionState _executionState = ExecutionState.Running;
     private OperationOutcomeStatus? _outcome;
     private string? _outcomeMessage;
@@ -42,9 +43,19 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     public Task WhenCompleted => _completed.Task;
 
     public IProgress<OperationProgress> ToOperationProgress()
-        => new SynchronousOperationProgress(p => ReportProgress(p.Message));
+        => new SynchronousOperationProgress(ReportProgress);
 
     public string DisplayMessage => _displayMessage;
+
+    /// <summary>The whole latest progress report, with its stage, wait and repository rows; null before the first report.</summary>
+    public OperationProgress? Progress
+    {
+        get
+        {
+            lock (_sync)
+                return _progress;
+        }
+    }
 
     public ExecutionState ExecutionState => _executionState;
     public OperationOutcomeStatus? Outcome => _outcome;
@@ -93,9 +104,22 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
         StartedAt = time.GetUtcNow();
     }
 
-    public void ReportProgress(string message)
+    public void ReportProgress(string message) => ReportProgress(new OperationProgress(message));
+
+    /// <summary>
+    /// Replaces the progress with <paramref name="progress"/>, as a whole. A report equal to the current one changes
+    /// nothing, so <see cref="Sequence"/> moves only when the state really changed.
+    /// </summary>
+    public void ReportProgress(OperationProgress progress)
     {
-        _displayMessage = message;
+        lock (_sync)
+        {
+            if (progress.SameAs(_progress))
+                return;
+            _progress = progress;
+            _displayMessage = progress.Message;
+        }
+
         RaiseChanged();
     }
 
@@ -305,7 +329,8 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
                 Interlocked.Read(ref _sequence),
                 StartedAt,
                 _settledAt,
-                _targets.ToArray());
+                _targets.ToArray(),
+                _progress);
         }
     }
 

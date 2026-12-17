@@ -83,7 +83,7 @@ public sealed class WorkspacePrepareTool(
             var result = await scope.ServiceProvider.GetRequiredService<IWorkspacePreparationOperations>().PrepareAsync(
                 context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), branchName, baseBranch,
                 selected, updateDependencies: update, pushChanges: false, restorePackages: false, commitMessage,
-                new SynchronousOperationProgress(p => op.ReportProgress(p.Message)),
+                op.ToOperationProgress(),
                 (id, error) => repositoryErrors[id] = error,
                 (level, error) => levelErrors[level] = error,
                 ct);

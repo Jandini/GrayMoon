@@ -121,7 +121,7 @@ public sealed class PrepareWorkspaceOrchestrator(
                 contextId,
                 commitMessage,
                 restorePackages,
-                message => progress.Report(message),
+                report => progress?.Report(report),
                 setRepositoryError,
                 setLevelError,
                 cancellationToken);

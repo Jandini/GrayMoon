@@ -126,7 +126,7 @@ public sealed class McpOperationToolTests
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
         Assert.Equal("none", settled.GetProperty("nextAction").GetString());
         var (kind, _, _, message) = Assert.Single(f.Changes.Seen);
-        Assert.Equal(("commit", "Add a"), (kind, message));
+        Assert.Equal(("commit", "Add a [stage-all]"), (kind, message));
 
         var view = await f.Server.Services.GetRequiredService<OperationJournal>().GetAsync(new OperationId(OperationId(accepted)));
         Assert.Equal(ExecutionState.Settled, view!.State);
@@ -251,7 +251,7 @@ public sealed class McpOperationToolTests
     }
 
     [Fact]
-    public async Task Commit_needs_the_commit_capability_and_never_stages()
+    public async Task Commit_needs_the_commit_capability_and_stages_everything_when_nothing_is_staged_as_the_page_offers()
     {
         await using var f = await StartAsync();
         await using var local = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude"));
@@ -262,7 +262,8 @@ public sealed class McpOperationToolTests
         var receipt = McpResultReader.Read(await Call(committer, "gm_changes_commit",
             new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message = "Add a", waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal(("commit", "Add a"), (f.Changes.Seen[0].Kind, f.Changes.Seen[0].Message));
+        // Nothing is staged, so the Changes page offers Commit All: the commit stages every change first.
+        Assert.Equal(("commit", "Add a [stage-all]"), (f.Changes.Seen[0].Kind, f.Changes.Seen[0].Message));
     }
 
     [Fact]

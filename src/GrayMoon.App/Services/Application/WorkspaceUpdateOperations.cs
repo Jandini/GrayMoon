@@ -49,7 +49,7 @@ public sealed class WorkspaceUpdateOperations(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         string? commitMessage = null,

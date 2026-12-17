@@ -109,7 +109,7 @@ public sealed partial class WorkspacePushService(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         IReadOnlySet<int>? repoIdsToPush = null,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action<int, string>? onLevelError = null,
         Action? onAppSideComplete = null,
@@ -140,7 +140,7 @@ public sealed partial class WorkspacePushService(
 
         if (!packageRegistriesAlreadySynced)
         {
-            onProgressMessage?.Invoke("Syncing package registries...");
+            progress.Report("Syncing package registries...");
             if (_packageRegistrySyncService != null)
                 await _packageRegistrySyncService.SyncWorkspacePackageRegistriesAsync(workspaceId, cancellationToken: cancellationToken);
         }
@@ -151,7 +151,7 @@ public sealed partial class WorkspacePushService(
             : fullPayload;
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
@@ -172,7 +172,7 @@ public sealed partial class WorkspacePushService(
             payload = payload.Where(p => !pushSkippedRepoIds.Contains(p.RepoId)).ToList();
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
@@ -190,8 +190,8 @@ public sealed partial class WorkspacePushService(
 
         if (_nuGetService == null || _connectorRepository == null)
         {
-            onProgressMessage?.Invoke("Pushing all repositories...");
-            await PushReposAsync(workspace, contextId, payload, bearerByRepoId, onProgressMessage, onRepoError, onAppSideComplete, cancellationToken: cancellationToken);
+            progress.Report("Pushing all repositories...");
+            await PushReposAsync(workspace, contextId, payload, bearerByRepoId, progress, onRepoError, onAppSideComplete, cancellationToken: cancellationToken);
             await UpdateCommitCountsAndUpstreamAfterPushAsync(workspaceId, contextId, payload, cancellationToken);
             return;
         }
@@ -213,7 +213,7 @@ public sealed partial class WorkspacePushService(
             syncedRepoIds,
             RestoreOnlySyncedRepos: false,
             runId,
-            onProgressMessage,
+            progress,
             onRepoError,
             onLevelError,
             onAppSideComplete)
@@ -278,7 +278,7 @@ public sealed partial class WorkspacePushService(
         IReadOnlySet<int>? SyncedRepoIds,
         bool RestoreOnlySyncedRepos,
         string? RunId,
-        Action<string>? OnProgressMessage,
+        IProgress<OperationProgress>? Progress,
         Action<int, string>? OnRepoError,
         Action<int, string>? OnLevelError,
         Action? OnAppSideComplete)
@@ -329,8 +329,9 @@ public sealed partial class WorkspacePushService(
         var onRepoError = run.OnRepoError;
         var onLevelError = run.OnLevelError;
         var pushedRepos = run.PushedRepos;
-        var onProgressMessage = run.OnProgressMessage;
-        var levelProgress = onProgressMessage == null ? (Action<string>?)null : msg => onProgressMessage($"{msg}\nLevel {level}");
+        // Every report of this level carries the level as its stage; the message stays one plain line.
+        var stage = OperationStage.Level(level, run.Diagnostics.PlannedLevels.Count > 0 ? run.Diagnostics.PlannedLevels.Max() : null);
+        var levelProgress = run.Progress.WithStage(stage);
         var totalDeps = 0;
 
         void LogLevelOutcome(bool succeeded, int pushed, int failed, int blocked, string? category)
@@ -395,6 +396,7 @@ public sealed partial class WorkspacePushService(
             }
             var lastPollUtc = DateTime.MinValue;
             var waitStartedUtc = DateTime.UtcNow;
+            var waitProgress = new PackageWaitProgress(levelProgress, totalDeps, waitStartedUtc);
 
             // Prefetch all connectors for this level once to avoid concurrent DbContext reads in the polling loop
             var connectorByIdForLevel = new Dictionary<int, Connector?>();
@@ -490,14 +492,8 @@ public sealed partial class WorkspacePushService(
                     await AbortPackageWaitTimeout();
                     return false;
                 }
-                var found = getFoundCount();
-                var line1 = found == 0
-                    ? $"Waiting for {totalDeps} {(totalDeps == 1 ? "package" : "packages")}..."
-                    : $"Found {found} of {totalDeps} {(totalDeps == 1 ? "package" : "packages")}";
-                var totalSec = (int)remaining.TotalSeconds;
-                var mm = totalSec / 60;
-                var ss = totalSec % 60;
-                levelProgress?.Invoke($"{line1}\n{mm:D2}:{ss:D2}");
+                // Reports only when the found count or the deadline changed; the reader draws the clocks.
+                waitProgress.Report(getFoundCount(), deadline);
 
                 await ciRunWatch.TickAsync(pushedRepos, links, linkedToken);
 
@@ -634,7 +630,7 @@ public sealed partial class WorkspacePushService(
             }
         }
 
-        levelProgress?.Invoke($"Pushing {reposAtLevel.Count} {(reposAtLevel.Count == 1 ? "repository" : "repositories")}...");
+        levelProgress.Report($"Pushing {reposAtLevel.Count} {(reposAtLevel.Count == 1 ? "repository" : "repositories")}...");
         IReadOnlyList<(int RepoId, string Error)> levelFailures;
         try
         {
@@ -676,7 +672,7 @@ public sealed partial class WorkspacePushService(
 
         if (restorePackages)
         {
-            levelProgress?.Invoke("Restoring packages...");
+            levelProgress.Report("Restoring packages...");
             try
             {
                 var restoreFailed = run.RestoreOnlySyncedRepos || syncedRepoIds is { Count: > 0 }
@@ -857,7 +853,7 @@ public sealed partial class WorkspacePushService(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         ChannelReader<DependencyLevelCompletion> completedLevels,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action<int, string>? onLevelError = null,
         bool restorePackages = true,
@@ -911,7 +907,7 @@ public sealed partial class WorkspacePushService(
             syncedRepoIds,
             RestoreOnlySyncedRepos: true,
             runId,
-            onProgressMessage,
+            progress,
             onRepoError,
             onLevelError,
             OnAppSideComplete: null)
@@ -1017,7 +1013,7 @@ public sealed partial class WorkspacePushService(
         WorkspaceFeatureContextId contextId,
         int repositoryId,
         string? branchName,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         if (!_workerBridge.IsWorkerConnected)
@@ -1051,7 +1047,7 @@ public sealed partial class WorkspacePushService(
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
         var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
 
-        onProgressMessage?.Invoke(checkout?.BranchHasUpstream == true ? "Pushing..." : "Pushing upstream...");
+        progress.Report(checkout?.BranchHasUpstream == true ? "Pushing..." : "Pushing upstream...");
 
         if (_connectorHealthService != null)
             await _connectorHealthService.EnsureConnectorHealthyForRepositoryAsync(repo.RepositoryId, cancellationToken);
@@ -1091,7 +1087,7 @@ public sealed partial class WorkspacePushService(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         IReadOnlySet<int> repoIds,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action<int, string>? onLevelError = null,
         CancellationToken cancellationToken = default)
@@ -1107,7 +1103,7 @@ public sealed partial class WorkspacePushService(
         var payload = fullPayload.Where(p => repoIds.Contains(p.RepoId)).ToList();
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
@@ -1128,7 +1124,7 @@ public sealed partial class WorkspacePushService(
             payload = payload.Where(p => !pushSkippedRepoIdsInLevelOrder.Contains(p.RepoId)).ToList();
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
@@ -1138,8 +1134,8 @@ public sealed partial class WorkspacePushService(
             cancellationToken.ThrowIfCancellationRequested();
             var reposAtLevel = payload.Where(p => (p.DependencyLevel ?? 0) == level).ToList();
             if (reposAtLevel.Count == 0) continue;
-            var levelProgress = onProgressMessage == null ? (Action<string>?)null : msg => onProgressMessage($"{msg}\nLevel {level}");
-            levelProgress?.Invoke($"Pushing {reposAtLevel.Count} {(reposAtLevel.Count == 1 ? "repository" : "repositories")}...");
+            var levelProgress = progress.WithStage(OperationStage.Level(level, levelsAsc[^1]));
+            levelProgress.Report($"Pushing {reposAtLevel.Count} {(reposAtLevel.Count == 1 ? "repository" : "repositories")}...");
             await PushReposAsync(workspace, contextId, reposAtLevel, bearerByRepoId, levelProgress, onRepoError, onAppSideComplete: null, cancellationToken: cancellationToken);
             await UpdateCommitCountsAndUpstreamAfterPushAsync(workspaceId, contextId, reposAtLevel, cancellationToken);
         }
@@ -1154,7 +1150,7 @@ public sealed partial class WorkspacePushService(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         IReadOnlySet<int> repoIds,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action<int, string>? onLevelError = null,
         Action? onAppSideComplete = null,
@@ -1168,7 +1164,7 @@ public sealed partial class WorkspacePushService(
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
         var fullPayload = await _workspaceDependencyService.GetPushPlanPayloadAsync(workspaceId, contextId.Value, cancellationToken);
-        await RunPushReposParallelAsync(workspace, contextId, fullPayload, repoIds, onProgressMessage, onRepoError, onAppSideComplete, cancellationToken);
+        await RunPushReposParallelAsync(workspace, contextId, fullPayload, repoIds, progress, onRepoError, onAppSideComplete, cancellationToken);
     }
 
     /// <summary>
@@ -1181,7 +1177,7 @@ public sealed partial class WorkspacePushService(
         WorkspaceFeatureContextId contextId,
         IReadOnlyList<PushRepoPayload> fullPayload,
         IReadOnlySet<int> repoIds,
-        Action<string>? onProgressMessage = null,
+        IProgress<OperationProgress>? progress = null,
         Action<int, string>? onRepoError = null,
         Action? onAppSideComplete = null,
         CancellationToken cancellationToken = default)
@@ -1193,7 +1189,7 @@ public sealed partial class WorkspacePushService(
         if (workspace == null)
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
-        await RunPushReposParallelAsync(workspace, contextId, fullPayload, repoIds, onProgressMessage, onRepoError, onAppSideComplete, cancellationToken);
+        await RunPushReposParallelAsync(workspace, contextId, fullPayload, repoIds, progress, onRepoError, onAppSideComplete, cancellationToken);
     }
 
     private async Task RunPushReposParallelAsync(
@@ -1201,7 +1197,7 @@ public sealed partial class WorkspacePushService(
         WorkspaceFeatureContextId contextId,
         IReadOnlyList<PushRepoPayload> fullPayload,
         IReadOnlySet<int> repoIds,
-        Action<string>? onProgressMessage,
+        IProgress<OperationProgress>? progress,
         Action<int, string>? onRepoError,
         Action? onAppSideComplete,
         CancellationToken cancellationToken)
@@ -1210,7 +1206,7 @@ public sealed partial class WorkspacePushService(
         IReadOnlyList<PushRepoPayload> payload = fullPayload.Where(p => repoIds.Contains(p.RepoId)).ToList();
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
@@ -1231,12 +1227,12 @@ public sealed partial class WorkspacePushService(
             payload = payload.Where(p => !pushSkippedRepoIdsParallel.Contains(p.RepoId)).ToList();
         if (payload.Count == 0)
         {
-            onProgressMessage?.Invoke("No repositories to push.");
+            progress.Report("No repositories to push.");
             return;
         }
 
-        onProgressMessage?.Invoke($"Pushing {payload.Count} {(payload.Count == 1 ? "repository" : "repositories")}...");
-        await PushReposAsync(workspace, contextId, payload, bearerByRepoId, onProgressMessage, onRepoError, onAppSideComplete, cancellationToken: cancellationToken);
+        progress.Report($"Pushing {payload.Count} {(payload.Count == 1 ? "repository" : "repositories")}...");
+        await PushReposAsync(workspace, contextId, payload, bearerByRepoId, progress, onRepoError, onAppSideComplete, cancellationToken: cancellationToken);
         await UpdateCommitCountsAndUpstreamAfterPushAsync(workspaceId, contextId, payload, cancellationToken);
     }
 
@@ -1382,7 +1378,7 @@ public sealed partial class WorkspacePushService(
         WorkspaceFeatureContextId contextId,
         IReadOnlyList<PushRepoPayload> repos,
         IReadOnlyDictionary<int, string?> bearerByRepoId,
-        Action<string>? onProgressMessage,
+        IProgress<OperationProgress>? progress,
         Action<int, string>? onRepoError,
         Action? onAppSideComplete = null,
         bool refreshVersionAfterPush = false,
@@ -1447,7 +1443,7 @@ public sealed partial class WorkspacePushService(
                     else
                     {
                         var c = Interlocked.Increment(ref succeeded);
-                        onProgressMessage?.Invoke($"Pushed {c} of {total}");
+                        progress.Report($"Pushed {c} of {total}");
                     }
                 }
                 catch (OperationCanceledException)

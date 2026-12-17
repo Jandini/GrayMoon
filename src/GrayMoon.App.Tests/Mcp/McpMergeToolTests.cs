@@ -289,6 +289,42 @@ public sealed class McpMergeToolTests
         Assert.Empty(db.MergeAuthorizations);
     }
 
+    /// <summary>
+    /// Regression (issue 2, 2026-12-17): with no open pull request gm_merge_plan answered "nothing to merge" and the
+    /// branch stayed checked out. The main checkouts now get a return-to-default plan, lowest level first, and the run
+    /// starts with an empty merge scope.
+    /// </summary>
+    [Fact]
+    public async Task The_main_checkouts_without_pull_requests_get_a_return_to_default_plan()
+    {
+        var returnOnly = new MergePlan(null,
+        [
+            new MergeTarget(1, "example-core", 1, null, new string('a', 40), MergeTargetState.NoWork, "no open pull request", "feature-one", "main", ReturnsToDefault: true),
+            new MergeTarget(2, "example-web", 2, null, new string('b', 40), MergeTargetState.NoWork, "no open pull request", "feature-one", "main", ReturnsToDefault: true),
+        ], IsWorkspaceContext: true) { Branches = new HashSet<string> { "feature-one" } };
+        var (server, workspaceId, _, workspaceContextId, runs) = await StartAsync(plan: returnOnly);
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+
+        var (status, plan) = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = workspaceContextId, method = "merge" }));
+        var off = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = workspaceContextId, method = "merge", returnToDefault = false, maxWaves = 1 }));
+
+        Assert.Contains("state=awaiting_approval", status);
+        Assert.Equal(["example-core"], plan.GetProperty("returns")[0].GetProperty("repositories").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(1, plan.GetProperty("returns")[0].GetProperty("level").GetInt32());
+        Assert.DoesNotContain("awaiting_approval", off.Status);
+        var authorizationId = plan.GetProperty("authorizationId").GetString()!;
+        var authorization = await server.Services.GetRequiredService<MergeAuthorizationStore>().GetAsync(authorizationId);
+        Assert.Contains("lowest level first", authorization!.Summary);
+        Assert.True(authorization.ReturnToDefault);
+
+        Assert.True(await server.Services.GetRequiredService<MergeAuthorizationStore>().ApproveAsync(authorizationId));
+        await Call(client, "gm_merge_execute", new { workspaceId, contextId = workspaceContextId, authorizationId, waitMs = 15000 });
+        var run = Assert.Single(runs);
+        Assert.Empty(run.RepositoryIds);
+        Assert.True(run.ReturnToDefault);
+    }
+
     [Fact]
     public async Task A_merge_approval_of_one_client_cannot_be_used_by_another()
     {

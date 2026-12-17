@@ -16,7 +16,8 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// nothing beyond the default branch, or its pull request is merged and every commit is pushed; there are no
 /// uncommitted changes; and when the remote branch goes, it holds nothing that was not pulled or merged. A count that
 /// is not known is never read as zero. A safe repository is returned with its local branch deleted (with force only for
-/// a merged pull request) and, when asked for, the remote branch of a merged pull request deleted. Anything else needs
+/// a merged pull request) and, as the dialog does by default, the remote branch of a merged pull request deleted
+/// (kept when <c>deleteRemoteBranches</c> is false or the client may not push). Anything else needs
 /// a person's one-time approval of exactly those repositories and facts; without it they are never touched.
 /// </para>
 /// </summary>
@@ -43,8 +44,26 @@ public static class McpReturnToDefault
         McpProperty.Integer("contextId", "Workspace context only; omit."),
         McpProperty.IntegerArray("repositoryIds", "Only these. Omit both filters for all off default.", maxItems: MaxRepositories),
         McpProperty.String("branch", "Only those on this branch.", maxLength: 250),
-        McpProperty.Boolean("deleteRemoteBranches", "Also delete remote branches (needs push)."),
+        McpProperty.Boolean("deleteRemoteBranches", "Delete remote branches too, as the dialog does. Default true; kept without the push permission."),
     ];
+
+    /// <summary>Said in the plan and the receipt when the remote branches stay because this client may not push.</summary>
+    public const string RemoteSkippedNote =
+        "The remote branches were kept: this client may not push, so the remote step was skipped. Ask the user to delete them in GrayMoon.";
+
+    /// <summary>
+    /// Whether the remote branches go, as the Return to Default dialog decides: ticked by default. An explicit
+    /// <c>false</c> keeps them; an explicit <c>true</c> without the push permission was refused by
+    /// <see cref="ResolveAsync"/>. With the argument left out and no push permission, the local part runs and the
+    /// remote step is reported as skipped.
+    /// </summary>
+    public static (bool DeleteRemote, bool RemoteSkipped) RemoteChoice(McpToolCall call) =>
+        call.Arguments.BoolOrNull("deleteRemoteBranches") switch
+        {
+            false => (false, false),
+            true => (true, false),
+            null => call.Caller.Has(McpCapabilities.RemotePush) ? (true, false) : (false, true),
+        };
 
     /// <summary>The Workspace context the call names, or the refusal to return.</summary>
     public static async Task<(McpContextRef? Context, CallToolResult? Refusal)> ResolveAsync(McpWorkspaceAccess access, McpToolCall call, CancellationToken cancellationToken)
@@ -155,7 +174,9 @@ public static class McpReturnToDefault
             risks.Add($"{r.UncommittedChangedFileCount} files with uncommitted changes");
 
         var wantsRemoteDelete = deleteRemoteBranches && upstream == true;
-        if (wantsRemoteDelete)
+        // Without review the remote branch goes only for a merged pull request: a safe return of an unmerged branch keeps
+        // its remote copy, so what that copy holds cannot turn the local return into one that needs review.
+        if (wantsRemoteDelete && (merged || risks.Count > 0))
         {
             if (r.IncomingCommits is null)
                 risks.Add("whether the remote branch holds commits that were not pulled is not known");
@@ -291,7 +312,7 @@ public sealed class ReturnToDefaultPlanTool(
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var deleteRemote = call.Arguments.BoolOrNull("deleteRemoteBranches") == true;
+        var (deleteRemote, remoteSkipped) = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         if (ids.Count == 0)
             return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { message = "No selected repository is off its default branch. Nothing to return." });
@@ -313,7 +334,8 @@ public sealed class ReturnToDefaultPlanTool(
             needsReview = review.Count,
             pullRequestStateUnknown = plan.PullRequestRefreshFailed ? true : (bool?)null,
             repositories = entries.Select(McpReturnToDefault.Describe),
-            effects = "Each returned repository checks out its default branch, pulls, and deletes the old branch locally. A remote branch is deleted only when deleteRemoteBranches is true, and without review only where the pull request is merged. Pull requests are never closed.",
+            effects = "Each returned repository checks out its default branch, pulls, and deletes the old branch locally. Its remote branch is deleted too unless deleteRemoteBranches is false, and without review only where the pull request is merged. Pull requests are never closed.",
+            remoteStep = remoteSkipped ? McpReturnToDefault.RemoteSkippedNote : null,
         };
         if (review.Count == 0)
         {
@@ -367,7 +389,7 @@ public sealed class ReturnToDefaultTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default",
         "Return to default",
-        "Return Workspace repositories to default and delete the old local branch, instead of git checkout and branch -D. Safe ones run without approval; risky ones only with the approvalId from gm_return_to_default_plan.",
+        "Return Workspace repositories to default and delete the old branch, locally and (as the dialog does) on the remote, instead of git checkout and branch -D. Safe ones run without approval; risky ones only with the approvalId from gm_return_to_default_plan.",
         McpSchema.Object([.. McpReturnToDefault.SelectionArguments, McpApprovalGate.ApprovalId(required: false), McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs]),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
@@ -397,7 +419,7 @@ public sealed class ReturnToDefaultTool(
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var deleteRemote = call.Arguments.BoolOrNull("deleteRemoteBranches") == true;
+        var (deleteRemote, remoteSkipped) = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         var scope = McpReturnToDefault.ScopeOf(context!);
         return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope), async (op, ct) =>
@@ -407,7 +429,7 @@ public sealed class ReturnToDefaultTool(
 
             await using var services = scopeFactory.CreateAsyncScope();
             var sync = services.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
-            var progress = new SynchronousOperationProgress(p => op.ReportProgress(p.Message));
+            var progress = op.ToOperationProgress();
             var plan = await sync.AnalyzeReturnToDefaultAsync(context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), ids, progress, ct);
             if (plan.AnalysisFailed)
                 return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, (plan.AnalysisError ?? "The repositories could not be read.") + " Nothing was returned.");
@@ -453,7 +475,8 @@ public sealed class ReturnToDefaultTool(
                 : returned == 0 ? OperationOutcomeStatus.Failed
                 : OperationOutcomeStatus.Partial;
             var message = $"Returned {returned} repositories to the default branch; {failed} failed."
-                + (waiting > 0 ? $" {waiting} need a person's review and were left untouched." : "");
+                + (waiting > 0 ? $" {waiting} need a person's review and were left untouched." : "")
+                + (remoteSkipped && run.Any(e => e.Repository.HasUpstream) ? " " + McpReturnToDefault.RemoteSkippedNote : "");
             return new OperationOutcomeReport(status, message, targets);
         }, cancellationToken);
     }

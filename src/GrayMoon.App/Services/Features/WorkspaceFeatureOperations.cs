@@ -52,7 +52,8 @@ public sealed partial class WorkspaceFeatureOperations(
         WorkspaceFeatureBaseKindApplication baseKind,
         IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        bool createCodeGraphIndex = false)
+        bool? createCodeGraphIndex = null,
+        bool watchCodeGraphBuild = true)
     {
         var name = (featureName ?? string.Empty).Trim();
         var validationError = FeatureNameValidator.Validate(name);
@@ -76,13 +77,15 @@ public sealed partial class WorkspaceFeatureOperations(
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellationToken);
                     var overlayProgress = BindOverlayProgress(op, progress);
+                    var indexCodeGraph = createCodeGraphIndex ?? await ShouldIndexCodeGraphByDefaultAsync(workspaceId, linked.Token);
                     var result = await CreateFeatureCoreAsync(
-                        workspaceId, name, overlayProgress, linked.Token, createCodeGraphIndex);
+                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph);
                     logger.FeatureOperationFinished(
                         "Create", workspaceId, result.WorkspaceFeatureId, result.ContextId?.Value, name, startedAt,
                         result.Success ? "Succeeded" : result.Condition ?? "Failed", result.Error);
                     tcs.TrySetResult(result);
-                    if (result.Success && createCodeGraphIndex && result.ContextId is { } createdContextId)
+                    // The watch only shows the build in the overlay terminal; without it the build goes on in the Worker.
+                    if (result.Success && indexCodeGraph && watchCodeGraphBuild && result.ContextId is { } createdContextId)
                         await WatchCodeGraphAsync(
                             op, workspaceId, createdContextId, overlayProgress, linked.Token, honorDefinitionSwitch: false);
                 }
@@ -594,6 +597,9 @@ public sealed partial class WorkspaceFeatureOperations(
             await using var scope = scopeFactory.CreateAsyncScope();
             var resolver = scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Versions.EffectiveVersionResolver>();
             await resolver.ResolveAsync(workspaceId, contextId, repositoryIds: null, bypassCache: false, cancellationToken, progress);
+            // As the version stage does: the seed left the dependency badges pending until the versions are known.
+            if (scope.ServiceProvider.GetService<GrayMoon.App.Services.Workspaces.WorkspaceStateRecomputeScope>() is { } recompute)
+                await recompute.RecomputeDependencyStatsAsync(workspaceId, contextId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -898,7 +904,8 @@ public sealed partial class WorkspaceFeatureOperations(
 
     /// <summary>
     /// Asks the Worker to start a CodeGraph index for a Feature that just became Ready. Repair honors the definition
-    /// switch. Create passes <paramref name="honorDefinitionSwitch"/> false when the dialog asked for an index.
+    /// switch. Create passes <paramref name="honorDefinitionSwitch"/> false when an index was asked for (the dialog's
+    /// checkbox, or the default rule for a Create nobody chose for).
     /// Optional: never throws, never fails the operation; the Feature is already Ready, so not even an Abort here may
     /// turn it into a failure.
     /// </summary>
@@ -920,6 +927,30 @@ public sealed partial class WorkspaceFeatureOperations(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "CodeGraph init failed. WorkspaceId={WorkspaceId} ContextId={ContextId}", workspaceId, featureContextId.Value);
+        }
+    }
+
+    /// <summary>
+    /// The CodeGraph default of a Create nobody chose for (<c>gm_feature_create</c>): the rule the New Feature dialog
+    /// ticks its checkbox by (<see cref="FeatureCodeGraphService.ShouldIndexByDefaultAsync"/>). CodeGraph is optional:
+    /// a host check that throws is logged and the Feature is created without an index.
+    /// </summary>
+    private async Task<bool> ShouldIndexCodeGraphByDefaultAsync(int workspaceId, CancellationToken cancellationToken)
+    {
+        if (codeGraph is null)
+            return false;
+
+        try
+        {
+            var index = await codeGraph.ShouldIndexByDefaultAsync(workspaceId, cancellationToken);
+            logger.LogInformation(
+                "Feature Create CodeGraph default: {Index}. WorkspaceId={WorkspaceId}", index ? "index" : "no index", workspaceId);
+            return index;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not tell whether to index CodeGraph; the Feature is created without an index. WorkspaceId={WorkspaceId}", workspaceId);
+            return false;
         }
     }
 
@@ -1959,6 +1990,17 @@ public sealed partial class WorkspaceFeatureOperations(
         public List<GitWorktreeInfo>? Worktrees { get; set; }
     }
 
+    /// <summary>
+    /// The unmatched-dependency count a seeded Feature row starts with. A repository with dependencies starts pending
+    /// (null, the gray "? of N" badge): the Workspace's count compares against the Workspace's versions, and the
+    /// Feature's are decided by its version stage, which recomputes the count when it has written them. A repository
+    /// without dependencies has nothing to compare and keeps the Workspace's count.
+    /// </summary>
+    private static int? SeededUnmatchedDeps(WorkspaceRepositoryContextState? workspaceState, WorkspaceRepositoryLink link)
+        => (workspaceState?.Dependencies ?? link.Dependencies) is > 0
+            ? null
+            : workspaceState?.UnmatchedDeps ?? link.UnmatchedDeps;
+
     internal async Task SeedInitialFeatureProjectionsAsync(
         AppDbContext db,
         int workspaceId,
@@ -2025,7 +2067,7 @@ public sealed partial class WorkspaceFeatureOperations(
                     existing.GitVersionPending = true;
                 existing.DependencyLevel = src?.DependencyLevel ?? link.DependencyLevel;
                 existing.Dependencies = src?.Dependencies ?? link.Dependencies;
-                existing.UnmatchedDeps = src?.UnmatchedDeps ?? link.UnmatchedDeps;
+                existing.UnmatchedDeps = SeededUnmatchedDeps(src, link);
                 existing.OutOfDateFileLines = src?.OutOfDateFileLines ?? link.OutOfDateFileLines;
                 existing.OutOfDateFileRepos = src?.OutOfDateFileRepos ?? link.OutOfDateFileRepos;
                 existing.TotalFileConfigRepos = src?.TotalFileConfigRepos ?? link.TotalFileConfigRepos;
@@ -2060,7 +2102,7 @@ public sealed partial class WorkspaceFeatureOperations(
                 SyncStatus = link.SyncStatus,
                 DependencyLevel = src?.DependencyLevel ?? link.DependencyLevel,
                 Dependencies = src?.Dependencies ?? link.Dependencies,
-                UnmatchedDeps = src?.UnmatchedDeps ?? link.UnmatchedDeps,
+                UnmatchedDeps = SeededUnmatchedDeps(src, link),
                 OutOfDateFileLines = src?.OutOfDateFileLines ?? link.OutOfDateFileLines,
                 OutOfDateFileRepos = src?.OutOfDateFileRepos ?? link.OutOfDateFileRepos,
                 TotalFileConfigRepos = src?.TotalFileConfigRepos ?? link.TotalFileConfigRepos,
@@ -2368,7 +2410,7 @@ public sealed partial class WorkspaceFeatureOperations(
         IProgress<OperationProgress>? progress)
         => new SynchronousOperationProgress(p =>
         {
-            op.ReportProgress(p.Message);
+            op.ReportProgress(p);
             progress?.Report(p);
         });
 

@@ -6,12 +6,17 @@ using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Tests.Mcp;
 
-/// <summary>gm_pull_request_create: the head is the context's stored branch, the context reaches the facade, and an unpushed branch is refused.</summary>
+/// <summary>
+/// gm_pull_request_create works as the New Pull Request dialog with its defaults: every eligible repository, the base
+/// GrayMoon resolves (the parent branch, never a name the caller picks), one title, and unpushed branches pushed first.
+/// A parent branch that is not on the remote sends nothing and asks the user.
+/// </summary>
 public sealed class McpPullRequestToolTests
 {
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations
@@ -25,7 +30,7 @@ public sealed class McpPullRequestToolTests
             return Task.FromResult<IReadOnlyList<CreatePullRequestResult>>(requests.Select(r => new CreatePullRequestResult
             {
                 RepositoryId = r.RepositoryId, RepositoryName = r.RepositoryName, Success = true, PullRequestNumber = 7,
-                PullRequestUrl = "https://github.com/example-org/alpha-repo0/pull/7",
+                PullRequestUrl = $"https://github.com/example-org/{r.RepositoryName}/pull/7",
             }).ToList());
         }
 
@@ -35,11 +40,159 @@ public sealed class McpPullRequestToolTests
         public Task<MergeResult> CloseAsync(int workspaceId, int repositoryId, int prNumber, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    private sealed class RecordingPush : IWorkspacePushOperations
+    {
+        public HashSet<int> NeedingPush { get; } = [];
+        public List<(IReadOnlySet<int> Ids, bool Synchronized, int ContextId)> Pushes { get; } = [];
+
+        public Task<WorkspacePushPlan> GetPlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel = null, CancellationToken cancellationToken = default, IProgress<OperationProgress>? progress = null) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlySet<int>> GetRepositoryIdsNeedingPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<int> repositoryIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<int>>(repositoryIds.Where(NeedingPush.Contains).ToHashSet());
+
+        public Task<OperationResult> PushAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlySet<int> repositoryIds, bool synchronizedPush, IReadOnlySet<string> requiredPackageIds,
+            IProgress<OperationProgress>? progress = null, IReadOnlySet<int>? syncedRepoIds = null, CancellationToken cancellationToken = default, string? runId = null, bool restorePackages = true)
+        {
+            Pushes.Add((repositoryIds, synchronizedPush, contextId.Value));
+            return Task.FromResult(OperationResult.Ok());
+        }
+
+        public Task<OperationResult> PushPendingAsync(int workspaceId, WorkspaceFeatureContextId contextId, bool synchronizedPush, IProgress<OperationProgress>? progress = null, CancellationToken cancellationToken = default, bool restorePackages = true) =>
+            throw new NotSupportedException();
+
+        public Task<OperationResult> PushSingleAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string? branchName, IProgress<OperationProgress>? progress = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed record Seeded(McpTestServer Server, RecordingPullRequests PullRequests, RecordingPush Push, int WorkspaceId, int ContextId, int[] RepositoryIds);
+
+    private const McpCapabilities Full = McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush;
+
     private static Task<CallToolResult> Call(McpClient client, string tool, object arguments) =>
         client.CallToolAsync(tool, JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))).AsTask();
 
+    /// <summary>
+    /// A Workspace with a Feature of three repositories on <c>feature/login</c>, created from <paramref name="parentBranch"/>
+    /// (recorded as <c>origin/...</c>, as Create Feature does): repo0 and repo1 have commits, repo2 is still at its branch point.
+    /// Only <paramref name="remoteBranches"/> are on the remote.
+    /// </summary>
+    private static async Task<Seeded> FeatureAsync(string parentBranch, params string[] remoteBranches)
+    {
+        var pullRequests = new RecordingPullRequests();
+        var push = new RecordingPush();
+        var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests);
+            s.AddSingleton<IWorkspacePushOperations>(push);
+        });
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 3);
+        await using var db = await server.CreateDbAsync();
+        var now = DateTime.UtcNow;
+        var feature = new WorkspaceFeature { WorkspaceId = workspaceId, Name = "login", LifecycleState = WorkspaceFeatureLifecycleState.Ready, CreatedAt = now, UpdatedAt = now };
+        db.WorkspaceFeatures.Add(feature);
+        await db.SaveChangesAsync();
+        var context = new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Feature, WorkspaceFeatureId = feature.WorkspaceFeatureId, CreatedAt = now };
+        db.WorkspaceFeatureContexts.Add(context);
+        await db.SaveChangesAsync();
+
+        var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).OrderBy(l => l.WorkspaceRepositoryId).ToListAsync();
+        for (var i = 0; i < links.Count; i++)
+        {
+            db.WorkspaceFeatureRepositories.Add(new WorkspaceFeatureRepository
+            {
+                WorkspaceFeatureContextId = context.WorkspaceFeatureContextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId,
+                WorktreePath = $@"C:\wt\{i}", BaseCommitSha = $"base{i}", ParentBranchName = "origin/" + parentBranch,
+                CreatedAt = now, State = WorkspaceFeatureRepositoryState.Ready,
+            });
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = context.WorkspaceFeatureContextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId,
+                BranchName = "feature/login", HeadCommit = i == 2 ? "base2" : $"head{i}", BranchHasUpstream = true,
+            });
+            foreach (var remote in remoteBranches)
+                db.RepositoryBranches.Add(new RepositoryBranch { WorkspaceRepositoryId = links[i].WorkspaceRepositoryId, BranchName = "origin/" + remote, IsRemote = true, IsDefault = remote == "main" });
+        }
+
+        await db.SaveChangesAsync();
+        return new Seeded(server, pullRequests, push, workspaceId, context.WorkspaceFeatureContextId, links.Select(l => l.RepositoryId).ToArray());
+    }
+
     [Fact]
-    public async Task A_pull_request_is_opened_from_the_context_s_pushed_branch_and_an_unpushed_one_is_refused()
+    public async Task A_Feature_opens_every_eligible_pull_request_to_its_parent_branch_and_pushes_an_unpushed_branch_first()
+    {
+        var f = await FeatureAsync("develop", "main", "develop");
+        await using var owned = f.Server;
+        await using (var db = await f.Server.CreateDbAsync())
+        {
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.RepositoryId == f.RepositoryIds[1]);
+            await db.WorkspaceRepositoryContextStates.Where(s => s.WorkspaceFeatureContextId == f.ContextId && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.BranchHasUpstream, false));
+        }
+        f.Push.NeedingPush.Add(f.RepositoryIds[1]);
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+
+        // No repository list, no title, no base: the dialog's defaults.
+        var receipt = McpResultReader.Read(await Call(client, "gm_pull_request_create",
+            new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        var title = PullRequestTitleHelper.BuildDefaultTitle("feature/login");
+        Assert.Equal(
+            [(f.RepositoryIds[0], "feature/login", "develop", title), (f.RepositoryIds[1], "feature/login", "develop", title)],
+            f.PullRequests.Created.Select(c => (c.Request.RepositoryId, c.Request.HeadBranch, c.Request.BaseBranch, c.Request.Title)));
+        Assert.All(f.PullRequests.Created, c => Assert.Equal(f.ContextId, c.Context!.Value.Value));
+        var (pushed, synchronized, pushContext) = Assert.Single(f.Push.Pushes);
+        Assert.Equal(new HashSet<int> { f.RepositoryIds[1] }, pushed);
+        Assert.False(synchronized);
+        Assert.Equal(f.ContextId, pushContext);
+
+        var targets = receipt.GetProperty("targets").EnumerateArray().ToList();
+        Assert.Contains("into develop", targets[0].GetProperty("message").GetString());
+        Assert.Contains("branch pushed first", targets[1].GetProperty("message").GetString());
+        // repo2 is still at its branch point: reported, not opened.
+        Assert.Equal("Skipped", targets[2].GetProperty("status").GetString());
+        Assert.StartsWith("NothingToMerge", targets[2].GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task A_parent_branch_that_was_never_pushed_pushes_and_sends_nothing_and_asks_the_user()
+    {
+        var f = await FeatureAsync("embedded-documents", "main");
+        await using var owned = f.Server;
+        f.Push.NeedingPush.Add(f.RepositoryIds[0]);
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+
+        var refused = await Call(client, "gm_pull_request_create", new { workspaceId = f.WorkspaceId, contextId = f.ContextId, title = "Login" });
+
+        Assert.True(refused.IsError);
+        var payload = McpResultReader.Read(refused).Payload;
+        Assert.Equal("ParentBranchNotPublished", payload.GetProperty("reason").GetString());
+        Assert.Equal("ask_user", payload.GetProperty("nextAction").GetString());
+        Assert.Contains("Push embedded-documents first", payload.GetProperty("message").GetString());
+        Assert.Empty(f.PullRequests.Created);
+        Assert.Empty(f.Push.Pushes);
+    }
+
+    [Fact]
+    public async Task A_base_branch_cannot_be_named_and_a_repository_with_nothing_to_merge_is_refused()
+    {
+        var f = await FeatureAsync("develop", "main", "develop");
+        await using var owned = f.Server;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+
+        var named = await Assert.ThrowsAsync<McpProtocolException>(() => Call(client, "gm_pull_request_create",
+            new { workspaceId = f.WorkspaceId, contextId = f.ContextId, baseBranch = "main" }));
+        Assert.Contains("baseBranch", named.Message);
+
+        var nothing = await Call(client, "gm_pull_request_create",
+            new { workspaceId = f.WorkspaceId, contextId = f.ContextId, repositoryIds = new[] { f.RepositoryIds[2] } });
+        Assert.Equal("NothingToMerge", McpResultReader.Read(nothing).Payload.GetProperty("reason").GetString());
+        Assert.Empty(f.PullRequests.Created);
+    }
+
+    [Fact]
+    public async Task A_Workspace_branch_targets_the_branch_it_was_created_from()
     {
         var pullRequests = new RecordingPullRequests();
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests));
@@ -48,23 +201,35 @@ public sealed class McpPullRequestToolTests
         await using (var db = await server.CreateDbAsync())
         {
             var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).OrderBy(l => l.WorkspaceRepositoryId).ToListAsync();
-            db.WorkspaceRepositoryContextStates.AddRange(
-                new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[0].WorkspaceRepositoryId, BranchName = "topic", BranchHasUpstream = true },
-                new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[1].WorkspaceRepositoryId, BranchName = "local-only", BranchHasUpstream = false });
+            foreach (var link in links)
+            {
+                db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId,
+                    BranchName = "topic", BranchHasUpstream = true, DefaultBranchAheadCommits = 2,
+                });
+                db.RepositoryBranches.AddRange(
+                    new RepositoryBranch { WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "origin/main", IsRemote = true, IsDefault = true },
+                    new RepositoryBranch { WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "origin/release/2.4", IsRemote = true });
+            }
+
+            // Only repo0's branch was created by GrayMoon (Prepare Workspace from release/2.4); repo1 has no baseline.
+            db.WorkspaceRepositoryBranchBaselines.Add(new WorkspaceRepositoryBranchBaseline
+            {
+                WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[0].WorkspaceRepositoryId, BranchName = "topic",
+                ParentBranchName = "release/2.4", BaseCommitSha = "abc123", CreatedAtUtc = DateTime.UtcNow,
+            });
             await db.SaveChangesAsync();
             ids = links.Select(l => l.RepositoryId).ToArray();
         }
 
-        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
-        var refused = await Call(client, "gm_pull_request_create", new { workspaceId, repositoryId = ids[1], title = "Add a" });
-        Assert.Equal("BranchNotPushed", McpResultReader.Read(refused).Payload.GetProperty("reason").GetString());
-
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
         var receipt = McpResultReader.Read(await Call(client, "gm_pull_request_create",
-            new { workspaceId, repositoryId = ids[0], title = "Add a", body = "Why.", waitMs = 15000 })).Payload;
+            new { workspaceId, title = "Add a", body = "Why.", draft = true, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        var (request, context) = Assert.Single(pullRequests.Created);
-        Assert.Equal(("topic", "main", "example-org", "Add a"), (request.HeadBranch, request.BaseBranch, request.Owner, request.Title));
-        Assert.Equal(contextId, context!.Value.Value);
+        Assert.Equal(
+            [(ids[0], "release/2.4", "example-org", "Add a", "Why.", true), (ids[1], "main", "example-org", "Add a", "Why.", true)],
+            pullRequests.Created.Select(c => (c.Request.RepositoryId, c.Request.BaseBranch, c.Request.Owner, c.Request.Title, c.Request.Body, c.Request.IsDraft)));
     }
 }

@@ -23,20 +23,20 @@ public sealed class BasicGitPushStrategy(WorkspacePushService workspacePushServi
 
     public async Task PushAsync(
         WorkspacePushRun run,
-        Action<string> setProgress,
+        IProgress<OperationProgress>? progress,
         Action<int, string> onRepoError,
         Action<int, string> onLevelError,
         Action? onAppSideComplete,
         CancellationToken cancellationToken)
     {
-        setProgress("Pushing...");
+        progress.Report("Pushing...");
         var payload = await GetPayloadAsync(run.WorkspaceId, run.ContextId, cancellationToken);
         await workspacePushService.RunPushReposParallelAsync(
             run.WorkspaceId,
             run.ContextId,
             payload,
             run.RepositoryIds,
-            setProgress,
+            progress,
             onRepoError,
             onAppSideComplete: null,
             cancellationToken: cancellationToken);

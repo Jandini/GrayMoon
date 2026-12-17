@@ -264,13 +264,21 @@
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
                                         <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
                                     </div>
-                                    @{ var (step, detail) = ProgressParts(ProgressText(operation, cancelling)); }
-                                    <div class="ai-op-tile__progress-text" title="@ProgressText(operation, cancelling)">
+                                    @{
+                                        // The structured report: its message here, its labeled values in the fixed row below.
+                                        var report = cancelling || operation.ProgressDetail is not { HasDetail: true } ? null : operation.ProgressDetail;
+                                        var (step, detail) = report is null ? ProgressParts(ProgressText(operation, cancelling)) : (null, report.Message);
+                                    }
+                                    <div class="ai-op-tile__progress-text" title="@TileTooltip(operation, report, cancelling)">
                                         @if (step is not null)
                                         {
                                             <span class="ai-op-tile__progress-step">@step</span>
                                         }
                                         <span>@detail</span>
+                                    </div>
+                                    @* Always present and one line high, so the tile keeps its height whatever the report holds. *@
+                                    <div class="ai-op-tile__fields">
+                                        <ProgressFields Progress="report" />
                                     </div>
                                     <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
                                 </article>
@@ -697,6 +705,17 @@
         if (cancelling)
             return "Stopping; the lock is kept until its work returns.";
         return string.IsNullOrWhiteSpace(operation.Progress) ? "Working..." : operation.Progress;
+    }
+
+    /// <summary>
+    /// The tile's tooltip: the progress text, then one line per repository of a structured report (name, pull request,
+    /// CI state, full SHA). The tile itself never lists repositories, so it keeps its height.
+    /// </summary>
+    internal static string TileTooltip(OperationSnapshot operation, OperationProgress? report, bool cancelling)
+    {
+        var text = report?.Message is { Length: > 0 } message ? message : ProgressText(operation, cancelling);
+        var repositories = OperationProgressView.RepositoryLines(report);
+        return repositories.Count == 0 ? text : text + "\n" + string.Join('\n', repositories);
     }
 
     private static string AuthorizationState(MergeAuthorizationState state) => state switch
