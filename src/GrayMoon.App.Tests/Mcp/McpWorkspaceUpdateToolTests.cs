@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GrayMoon.Abstractions.Workspaces;
+using GrayMoon.App.Models;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -113,5 +114,55 @@ public sealed class McpWorkspaceUpdateToolTests
         Assert.Equal("NotSupportedByProfile", McpResultReader.Read(await Call(client, "gm_workspace_update", new { workspaceId }))
             .Payload.GetProperty("reason").GetString());
         Assert.Empty(fake.Calls);
+    }
+
+    /// <summary>
+    /// Triage 2026-12-17, #3: Update and Push took the whole-Workspace lock, so while an agent updated and pushed a
+    /// Feature (minutes, waiting for packages) a person's Fetch was refused in every context. It now locks only the
+    /// Feature; another operation in the Feature and a structural one are still refused.
+    /// </summary>
+    [Fact]
+    public async Task Update_and_push_locks_only_its_Feature_so_a_person_s_Fetch_in_the_Workspace_runs()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (operations, _) = McpFake<IWorkspaceUpdateAndPushOperations>.Create(new()
+        {
+            ["GetDefaultBranchReviewAsync"] = _ => Task.FromResult(new UpdateAndPushDefaultBranchReview([], new HashSet<int>())),
+            ["ExecuteAsync"] = args => RunAsync((UpdateAndPushCommand)args[0]!),
+        });
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton(operations));
+        var (workspaceId, workspaceContextId) = await DotNetWorkspaceAsync(server);
+        int featureId;
+        await using (var db = await server.CreateDbAsync())
+        {
+            var now = DateTime.UtcNow;
+            var feature = new WorkspaceFeature { WorkspaceId = workspaceId, Name = "feature-one", LifecycleState = WorkspaceFeatureLifecycleState.Ready, CreatedAt = now, UpdatedAt = now };
+            db.WorkspaceFeatures.Add(feature);
+            await db.SaveChangesAsync();
+            var context = new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Feature, WorkspaceFeatureId = feature.WorkspaceFeatureId, CreatedAt = now };
+            db.WorkspaceFeatureContexts.Add(context);
+            await db.SaveChangesAsync();
+            featureId = context.WorkspaceFeatureContextId;
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
+        await Call(client, "gm_workspace_update_push", new { workspaceId, contextId = featureId, waitMs = 0 });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(featureId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);
+        Assert.True(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, workspaceContextId, isFeatureContext: false));
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, featureId, isFeatureContext: true));
+        Assert.False(AgentContextLockProbe.StructuralStarts(server, workspaceId));
+
+        gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+
+        async Task<UpdateAndPushExecutionResult> RunAsync(UpdateAndPushCommand command)
+        {
+            entered.SetResult();
+            await gate.Task;
+            return new UpdateAndPushExecutionResult("run", command.WorkspaceId, command.ContextId, UpdateAndPushStatus.NothingToPush, "Update complete. Nothing to push.");
+        }
     }
 }

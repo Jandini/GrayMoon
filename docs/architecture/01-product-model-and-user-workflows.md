@@ -911,7 +911,7 @@ A Feature runs the same flow in isolated worktrees:
 ```text
 1. Open Workspace (special context), make sure it is on the commit to start from
 2. "+" in the context selector -> New Feature -> name (also the branch name)
-3. GrayMoon creates one worktree per repository and selects the new Feature
+3. GrayMoon creates one worktree per repository and selects the new Feature (a Feature an AI agent creates through MCP is not selected)
 4. Open the Feature in an IDE or terminal (Desktop "Open in..." flyout, or the paths directly)
 5. Work, commit, update dependencies, push from the Feature context as usual
 6. Create PR (the target defaults to the branch the Workspace was on when the Feature was created)

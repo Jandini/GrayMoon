@@ -21,7 +21,7 @@ public sealed record AgentSkillFile(string Path, string Template, string Project
 public static class AgentSkillBundle
 {
     /// <summary>Raised when any template changes; an installed bundle that is newer is never downgraded.</summary>
-    public const int Version = 10;
+    public const int Version = 11;
 
     /// <summary>
     /// One folder per client, never two for the same client. Codex reads both <c>.agents/skills</c> and

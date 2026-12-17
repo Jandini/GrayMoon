@@ -20,7 +20,8 @@ public sealed record MergeTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 /// requests carry the versions their merged producers have on the default branch (the push waits for those packages),
 /// then reads the context again. Each merge needs the context's pushed head (upstream set, nothing
 /// outgoing) to equal the provider's head and a clean mergeable state; a pending state (checks of the new push) is
-/// waited for on the App's clock, a conflict or a moved head blocks. A merge whose reply is lost is Unknown and never
+/// waited for on the App's clock (all pull requests of the wave together, against one deadline of
+/// <see cref="MergeTiming.ReadinessTimeout"/>), a conflict or a moved head blocks. A merge whose reply is lost is Unknown and never
 /// sent again. In the Workspace context the merged repositories then return to the default branch (safe returns only),
 /// and the context is refreshed; the next wave reads everything again. The run stops at the first
 /// wave that does not merge (or return) completely, at a repository that needs a pull request, at the wave limit, or
@@ -234,19 +235,23 @@ public sealed class WorkspaceMergeOperations(
             }
 
             // One structured CI report for the whole level: a row per pull request, updated in place, so a wait on the
-            // second pull request never hides the first one's state (issue 4).
+            // second pull request never hides the first one's state (issue 4). All pull requests of the level are
+            // waited for together against one deadline, so the report carries it and a reader shows the time left.
             var highestLevel = plan.Targets.Where(t => t.Level is not null).Select(t => t.Level!.Value).DefaultIfEmpty(level).Max();
-            var checksProgress = new ChecksWaitProgress(progress, OperationStage.Level(level, highestLevel), clock.GetUtcNow());
+            var waitStart = clock.GetUtcNow();
+            var deadline = waitStart + _timing.ReadinessTimeout;
+            var checksProgress = new ChecksWaitProgress(progress, OperationStage.Level(level, highestLevel), waitStart, deadline);
             checksProgress.Seed(current.Select(t => (t.RepositoryName, t.PullRequestNumber, t.HeadCommit)));
-            foreach (var target in current)
+            var notReady = await WaitUntilLevelReadyAsync(run.WorkspaceId, current, deadline, progress, checksProgress, cancellationToken);
+            if (notReady.Count > 0)
             {
-                var ready = await WaitUntilReadyAsync(run.WorkspaceId, target, progress, checksProgress, cancellationToken);
-                if (ready is not null)
-                {
-                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, ready);
-                    return Stop(OperationOutcomeStatus.Blocked,
-                        $"Level {level}: {target.RepositoryName} pull request {target.PullRequestNumber} cannot be merged: {ready} Nothing of the level was merged and the merge run stopped.", wave - 1);
-                }
+                foreach (var (target, reason) in notReady)
+                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, reason);
+                var summary = notReady.Count == 1
+                    ? $"{notReady[0].Target.RepositoryName} pull request {notReady[0].Target.PullRequestNumber} cannot be merged: {notReady[0].Reason}"
+                    : $"{string.Join(", ", notReady.Select(n => $"{n.Target.RepositoryName} pull request {n.Target.PullRequestNumber}"))} were not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes.";
+                return Stop(OperationOutcomeStatus.Blocked,
+                    $"Level {level}: {summary} Nothing of the level was merged and the merge run stopped.", wave - 1);
             }
 
             var mergedNow = new List<int>();
@@ -415,60 +420,85 @@ public sealed class WorkspaceMergeOperations(
     }
 
     /// <summary>
-    /// Null when the pull request can be tried: the provider's head is the pushed head, it has no conflict, and its CI
-    /// passed (or the Workspace or branch has no CI). A pending state is waited for on the App's clock; a conflict, a
-    /// failed check or the timeout is the reason it cannot. Reviews are not judged here: the merge itself is tried.
+    /// Waits for every pull request of a level together: each poll reads all of them that are not ready yet, then
+    /// sleeps once, against the one level <paramref name="deadline"/>. Empty when all of them can be tried: the
+    /// provider's head is the pushed head, there is no conflict, and CI passed (or the Workspace or branch has no CI).
+    /// Otherwise the pull requests that cannot: the first conflict or failed check found (the wait stops at once), or
+    /// every one still not ready at the deadline. Reviews are not judged here: the merge itself is tried.
     /// </summary>
-    private async Task<string?> WaitUntilReadyAsync(int workspaceId, MergeTarget target, IProgress<OperationProgress>? progress, ChecksWaitProgress checksProgress, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<(MergeTarget Target, string Reason)>> WaitUntilLevelReadyAsync(
+        int workspaceId,
+        IReadOnlyList<MergeTarget> targets,
+        DateTimeOffset deadline,
+        IProgress<OperationProgress>? progress,
+        ChecksWaitProgress checksProgress,
+        CancellationToken cancellationToken)
     {
-        var deadline = clock.GetUtcNow() + _timing.ReadinessTimeout;
-        string last = "no answer from the provider";
-        string? reported = null;
+        var waiting = targets.ToList();
+        var last = targets.ToDictionary(t => t.RepositoryId, _ => "no answer from the provider");
+        var reported = new Dictionary<int, string>();
         while (true)
         {
-            var live = await steps.ReadPullRequestAsync(workspaceId, target.RepositoryId, target.PullRequestNumber!.Value, cancellationToken);
-            if (live is not null)
+            foreach (var target in waiting.ToList())
             {
-                var state = live.MergeableState?.ToLowerInvariant();
-                if (!string.Equals(live.HeadSha, target.HeadCommit, StringComparison.OrdinalIgnoreCase))
-                    last = $"the pull request's head {Short(live.HeadSha)} is not the pushed head {Short(target.HeadCommit)}";
-                else if (state is "dirty" or "behind" or "draft" || live.Mergeable == false)
-                    return $"not mergeable ({state ?? "conflicts"}); nothing is overridden.";
-                else if (live.Mergeable is null)
-                    last = "GitHub is still computing whether it can be merged";
-                else
+                var poll = await PollAsync(workspaceId, target, checksProgress, cancellationToken);
+                if (poll.Failure is not null)
+                    return [(target, poll.Failure)];
+                if (poll.Ready)
                 {
-                    var checks = await steps.ReadChecksAsync(workspaceId, target.RepositoryId, target.PullRequestNumber.Value, target.HeadCommit!, target.Branch, cancellationToken);
-                    switch (checks?.State)
-                    {
-                        case MergeChecksState.Failed:
-                            checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, checks.Failed, checks.Running);
-                            return $"CI failed on {Short(target.HeadCommit)} ({checks.Detail}).";
-                        case MergeChecksState.Passed or MergeChecksState.NoChecks or MergeChecksState.NotGated:
-                            checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, 0, 0);
-                            return null;
-                        case null:
-                            last = "GitHub did not answer for the checks";
-                            break;
-                        default:
-                            // CI is reported as the level's structured rows (issue 4), not as text with a commit id.
-                            checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, checks.Failed, checks.Running);
-                            last = $"waiting for CI ({checks.Detail})";
-                            reported = last;
-                            break;
-                    }
+                    waiting.Remove(target);
+                    continue;
                 }
+
+                last[target.RepositoryId] = poll.Waiting!;
+                // CI is reported as the level's structured rows (issue 4); any other wait as one line, once per change.
+                if (!poll.ShownAsRow && reported.GetValueOrDefault(target.RepositoryId) != poll.Waiting)
+                    progress.Report($"{target.RepositoryName}: {poll.Waiting}");
+                reported[target.RepositoryId] = poll.Waiting!;
             }
 
-            if (last != reported)
-            {
-                progress.Report($"{target.RepositoryName}: {last}");
-                reported = last;
-            }
-
+            if (waiting.Count == 0)
+                return [];
             if (clock.GetUtcNow() >= deadline)
-                return $"not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes: {last}.";
+            {
+                return [.. waiting.Select(t => (t, $"not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes: {last[t.RepositoryId]}."))];
+            }
+
             await Task.Delay(_timing.Poll, clock, cancellationToken);
+        }
+    }
+
+    /// <summary>One read of a pull request: ready, a reason it cannot be merged, or what it still waits for.</summary>
+    private sealed record ReadinessPoll(bool Ready, string? Failure, string? Waiting, bool ShownAsRow);
+
+    private async Task<ReadinessPoll> PollAsync(int workspaceId, MergeTarget target, ChecksWaitProgress checksProgress, CancellationToken cancellationToken)
+    {
+        var live = await steps.ReadPullRequestAsync(workspaceId, target.RepositoryId, target.PullRequestNumber!.Value, cancellationToken);
+        if (live is null)
+            return new(false, null, "no answer from the provider", false);
+
+        var state = live.MergeableState?.ToLowerInvariant();
+        if (!string.Equals(live.HeadSha, target.HeadCommit, StringComparison.OrdinalIgnoreCase))
+            return new(false, null, $"the pull request's head {Short(live.HeadSha)} is not the pushed head {Short(target.HeadCommit)}", false);
+        if (state is "dirty" or "behind" or "draft" || live.Mergeable == false)
+            return new(false, $"not mergeable ({state ?? "conflicts"}); nothing is overridden.", null, false);
+        if (live.Mergeable is null)
+            return new(false, null, "GitHub is still computing whether it can be merged", false);
+
+        var checks = await steps.ReadChecksAsync(workspaceId, target.RepositoryId, target.PullRequestNumber.Value, target.HeadCommit!, target.Branch, cancellationToken);
+        switch (checks?.State)
+        {
+            case MergeChecksState.Failed:
+                checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, checks.Failed, checks.Running);
+                return new(false, $"CI failed on {Short(target.HeadCommit)} ({checks.Detail}).", null, true);
+            case MergeChecksState.Passed or MergeChecksState.NoChecks or MergeChecksState.NotGated:
+                checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, 0, 0);
+                return new(true, null, null, true);
+            case null:
+                return new(false, null, "GitHub did not answer for the checks", false);
+            default:
+                checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, checks.Failed, checks.Running);
+                return new(false, null, $"waiting for CI ({checks.Detail})", true);
         }
     }
 

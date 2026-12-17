@@ -12,6 +12,9 @@ public interface IWorkspaceFeatureOperations
     /// Feature dialog passes its checkbox. Repair still follows the definition switch.
     /// <paramref name="watchCodeGraphBuild"/> false starts the index without following its build in the overlay
     /// terminal, so the operation ends when the Feature is ready (MCP); the build goes on in the Worker either way.
+    /// <paramref name="selectAsWorkspaceContext"/> true (the New Feature dialog) stores the new Feature as the
+    /// Workspace's selected context, so the next page opened without <c>?context=</c> shows it. <c>gm_feature_create</c>
+    /// passes false: a Feature an AI agent creates never changes the context the person has selected.
     /// </summary>
     Task<CreateFeatureResult> CreateFeatureAsync(
         int workspaceId,
@@ -20,7 +23,8 @@ public interface IWorkspaceFeatureOperations
         IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default,
         bool? createCodeGraphIndex = null,
-        bool watchCodeGraphBuild = true);
+        bool watchCodeGraphBuild = true,
+        bool selectAsWorkspaceContext = true);
 
     /// <summary>
     /// What the Remove Feature dialog shows when it opens: stored facts only, with no Worker command and no pull

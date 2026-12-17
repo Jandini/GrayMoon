@@ -10,7 +10,29 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 
 internal static class McpMerge
 {
+    /// <summary>
+    /// The merge run of the Workspace context. It stays structural: after each wave its Sync of the special Workspace
+    /// links the repositories the Workspace definition (<c>graymoon.json</c>) adds, imports its version files and
+    /// records tag pins in it, and its Return to Default recomputes the Workspace state; all of that is Workspace-wide.
+    /// </summary>
     public static OperationDescriptor Intent { get; } = new("merge.run", OperationRisk.Destructive, Structural: true, "Merging...");
+
+    /// <summary>
+    /// The merge run of a Feature: Update and Push of a level, the merges and a Sync of the Feature only. It returns
+    /// nothing to the default branch and a Feature's Sync never touches the Workspace definition, so it locks only the
+    /// Feature (triage 2026-12-17, #3).
+    /// </summary>
+    public static OperationDescriptor FeatureIntent { get; } = Intent with
+    {
+        Structural = false,
+        ScopeReason = McpMutationStarts.ContextPublishScopeReason,
+    };
+
+    /// <summary>The descriptor of a merge run in <paramref name="context"/>.</summary>
+    public static OperationDescriptor IntentOf(McpContextRef context) => context.IsWorkspace ? Intent : FeatureIntent;
+
+    /// <summary>The lock of a merge run in <paramref name="context"/>: the whole Workspace for the Workspace context, else the Feature.</summary>
+    public static OperationScope ScopeOf(McpContextRef context) => McpMutationStarts.ScopeOf(context, IntentOf(context));
 
     /// <summary>Merging, committing and pushing: the workflow needs every one of them.</summary>
     public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
@@ -279,7 +301,7 @@ public sealed class MergeExecuteTool(
         var workspaceId = context.Workspace.WorkspaceId;
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
         // One operation per authorization, whatever key or wait a call passes: calling again follows the same run.
-        var start = McpMutationStarts.Start(call, McpMerge.Intent, OperationScope.Structural(workspaceId)) with
+        var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context), McpMerge.ScopeOf(context)) with
         {
             IdempotencyKey = $"authorization:{authorizationId}",
             ArgumentsFingerprint = McpApprovalGate.Hash([McpMerge.Intent.Intent, context.ContextId.ToString(System.Globalization.CultureInfo.InvariantCulture), authorizationId]),

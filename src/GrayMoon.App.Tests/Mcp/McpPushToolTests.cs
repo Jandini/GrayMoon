@@ -20,6 +20,11 @@ public sealed class McpPushToolTests
     {
         public List<(IReadOnlySet<int> Ids, bool Synchronized)> Pushes { get; } = [];
 
+        /// <summary>When set, a push signals <see cref="Entered"/> and then waits for it, holding the operation's lock.</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public Task<WorkspacePushPlan> GetPlanAsync(int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel = null, CancellationToken cancellationToken = default, IProgress<OperationProgress>? progress = null) =>
             Task.FromResult(new WorkspacePushPlan(new HashSet<int>(), new HashSet<string>(), false));
 
@@ -30,7 +35,8 @@ public sealed class McpPushToolTests
             IProgress<OperationProgress>? progress = null, IReadOnlySet<int>? syncedRepoIds = null, CancellationToken cancellationToken = default, string? runId = null, bool restorePackages = true)
         {
             Pushes.Add((repositoryIds, synchronizedPush));
-            return Task.FromResult(OperationResult.Ok());
+            Entered.TrySetResult();
+            return Gate is { } gate ? gate.Task.ContinueWith(_ => OperationResult.Ok(), TaskScheduler.Default) : Task.FromResult(OperationResult.Ok());
         }
 
         public Task<OperationResult> PushPendingAsync(int workspaceId, WorkspaceFeatureContextId contextId, bool synchronizedPush, IProgress<OperationProgress>? progress = null, CancellationToken cancellationToken = default, bool restorePackages = true) =>
@@ -88,6 +94,45 @@ public sealed class McpPushToolTests
         var (pushed, synchronized) = Assert.Single(push.Pushes);
         Assert.Equal(new HashSet<int> { ids[0], ids[1] }, pushed);
         Assert.False(synchronized);
+    }
+
+    /// <summary>
+    /// Triage 2026-12-17, #3: an agent's push took the whole-Workspace lock, so a person's Fetch was refused in every
+    /// context while it ran (for minutes while it waits for packages). It now locks only its own context.
+    /// </summary>
+    [Fact]
+    public async Task A_push_locks_only_its_context_so_a_person_s_Fetch_in_another_context_runs()
+    {
+        var (server, push, workspaceId, contextId, _) = await StartAsync();
+        await using var _ = server;
+        var feature = await AddFeatureAsync(server, workspaceId);
+        push.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
+        var planId = McpResultReader.Read(await Call(client, "gm_push_plan", new { workspaceId, contextId })).Payload.GetProperty("planId").GetString();
+
+        await Call(client, "gm_push_execute", new { workspaceId, contextId, planId, waitMs = 0 });
+        await push.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(contextId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);
+        Assert.True(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, feature, isFeatureContext: true));
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, contextId, isFeatureContext: false));
+        Assert.False(AgentContextLockProbe.StructuralStarts(server, workspaceId));
+
+        push.Gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+    }
+
+    private static async Task<int> AddFeatureAsync(McpTestServer server, int workspaceId)
+    {
+        await using var db = await server.CreateDbAsync();
+        var now = DateTime.UtcNow;
+        var feature = new WorkspaceFeature { WorkspaceId = workspaceId, Name = "feature-one", LifecycleState = WorkspaceFeatureLifecycleState.Ready, CreatedAt = now, UpdatedAt = now };
+        db.WorkspaceFeatures.Add(feature);
+        await db.SaveChangesAsync();
+        var context = new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Feature, WorkspaceFeatureId = feature.WorkspaceFeatureId, CreatedAt = now };
+        db.WorkspaceFeatureContexts.Add(context);
+        await db.SaveChangesAsync();
+        return context.WorkspaceFeatureContextId;
     }
 
     [Fact]

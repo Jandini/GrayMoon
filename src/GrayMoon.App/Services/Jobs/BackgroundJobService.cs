@@ -279,16 +279,18 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     /// <summary>
     /// The card's text: the agent, the operation it runs (its intent's label, which stays the same for the whole run)
     /// and, when the operation reported one, where it is now (its level, or what it waits for), so the person can
-    /// judge whether to wait or abort.
+    /// judge whether to wait or abort. No quotation marks: each text is its own sentence, its trailing dots removed.
     /// </summary>
     internal static string AiConflictText(WorkspaceOperation operation)
     {
-        var label = operation.Descriptor.DisplayText.Trim();
-        var progress = operation.DisplayMessage.Trim();
+        var label = Sentence(operation.Descriptor.DisplayText);
+        var progress = Sentence(operation.DisplayMessage);
         var now = progress.Length == 0 || string.Equals(progress, label, StringComparison.Ordinal)
             ? ""
-            : $", now \"{progress}\"";
-        return $"{operation.Actor.Label} is running \"{label}\"{now}. Wait for it to finish and try again, or abort it.";
+            : $" Now {progress}.";
+        return $"{operation.Actor.Label} is running {label}.{now} Wait for it to finish and try again, or abort it.";
+
+        static string Sentence(string text) => text.Trim().TrimEnd('.', '\u2026', ' ');
     }
 
     private bool TryGetMatchingOperation(string jobKey, out WorkspaceOperation? operation)

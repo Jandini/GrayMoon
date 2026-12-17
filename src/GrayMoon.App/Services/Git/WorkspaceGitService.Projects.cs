@@ -91,15 +91,20 @@ public sealed partial class WorkspaceGitService
             }
         }));
 
-        var repoIdsToUpdate = syncResults.Select(r => r.RepositoryId).ToList();
-        var linksToUpdate = await _dbContext.WorkspaceRepositories
-            .Where(wr => wr.WorkspaceId == workspaceId && repoIdsToUpdate.Contains(wr.RepositoryId))
-            .ToListAsync(cancellationToken);
-        foreach (var r in syncResults)
+        // The shared link is the special Workspace's own row: a Feature's scan never writes it (Feature-context scoping,
+        // and a Feature's Update runs beside other contexts under its own lock).
+        if (await IsSpecialWorkspaceContextAsync(workspaceId, contextId, cancellationToken))
         {
-            var link = linksToUpdate.FirstOrDefault(l => l.RepositoryId == r.RepositoryId);
-            if (link != null && r.ProjectsDetail is not null)
-                link.RepositoryType = ComputeRepositoryType(r.ProjectsDetail);
+            var repoIdsToUpdate = syncResults.Select(r => r.RepositoryId).ToList();
+            var linksToUpdate = await _dbContext.WorkspaceRepositories
+                .Where(wr => wr.WorkspaceId == workspaceId && repoIdsToUpdate.Contains(wr.RepositoryId))
+                .ToListAsync(cancellationToken);
+            foreach (var r in syncResults)
+            {
+                var link = linksToUpdate.FirstOrDefault(l => l.RepositoryId == r.RepositoryId);
+                if (link != null && r.ProjectsDetail is not null)
+                    link.RepositoryType = ComputeRepositoryType(r.ProjectsDetail);
+            }
         }
 
         // Projects, edges, levels and the staged repository types commit together; a failed or unscanned repository is left as it was.
@@ -156,10 +161,13 @@ public sealed partial class WorkspaceGitService
 
         var projectsDetail = GetAuthoritativeProjectsDetail(response.Data);
 
-        var link = await _dbContext.WorkspaceRepositories
-            .FirstOrDefaultAsync(wr => wr.WorkspaceId == workspaceId && wr.RepositoryId == repositoryId, cancellationToken);
-        if (link != null && projectsDetail is not null)
-            link.RepositoryType = ComputeRepositoryType(projectsDetail);
+        if (projectsDetail is not null && await IsSpecialWorkspaceContextAsync(workspaceId, contextId, cancellationToken))
+        {
+            var link = await _dbContext.WorkspaceRepositories
+                .FirstOrDefaultAsync(wr => wr.WorkspaceId == workspaceId && wr.RepositoryId == repositoryId, cancellationToken);
+            if (link != null)
+                link.RepositoryType = ComputeRepositoryType(projectsDetail);
+        }
 
         await _workspaceProjectRepository.ReconcileProjectSnapshotAsync(
             workspaceId,

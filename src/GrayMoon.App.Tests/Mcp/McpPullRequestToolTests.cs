@@ -23,15 +23,23 @@ public sealed class McpPullRequestToolTests
     {
         public List<(CreatePullRequestRequest Request, WorkspaceFeatureContextId? Context)> Created { get; } = [];
 
-        public Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(int workspaceId, IReadOnlyList<CreatePullRequestRequest> requests,
+        /// <summary>When set, a create signals <see cref="Entered"/> and then waits for it, holding the operation's lock.</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(int workspaceId, IReadOnlyList<CreatePullRequestRequest> requests,
             IProgress<CreatePullRequestProgress>? progress, CancellationToken cancellationToken, WorkspaceFeatureContextId? contextId = null)
         {
             Created.AddRange(requests.Select(r => (r, contextId)));
-            return Task.FromResult<IReadOnlyList<CreatePullRequestResult>>(requests.Select(r => new CreatePullRequestResult
+            Entered.TrySetResult();
+            if (Gate is { } gate)
+                await gate.Task;
+            return requests.Select(r => new CreatePullRequestResult
             {
                 RepositoryId = r.RepositoryId, RepositoryName = r.RepositoryName, Success = true, PullRequestNumber = 7,
                 PullRequestUrl = $"https://github.com/example-org/{r.RepositoryName}/pull/7",
-            }).ToList());
+            }).ToList();
         }
 
         public Task<MergeResult> MergeAsync(int workspaceId, int repositoryId, int prNumber, MergeMethod method, string? expectedHeadSha, CancellationToken cancellationToken, WorkspaceFeatureContextId? contextId = null) => throw new NotSupportedException();
@@ -153,6 +161,37 @@ public sealed class McpPullRequestToolTests
         // repo2 is still at its branch point: reported, not opened.
         Assert.Equal("Skipped", targets[2].GetProperty("status").GetString());
         Assert.StartsWith("NothingToMerge", targets[2].GetProperty("message").GetString());
+    }
+
+    /// <summary>
+    /// Triage 2026-12-17, #3: creating pull requests took the whole-Workspace lock, so a person's Fetch was refused in
+    /// every context while the agent pushed and opened them. It now locks only the Feature it works in.
+    /// </summary>
+    [Fact]
+    public async Task Creating_pull_requests_locks_only_the_Feature_so_a_person_s_Fetch_in_the_Workspace_runs()
+    {
+        var f = await FeatureAsync("develop", "main", "develop");
+        await using var owned = f.Server;
+        f.PullRequests.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int workspaceContextId;
+        await using (var db = await f.Server.CreateDbAsync())
+        {
+            workspaceContextId = await db.WorkspaceFeatureContexts
+                .Where(c => c.WorkspaceId == f.WorkspaceId && c.Kind == WorkspaceFeatureContextKind.Workspace)
+                .Select(c => c.WorkspaceFeatureContextId).SingleAsync();
+        }
+
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+        await Call(client, "gm_pull_request_create", new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 0 });
+        await f.PullRequests.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(f.ContextId, AgentContextLockProbe.Running(f.Server, f.WorkspaceId).Scope.ContextId?.Value);
+        Assert.True(AgentContextLockProbe.PersonFetchStarts(f.Server, f.WorkspaceId, workspaceContextId, isFeatureContext: false));
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(f.Server, f.WorkspaceId, f.ContextId, isFeatureContext: true));
+        Assert.False(AgentContextLockProbe.StructuralStarts(f.Server, f.WorkspaceId));
+
+        f.PullRequests.Gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(f.Server, f.WorkspaceId);
     }
 
     [Fact]

@@ -53,7 +53,8 @@ public sealed partial class WorkspaceFeatureOperations(
         IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default,
         bool? createCodeGraphIndex = null,
-        bool watchCodeGraphBuild = true)
+        bool watchCodeGraphBuild = true,
+        bool selectAsWorkspaceContext = true)
     {
         var name = (featureName ?? string.Empty).Trim();
         var validationError = FeatureNameValidator.Validate(name);
@@ -79,7 +80,7 @@ public sealed partial class WorkspaceFeatureOperations(
                     var overlayProgress = BindOverlayProgress(op, progress);
                     var indexCodeGraph = createCodeGraphIndex ?? await ShouldIndexCodeGraphByDefaultAsync(workspaceId, linked.Token);
                     var result = await CreateFeatureCoreAsync(
-                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph);
+                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph, selectAsWorkspaceContext);
                     logger.FeatureOperationFinished(
                         "Create", workspaceId, result.WorkspaceFeatureId, result.ContextId?.Value, name, startedAt,
                         result.Success ? "Succeeded" : result.Condition ?? "Failed", result.Error);
@@ -126,7 +127,8 @@ public sealed partial class WorkspaceFeatureOperations(
         string name,
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken,
-        bool createCodeGraphIndex)
+        bool createCodeGraphIndex,
+        bool selectAsWorkspaceContext)
     {
         var stageStart = Stopwatch.GetTimestamp();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -514,7 +516,9 @@ public sealed partial class WorkspaceFeatureOperations(
                 await SetWorktreeHookSyncHoldAsync(contextId, hold: false, CancellationToken.None);
             }
 
-            await selectedContextService.SetSelectedAsync(workspaceId, contextId, cancellationToken);
+            // Only the New Feature dialog selects the new Feature; an MCP create leaves the person's selection as it is.
+            if (selectAsWorkspaceContext)
+                await selectedContextService.SetSelectedAsync(workspaceId, contextId, cancellationToken);
             if (createCodeGraphIndex)
                 await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
             await WriteMcpContextFilesAsync(workspaceId, cancellationToken);

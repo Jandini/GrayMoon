@@ -27,7 +27,8 @@ public sealed class WorkspaceUpdateAndPushTool(
 {
     public const McpCapabilities Needed = McpCapabilities.Commit | McpCapabilities.RemotePush;
 
-    public static OperationDescriptor Intent { get; } = new("workspace.update-push", OperationRisk.Remote, Structural: true, "Updating and pushing...");
+    public static OperationDescriptor Intent { get; } = new("workspace.update-push", OperationRisk.Remote, Structural: false, "Updating and pushing...",
+        McpMutationStarts.ContextPublishScopeReason);
 
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_update_push",
@@ -80,7 +81,7 @@ public sealed class WorkspaceUpdateAndPushTool(
         var command = new StartUpdateAndPush(workspaceId, contextId, maxLevel, commitMessage, IncludeDepsInCommitMessage: true, RestorePackages: false,
             Origin: "mcp", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds);
         var names = (await reads.LoadAsync(context, null, cancellationToken)).ToDictionary(r => r.RepositoryId, r => r.Name);
-        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent)), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var repositoryErrors = new ConcurrentDictionary<int, string>();

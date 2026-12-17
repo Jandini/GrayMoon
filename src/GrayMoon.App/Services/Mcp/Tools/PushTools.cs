@@ -20,7 +20,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// </summary>
 public static class McpPushPlans
 {
-    public static OperationDescriptor Push { get; } = new("workspace.push", OperationRisk.Remote, Structural: true, "Pushing...");
+    public static OperationDescriptor Push { get; } = new("workspace.push", OperationRisk.Remote, Structural: false, "Pushing...", McpMutationStarts.ContextPublishScopeReason);
 
     /// <summary>
     /// The optional selection of both push tools. The plan id is a hash of the planned repositories, so an execute
@@ -176,7 +176,7 @@ public sealed class PushExecuteTool(
         if (McpPushPlans.RefuseEmptySelection(selection) is { } empty)
             return empty;
         var synchronized = (await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesDependencyAwarePush;
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpPushPlans.Push, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, McpPushPlans.Push, McpMutationStarts.ScopeOf(context, McpPushPlans.Push)), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var policy = scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>();

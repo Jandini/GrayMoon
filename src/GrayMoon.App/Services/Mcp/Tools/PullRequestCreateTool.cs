@@ -33,7 +33,8 @@ public sealed class PullRequestCreateTool(
 {
     public const int MaxPullRequests = 50;
 
-    public static OperationDescriptor Intent { get; } = new("pull-request.create", OperationRisk.Remote, Structural: true, "Creating pull requests...");
+    public static OperationDescriptor Intent { get; } = new("pull-request.create", OperationRisk.Remote, Structural: false, "Creating pull requests...",
+        McpMutationStarts.ContextPublishScopeReason);
 
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_create",
@@ -180,7 +181,7 @@ public sealed class PullRequestCreateTool(
         if (planned.Any(p => NeedsPush(p.Repository)) && McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var start = McpMutationStarts.Start(call, Intent, OperationScope.Structural(context!.Workspace.WorkspaceId));
+        var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context!, Intent));
         return await operations.StartAsync(start, async (op, ct) =>
         {
             // Read again under the lock: what was checked may have moved, and a pull request may exist by now.

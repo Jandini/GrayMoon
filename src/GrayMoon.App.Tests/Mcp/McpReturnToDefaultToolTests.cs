@@ -116,7 +116,8 @@ public sealed class McpReturnToDefaultToolTests
         // The whole Workspace means every repository off its default branch; repo3 is on main and is never read.
         Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1], f.RepositoryIds[2]], Assert.Single(f.Analyses).Order().ToArray());
         Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Returned(f));
-        Assert.All(f.Executions, e => Assert.False(e.Options.DeleteRemoteBranch || e.Options.CloseOpenPullRequest));
+        // Decided 2026-12-17: a remote branch with nothing to lose goes as the dialog does, without the push permission.
+        Assert.All(f.Executions, e => Assert.True(e.Options.DeleteRemoteBranch && !e.Options.CloseOpenPullRequest));
         // Force only for the merged pull request; the branch with nothing beyond the default branch is deleted without it.
         Assert.Equal([f.RepositoryIds[0]], f.Executions.Single(e => e.Options.AllowForceDeleteLocalBranch).Ids);
         Assert.Equal([f.RepositoryIds[1]], f.Executions.Single(e => !e.Options.AllowForceDeleteLocalBranch).Ids);
@@ -191,46 +192,10 @@ public sealed class McpReturnToDefaultToolTests
         Assert.Empty(f.Executions);
     }
 
+    // Decided 2026-12-17: the remote delete does not depend on the push permission. The old code refused an explicit
+    // true without it, and with the argument left out kept the remote branches and reported the remote step as skipped.
     [Fact]
-    public async Task Remote_branches_need_the_push_permission_and_go_only_for_a_merged_pull_request()
-    {
-        var f = await StartAsync();
-        await using var owned = f.Server;
-        await using var local = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Local));
-        await using var push = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Local | McpCapabilities.RemotePush));
-
-        var refused = McpResultReader.Read(await Call(local, "gm_return_to_default", new { workspaceId = f.WorkspaceId, deleteRemoteBranches = true })).Payload;
-        Assert.Equal("CapabilityRequired", refused.GetProperty("reason").GetString());
-        Assert.Empty(f.Executions);
-
-        var receipt = McpResultReader.Read(await Call(push, "gm_return_to_default",
-            new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[0], f.RepositoryIds[1] }, deleteRemoteBranches = true, waitMs = 15000 })).Payload;
-
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal([f.RepositoryIds[0]], f.Executions.Single(e => e.Options.DeleteRemoteBranch).Ids);
-        Assert.Equal([f.RepositoryIds[1]], f.Executions.Single(e => !e.Options.DeleteRemoteBranch).Ids);
-    }
-
-    // MCP parity (2026-12-17): the Return to Default dialog ticks "delete remote branches"; MCP kept them unless asked.
-    [Fact]
-    public async Task By_default_the_remote_branch_of_a_merged_pull_request_goes_as_the_dialog_does()
-    {
-        var f = await StartAsync();
-        await using var owned = f.Server;
-        await using var push = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Local | McpCapabilities.RemotePush));
-
-        var receipt = McpResultReader.Read(await Call(push, "gm_return_to_default",
-            new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[0], f.RepositoryIds[1] }, waitMs = 15000 })).Payload;
-
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal([f.RepositoryIds[0]], f.Executions.Single(e => e.Options.DeleteRemoteBranch).Ids);
-        // Nothing beyond the default branch and no merged pull request: returned, its remote branch kept without review.
-        Assert.Equal([f.RepositoryIds[1]], f.Executions.Single(e => !e.Options.DeleteRemoteBranch).Ids);
-        Assert.DoesNotContain("skipped", receipt.GetProperty("summary").GetString());
-    }
-
-    [Fact]
-    public async Task Without_the_push_permission_the_local_part_runs_and_the_remote_step_is_reported_as_skipped()
+    public async Task Without_the_push_permission_safe_remote_branches_go_as_the_dialog_does()
     {
         var f = await StartAsync();
         await using var owned = f.Server;
@@ -238,15 +203,65 @@ public sealed class McpReturnToDefaultToolTests
         var selection = new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[0], f.RepositoryIds[1] } };
 
         var plan = McpResultReader.Read(await Call(local, "gm_return_to_default_plan", selection)).Payload;
-        Assert.Contains("remote step was skipped", plan.GetProperty("payload").GetProperty("remoteStep").GetString());
+        Assert.All(plan.GetProperty("payload").GetProperty("repositories").EnumerateArray(),
+            r => Assert.True(r.GetProperty("deletesRemoteBranch").GetBoolean()));
 
         var receipt = McpResultReader.Read(await Call(local, "gm_return_to_default",
-            new { selection.workspaceId, selection.repositoryIds, waitMs = 15000 })).Payload;
+            new { selection.workspaceId, selection.repositoryIds, deleteRemoteBranches = true, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Returned(f));
+        Assert.All(f.Executions, e => Assert.True(e.Options.DeleteRemoteBranch));
+        Assert.DoesNotContain("skipped", receipt.GetProperty("summary").GetString());
+    }
+
+    [Fact]
+    public async Task An_explicit_false_keeps_the_remote_branches()
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        await using var local = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Local));
+
+        var receipt = McpResultReader.Read(await Call(local, "gm_return_to_default",
+            new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[0], f.RepositoryIds[1] }, deleteRemoteBranches = false, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Returned(f));
         Assert.All(f.Executions, e => Assert.False(e.Options.DeleteRemoteBranch));
-        Assert.Contains("remote step was skipped", receipt.GetProperty("summary").GetString());
+        Assert.All(receipt.GetProperty("targets").EnumerateArray(), t => Assert.Contains("remote branch was kept", t.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public async Task A_remote_branch_that_could_hold_work_goes_only_after_the_person_approved_it()
+    {
+        // repo1 has nothing beyond the default branch, but its remote branch has commits that were never pulled.
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        var ids = f.RepositoryIds;
+        f.Analyze[0] = requested => PlanOf(f.WorkspaceId,
+            new[] { Repo(ids[1], "alpha-repo1", ahead: 0, prState: null, incoming: 2) }.Where(r => requested.Contains(r.RepositoryId)).ToArray());
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
+        var selection = new { workspaceId = f.WorkspaceId, repositoryIds = new[] { ids[1] } };
+
+        var unapproved = McpResultReader.Read(await Call(client, "gm_return_to_default", new { selection.workspaceId, selection.repositoryIds, waitMs = 15000 })).Payload;
+        Assert.Equal("Blocked", unapproved.GetProperty("outcome").GetString());
+        Assert.Empty(f.Executions);
+
+        var plan = McpResultReader.Read(await Call(client, "gm_return_to_default_plan", selection)).Payload;
+        var repo = plan.GetProperty("payload").GetProperty("repositories").EnumerateArray().Single();
+        Assert.Equal("needs_review", repo.GetProperty("status").GetString());
+        Assert.True(repo.GetProperty("deletesRemoteBranch").GetBoolean());
+        var approvalId = plan.GetProperty("approvalId").GetString()!;
+        var store = f.Server.Services.GetRequiredService<OperationApprovalStore>();
+        Assert.Contains("remote branch is deleted too in: alpha-repo1", (await store.GetAsync(approvalId))!.Summary);
+        Assert.True(await store.ApproveAsync(approvalId));
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_return_to_default", new { selection.workspaceId, selection.repositoryIds, approvalId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        var run = Assert.Single(f.Executions);
+        Assert.Equal([ids[1]], run.Ids);
+        Assert.True(run.Options.DeleteRemoteBranch);
     }
 
     [Fact]
@@ -345,20 +360,25 @@ public sealed class McpReturnToDefaultToolTests
         var unmerged = McpReturnToDefault.Classify(Repo(1, "r", 0, "open"), deleteRemoteBranches: true, pullRequestRefreshFailed: false);
 
         Assert.Equal(McpReturnToDefault.Kind.NeedsReview, merged.Kind);
+        // Nothing beyond the default branch and every remote commit pulled: nothing to lose, so the remote branch goes.
         Assert.Equal(McpReturnToDefault.Kind.Safe, unmerged.Kind);
-        Assert.False(unmerged.DeleteRemote);
+        Assert.True(unmerged.DeleteRemote);
     }
 
-    // With remote deletion on by default, what an unmerged branch's remote copy holds must not turn a safe local return
-    // into one that needs review: without review that copy is kept anyway.
+    // Decided 2026-12-17: the remote branch goes with the return, as the dialog does. When it holds (or may hold)
+    // commits that were not pulled, deleting it could lose work, so the return needs the person's review and the
+    // approval covers the remote delete. With deleteRemoteBranches false the remote copy stays and the return is safe.
     [Theory]
     [InlineData(null)]
     [InlineData(2)]
-    public void The_remote_copy_of_an_unmerged_branch_is_kept_and_never_makes_a_safe_return_need_review(int? incoming)
+    public void A_remote_copy_that_could_hold_work_needs_review_unless_it_is_kept(int? incoming)
     {
-        var entry = McpReturnToDefault.Classify(Repo(1, "r", 0, "open", incoming: incoming), deleteRemoteBranches: true, pullRequestRefreshFailed: false);
+        var deleted = McpReturnToDefault.Classify(Repo(1, "r", 0, "open", incoming: incoming), deleteRemoteBranches: true, pullRequestRefreshFailed: false);
+        var kept = McpReturnToDefault.Classify(Repo(1, "r", 0, "open", incoming: incoming), deleteRemoteBranches: false, pullRequestRefreshFailed: false);
 
-        Assert.Equal(McpReturnToDefault.Kind.Safe, entry.Kind);
-        Assert.False(entry.DeleteRemote);
+        Assert.Equal(McpReturnToDefault.Kind.NeedsReview, deleted.Kind);
+        Assert.True(deleted.DeleteRemote);
+        Assert.Equal(McpReturnToDefault.Kind.Safe, kept.Kind);
+        Assert.False(kept.DeleteRemote);
     }
 }

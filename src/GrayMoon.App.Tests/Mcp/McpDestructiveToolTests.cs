@@ -306,25 +306,30 @@ public sealed class McpDestructiveToolTests
     }
 
     [Fact]
-    public async Task Without_the_push_permission_the_removal_keeps_the_remote_branches_and_says_so()
+    public async Task Without_the_push_permission_the_approved_removal_still_deletes_the_pushed_branches_the_person_saw()
     {
+        // Decided 2026-12-17: the remote delete does not depend on the agent's push permission. The person's approval
+        // covers it, so the summary they approve names it. The old code kept the remote branches and said the step was skipped.
         var (server, workspaceId, contextId, queue, plan, _) = await StartRemovalAsync();
         plan[0] = PushedPlan;
         await using var owned = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayRemoveOrMerge));
 
         var requested = McpResultReader.Read(await Call(client, "gm_feature_remove_plan", new { workspaceId, contextId })).Payload;
-        Assert.Contains("remote step is skipped", requested.GetProperty("remoteStep").GetString());
+        Assert.True(requested.GetProperty("repositories").EnumerateArray().Single().GetProperty("deletesRemoteBranch").GetBoolean());
         var approvalId = requested.GetProperty("approvalId").GetString()!;
+        var approval = await server.Services.GetRequiredService<OperationApprovalStore>().GetAsync(approvalId);
+        Assert.Contains("delete 1 pushed Feature branches on the remote", approval!.Summary);
         Assert.True(await ApproveAsync(server, approvalId));
         var receipt = McpResultReader.Read(await Call(client, "gm_feature_remove", new { workspaceId, contextId, approvalId, waitMs = 0 })).Payload;
         await queue.Enqueue.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        Assert.False(Assert.Single(queue.Enqueued).Options.DeleteRemoteBranches);
+        Assert.True(Assert.Single(queue.Enqueued).Options.DeleteRemoteBranches);
         queue.Complete(workspaceId, new WorkspaceFeatureContextId(contextId), new OperationResult(true));
         var settled = McpResultReader.Read(await Call(client, "gm_operation_status",
             new { operationId = receipt.GetProperty("operationId").GetString(), waitMs = 15000 })).Payload;
-        Assert.Contains("remote step is skipped", settled.GetProperty("summary").GetString());
+        Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
+        Assert.DoesNotContain("skipped", settled.GetProperty("summary").GetString());
     }
 
     [Fact]

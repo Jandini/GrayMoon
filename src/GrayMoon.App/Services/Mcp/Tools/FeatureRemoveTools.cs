@@ -17,21 +17,13 @@ internal static class FeatureRemoval
     public static string ArgumentsFingerprint(McpContextRef context, bool deleteRemoteBranches) =>
         McpApprovalGate.Hash(Intent.Intent, context.Workspace.WorkspaceId, context.ContextId, deleteRemoteBranches);
 
-    /// <summary>Said in the plan and the receipt when pushed Feature branches stay because this client may not push.</summary>
-    public const string RemoteSkippedNote =
-        "The remote Feature branches are kept: this client may not push, so the remote step is skipped. Ask the user to delete them in GrayMoon.";
-
     /// <summary>
     /// Whether the removal deletes the remote Feature branches, by the Remove dialog's rule: ticked when any repository's
-    /// Feature branch was pushed (<see cref="RemoveFeatureRepositoryPlan.HasRemoteFeatureBranchToDelete"/>). Deleting a
-    /// remote branch needs the push permission; without it the local removal runs and the remote step is skipped.
+    /// Feature branch was pushed (<see cref="RemoveFeatureRepositoryPlan.HasRemoteFeatureBranchToDelete"/>). Decided
+    /// 2026-12-17: this does not depend on the client's push permission. Every removal needs a person's approval, and
+    /// the approved arguments and summary include the remote delete, so that approval covers it.
     /// </summary>
-    public static (bool DeleteRemote, bool RemoteSkipped) RemoteChoice(RemoveFeaturePlan plan, McpCaller caller)
-    {
-        var pushed = plan.Repositories.Any(r => r.HasRemoteFeatureBranchToDelete);
-        var mayPush = caller.Has(McpCapabilities.RemotePush);
-        return (pushed && mayPush, pushed && !mayPush);
-    }
+    public static bool RemoteChoice(RemoveFeaturePlan plan) => plan.Repositories.Any(r => r.HasRemoteFeatureBranchToDelete);
 
     /// <summary>Every fact of the reviewed details that decides what the removal keeps or deletes.</summary>
     public static string EvidenceFingerprint(RemoveFeaturePlan plan) => McpApprovalGate.Hash(
@@ -58,7 +50,7 @@ internal static class FeatureRemoval
 /// inspection per repository and one pull request refresh), shows what each repository holds, and asks a person to
 /// approve the removal in GrayMoon. Changes nothing in any repository. The removal never discards, unlocks or force
 /// deletes: git keeps what it refuses and the receipt names it. Pushed Feature branches are deleted on the remote too,
-/// as the Remove dialog ticks by default, when the client may push.
+/// as the Remove dialog ticks by default, under the same approval (the client's push permission is not needed).
 /// </summary>
 public sealed class FeatureRemovePlanTool(
     McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, OperationApprovalStore approvals, IWorkerBridge worker) : IMcpTool
@@ -90,7 +82,7 @@ public sealed class FeatureRemovePlanTool(
         if (!plan.Success)
             return McpResult.Refused("AnalysisFailed", McpNextAction.AskUser, plan.Error ?? "The Feature's details could not be read. Nothing was requested.");
 
-        var (deleteRemote, remoteSkipped) = FeatureRemoval.RemoteChoice(plan, call.Caller);
+        var deleteRemote = FeatureRemoval.RemoteChoice(plan);
         var repositories = plan.Repositories.Select(r => new
         {
             r.RepositoryName,
@@ -119,7 +111,6 @@ public sealed class FeatureRemovePlanTool(
             plan.PullRequestStatusUnknown,
             Repositories = repositories,
             Effects = "Removes the worktrees and the local Feature branches without force, and deletes the pushed Feature branches on the remote (leased on the reviewed tip), as the Remove dialog does. Nothing is discarded, unlocked or force deleted: a repository git refuses is kept with its reason.",
-            RemoteStep = remoteSkipped ? FeatureRemoval.RemoteSkippedNote : null,
             Message = "Show this to the user and tell them to approve the removal in GrayMoon, on the Agents page, then call gm_feature_remove with the approvalId: it waits for the decision.",
         });
     }
@@ -183,7 +174,7 @@ public sealed class FeatureRemoveTool(
             if (!plan.Success)
                 return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, plan.Error ?? "The Feature's details could not be read again. Nothing was removed.");
 
-            var (deleteRemote, remoteSkipped) = FeatureRemoval.RemoteChoice(plan, call.Caller);
+            var deleteRemote = FeatureRemoval.RemoteChoice(plan);
             var use = await approvals.TryUseAsync(approvalId, call.Caller.GrantId, FeatureRemoval.Intent.Intent, scope,
                 FeatureRemoval.ArgumentsFingerprint(context, deleteRemote), FeatureRemoval.EvidenceFingerprint(plan), ct);
             if (McpApprovalGate.BlockedUnlessGranted(use) is { } blocked)
@@ -203,7 +194,7 @@ public sealed class FeatureRemoveTool(
                 if (!await queue.TryEnqueueAsync(featureContextId, new RemoveFeatureOptions { AnalyzedPlan = plan, DeleteRemoteBranches = deleteRemote }, CancellationToken.None))
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, "This Feature is already being removed. Nothing more was started.");
                 // The removal is not cancellable once queued (as on the page); only shutdown stops the wait.
-                return ToReport(await completed.Task.WaitAsync(lifetime.ApplicationStopping), plan, ct.IsCancellationRequested, remoteSkipped);
+                return ToReport(await completed.Task.WaitAsync(lifetime.ApplicationStopping), plan, ct.IsCancellationRequested);
             }
             finally
             {
@@ -212,14 +203,13 @@ public sealed class FeatureRemoveTool(
         }, cancellationToken);
     }
 
-    internal static OperationOutcomeReport ToReport(OperationResult result, RemoveFeaturePlan plan, bool cancelRequested, bool remoteSkipped = false)
+    internal static OperationOutcomeReport ToReport(OperationResult result, RemoveFeaturePlan plan, bool cancelRequested)
     {
         var names = plan.Repositories.ToDictionary(r => r.WorkspaceRepositoryId, r => r.RepositoryName);
         var targets = (result.RepoErrors ?? new Dictionary<int, string>())
             .Select(e => new OperationTargetResult(names.GetValueOrDefault(e.Key, $"repository {e.Key}"), OperationOutcomeStatus.Failed, e.Value))
             .ToList();
-        var note = (cancelRequested ? " The cancel request came after the removal had started; it finished." : "")
-            + (remoteSkipped ? " " + FeatureRemoval.RemoteSkippedNote : "");
+        var note = cancelRequested ? " The cancel request came after the removal had started; it finished." : "";
         if (!result.Success)
             return new OperationOutcomeReport(OperationOutcomeStatus.Failed, (result.Error ?? "The removal did not complete.") + note, targets);
         if (result.Outcome?.Status is OperationOutcomeStatus.Partial || targets.Count > 0)

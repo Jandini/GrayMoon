@@ -31,6 +31,16 @@ public static class McpWorkspaceIntents
 
 internal static class McpMutationStarts
 {
+    /// <summary>
+    /// Why push, update and push, pull request create and a Feature's merge run lock only their context (triage
+    /// 2026-12-17, #3). They change the context's own checkouts and its own state rows (counts, upstream, projects,
+    /// levels, pull requests, its recompute). What they write that every context shares are facts the lock-free hook
+    /// sync and a context's Fetch write the same way: remote branch rows, package registry matches and the Workspace's
+    /// last sync time.
+    /// </summary>
+    public const string ContextPublishScopeReason =
+        "Pushes, updates and merges only the context's own checkouts and writes that context's state; the shared rows it touches (remote branch rows, package registry matches, last sync time) are written the same way by the lock-free hook sync and Fetch.";
+
     public static McpOperationStart Start(McpToolCall call, OperationDescriptor descriptor, OperationScope scope) => new(
         call.Caller,
         descriptor,
@@ -239,10 +249,11 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
             var progress = op.ToOperationProgress();
             // No CodeGraph argument: the default rule decides, as New Feature with its defaults does. The build is not
-            // followed in the overlay terminal, so the operation ends when the Feature is ready.
+            // followed in the overlay terminal, so the operation ends when the Feature is ready. The new Feature does not
+            // become the Workspace's selected context: only a Feature the person creates in the UI does.
             var result = await features.CreateFeatureAsync(
                 workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
-                createCodeGraphIndex: null, watchCodeGraphBuild: false);
+                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false);
             return ToReport(result);
         }, cancellationToken);
     }

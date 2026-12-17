@@ -16,9 +16,10 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// nothing beyond the default branch, or its pull request is merged and every commit is pushed; there are no
 /// uncommitted changes; and when the remote branch goes, it holds nothing that was not pulled or merged. A count that
 /// is not known is never read as zero. A safe repository is returned with its local branch deleted (with force only for
-/// a merged pull request) and, as the dialog does by default, the remote branch of a merged pull request deleted
-/// (kept when <c>deleteRemoteBranches</c> is false or the client may not push). Anything else needs
-/// a person's one-time approval of exactly those repositories and facts; without it they are never touched.
+/// a merged pull request) and, as the dialog does by default, its remote branch deleted when that holds nothing to
+/// lose (kept only when <c>deleteRemoteBranches</c> is false). The remote delete does not depend on the client's push
+/// permission. Anything else, a remote branch that could hold work included, needs a person's one-time approval of
+/// exactly those repositories and facts, remote delete included; without it they are never touched.
 /// </para>
 /// </summary>
 public static class McpReturnToDefault
@@ -44,26 +45,15 @@ public static class McpReturnToDefault
         McpProperty.Integer("contextId", "Workspace context only; omit."),
         McpProperty.IntegerArray("repositoryIds", "Only these. Omit both filters for all off default.", maxItems: MaxRepositories),
         McpProperty.String("branch", "Only those on this branch.", maxLength: 250),
-        McpProperty.Boolean("deleteRemoteBranches", "Delete remote branches too, as the dialog does. Default true; kept without the push permission."),
+        McpProperty.Boolean("deleteRemoteBranches", "Delete remote branches too, as the dialog does. Default true; false keeps them."),
     ];
 
-    /// <summary>Said in the plan and the receipt when the remote branches stay because this client may not push.</summary>
-    public const string RemoteSkippedNote =
-        "The remote branches were kept: this client may not push, so the remote step was skipped. Ask the user to delete them in GrayMoon.";
-
     /// <summary>
-    /// Whether the remote branches go, as the Return to Default dialog decides: ticked by default. An explicit
-    /// <c>false</c> keeps them; an explicit <c>true</c> without the push permission was refused by
-    /// <see cref="ResolveAsync"/>. With the argument left out and no push permission, the local part runs and the
-    /// remote step is reported as skipped.
+    /// Whether the remote branches go, as the Return to Default dialog decides: ticked by default, and an explicit
+    /// <c>false</c> keeps them. Decided 2026-12-17: this does not depend on the client's push permission. A remote
+    /// branch that could hold work goes only with a person's approval (<see cref="Classify(ReturnToDefaultRepositoryPlan, bool, bool)"/>).
     /// </summary>
-    public static (bool DeleteRemote, bool RemoteSkipped) RemoteChoice(McpToolCall call) =>
-        call.Arguments.BoolOrNull("deleteRemoteBranches") switch
-        {
-            false => (false, false),
-            true => (true, false),
-            null => call.Caller.Has(McpCapabilities.RemotePush) ? (true, false) : (false, true),
-        };
+    public static bool RemoteChoice(McpToolCall call) => call.Arguments.BoolOrNull("deleteRemoteBranches") != false;
 
     /// <summary>The Workspace context the call names, or the refusal to return.</summary>
     public static async Task<(McpContextRef? Context, CallToolResult? Refusal)> ResolveAsync(McpWorkspaceAccess access, McpToolCall call, CancellationToken cancellationToken)
@@ -81,12 +71,6 @@ public static class McpReturnToDefault
             return (null, McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it for the whole Workspace."));
         if (call.Arguments.StringOrNull("branch") is { } branch && string.IsNullOrWhiteSpace(branch))
             return (null, McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "branch is empty. Omit it for the whole Workspace."));
-        if (call.Arguments.BoolOrNull("deleteRemoteBranches") == true && !call.Caller.Has(McpCapabilities.RemotePush))
-        {
-            return (null, McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                McpCapabilityPresets.MissingMessage("Deleting remote branches", McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.RemotePush)),
-                new { missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.RemotePush) }));
-        }
 
         return (context, null);
     }
@@ -174,9 +158,11 @@ public static class McpReturnToDefault
             risks.Add($"{r.UncommittedChangedFileCount} files with uncommitted changes");
 
         var wantsRemoteDelete = deleteRemoteBranches && upstream == true;
-        // Without review the remote branch goes only for a merged pull request: a safe return of an unmerged branch keeps
-        // its remote copy, so what that copy holds cannot turn the local return into one that needs review.
-        if (wantsRemoteDelete && (merged || risks.Count > 0))
+        // The remote branch goes with the local one, as the dialog does. Without review only when it holds nothing to
+        // lose: every commit on it was pulled, so it is on a local tip that is merged at its head or has nothing beyond
+        // the default branch. A remote branch that holds (or may hold) other commits makes the return need review, and
+        // the approval then covers the remote delete.
+        if (wantsRemoteDelete)
         {
             if (r.IncomingCommits is null)
                 risks.Add("whether the remote branch holds commits that were not pulled is not known");
@@ -195,9 +181,9 @@ public static class McpReturnToDefault
         }
 
         // Safe. Force only for a merged pull request; a branch with nothing beyond the default branch is deleted
-        // without force, so git itself keeps it when the stored count was out of date. The remote branch goes only
-        // for a merged pull request; otherwise it is kept and the receipt says so.
-        return new Entry(r, Kind.Safe, merged, wantsRemoteDelete && merged, Force: merged, []);
+        // without force, so git itself keeps it when the stored count was out of date. The remote branch goes too
+        // unless deleteRemoteBranches is false; the checks above found nothing on it to lose.
+        return new Entry(r, Kind.Safe, merged, wantsRemoteDelete, Force: merged, []);
     }
 
     /// <summary>What the approval is for: the Workspace, the remote choice and exactly the repositories reviewed.</summary>
@@ -312,7 +298,7 @@ public sealed class ReturnToDefaultPlanTool(
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var (deleteRemote, remoteSkipped) = McpReturnToDefault.RemoteChoice(call);
+        var deleteRemote = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         if (ids.Count == 0)
             return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { message = "No selected repository is off its default branch. Nothing to return." });
@@ -334,8 +320,7 @@ public sealed class ReturnToDefaultPlanTool(
             needsReview = review.Count,
             pullRequestStateUnknown = plan.PullRequestRefreshFailed ? true : (bool?)null,
             repositories = entries.Select(McpReturnToDefault.Describe),
-            effects = "Each returned repository checks out its default branch, pulls, and deletes the old branch locally. Its remote branch is deleted too unless deleteRemoteBranches is false, and without review only where the pull request is merged. Pull requests are never closed.",
-            remoteStep = remoteSkipped ? McpReturnToDefault.RemoteSkippedNote : null,
+            effects = "Each returned repository checks out its default branch, pulls, and deletes the old branch locally. Its remote branch is deleted too unless deleteRemoteBranches is false: without review only when it holds nothing to lose, otherwise with the person's approval. Pull requests are never closed.",
         };
         if (review.Count == 0)
         {
@@ -355,8 +340,10 @@ public sealed class ReturnToDefaultPlanTool(
             });
         }
 
+        var remoteDeletes = review.Where(e => e.DeleteRemote).Select(e => e.Repository.RepositoryName).ToList();
         var summary = $"Return {review.Count} repositories of {context.Workspace.Name} to the default branch and delete their branches, though commits could be lost: "
-            + string.Join("; ", review.Select(e => $"{e.Repository.RepositoryName} ({e.Repository.CurrentBranch}): {string.Join(", ", e.Risks)}"));
+            + string.Join("; ", review.Select(e => $"{e.Repository.RepositoryName} ({e.Repository.CurrentBranch}): {string.Join(", ", e.Risks)}"))
+            + (remoteDeletes.Count > 0 ? $". The remote branch is deleted too in: {string.Join(", ", remoteDeletes)}." : ". Remote branches are kept.");
         var approval = await approvals.RequestAsync(
             call.Caller.GrantId, McpReturnToDefault.Intent.Intent, McpReturnToDefault.ScopeOf(context),
             McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review), summary, cancellationToken);
@@ -419,7 +406,7 @@ public sealed class ReturnToDefaultTool(
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var (deleteRemote, remoteSkipped) = McpReturnToDefault.RemoteChoice(call);
+        var deleteRemote = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         var scope = McpReturnToDefault.ScopeOf(context!);
         return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope), async (op, ct) =>
@@ -475,8 +462,7 @@ public sealed class ReturnToDefaultTool(
                 : returned == 0 ? OperationOutcomeStatus.Failed
                 : OperationOutcomeStatus.Partial;
             var message = $"Returned {returned} repositories to the default branch; {failed} failed."
-                + (waiting > 0 ? $" {waiting} need a person's review and were left untouched." : "")
-                + (remoteSkipped && run.Any(e => e.Repository.HasUpstream) ? " " + McpReturnToDefault.RemoteSkippedNote : "");
+                + (waiting > 0 ? $" {waiting} need a person's review and were left untouched." : "");
             return new OperationOutcomeReport(status, message, targets);
         }, cancellationToken);
     }

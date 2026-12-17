@@ -137,8 +137,9 @@ public sealed class RepositoriesContextJobsTests
         Assert.Equal(BackgroundJobService.AiConflictKey, card.Key);
         Assert.Contains("Example agent", card.Text);
         // The operation by its intent's label, and where it is now: the progress alone did not say what runs.
-        Assert.Contains("\"Updating and pushing...\"", card.Text);
-        Assert.Contains("Waiting for CI on level 2", card.Text);
+        // No quotation marks around either (2026-12-17): plain sentences.
+        Assert.Equal("Example agent is running Updating and pushing. Now Waiting for CI on level 2. Wait for it to finish and try again, or abort it.", card.Text);
+        Assert.DoesNotContain("\"", card.Text);
 
         release.SetResult();
         await agent.WhenCompleted;

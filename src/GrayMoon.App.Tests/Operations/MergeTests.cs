@@ -642,6 +642,81 @@ public sealed class MergeEngineTests
         Assert.Contains(checkReports, r => r.Repositories!.All(row => row.Phase == OperationRepositoryPhase.Merged));
         Assert.DoesNotContain(reports, r => r.Message.Contains(FakeSteps.Sha('a')[..12], StringComparison.Ordinal));
     }
+
+    /// <summary>Moves the clock exactly to each next armed timer until the run ends, so no poll is skipped or late.</summary>
+    private static async Task<T> DriveAsync<T>(Task<T> run, ManualClock clock)
+    {
+        var limit = DateTime.UtcNow.AddSeconds(30);
+        while (!run.IsCompleted && DateTime.UtcNow < limit)
+        {
+            if (clock.NextTimerDelay is { } next)
+                clock.Advance(next < TimeSpan.Zero ? TimeSpan.Zero : next);
+            await Task.WhenAny(run, Task.Delay(5));
+        }
+
+        return await run;
+    }
+
+    /// <summary>
+    /// Regression (merge CI progress, 2026-12-17): the run waited for a level's pull requests one after another, so a
+    /// second pull request was not read until the first was green. Every pull request of the level is now read in each
+    /// poll, and the CI report carries the level's one deadline so a reader shows the time left.
+    /// </summary>
+    [Fact]
+    public async Task The_pull_requests_of_a_level_are_polled_together_and_the_report_carries_the_level_deadline()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[4] = new(4, "example-cli", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        steps.Checks[1] = new([MergeChecksState.Pending, MergeChecksState.Pending, MergeChecksState.Passed]);
+        steps.Checks[4] = new([MergeChecksState.Pending, MergeChecksState.Pending, MergeChecksState.Passed]);
+        var reports = new List<OperationProgress>();
+        var clock = new ManualClock();
+        var start = clock.GetUtcNow();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+
+        var result = await DriveAsync(engine.RunAsync(Run(maxWaves: 1, repositoryIds: [1, 2, 3, 4]), new SynchronousOperationProgress(reports.Add), CancellationToken.None), clock);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Targets.Single(t => t.Target == "example-cli").Status);
+        var checks = steps.Log.Where(l => l.StartsWith("checks", StringComparison.Ordinal)).ToList();
+        Assert.Equal(6, checks.Count);
+        // Each poll reads both pull requests before it sleeps.
+        for (var poll = 0; poll < 3; poll++)
+            Assert.Equal(["checks 1", "checks 4"], checks.Skip(poll * 2).Take(2).Select(l => l[..8]).Order());
+        Assert.Equal(start + TimeSpan.FromSeconds(30), clock.GetUtcNow());
+        var waits = reports.Where(r => r.Wait is not null).ToList();
+        Assert.NotEmpty(waits);
+        Assert.All(waits, r => Assert.Equal(start + TimeSpan.FromMinutes(30), r.Wait!.Deadline));
+    }
+
+    /// <summary>
+    /// Regression (merge CI progress, 2026-12-17): each pull request had its own readiness timeout, started when the one
+    /// before it was ready, so a level of two could wait almost twice the timeout. The level now has one deadline.
+    /// </summary>
+    [Fact]
+    public async Task A_level_times_out_at_one_deadline_not_one_per_pull_request()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[4] = new(4, "example-cli", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        // example-cli is read first and turns green just before the deadline; example-core never does.
+        steps.Checks[4] = new([MergeChecksState.Pending, MergeChecksState.Pending, MergeChecksState.Pending, MergeChecksState.Passed]);
+        steps.Checks[1] = new([MergeChecksState.Pending]);
+        var clock = new ManualClock();
+        var start = clock.GetUtcNow();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(1)));
+
+        var result = await DriveAsync(engine.RunAsync(Run(maxWaves: 1, repositoryIds: [1, 2, 3, 4]), null, CancellationToken.None), clock);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Equal(start + TimeSpan.FromMinutes(1), clock.GetUtcNow());
+        Assert.Contains("not ready after 1 minutes", result.Targets.Single(t => t.Target == "example-core").Message);
+        Assert.Contains("Nothing of the level was merged", result.Summary);
+    }
+
     /// <summary>A required review makes GitHub report "blocked", but the person's token may override it: the merge is tried.</summary>
     [Fact]
     public async Task A_pull_request_blocked_by_a_review_is_tried_and_merges_when_GitHub_allows_it()

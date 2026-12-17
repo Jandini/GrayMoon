@@ -208,10 +208,9 @@ public sealed class CreateFeatureVersionStageTests
     [Fact]
     public async Task Create_stores_the_new_Feature_as_the_Workspace_selection_that_pages_open()
     {
-        // PLAUSIBLE item from the 2026-12-17 triage, confirmed and left as it is: Create (also gm_feature_create, which
-        // calls the same facade) stores the new Feature as the Workspace's selected context. That selection is per
-        // Workspace, not per browser tab, so the next page a person opens in that Workspace without ?context= opens the
-        // new Feature instead of the context they had open. A page that is already open keeps its own context.
+        // Create from the New Feature dialog (the facade default) stores the new Feature as the Workspace's selected
+        // context. That selection is per Workspace, not per browser tab, so the next page a person opens in that Workspace
+        // without ?context= opens the new Feature. A page that is already open keeps its own context.
         await using var ctx = await NewContextAsync(release: null);
         await using (var scope = ctx.CreateScope())
         {
@@ -225,6 +224,33 @@ public sealed class CreateFeatureVersionStageTests
         Assert.True(result.Success, result.Error);
         await using var read = ctx.CreateScope();
         Assert.Equal(result.ContextId, await read.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().GetSelectedAsync(ctx.WorkspaceId));
+    }
+
+    [Fact]
+    public async Task Create_without_selecting_leaves_the_Workspace_selection_as_it_was()
+    {
+        // Decided 2026-12-17: a Feature an AI agent creates (gm_feature_create passes selectAsWorkspaceContext false)
+        // does not change the context the person has selected. The old code always stored the new Feature.
+        await using var ctx = await NewContextAsync(release: null);
+        WorkspaceFeatureContextId special;
+        await using (var scope = ctx.CreateScope())
+        {
+            special = await ctx.GetSpecialContextIdAsync();
+            await scope.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().SetSelectedAsync(ctx.WorkspaceId, special);
+        }
+
+        CreateFeatureResult result;
+        await using (var scope = ctx.CreateScope())
+        {
+            result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
+                .CreateFeatureAsync(ctx.WorkspaceId, "feature/agent", WorkspaceFeatureBaseKindApplication.CurrentWorkspace, selectAsWorkspaceContext: false)
+                .WaitAsync(Timeout);
+        }
+        await ctx.Resolve<FeatureVersionStage>().WhenIdleAsync().WaitAsync(Timeout);
+
+        Assert.True(result.Success, result.Error);
+        await using var read = ctx.CreateScope();
+        Assert.Equal((WorkspaceFeatureContextId?)special, await read.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().GetSelectedAsync(ctx.WorkspaceId));
     }
 
     /// <summary>Never answers, so the stage it serves stays where the test left it until the stage is disposed.</summary>

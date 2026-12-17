@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Jobs;
@@ -95,13 +95,14 @@ public sealed class McpWorkspaceMutationToolTests
     /// <summary>Records how Create Feature was asked for; every other member is not used by these tests.</summary>
     private sealed class RecordingFeatureOperations : IWorkspaceFeatureOperations
     {
-        public List<(bool? CreateCodeGraphIndex, bool WatchCodeGraphBuild)> Creates { get; } = [];
+        public List<(bool? CreateCodeGraphIndex, bool WatchCodeGraphBuild, bool SelectAsWorkspaceContext)> Creates { get; } = [];
 
         public Task<CreateFeatureResult> CreateFeatureAsync(
             int workspaceId, string featureName, WorkspaceFeatureBaseKindApplication baseKind, IProgress<OperationProgress>? progress = null,
-            CancellationToken cancellationToken = default, bool? createCodeGraphIndex = null, bool watchCodeGraphBuild = true)
+            CancellationToken cancellationToken = default, bool? createCodeGraphIndex = null, bool watchCodeGraphBuild = true,
+            bool selectAsWorkspaceContext = true)
         {
-            Creates.Add((createCodeGraphIndex, watchCodeGraphBuild));
+            Creates.Add((createCodeGraphIndex, watchCodeGraphBuild, selectAsWorkspaceContext));
             return Task.FromResult(new CreateFeatureResult { Success = true, ContextId = new WorkspaceFeatureContextId(99) });
         }
 
@@ -130,9 +131,25 @@ public sealed class McpWorkspaceMutationToolTests
         var receipt = McpResultReader.Read(await Call(client, "gm_feature_create", new { workspaceId, name = "login", waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal((null, false), Assert.Single(features.Creates));
+        Assert.Equal((null, false), (Assert.Single(features.Creates).CreateCodeGraphIndex, features.Creates[0].WatchCodeGraphBuild));
         var tool = (await client.ListToolsAsync()).Single(t => t.Name == "gm_feature_create");
         Assert.DoesNotContain("codegraph", tool.ProtocolTool.InputSchema.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Create_feature_does_not_make_the_new_Feature_the_Workspace_selection()
+    {
+        // Decided 2026-12-17: only a Feature created in the UI becomes the Workspace's selected context. The tool used the
+        // facade default, which selected the new Feature, so the next page a person opened showed the agent's Feature.
+        var features = new RecordingFeatureOperations();
+        await using var server = await McpTestServer.StartAsync(s => s.AddScoped<IWorkspaceFeatureOperations>(_ => features));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_create", new { workspaceId, name = "login", waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.False(Assert.Single(features.Creates).SelectAsWorkspaceContext);
     }
 
     [Fact]

@@ -364,4 +364,68 @@ public sealed class McpMergeToolTests
 
         Assert.Equal("ApprovalNotFound", merge.GetProperty("reason").GetString());
     }
+
+    /// <summary>
+    /// Triage 2026-12-17, #3: a merge run took the whole-Workspace lock in every context, so while an agent merged a
+    /// Feature (minutes, waiting for CI) a person's Fetch was refused everywhere. A Feature's run now locks only the
+    /// Feature; another operation in the Feature and a structural one are still refused.
+    /// </summary>
+    [Fact]
+    public async Task A_Feature_s_merge_run_locks_only_the_Feature_so_a_person_s_Fetch_in_the_Workspace_runs()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (server, workspaceId, featureId, workspaceContextId, _) = await StartAsync(beforeWave: async () =>
+        {
+            entered.SetResult();
+            await gate.Task;
+        });
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+        var authorizationId = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = featureId, method = "squash" }))
+            .Payload.GetProperty("authorizationId").GetString()!;
+        Assert.True(await server.Services.GetRequiredService<MergeAuthorizationStore>().ApproveAsync(authorizationId));
+
+        await Call(client, "gm_merge_execute", new { workspaceId, contextId = featureId, authorizationId, waitMs = 0 });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(featureId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);
+        Assert.True(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, workspaceContextId, isFeatureContext: false));
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, featureId, isFeatureContext: true));
+        Assert.False(AgentContextLockProbe.StructuralStarts(server, workspaceId));
+
+        gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+    }
+
+    /// <summary>
+    /// The Workspace context's merge run stays structural: its Sync of the special Workspace links the repositories the
+    /// Workspace definition adds and writes graymoon.json, and it returns repositories to the default branch.
+    /// </summary>
+    [Fact]
+    public async Task The_Workspace_context_s_merge_run_still_locks_the_whole_Workspace()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (server, workspaceId, featureId, workspaceContextId, _) = await StartAsync(beforeWave: async () =>
+        {
+            entered.SetResult();
+            await gate.Task;
+        });
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Everything));
+        var authorizationId = McpResultReader.Read(await Call(client, "gm_merge_plan", new { workspaceId, contextId = workspaceContextId, method = "squash" }))
+            .Payload.GetProperty("authorizationId").GetString()!;
+        Assert.True(await server.Services.GetRequiredService<MergeAuthorizationStore>().ApproveAsync(authorizationId));
+
+        await Call(client, "gm_merge_execute", new { workspaceId, contextId = workspaceContextId, authorizationId, waitMs = 0 });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(AgentContextLockProbe.Running(server, workspaceId).Scope.IsStructural);
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, featureId, isFeatureContext: true));
+        Assert.False(AgentContextLockProbe.PersonFetchStarts(server, workspaceId, workspaceContextId, isFeatureContext: false));
+
+        gate.SetResult();
+        await AgentContextLockProbe.WaitIdleAsync(server, workspaceId);
+    }
 }

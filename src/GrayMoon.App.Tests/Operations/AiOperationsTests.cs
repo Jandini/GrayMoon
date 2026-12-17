@@ -132,7 +132,8 @@ public sealed class AiOperationsTests : IAsyncLifetime
         var card = Assert.Single(corner.Results);
         Assert.Equal(BackgroundJobService.AiConflictKey, card.Key);
         Assert.Contains("Example agent", card.Text);
-        Assert.Contains("Pulling...", card.Text);
+        Assert.Contains("is running Pulling.", card.Text);
+        Assert.DoesNotContain("\"", card.Text);
         Assert.Null(_holds.FindHolding(OperationScope.Context(WorkspaceId, ContextA)));
 
         card.Actions!.Single(a => a.Label == "Abort AI operation").OnClick!();
