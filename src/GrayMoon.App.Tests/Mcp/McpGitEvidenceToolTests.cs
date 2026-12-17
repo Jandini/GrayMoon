@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Mcp.Tools;
@@ -97,6 +97,54 @@ public sealed class McpGitEvidenceToolTests
         Assert.StartsWith("ev-", payload.GetProperty("evidenceId").GetString());
     }
 
+    /// <summary>
+    /// Regression (2026-12-17): gm_git_evidence refused more than 20 repositories, while the New Pull Request dialog and
+    /// Git Changes generate from every repository they hold. It now takes any number and, like the prompt builder, lists
+    /// fewer files per repository by default as their number grows.
+    /// </summary>
+    [Fact]
+    public async Task Evidence_takes_any_number_of_repositories_and_lists_fewer_files_each_as_the_UI_does()
+    {
+        var calls = new List<object?[]>();
+        var (operations, _) = McpFake<IWorkspaceAiGenerationOperations>.Create(new()
+        {
+            ["CollectEvidenceAsync"] = args =>
+            {
+                calls.Add(args);
+                var scopes = (IReadOnlyList<GitEvidenceRepositoryScope>)args[4]!;
+                return Task.FromResult(new GitEvidenceCollection([.. scopes.Select(s => Evidence(s.RepositoryId))], null));
+            },
+        });
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton(operations));
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 40);
+        List<int> repositoryIds;
+        await using (var db = await server.CreateDbAsync())
+        {
+            var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).ToListAsync();
+            foreach (var link in links)
+            {
+                db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "topic",
+                });
+            }
+
+            await db.SaveChangesAsync();
+            repositoryIds = [.. links.Select(l => l.RepositoryId)];
+        }
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Read));
+
+        var (status, payload) = McpResultReader.Read(await Call(client, "gm_git_evidence",
+            new { workspaceId, purpose = "commit", repositoryIds, detail = "standard" }));
+
+        Assert.StartsWith("result=matches", status);
+        Assert.Equal(40, ((IReadOnlyList<GitEvidenceRepositoryScope>)Assert.Single(calls)[4]!).Count);
+        Assert.Equal(40, payload.GetProperty("repositories").GetArrayLength());
+        Assert.Equal(3_000, ((GitEvidenceLimits)Assert.Single(calls)[5]!).MaxPatchBytesPerRepository);
+        Assert.Equal(15, GitEvidenceTool.DefaultFilesFor(40));
+        Assert.Equal(30, GitEvidenceTool.DefaultFilesFor(20));
+        Assert.Equal(3, GitEvidenceTool.DefaultFilesFor(1_000));
+    }
     [Fact]
     public async Task Pull_request_evidence_without_a_base_compares_with_the_branch_the_head_was_created_from()
     {

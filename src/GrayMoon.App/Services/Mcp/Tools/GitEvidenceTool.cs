@@ -13,13 +13,25 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// <summary>
 /// <c>gm_git_evidence</c>: the evidence GrayMoon's own commit and pull request text generation reads (plan 4A.3), for
 /// an agent that writes the text itself. The same Worker collector, without a provider: nothing is generated and nothing
-/// is written. Patches, commit subjects and paths pass the redactor; a sensitive file never shows a patch. Bounded: at most
-/// <see cref="MaxRepositories"/> repositories and <c>maxFiles</c> files each, the rest counted. Read only.
+/// is written. Patches, commit subjects and paths pass the redactor; a sensitive file never shows a patch. Like the UI's
+/// generation it takes any number of repositories; as the prompt builder does, the default detail per repository shrinks as
+/// their number grows (<see cref="DefaultFilesFor"/>, <see cref="PatchBytesFor"/>), the rest counted. Read only.
 /// </summary>
 public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
 {
-    public const int MaxRepositories = 20;
     public const int DefaultFiles = 30;
+
+    /// <summary>Files listed in all repositories together when the caller names no <c>maxFiles</c>.</summary>
+    public const int TotalDefaultFiles = 600;
+
+    /// <summary>Patch excerpt bytes in all repositories together (detail standard).</summary>
+    public const int TotalPatchBytes = 120_000;
+
+    /// <summary>Default files per repository: 30 up to 20 repositories, then fewer, never under 3.</summary>
+    public static int DefaultFilesFor(int repositories) => Math.Clamp(TotalDefaultFiles / Math.Max(1, repositories), 3, DefaultFiles);
+
+    /// <summary>Patch bytes per repository: 6,000 up to 20 repositories, then fewer, never under 1,200.</summary>
+    public static int PatchBytesFor(int repositories) => Math.Clamp(TotalPatchBytes / Math.Max(1, repositories), 1_200, 6_000);
 
     public McpToolDefinition Definition { get; } = new(
         "gm_git_evidence",
@@ -29,11 +41,11 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.Enum("purpose", "commit or pull_request.", ["commit", "pull_request"], required: true),
-            McpProperty.IntegerArray("repositoryIds", "Repositories to describe.", maxItems: MaxRepositories, required: true),
+            McpProperty.IntegerArray("repositoryIds", "Repositories to describe, any number.", maxItems: 0, required: true),
             McpProperty.Enum("mode", "commit only: staged (default) or all changes.", ["staged", "all"]),
             McpProperty.String("baseBranch", "pull_request only: the target branch. Omit for the base gm_pull_request_create uses (the parent branch, else the default branch).", maxLength: 250),
             McpProperty.Enum("detail", "summary (default) or standard (adds patch excerpts).", ["summary", "standard"]),
-            McpProperty.Integer("maxFiles", "Files listed per repository (default 30).", minimum: 1, maximum: 100)),
+            McpProperty.Integer("maxFiles", "Files listed per repository (default 30, fewer above 20 repositories).", minimum: 1, maximum: 100)),
         McpCapabilities.Read,
         ReadOnly: true);
 
@@ -48,7 +60,7 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
         var kind = call.Arguments.StringOrNull("purpose") == "pull_request" ? GitEvidenceKind.PullRequest : GitEvidenceKind.Commit;
         var mode = call.Arguments.StringOrNull("mode") == "all" ? GitCommitEvidenceMode.All : GitCommitEvidenceMode.Staged;
         var withPatches = call.Arguments.StringOrNull("detail") == "standard";
-        var maxFiles = call.Arguments.IntOrNull("maxFiles") ?? DefaultFiles;
+        var maxFiles = call.Arguments.IntOrNull("maxFiles") ?? DefaultFilesFor(repositoryIds.Count);
 
         // Branches come from the context's stored state, never from the caller; only the base may be named.
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -106,7 +118,7 @@ public sealed class GitEvidenceTool(McpWorkspaceAccess access, IServiceScopeFact
         {
             MaxInventoryFiles = Math.Max(maxFiles, 30),
             MaxPatchBytesPerFile = withPatches ? 1_200 : 200,
-            MaxPatchBytesPerRepository = withPatches ? 6_000 : 1_200,
+            MaxPatchBytesPerRepository = withPatches ? PatchBytesFor(scopes.Count) : 1_200,
             MaxHistoryCommits = 30,
         };
         await using var services = scopeFactory.CreateAsyncScope();

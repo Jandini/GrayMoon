@@ -129,6 +129,7 @@ public sealed class McpProperty
     public static McpProperty Boolean(string name, string description, bool required = false) =>
         new(name, description, required, Kind.Boolean);
 
+    /// <summary>An array of positive ids; <paramref name="maxItems"/> 0 means no limit (as the UI has none).</summary>
     public static McpProperty IntegerArray(string name, string description, int maxItems, bool required = false) =>
         new(name, description, required, Kind.IntegerArray, 1, int.MaxValue, maxItems: maxItems);
 
@@ -165,7 +166,8 @@ public sealed class McpProperty
             case Kind.IntegerArray:
                 json["type"] = "array";
                 json["items"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 };
-                json["maxItems"] = _maxItems;
+                if (_maxItems > 0)
+                    json["maxItems"] = _maxItems;
                 break;
             case Kind.StringArray:
                 json["type"] = "array";
@@ -208,7 +210,7 @@ public sealed class McpProperty
             case Kind.StringArray:
                 if (value.ValueKind != JsonValueKind.Array)
                     return "must be an array.";
-                if (value.GetArrayLength() > _maxItems)
+                if (_maxItems > 0 && value.GetArrayLength() > _maxItems)
                     return string.Create(CultureInfo.InvariantCulture, $"must have at most {_maxItems} items.");
                 foreach (var item in value.EnumerateArray())
                 {
