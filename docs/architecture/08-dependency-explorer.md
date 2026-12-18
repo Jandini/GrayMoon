@@ -22,3 +22,7 @@ Project directory scoping is a practical approximation (not a compiler-resolved 
 ## Follow-up
 
 Full namespace/type containment maps, source/diff integration, semantic change snapshots, architecture metrics, and automatic freshness notification are not included in this iteration. No Roslyn or second index is required by the current design.
+
+## Native GrayMoon presentation
+
+The Dependencies route keeps the workspace grid header, WorkspaceContextBar, FilterSearchInput, Bootstrap button variants and Bootstrap Icons. Symbol search replaces the repository search in that same header instead of adding a second toolbar. The inspector uses the shared Changes/Documents viewer chrome and tree rows. Canvas neutral colours and incoming/outgoing highlights are resolved from the application's theme tokens; original repository type shapes and semantic colours are unchanged. No independent theme, font, button skin or extra UI library is introduced. Inspect the actual page at wide and narrow widths before merging, including keyboard focus, disabled actions, overflow and graph resizing.

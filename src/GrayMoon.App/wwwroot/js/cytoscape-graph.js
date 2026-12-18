@@ -32,7 +32,8 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         return { data: { id: 'e' + i, source: String(e.source), target: String(e.target) } };
     });
 
-    container.style.backgroundColor = '#141416';
+    // Canvas styles need concrete values; use the same theme tokens as the Blazor chrome.
+    var theme = dependencyGraphTheme(container);
 
     if (typeof cytoscapeDagre !== 'undefined') cytoscape.use(cytoscapeDagre);
 
@@ -45,22 +46,22 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                 selector: 'node',
                 style: {
                     'shape': 'round-rectangle',
-                    'background-color': '#2a2a2e',
+                    'background-color': theme.card,
                     'background-opacity': 1,
                     'label': 'data(label)',
-                    'color': '#e4e4e7',
+                    'color': theme.text,
                     'text-valign': 'center',
                     'text-halign': 'center',
                     'font-size': '11px',
                     'font-weight': 500,
                     'text-wrap': 'wrap',
                     'text-max-width': '118px',
-                    'text-outline-color': '#18181b',
+                    'text-outline-color': theme.background,
                     'text-outline-width': 1.5,
                     'text-outline-opacity': 0.55,
                     'padding': '6px',
                     'border-width': 1.5,
-                    'border-color': '#52525b',
+                    'border-color': theme.border,
                     'border-opacity': 0.9,
                     'width': 140,
                     'height': 42
@@ -120,14 +121,14 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                 }
             },
             { selector: 'node[nodeType = "interface"]', style: { shape: 'round-rectangle', 'background-color': '#2e1f3d', 'border-color': '#c084fc', color: '#e9d5ff' } },
-            { selector: 'node[nodeType = "class"]', style: { shape: 'rectangle', 'background-color': '#1e293b', 'border-color': '#7c9ab8' } },
+            { selector: 'node[nodeType = "class"]', style: { shape: 'rectangle', 'background-color': '#1e293b', 'border-color': '#64748b' } },
             { selector: 'node[nodeType = "method"]', style: { shape: 'round-rectangle', 'background-color': '#16353f', 'border-color': '#38bdf8' } },
             {
                 selector: 'edge',
                 style: {
                     'width': 1.1,
-                    'line-color': '#85858f',
-                    'target-arrow-color': '#85858f',
+                    'line-color': theme.muted,
+                    'target-arrow-color': theme.muted,
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     'arrow-scale': 0.9,
@@ -136,10 +137,10 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             },
             { selector: '.deps-muted', style: { opacity: 0.22 } },
             { selector: 'edge.deps-muted', style: { opacity: 0.09 } },
-            { selector: 'edge.deps-incoming', style: { 'line-color': '#f0b66c', 'target-arrow-color': '#f0b66c', width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
-            { selector: 'edge.deps-outgoing', style: { 'line-color': '#63c8ed', 'target-arrow-color': '#63c8ed', width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
-            { selector: 'edge.deps-both', style: { 'line-color': '#c4b5fd', 'target-arrow-color': '#c4b5fd' } },
-            { selector: 'node.deps-selected', style: { 'border-color': '#f4f4f5', 'border-width': 3, 'z-index': 5 } },
+            { selector: 'edge.deps-incoming', style: { 'line-color': theme.incoming, 'target-arrow-color': theme.incoming, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-outgoing', style: { 'line-color': theme.outgoing, 'target-arrow-color': theme.outgoing, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-both', style: { 'line-color': theme.text, 'target-arrow-color': theme.text } },
+            { selector: 'node.deps-selected', style: { 'border-color': theme.text, 'border-width': 3, 'z-index': 5 } },
             { selector: '.deps-hidden', style: { display: 'none' } }
         ],
         autounselectify: true,
@@ -525,6 +526,21 @@ window.destroyCytoscapeGraph = function (containerId) {
 };
 
 
+/** Cytoscape paints to canvas and cannot resolve CSS var() itself. */
+function dependencyGraphTheme(container) {
+    var style = getComputedStyle(container);
+    function token(name) { return style.getPropertyValue(name).trim(); }
+    return {
+        background: token('--bg-primary'),
+        card: token('--bg-card'),
+        text: token('--text-primary'),
+        border: token('--border-color'),
+        muted: token('--text-secondary'),
+        incoming: token('--warning'),
+        outgoing: token('--info')
+    };
+}
+
 /** Client-only navigation. Focus changes visibility, never the layout or persisted coordinates. */
 function createDependencyExplorer(cy, container, dotNetRef, kind) {
     var panel = document.getElementById('deps-explorer-inspector');
@@ -587,19 +603,43 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         if (className) el.className = className;
         return el;
     }
+    // Match Changes/Documents: shared btn variants, shared icon-only viewer chrome,
+    // and 28px tree rows. All controls are still handled locally.
     function button(text, fn, disabled, active) {
-        var b = element('button', text, 'deps-explorer-button' + (active ? ' active' : ''));
+        var b = element('button', text, active ? 'btn btn-sm btn-secondary text-nowrap' : 'btn btn-sm btn-outline-secondary text-nowrap');
         b.type = 'button'; b.disabled = !!disabled;
         if (active !== undefined) b.setAttribute('aria-pressed', String(active));
         b.addEventListener('click', fn);
         return b;
     }
-    function group(title, nodes) {
+    function iconButton(iconClass, label, fn, disabled) {
+        var b = element('button', undefined, 'git-diff-expand-btn');
+        b.type = 'button'; b.disabled = !!disabled;
+        b.title = label; b.setAttribute('aria-label', label);
+        var icon = element('i', undefined, iconClass);
+        icon.setAttribute('aria-hidden', 'true');
+        b.append(icon);
+        b.addEventListener('click', fn);
+        return b;
+    }
+    function group(title, nodes, directionClass, iconClass) {
         var section = element('section', undefined, 'deps-explorer-section');
-        section.append(element('h4', title + ' · ' + nodes.length));
-        if (!nodes.length) section.append(element('p', 'None in current graph', 'deps-explorer-muted'));
+        var header = element('div', undefined, 'git-changes-tree__row git-changes-tree__row--section');
+        var label = element('span', undefined, 'git-changes-tree__label');
+        var icon = element('i', undefined, iconClass + ' ' + directionClass);
+        icon.setAttribute('aria-hidden', 'true');
+        label.append(icon, document.createTextNode(title), element('span', String(nodes.length), 'git-changes-tree__count-badge'));
+        header.append(label); section.append(header);
+        if (!nodes.length) section.append(element('p', 'None in current graph', 'small text-muted mb-1'));
         nodes.toArray().sort(function (a, b) { return a.data('fullName').localeCompare(b.data('fullName')); }).forEach(function (node) {
-            section.append(button(node.data('fullName') + '  ›', function () { select(node, true); }));
+            var name = node.data('fullName');
+            var row = element('button', undefined, 'git-changes-tree__row deps-explorer-row');
+            row.type = 'button'; row.title = name;
+            var chevron = element('i', undefined, 'bi bi-chevron-right text-muted');
+            chevron.setAttribute('aria-hidden', 'true');
+            row.append(element('span', name, 'git-changes-tree__label'), chevron);
+            row.addEventListener('click', function () { select(node, true); });
+            section.append(row);
         });
         return section;
     }
@@ -610,74 +650,95 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
     }
     function renderPanel() {
         if (!panel) return;
+        var oldBody = panel.querySelector('.deps-explorer-body');
+        var scrollTop = oldBody ? oldBody.scrollTop : 0;
+        var activeElement = document.activeElement;
+        var hadFocus = panel.contains(activeElement);
+        var focusLabel = hadFocus && (activeElement.getAttribute('aria-label') || activeElement.title || activeElement.textContent);
         panel.replaceChildren();
         panel.hidden = !selected;
         container.parentElement.classList.toggle('deps-explorer-open', !!selected);
         cy.resize();
-        if (!selected) return;
-        var top = element('div', undefined, 'deps-explorer-controls');
-        top.append(button('←', function () { navigateHistory(-1); }, cursor <= 0),
-            button('→', function () { navigateHistory(1); }, cursor >= history.length - 1),
-            button('Close', clear));
-        top.firstChild.setAttribute('aria-label', 'Previous ' + kind);
-        top.children[1].setAttribute('aria-label', 'Next ' + kind);
-        panel.append(top, element('div', 'SELECTED ' + kind.toUpperCase(), 'deps-explorer-kicker'),
-            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : kind === 'symbol' ? 'Code symbol' : 'Repository'), 'deps-explorer-muted'));
-        var mode = element('div', undefined, 'deps-explorer-controls');
+        if (!selected) {
+            if (hadFocus) container.focus({ preventScroll: true });
+            return;
+        }
+        var top = element('div', undefined, 'git-diff-chrome');
+        var tools = element('div', undefined, 'git-diff-chrome__tools');
+        tools.append(iconButton('bi bi-arrow-left', 'Previous ' + kind, function () { navigateHistory(-1); }, cursor <= 0),
+            iconButton('bi bi-arrow-right', 'Next ' + kind, function () { navigateHistory(1); }, cursor >= history.length - 1),
+            element('span', 'Dependencies', 'small text-muted'));
+        var actions = element('div', undefined, 'git-diff-chrome__actions');
+        actions.append(iconButton('bi bi-x-lg', 'Close inspector', clear));
+        top.append(tools, actions);
+        var body = element('div', undefined, 'deps-explorer-body');
+        panel.append(top, body);
+        body.append(element('div', 'Selected ' + kind, 'small text-muted'),
+            element('div', selected.data('fullName'), 'deps-explorer-heading'),
+            element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : kind === 'symbol' ? 'Code symbol' : 'Repository'), 'small text-muted mb-2'));
+        var mode = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
         mode.append(button('Overview', function () { setFocus(false); }, false, !focused),
             button('Focus', function () { setFocus(true); }, false, focused));
-        panel.append(mode);
-        var dirs = element('div', undefined, 'deps-explorer-controls');
+        body.append(mode);
+        var dirs = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
         [['in','Used by'],['both','Both'],['out','Depends on']].forEach(function (d) {
             dirs.append(button(d[1], function () { direction = d[0]; pathResult = null; refresh(); }, false, direction === d[0]));
         });
-        panel.append(dirs);
-        var levels = element('div', undefined, 'deps-explorer-controls');
+        body.append(dirs);
+        var levels = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
         [[1,'Direct'],[2,'2 levels'],[Infinity,'All levels']].forEach(function (d) {
             levels.append(button(d[1], function () { depth = d[0]; pathResult = null; refresh(); }, false, depth === d[0]));
         });
-        panel.append(levels);
+        body.append(levels);
         var allIn = walk(selected, false, Infinity).nodes.difference(selected);
         var allOut = walk(selected, true, Infinity).nodes.difference(selected);
-        panel.append(element('p', allIn.length + ' reachable dependents · ' + allOut.length + ' reachable dependencies', 'deps-explorer-counts'));
-        panel.append(element('p', kind === 'symbol' ? 'Counts reflect the loaded symbol slice only. Arrows point from caller to callee.' : 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'deps-explorer-muted'));
+        body.append(element('p', allIn.length + ' reachable dependents | ' + allOut.length + ' reachable dependencies', 'small mb-1'));
+        body.append(element('p', kind === 'symbol' ? 'Counts reflect the loaded symbol slice only. Arrows point from caller to callee.' : 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'small text-muted mb-1'));
         var incoming = walk(selected, false, 1).nodes.difference(selected);
         var outgoing = walk(selected, true, 1).nodes.difference(selected);
-        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming), outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing);
-        inGroup.classList.add('incoming'); outGroup.classList.add('outgoing');
-        panel.append(inGroup, outGroup);
+        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming, 'deps-explorer-incoming', 'bi bi-arrow-down-left');
+        var outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing, 'deps-explorer-outgoing', 'bi bi-arrow-up-right');
+        body.append(inGroup, outGroup);
         if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
-            var drill = element('section', undefined, 'deps-explorer-section');
-            drill.append(element('h4', 'Explore repository'));
-            drill.append(button('Open project graph ›', function () {
+            var drill = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
+            drill.append(element('div', 'Explore repository', 'small text-muted mb-1'));
+            drill.append(button('Open project graph', function () {
                 dotNetRef.invokeMethodAsync('OnExploreRepository', selected.id()).catch(function () {});
             }));
-            panel.append(drill);
+            body.append(drill);
         }
         if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
-            var code = element('section', undefined, 'deps-explorer-section');
-            code.append(element('h4', 'CodeGraph'));
-            code.append(button(kind === 'symbol' ? 'Explore callers and callees ›' : 'Explore indexed code ›', function () {
+            var code = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
+            code.append(element('div', 'CodeGraph', 'small text-muted mb-1'));
+            code.append(button(kind === 'symbol' ? 'Explore callers and callees' : 'Explore indexed code', function () {
                 var promise = kind === 'symbol'
                     ? dotNetRef.invokeMethodAsync('OnExploreSymbol', selected.id())
                     : dotNetRef.invokeMethodAsync('OnOpenCodeExplorer', kind, selected.id());
                 promise.catch(function () {});
             }));
-            if (kind !== 'symbol') code.append(element('p', 'Available when this context has a CodeGraph index.', 'deps-explorer-muted'));
-            panel.append(code);
+            if (kind !== 'symbol') code.append(element('p', 'Available when this context has a CodeGraph index.', 'small text-muted mb-1'));
+            body.append(code);
         }
-        var path = element('section', undefined, 'deps-explorer-section');
-        path.append(element('h4', 'Dependency path'));
+        var path = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
+        path.append(element('div', 'Dependency path', 'small text-muted mb-1'));
         path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting ' + kind, function () {
             pathStart = selected; pathResult = null; setFocus(false);
         }));
         if (pathStart) {
-            path.append(element('p', 'From: ' + pathStart.data('fullName'), 'deps-explorer-muted'));
+            path.append(element('p', 'From: ' + pathStart.data('fullName'), 'small text-muted mb-1'));
             path.append(button('Find directed path to selected', function () { findPath(); }, pathStart.id() === selected.id()));
             path.append(button('Clear path', function () { pathStart = pathResult = null; refresh(); }));
-            if (pathResult) path.append(element('p', pathResult.found ? 'Shortest directed path · ' + pathResult.edges.length + ' edges' : 'No directed path in this graph.', 'deps-explorer-muted'));
+            if (pathResult) path.append(element('p', pathResult.found ? 'Shortest directed path | ' + pathResult.edges.length + ' edges' : 'No directed path in this graph.', 'small text-muted mb-1'));
         }
-        panel.append(path);
+        body.append(path);
+        body.scrollTop = scrollTop;
+        if (hadFocus) {
+            var matching = Array.from(panel.querySelectorAll('button:not(:disabled)')).find(function (b) {
+                return (b.getAttribute('aria-label') || b.title || b.textContent) === focusLabel;
+            });
+            if (matching) matching.focus({ preventScroll: true });
+            else container.focus({ preventScroll: true });
+        }
     }
     function findPath() {
         pathResult = dependencyShortestPath(cy, pathStart, selected);

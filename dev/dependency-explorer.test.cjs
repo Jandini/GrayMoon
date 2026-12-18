@@ -35,3 +35,23 @@ test('unreachable and same-node destinations terminate correctly', () => {
         assert.equal(shortestPath(cy, a, a).edges.length, 0);
     } finally { cy.destroy(); }
 });
+
+
+test('graph canvas resolves GrayMoon theme tokens instead of an independent palette', () => {
+    const tokens = {
+        '--bg-primary': '#111111', '--bg-card': '#222222', '--text-primary': '#eeeeee',
+        '--border-color': '#444444', '--text-secondary': '#888888',
+        '--warning': '#ffcc00', '--info': '#44aaff'
+    };
+    const container = {};
+    sandbox.getComputedStyle = element => {
+        assert.equal(element, container);
+        return { getPropertyValue: name => tokens[name] || '' };
+    };
+    const theme = sandbox.dependencyGraphTheme(container);
+    assert.equal(theme.background, tokens['--bg-primary']);
+    assert.equal(theme.card, tokens['--bg-card']);
+    assert.equal(theme.muted, tokens['--text-secondary']);
+    assert.equal(theme.incoming, tokens['--warning']);
+    assert.equal(theme.outgoing, tokens['--info']);
+});

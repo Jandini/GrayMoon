@@ -41,7 +41,7 @@
                             var searchNote = HasSearchFilter ? " - matching search" : "";
                             @if (_codeScope != null)
                             {
-                                <span>Code · @_codeScope.Label</span>
+                                <span>Code | @_codeScope.Label</span>
                             }
                             else if (_projectGraph != null)
                             {
@@ -66,29 +66,70 @@
                         }
                     </p>
                     <span class="workspace-repos-title-spacer"></span>
+                    @if (_codeBusy || _projectBusy || _codeScope != null)
+                    {
+                        <div class="git-changes-header__scan-indicator" role="status" title="@ExplorerStatusText">
+                            @if (_codeBusy || _projectBusy)
+                            {
+                                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                            }
+                            <span>@ExplorerStatusText</span>
+                        </div>
+                    }
                 </div>
                 <div class="d-flex gap-2 align-items-center workspace-repos-header-actions deps-header-actions">
                     <WorkspaceContextBar WorkspaceId="WorkspaceId"
                                          WorkspaceName="@(workspace?.Name)"
                                          SelectedContextId="_selectedContextId"
                                          SelectedContextIdChanged="OnSelectedContextChangedAsync">
-                        <FilterSearchInput Value="@searchTerm"
-                                           ValueChanged="OnSearchValueChangedAsync"
-                                           InputId="workspace-dependencies-search"
-                                           InputAdditionalClass="workspace-grid-search"
-                                           Placeholder="Search repositories (shows each match and its dependency tree)..."
-                                           Disabled="@(isLoading || graph == null || _projectGraph != null || _codeScope != null)"
-                                           AutoFocus="true"
-                                           OnCommandKeyDown="OnSearchKeyDown"
-                                           OnClear="ClearSearchFilter" />
+                        @if (_codeScope != null)
+                        {
+                            <FilterSearchInput @key="@("code-search")"
+                                               Value="@_codeSearch"
+                                               ValueChanged="OnCodeSearchValueChanged"
+                                               InputId="workspace-dependencies-code-search"
+                                               InputAdditionalClass="workspace-grid-search"
+                                               Placeholder="Search indexed symbols..."
+                                               Disabled="@_codeBusy"
+                                               AutoFocus="true"
+                                               OnCommandKeyDown="OnCodeSearchKeyDown"
+                                               OnClear="ClearCodeSearch" />
+                        }
+                        else
+                        {
+                            <FilterSearchInput @key="@("repository-search")"
+                                               Value="@searchTerm"
+                                               ValueChanged="OnSearchValueChangedAsync"
+                                               InputId="workspace-dependencies-search"
+                                               InputAdditionalClass="workspace-grid-search"
+                                               Placeholder="@(_projectGraph != null ? "Project references" : "Search repositories (shows each match and its dependency tree)...")"
+                                               Disabled="@(isLoading || graph == null || _projectGraph != null)"
+                                               AutoFocus="true"
+                                               OnCommandKeyDown="OnSearchKeyDown"
+                                               OnClear="ClearSearchFilter" />
+                        }
                     </WorkspaceContextBar>
                     @if (_codeScope != null)
                     {
-                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="CloseCodeExplorer">← @(_projectGraph != null ? "Projects" : "Repositories")</button>
+                        <button type="button" class="btn btn-outline-secondary flex-shrink-0"
+                                title="Search indexed symbols" aria-label="Search indexed symbols"
+                                disabled="@(_codeBusy || string.IsNullOrWhiteSpace(_codeSearch))" @onclick="SearchCodeAsync">
+                            <i class="bi bi-search" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary flex-shrink-0"
+                                title="Return to symbol search results" aria-label="Return to symbol search results"
+                                disabled="@(_codeSearchResults == null || _codeBusy)" @onclick="ReturnToCodeSearch">
+                            <i class="bi bi-list-ul" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="CloseCodeExplorer">
+                            <i class="bi bi-arrow-left" aria-hidden="true"></i> @(_projectGraph != null ? "Projects" : "Repositories")
+                        </button>
                     }
                     else if (_projectGraph != null)
                     {
-                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="ReturnToRepositories">← Repositories</button>
+                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="ReturnToRepositories">
+                            <i class="bi bi-arrow-left" aria-hidden="true"></i> Repositories
+                        </button>
                     }
                     else if (graph != null && graph.Nodes.Count > 0)
                     {
@@ -141,22 +182,11 @@
                     }
                 </div>
             </div>
-            @if (_codeScope != null)
-            {
-                <form class="deps-code-toolbar" @onsubmit="SearchCodeAsync" @onsubmit:preventDefault>
-                    <input class="form-control form-control-sm" aria-label="Search indexed symbols" placeholder="Search classes, interfaces or methods…" @bind="_codeSearch" @bind:event="oninput" maxlength="160" />
-                    <button type="submit" class="btn btn-sm btn-outline-secondary" disabled="@(_codeBusy || string.IsNullOrWhiteSpace(_codeSearch))">Search</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ReturnToCodeSearch" disabled="@(_codeSearchResults == null || _codeBusy)">Search results</button>
-                    <span class="deps-explorer-message" role="status">@(_codeBusy ? "Querying CodeGraph…" : _codeStatus)</span>
-                </form>
-            }
-            @if (_codeScope == null && (_codeBusy || _projectBusy))
-            {
-                <p class="deps-explorer-message" role="status">@(_codeBusy ? "Checking CodeGraph…" : "Loading project graph…")</p>
-            }
             @if (_explorerMessage != null)
             {
-                <p class="deps-explorer-message" role="status">@_explorerMessage</p>
+                <div class="gm-strips">
+                    <Callout Severity="MessageSeverity.Info" Text="@_explorerMessage" Strip="true" />
+                </div>
             }
             @if (errorMessage != null)
             {
@@ -165,8 +195,8 @@
         </div>
         @if (errorMessage == null && graph != null)
         {
-            <div class="grid-page-body">
-                <div id="cytoscape-dependency-graph" class="cytoscape-graph" tabindex="0" aria-label="Repository dependency graph"></div>
+            <div class="grid-page-body deps-graph-stage">
+                <div id="cytoscape-dependency-graph" class="cytoscape-graph" tabindex="0" aria-label="Dependency graph"></div>
                 <aside id="deps-explorer-inspector" class="deps-explorer-inspector" aria-label="Dependency explorer" hidden></aside>
                 <div id="deps-graph-hover-legend" class="deps-graph-legend" hidden>
                     <span class="deps-graph-legend__swatch" aria-hidden="true"></span>
@@ -612,6 +642,29 @@
             if (CurrentCodeRequest(generation, revision, ct)) _explorerMessage = "CodeGraph is unavailable for this context.";
         }
         finally { await FinishCodeRequestAsync(cts); }
+    }
+
+    private string? ExplorerStatusText => _projectBusy ? "Loading project graph..."
+        : _codeBusy ? (_codeScope == null ? "Checking CodeGraph..." : "Querying CodeGraph...")
+        : _codeStatus;
+
+    private void OnCodeSearchValueChanged(string value) => _codeSearch = value;
+
+    private async Task OnCodeSearchKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter")
+            await SearchCodeAsync();
+        else if (args.Key == "Escape")
+            ClearCodeSearch();
+    }
+
+    private void ClearCodeSearch()
+    {
+        if (_codeBusy) return;
+        _codeSearch = string.Empty;
+        _codeSlice = _codeSearchResults = null;
+        _codeStatus = "Indexed symbols - search to explore";
+        _explorerRevision++;
     }
 
     private async Task SearchCodeAsync()
