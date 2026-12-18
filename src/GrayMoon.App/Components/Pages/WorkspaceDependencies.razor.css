@@ -249,3 +249,5 @@
 .deps-explorer-section .deps-explorer-button { width: 100%; margin-bottom: .2rem; }
 .deps-explorer-section.incoming h4 { color: #f0b66c; }
 .deps-explorer-section.outgoing h4 { color: #63c8ed; }
+
+.deps-explorer-message { font-size: .8rem; color: #a1a1aa; margin: .35rem 0; }

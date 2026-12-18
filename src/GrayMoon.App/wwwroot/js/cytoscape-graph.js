@@ -11,7 +11,7 @@
  * @param {Array<string|number>} [repositoryIds] - Every repository id in this graph. Saved positions for other ids are dropped on the next drag.
  * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Notified after a drag is stored so the page can enable Reset layout.
  */
-window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef) {
+window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef, explorerKind) {
     var container = document.getElementById(containerId);
     if (!container || typeof cytoscape === 'undefined') return null;
 
@@ -261,7 +261,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         snapDraggedNodeAlignment(cy, event.target);
     });
 
-    var explorer = createDependencyExplorer(cy, container, dotNetRef);
+    var explorer = createDependencyExplorer(cy, container, dotNetRef, explorerKind || 'repository');
     window['__cy_explorer_' + containerId] = explorer;
     var resizeHandler = function () { requestAnimationFrame(function () { if (!cy.destroyed()) cy.resize(); }); };
     window.addEventListener('resize', resizeHandler);
@@ -520,7 +520,7 @@ window.destroyCytoscapeGraph = function (containerId) {
 
 
 /** Client-only navigation. Focus changes visibility, never the layout or persisted coordinates. */
-function createDependencyExplorer(cy, container, dotNetRef) {
+function createDependencyExplorer(cy, container, dotNetRef, kind) {
     var panel = document.getElementById('deps-explorer-inspector');
     var selected = null, hovered = null, focused = false, depth = 1, direction = 'both';
     var history = [], cursor = -1, overviewViewport = null, pathStart = null, pathResult = null;
@@ -613,10 +613,10 @@ function createDependencyExplorer(cy, container, dotNetRef) {
         top.append(button('←', function () { navigateHistory(-1); }, cursor <= 0),
             button('→', function () { navigateHistory(1); }, cursor >= history.length - 1),
             button('Close', clear));
-        top.firstChild.setAttribute('aria-label', 'Previous repository');
-        top.children[1].setAttribute('aria-label', 'Next repository');
-        panel.append(top, element('div', 'SELECTED REPOSITORY', 'deps-explorer-kicker'),
-            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || 'Repository', 'deps-explorer-muted'));
+        top.firstChild.setAttribute('aria-label', 'Previous ' + kind);
+        top.children[1].setAttribute('aria-label', 'Next ' + kind);
+        panel.append(top, element('div', 'SELECTED ' + kind.toUpperCase(), 'deps-explorer-kicker'),
+            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : 'Repository'), 'deps-explorer-muted'));
         var mode = element('div', undefined, 'deps-explorer-controls');
         mode.append(button('Overview', function () { setFocus(false); }, false, !focused),
             button('Focus', function () { setFocus(true); }, false, focused));
@@ -640,9 +640,17 @@ function createDependencyExplorer(cy, container, dotNetRef) {
         var inGroup = group('Used by', incoming), outGroup = group('Depends on', outgoing);
         inGroup.classList.add('incoming'); outGroup.classList.add('outgoing');
         panel.append(inGroup, outGroup);
+        if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
+            var drill = element('section', undefined, 'deps-explorer-section');
+            drill.append(element('h4', 'Explore repository'));
+            drill.append(button('Open project graph ›', function () {
+                dotNetRef.invokeMethodAsync('OnExploreRepository', selected.id()).catch(function () {});
+            }));
+            panel.append(drill);
+        }
         var path = element('section', undefined, 'deps-explorer-section');
         path.append(element('h4', 'Dependency path'));
-        path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting repository', function () {
+        path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting ' + kind, function () {
             pathStart = selected; pathResult = null; setFocus(false);
         }));
         if (pathStart) {
@@ -654,10 +662,7 @@ function createDependencyExplorer(cy, container, dotNetRef) {
         panel.append(path);
     }
     function findPath() {
-        var result = cy.elements().bfs({ roots: pathStart, directed: true, visit: function (v) { return v.id() === selected.id(); } });
-        pathResult = result.found.length
-            ? { found: true, nodes: result.path.nodes(), edges: result.path.edges() }
-            : { found: false, nodes: cy.collection(selected), edges: cy.collection() };
+        pathResult = dependencyShortestPath(cy, pathStart, selected);
         refresh();
     }
     function refresh() { paint(); renderPanel(); fitScope(); }
@@ -678,10 +683,10 @@ function createDependencyExplorer(cy, container, dotNetRef) {
     function setFocus(value) {
         if (!selected) return;
         if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: cy.pan() };
-        if (!value && focused && overviewViewport) {
-            cy.viewport(overviewViewport); overviewViewport = null;
-        }
+        var restore = !value && focused ? overviewViewport : null;
+        if (restore) overviewViewport = null;
         focused = value; pathResult = null; refresh();
+        if (restore) cy.viewport(restore);
     }
     function clear() {
         if (focused) setFocus(false);
@@ -707,4 +712,30 @@ function createDependencyExplorer(cy, container, dotNetRef) {
         container.parentElement.classList.remove('deps-explorer-open');
         if (panel) { panel.hidden = true; panel.replaceChildren(); }
     }};
+}
+
+
+/** Breadth-first search over outgoing edges; reconstruct only the shortest directed path. */
+function dependencyShortestPath(cy, start, end) {
+    var predecessor = new Map(), queue = [start], seen = new Set([start.id()]);
+    for (var i = 0; i < queue.length && !seen.has(end.id()); i++) {
+        var node = queue[i];
+        node.connectedEdges().forEach(function (edge) {
+            if (edge.source().id() !== node.id()) return;
+            var next = edge.target();
+            if (seen.has(next.id())) return;
+            seen.add(next.id());
+            predecessor.set(next.id(), edge);
+            queue.push(next);
+        });
+    }
+    var nodes = cy.collection(end), edges = cy.collection();
+    if (!seen.has(end.id())) return { found: false, nodes: nodes, edges: edges };
+    for (var current = end; current.id() !== start.id();) {
+        var edge = predecessor.get(current.id());
+        edges = edges.union(edge);
+        current = edge.source();
+        nodes = nodes.union(current);
+    }
+    return { found: true, nodes: nodes, edges: edges };
 }

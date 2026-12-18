@@ -33,7 +33,14 @@
                         {
                             var (nodeCount, edgeCount) = GetFilteredCounts();
                             var searchNote = HasSearchFilter ? " - matching search" : "";
-                            <span>@($"{nodeCount} repositories | {edgeCount} dependencies{searchNote}")</span>
+                            @if (_projectGraph != null)
+                            {
+                                <span>Projects in @_projectRepositoryName | @_projectGraph.Nodes.Count projects | @_projectGraph.Edges.Count references</span>
+                            }
+                            else
+                            {
+                                <span>@($"{nodeCount} repositories | {edgeCount} dependencies{searchNote}")</span>
+                            }
                         }
                         else if (!isLoading && workspace != null && graph != null && graph.Nodes.Count == 0)
                         {
@@ -60,12 +67,16 @@
                                            InputId="workspace-dependencies-search"
                                            InputAdditionalClass="workspace-grid-search"
                                            Placeholder="Search repositories (shows each match and its dependency tree)..."
-                                           Disabled="@(isLoading || graph == null)"
+                                           Disabled="@(isLoading || graph == null || _projectGraph != null)"
                                            AutoFocus="true"
                                            OnCommandKeyDown="OnSearchKeyDown"
                                            OnClear="ClearSearchFilter" />
                     </WorkspaceContextBar>
-                    @if (graph != null && graph.Nodes.Count > 0)
+                    @if (_projectGraph != null)
+                    {
+                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="ReturnToRepositories">← Repositories</button>
+                    }
+                    else if (graph != null && graph.Nodes.Count > 0)
                     {
                         <div class="deps-filter-dropdown @(showFilterMenu ? "show" : "")">
                             <button type="button"
@@ -116,6 +127,10 @@
                     }
                 </div>
             </div>
+            @if (_explorerMessage != null)
+            {
+                <p class="deps-explorer-message" role="status">@_explorerMessage</p>
+            }
             @if (errorMessage != null)
             {
                 <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
@@ -134,7 +149,7 @@
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No dependencies to display. Sync repositories to discover projects and dependencies.</p>
                 }
-                else if (NoRepositoriesMatchSearch)
+                else if (_projectGraph == null && NoRepositoriesMatchSearch)
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No repositories match your search.</p>
                 }
@@ -164,6 +179,11 @@
     private string _lastRenderedState = "";
     private bool showFilterMenu;
     private string searchTerm = string.Empty;
+    private ProjectDependencyGraph? _projectGraph;
+    private string? _projectRepositoryName;
+    private string? _explorerMessage;
+    private int _explorerRevision;
+    private bool _disposed;
 
     private bool HasSearchFilter => !string.IsNullOrWhiteSpace(searchTerm);
 
@@ -205,6 +225,7 @@
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        ReturnToRepositories();
         _selectedContextId = info.ContextId;
         ApplyLayoutContext(info.IsSpecialWorkspace, info.ContextId);
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
@@ -315,7 +336,7 @@
         if (isLoading || graph == null || graph.Nodes.Count == 0) return;
 
         // Context is part of the key so a feature switch loads that context's saved layout.
-        var stateKey = $"{WorkspaceId}|{LayoutStateToken}|{selectedFilterValue}|{searchTerm}";
+        var stateKey = $"{WorkspaceId}|{LayoutStateToken}|{selectedFilterValue}|{searchTerm}|{_explorerRevision}";
         if (_lastRenderedState != stateKey)
         {
             _lastRenderedState = stateKey;
@@ -325,6 +346,30 @@
             }
             catch { /* ignore */ }
 
+            if (_projectGraph is { } projects)
+            {
+                try
+                {
+                    var nodes = projects.Nodes.Select(n => new
+                    {
+                        id = n.ProjectId.ToString(),
+                        label = n.ProjectName,
+                        fullName = $"{n.RepositoryName} / {n.ProjectName}",
+                        nodeType = "library"
+                    }).ToList();
+                    var edges = projects.Edges.Select(e => new { source = e.DependentProjectId.ToString(), target = e.ReferencedProjectId.ToString() }).ToList();
+                    var roots = nodes.Select(n => n.id).Except(edges.Select(e => e.target)).ToList();
+                    // A project layout must never overwrite saved repository coordinates.
+                    await JSRuntime.InvokeVoidAsync("renderCytoscapeGraph", GraphContainerId, nodes, edges,
+                        roots, null, null, null, LayoutDotNetRef, "project");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Project graph render failed for workspace {WorkspaceId}", WorkspaceId);
+                }
+            }
+            else
+            {
             var (filteredNodes, filteredEdges) = GetFilteredNodesAndEdges();
             if (filteredNodes.Count > 0)
             {
@@ -357,6 +402,7 @@
                     Logger.LogWarning(ex, "Cytoscape render failed for workspace {WorkspaceId}", WorkspaceId);
                 }
             }
+            }
         }
 
         try
@@ -372,6 +418,62 @@
         {
             Logger.LogWarning(ex, "Could not read the saved dependency layout for workspace {WorkspaceId}", WorkspaceId);
         }
+    }
+
+    [JSInvokable]
+    public async Task OnExploreRepository(string id)
+    {
+        if (_disposed || isLoading || _selectedContextId is not { } contextId ||
+            !int.TryParse(id, out var repositoryId) ||
+            graph?.Nodes.FirstOrDefault(n => n.RepositoryId == repositoryId) is not { } repository)
+            return;
+
+        var generation = _contextBinding.Generation;
+        var revision = ++_explorerRevision;
+        _explorerMessage = null;
+        try
+        {
+            var all = await WorkspaceProjectRepository.GetDependencyGraphAsync(WorkspaceId, contextId);
+            if (_disposed || revision != _explorerRevision || !_contextBinding.IsCurrent(generation)) return;
+            var ownIds = all.Nodes.Where(n => string.Equals(n.RepositoryName, repository.RepositoryName, StringComparison.OrdinalIgnoreCase))
+                .Select(n => n.ProjectId).ToHashSet();
+            if (ownIds.Count == 0)
+            {
+                _explorerMessage = "No discovered .NET projects in " + repository.RepositoryName + ".";
+                // No view change: leave the existing graph and selection intact.
+                _explorerRevision--;
+                return;
+            }
+            var edges = all.Edges.Where(e => ownIds.Contains(e.DependentProjectId) || ownIds.Contains(e.ReferencedProjectId)).ToList();
+            var ids = ownIds.Union(edges.Select(e => e.DependentProjectId)).Union(edges.Select(e => e.ReferencedProjectId)).ToHashSet();
+            var nodes = all.Nodes.Where(n => ids.Contains(n.ProjectId)).ToList();
+            var present = nodes.Select(n => n.ProjectId).ToHashSet();
+            _projectGraph = new ProjectDependencyGraph(nodes,
+                edges.Where(e => present.Contains(e.DependentProjectId) && present.Contains(e.ReferencedProjectId)).ToList());
+            _projectRepositoryName = repository.RepositoryName;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not explore projects for {Repository}", repository.RepositoryName);
+            if (!_disposed && revision == _explorerRevision && _contextBinding.IsCurrent(generation))
+            {
+                _explorerMessage = "Could not load the project graph.";
+                _explorerRevision--;
+            }
+        }
+        finally
+        {
+            if (!_disposed && _contextBinding.IsCurrent(generation))
+                await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ReturnToRepositories()
+    {
+        _projectGraph = null;
+        _projectRepositoryName = null;
+        _explorerMessage = null;
+        _explorerRevision++;
     }
 
     [JSInvokable]
@@ -654,6 +756,8 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        _explorerRevision++;
         try
         {
             await JSRuntime.InvokeVoidAsync("destroyCytoscapeGraph", GraphContainerId);
