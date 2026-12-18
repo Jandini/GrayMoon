@@ -297,13 +297,18 @@
     outline-offset: -1px;
 }
 
-/* Drill-down rows have a little more space than the compact dependency rows.
-   Keep the chevron adjacent to the label, with a clear gap and a generous hit area. */
+/* Keep drill-down rows compact and the trailing chevron optically aligned with the label. */
 .deps-explorer-inspector ::deep .deps-explorer-drill-row {
     height: auto;
-    min-height: 2rem;
-    gap: 0.5rem;
-    padding: 0.25rem 0.5rem 0.25rem 1.125rem;
+    min-height: 1.75rem;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem 0.125rem 1.125rem;
+}
+
+.deps-explorer-inspector ::deep .deps-explorer-drill-row .bi-chevron-right {
+    font-size: 0.75rem;
+    line-height: 1;
+    transform: translateY(1px);
 }
 
 .deps-explorer-inspector ::deep .deps-explorer-drill-label {
