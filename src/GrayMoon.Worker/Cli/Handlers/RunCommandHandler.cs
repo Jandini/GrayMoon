@@ -1,4 +1,5 @@
 using System.Reflection;
+using GrayMoon.Abstractions.Worker;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;

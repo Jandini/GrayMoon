@@ -574,7 +574,7 @@
             }
             else if (kind == "project" && _projectGraph?.Nodes.Any(n => n.ProjectId == entityId) == true)
             {
-                var projects = await WorkspaceProjectRepository.GetByWorkspaceIdAsync(WorkspaceId, contextId, ct);
+                var projects = await WorkspaceProjectRepository.GetByWorkspaceIdAsync(WorkspaceId, (WorkspaceFeatureContextId?)contextId, ct);
                 var project = projects.FirstOrDefault(p => p.ProjectId == entityId && !p.IsGenerated);
                 if (project == null)
                 {
