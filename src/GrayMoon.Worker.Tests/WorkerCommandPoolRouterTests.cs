@@ -9,6 +9,7 @@ public sealed class WorkerCommandPoolRouterTests
     [InlineData("GenerateAiText", WorkerCommandPool.Ai)]
     [InlineData("GetAiProviders", WorkerCommandPool.Ai)]
     [InlineData("GetGitChangeStatus", WorkerCommandPool.Read)]
+    [InlineData("ExploreCodeGraph", WorkerCommandPool.Read)]
     [InlineData("EnsureGitChangesWatchers", WorkerCommandPool.Read)]
     [InlineData("ListGitWorktrees", WorkerCommandPool.Read)]
     [InlineData("InspectWorktree", WorkerCommandPool.Read)]

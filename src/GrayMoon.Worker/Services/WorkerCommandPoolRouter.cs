@@ -21,7 +21,7 @@ public static class WorkerCommandPoolRouter
          WorkerHubMethods.GetGitChangesMonitoring, WorkerHubMethods.ListWorkspaceRootFolders, WorkerHubMethods.InspectWorkspaceFolder,
          // A scan of a context root for markdown files: long, and it never touches a working tree or an index. Not
          // on the main pool, whose queue status disables the Workspace's actions while it has work.
-         WorkerHubMethods.ReconcileDocumentCatalog];
+         WorkerHubMethods.ReconcileDocumentCatalog, WorkerHubMethods.ExploreCodeGraph];
 
     /// <summary>Short reads that someone is waiting for get their own dedicated pool, separate from
     /// <see cref="ReadOnlyCommands"/>, so they never queue behind a workspace status rescan (which can fan out many
