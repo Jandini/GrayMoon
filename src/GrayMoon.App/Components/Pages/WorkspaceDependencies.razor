@@ -124,7 +124,8 @@
         @if (errorMessage == null && graph != null)
         {
             <div class="grid-page-body">
-                <div id="cytoscape-dependency-graph" class="cytoscape-graph"></div>
+                <div id="cytoscape-dependency-graph" class="cytoscape-graph" tabindex="0" aria-label="Repository dependency graph"></div>
+                <aside id="deps-explorer-inspector" class="deps-explorer-inspector" aria-label="Dependency explorer" hidden></aside>
                 <div id="deps-graph-hover-legend" class="deps-graph-legend" hidden>
                     <span class="deps-graph-legend__swatch" aria-hidden="true"></span>
                     <span class="deps-graph-legend__label"></span>
@@ -333,6 +334,7 @@
                     var nodes = filteredNodes.Select(n => new
                     {
                         id = n.RepositoryId.ToString(),
+                        fullName = n.RepositoryName,
                         label = prefixByRepoId.TryGetValue(n.RepositoryId, out var label) ? label : n.RepositoryName,
                         nodeType = n.RepositoryType?.ToString().ToLowerInvariant() ?? "other"
                     }).ToList();

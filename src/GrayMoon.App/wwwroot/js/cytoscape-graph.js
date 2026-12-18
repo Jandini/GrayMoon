@@ -20,7 +20,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
     var savedById = {};
     var nodeElements = (nodes || []).map(function (n) {
         var id = String(n.id);
-        var element = { data: { id: id, label: n.label || id, nodeType: n.nodeType || 'other' } };
+        var element = { data: { id: id, label: n.label || id, fullName: n.fullName || n.label || id, nodeType: n.nodeType || 'other' } };
         var pos = savedPosition(stored, id);
         if (pos) {
             element.position = pos;
@@ -122,16 +122,24 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             {
                 selector: 'edge',
                 style: {
-                    'width': 1.75,
-                    'line-color': '#52525b',
-                    'target-arrow-color': '#71717a',
+                    'width': 1.1,
+                    'line-color': '#85858f',
+                    'target-arrow-color': '#85858f',
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     'arrow-scale': 0.9,
-                    'opacity': 0.85
+                    'opacity': 0.32
                 }
-            }
+            },
+            { selector: '.deps-muted', style: { opacity: 0.22 } },
+            { selector: 'edge.deps-muted', style: { opacity: 0.09 } },
+            { selector: 'edge.deps-incoming', style: { 'line-color': '#f0b66c', 'target-arrow-color': '#f0b66c', width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-outgoing', style: { 'line-color': '#63c8ed', 'target-arrow-color': '#63c8ed', width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-both', style: { 'line-color': '#c4b5fd', 'target-arrow-color': '#c4b5fd' } },
+            { selector: 'node.deps-selected', style: { 'border-color': '#f4f4f5', 'border-width': 3, 'z-index': 5 } },
+            { selector: '.deps-hidden', style: { display: 'none' } }
         ],
+        autounselectify: true,
         minZoom: 0.02,
         maxZoom: 3
     });
@@ -253,7 +261,9 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         snapDraggedNodeAlignment(cy, event.target);
     });
 
-    var resizeHandler = function () { requestAnimationFrame(fitToContainer); };
+    var explorer = createDependencyExplorer(cy, container, dotNetRef);
+    window['__cy_explorer_' + containerId] = explorer;
+    var resizeHandler = function () { requestAnimationFrame(function () { if (!cy.destroyed()) cy.resize(); }); };
     window.addEventListener('resize', resizeHandler);
     window['__cy_resize_' + containerId] = resizeHandler;
 
@@ -491,6 +501,9 @@ function showDependencyTypeLegend(cy, node) {
  * @param {string} containerId - Id used when calling renderCytoscapeGraph
  */
 window.destroyCytoscapeGraph = function (containerId) {
+    var explorer = window['__cy_explorer_' + containerId];
+    if (explorer) explorer.dispose();
+    window['__cy_explorer_' + containerId] = null;
     var cancelLegend = window['__cy_legend_' + containerId];
     window['__cy_legend_' + containerId] = null;
     if (typeof cancelLegend === 'function') cancelLegend();
@@ -504,3 +517,194 @@ window.destroyCytoscapeGraph = function (containerId) {
         window[key] = null;
     }
 };
+
+
+/** Client-only navigation. Focus changes visibility, never the layout or persisted coordinates. */
+function createDependencyExplorer(cy, container, dotNetRef) {
+    var panel = document.getElementById('deps-explorer-inspector');
+    var selected = null, hovered = null, focused = false, depth = 1, direction = 'both';
+    var history = [], cursor = -1, overviewViewport = null, pathStart = null, pathResult = null;
+    var classes = 'deps-muted deps-incoming deps-outgoing deps-both deps-selected deps-hidden';
+
+    function walk(root, outgoing, maxDepth) {
+        var seen = new Set([root.id()]), queue = [{ node: root, level: 0 }];
+        var nodes = cy.collection(root), edges = cy.collection();
+        for (var i = 0; i < queue.length; i++) {
+            var item = queue[i];
+            if (item.level >= maxDepth) continue;
+            var connected = item.node.connectedEdges();
+            connected.forEach(function (edge) {
+                if ((outgoing ? edge.source() : edge.target()).id() !== item.node.id()) return;
+                var next = outgoing ? edge.target() : edge.source();
+                edges = edges.union(edge);
+                if (seen.has(next.id())) return;
+                seen.add(next.id());
+                nodes = nodes.union(next);
+                queue.push({ node: next, level: item.level + 1 });
+            });
+        }
+        return { nodes: nodes, edges: edges };
+    }
+
+    function neighborhood(root, maxDepth, dir) {
+        var empty = { nodes: cy.collection(root), edges: cy.collection() };
+        var incoming = dir === 'out' ? empty : walk(root, false, maxDepth);
+        var outgoing = dir === 'in' ? empty : walk(root, true, maxDepth);
+        return { nodes: incoming.nodes.union(outgoing.nodes), incoming: incoming.edges, outgoing: outgoing.edges };
+    }
+
+    function paint() {
+        if (cy.destroyed()) return;
+        var root = hovered || selected;
+        var scope = focused && selected ? neighborhood(selected, depth, direction) : null;
+        cy.batch(function () {
+            cy.elements().removeClass(classes);
+            if (scope) {
+                cy.elements().difference(scope.nodes.union(scope.incoming).union(scope.outgoing)).addClass('deps-hidden');
+            }
+            if (root) {
+                var active = neighborhood(root, hovered ? 1 : depth, hovered ? 'both' : direction);
+                if (pathResult && !hovered) active = { nodes: pathResult.nodes, incoming: cy.collection(), outgoing: pathResult.edges };
+                cy.elements().difference(active.nodes.union(active.incoming).union(active.outgoing)).addClass('deps-muted');
+                active.incoming.addClass('deps-incoming');
+                active.outgoing.addClass('deps-outgoing');
+                active.incoming.intersection(active.outgoing).addClass('deps-both');
+                root.addClass('deps-selected');
+                if (selected) selected.addClass('deps-selected');
+            }
+        });
+    }
+
+    function element(tag, text, className) {
+        var el = document.createElement(tag);
+        if (text !== undefined) el.textContent = text;
+        if (className) el.className = className;
+        return el;
+    }
+    function button(text, fn, disabled, active) {
+        var b = element('button', text, 'deps-explorer-button' + (active ? ' active' : ''));
+        b.type = 'button'; b.disabled = !!disabled;
+        if (active !== undefined) b.setAttribute('aria-pressed', String(active));
+        b.addEventListener('click', fn);
+        return b;
+    }
+    function group(title, nodes) {
+        var section = element('section', undefined, 'deps-explorer-section');
+        section.append(element('h4', title + ' · ' + nodes.length));
+        if (!nodes.length) section.append(element('p', 'None in current graph', 'deps-explorer-muted'));
+        nodes.toArray().sort(function (a, b) { return a.data('fullName').localeCompare(b.data('fullName')); }).forEach(function (node) {
+            section.append(button(node.data('fullName') + '  ›', function () { select(node, true); }));
+        });
+        return section;
+    }
+    function fitScope() {
+        if (cy.destroyed()) return;
+        cy.resize();
+        if (focused) cy.fit(cy.elements(':visible'), 45);
+    }
+    function renderPanel() {
+        if (!panel) return;
+        panel.replaceChildren();
+        panel.hidden = !selected;
+        container.parentElement.classList.toggle('deps-explorer-open', !!selected);
+        cy.resize();
+        if (!selected) return;
+        var top = element('div', undefined, 'deps-explorer-controls');
+        top.append(button('←', function () { navigateHistory(-1); }, cursor <= 0),
+            button('→', function () { navigateHistory(1); }, cursor >= history.length - 1),
+            button('Close', clear));
+        top.firstChild.setAttribute('aria-label', 'Previous repository');
+        top.children[1].setAttribute('aria-label', 'Next repository');
+        panel.append(top, element('div', 'SELECTED REPOSITORY', 'deps-explorer-kicker'),
+            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || 'Repository', 'deps-explorer-muted'));
+        var mode = element('div', undefined, 'deps-explorer-controls');
+        mode.append(button('Overview', function () { setFocus(false); }, false, !focused),
+            button('Focus', function () { setFocus(true); }, false, focused));
+        panel.append(mode);
+        var dirs = element('div', undefined, 'deps-explorer-controls');
+        [['in','Used by'],['both','Both'],['out','Depends on']].forEach(function (d) {
+            dirs.append(button(d[1], function () { direction = d[0]; pathResult = null; refresh(); }, false, direction === d[0]));
+        });
+        panel.append(dirs);
+        var levels = element('div', undefined, 'deps-explorer-controls');
+        [[1,'Direct'],[2,'2 levels'],[Infinity,'All levels']].forEach(function (d) {
+            levels.append(button(d[1], function () { depth = d[0]; pathResult = null; refresh(); }, false, depth === d[0]));
+        });
+        panel.append(levels);
+        var allIn = walk(selected, false, Infinity).nodes.difference(selected);
+        var allOut = walk(selected, true, Infinity).nodes.difference(selected);
+        panel.append(element('p', allIn.length + ' reachable dependents · ' + allOut.length + ' reachable dependencies', 'deps-explorer-counts'));
+        panel.append(element('p', 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'deps-explorer-muted'));
+        var incoming = walk(selected, false, 1).nodes.difference(selected);
+        var outgoing = walk(selected, true, 1).nodes.difference(selected);
+        var inGroup = group('Used by', incoming), outGroup = group('Depends on', outgoing);
+        inGroup.classList.add('incoming'); outGroup.classList.add('outgoing');
+        panel.append(inGroup, outGroup);
+        var path = element('section', undefined, 'deps-explorer-section');
+        path.append(element('h4', 'Dependency path'));
+        path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting repository', function () {
+            pathStart = selected; pathResult = null; setFocus(false);
+        }));
+        if (pathStart) {
+            path.append(element('p', 'From: ' + pathStart.data('fullName'), 'deps-explorer-muted'));
+            path.append(button('Find directed path to selected', function () { findPath(); }, pathStart.id() === selected.id()));
+            path.append(button('Clear path', function () { pathStart = pathResult = null; refresh(); }));
+            if (pathResult) path.append(element('p', pathResult.found ? 'Shortest directed path · ' + pathResult.edges.length + ' edges' : 'No directed path in this graph.', 'deps-explorer-muted'));
+        }
+        panel.append(path);
+    }
+    function findPath() {
+        var result = cy.elements().bfs({ roots: pathStart, directed: true, visit: function (v) { return v.id() === selected.id(); } });
+        pathResult = result.found.length
+            ? { found: true, nodes: result.path.nodes(), edges: result.path.edges() }
+            : { found: false, nodes: cy.collection(selected), edges: cy.collection() };
+        refresh();
+    }
+    function refresh() { paint(); renderPanel(); fitScope(); }
+    function select(node, record) {
+        if (!node || !node.length) return;
+        if (record && (!selected || selected.id() !== node.id())) {
+            history = history.slice(0, cursor + 1);
+            history.push(node.id()); cursor = history.length - 1;
+        }
+        selected = node; hovered = null; pathResult = null;
+        refresh();
+    }
+    function navigateHistory(offset) {
+        var next = cursor + offset;
+        if (next < 0 || next >= history.length) return;
+        cursor = next; select(cy.getElementById(history[cursor]), false);
+    }
+    function setFocus(value) {
+        if (!selected) return;
+        if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: cy.pan() };
+        if (!value && focused && overviewViewport) {
+            cy.viewport(overviewViewport); overviewViewport = null;
+        }
+        focused = value; pathResult = null; refresh();
+    }
+    function clear() {
+        if (focused) setFocus(false);
+        selected = hovered = pathStart = pathResult = null;
+        history = []; cursor = -1; depth = 1; direction = 'both';
+        refresh();
+    }
+
+    cy.on('mouseover', 'node', function (event) { hovered = event.target; paint(); });
+    cy.on('mouseout', 'node', function (event) {
+        if (hovered && hovered.id() === event.target.id()) { hovered = null; paint(); }
+    });
+    cy.on('tap', 'node', function (event) { select(event.target, true); });
+    cy.on('tap', function (event) { if (event.target === cy && !focused) clear(); });
+    function onKey(event) {
+        if (event.key === 'Escape' && selected && !event.defaultPrevented) {
+            if (focused) setFocus(false); else clear();
+        }
+    }
+    container.parentElement.addEventListener('keydown', onKey);
+    return { dispose: function () {
+        container.parentElement.removeEventListener('keydown', onKey);
+        container.parentElement.classList.remove('deps-explorer-open');
+        if (panel) { panel.hidden = true; panel.replaceChildren(); }
+    }};
+}
