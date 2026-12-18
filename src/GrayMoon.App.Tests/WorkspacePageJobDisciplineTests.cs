@@ -278,6 +278,8 @@ public sealed class WorkspacePageJobDisciplineTests
         var core = MethodBody(multiRepo, "private void CommitWorkspaceCoreAsync(");
         Assert.Contains("WorkspaceCommitMessageFirst.TryStart(", core);
         Assert.DoesNotContain("StartPageJob(", core);
+        // The write still shows the loading overlay and its terminal.
+        Assert.Contains("WorkspaceCommitMessageFirst.WithOverlayAsync(", core);
 
         var job = MethodBody(multiRepo, "private void StartCommitJob(");
         Assert.DoesNotContain("GenerateCommitMessage", job);

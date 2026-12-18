@@ -97,17 +97,18 @@ public sealed partial class WorkspaceGitChanges
     /// The first step of Commit with an empty message box: writes the message for exactly the commit's mode and
     /// repositories, as a <see cref="CommitGeneration"/> run that takes no lock (see <see cref="WorkspaceCommitMessageFirst"/>).
     /// It uses its own scope, not this circuit's, so it keeps going if the page or the context changes. A failure is
-    /// kept under the commit box for that context, and nothing is committed.
+    /// kept under the commit box for that context, and nothing is committed. <paramref name="progress"/> feeds the overlay.
     /// </summary>
     private async Task<WorkspaceGitChangesCommitGeneration.Outcome> WriteCommitMessageAsync(
         CommitMessageGeneration generation,
+        IProgress<OperationProgress> progress,
         CancellationToken cancellationToken)
     {
         var (provider, scope) = generation;
         try
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceAiGenerationOperations, AiGenerationResult<GeneratedCommitMessage>>(
-                ops => ops.GenerateCommitMessageAsync(scope, provider.Id, progress: null, cancellationToken),
+                ops => ops.GenerateCommitMessageAsync(scope, provider.Id, progress, cancellationToken),
                 cancellationToken);
             if (result.Success)
                 return WorkspaceGitChangesCommitGeneration.Outcome.Succeeded(result.Value!.Message, provider.Label, textAtClick: "", result.Warning);

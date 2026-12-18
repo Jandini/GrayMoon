@@ -271,6 +271,108 @@ public sealed class RepositoriesContextJobsTests
     }
 
     [Fact]
+    public async Task The_overlay_with_its_terminal_shows_while_the_commit_message_is_written_and_the_commit_takes_over_its_key()
+    {
+        var (runner, coordinator) = Create();
+        using var tab = Tab(coordinator);
+        var runs = new WorkspaceGitChangesCommitGeneration(new WorkspaceGitChangesCommitMessageMemory(), NullLogger<WorkspaceGitChangesCommitGeneration>.Instance);
+        var key = new WorkspaceGitChangesCommitGeneration.Key(WorkspaceId, ContextA.Value);
+        var page = new Uri($"http://127.0.0.1/workspaces/{WorkspaceId}/changes?context={ContextA.Value}");
+        var jobKey = WorkspaceJobKeys.ContextPageKey(page);
+        var writing = Latch();
+        var written = Latch();
+        var commitStart = new TaskCompletionSource<BackgroundJobHandle>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commitRelease = Latch();
+
+        Assert.True(WorkspaceCommitMessageFirst.TryStart(
+            runs,
+            key,
+            ct => WorkspaceCommitMessageFirst.WithOverlayAsync(tab, jobKey, "Writing the commit message...", "ai", async (progress, writeToken) =>
+            {
+                progress.Report(new OperationProgress("Collecting the changes..."));
+                TerminalSinkContext.Current!.Append("worker", GrayMoon.Abstractions.Worker.WorkerCommandStreamKind.CommandLine, "$ example-cli");
+                writing.SetResult();
+                await written.Task.WaitAsync(writeToken);
+                return WorkspaceGitChangesCommitGeneration.Outcome.Succeeded("Add the overlay", "Example provider", textAtClick: "");
+            }, ct),
+            _ =>
+            {
+                commitStart.SetResult(tab.StartWorkspaceJob(jobKey, "Committing...", OperationDescriptors.ChangesCommit,
+                    OperationScope.Context(WorkspaceId, ContextA), (_, _) => commitRelease.Task));
+                return Task.CompletedTask;
+            },
+            NullLogger.Instance));
+        await writing.Task;
+
+        var overlay = tab.FindOverlayJob(page);
+        Assert.Equal(BackgroundJobState.Running, overlay!.State);
+        Assert.Equal("Collecting the changes...", overlay.DisplayMessage);
+        Assert.Equal(["Collecting the changes...", "$ example-cli"], overlay.Terminal.GetSnapshot().Select(line => line.Text));
+        // Still no lock: the Repositories page and every context stay free.
+        Assert.Empty(runner.ListActive(WorkspaceId));
+        Assert.False(RepositoriesPageJobs.IsBusy(tab, WorkspaceId, ContextA, isFeatureContext: true));
+
+        written.SetResult();
+        var commit = await commitStart.Task;
+        Assert.True(commit.WasStarted);
+        Assert.Equal("Committing...", tab.FindOverlayJob(page)!.DisplayMessage);
+
+        var operation = Assert.Single(runner.ListActive(WorkspaceId));
+        commitRelease.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    [Fact]
+    public async Task Abort_in_the_overlay_stops_the_message_write_and_commits_nothing_but_closing_the_tab_does_not_stop_it()
+    {
+        foreach (var abort in new[] { true, false })
+        {
+            var (_, coordinator) = Create();
+            var tab = Tab(coordinator);
+            var runs = new WorkspaceGitChangesCommitGeneration(new WorkspaceGitChangesCommitMessageMemory(), NullLogger<WorkspaceGitChangesCommitGeneration>.Instance);
+            var key = new WorkspaceGitChangesCommitGeneration.Key(WorkspaceId, ContextA.Value);
+            var jobKey = WorkspaceJobKeys.GitChangesPageKey(WorkspaceId);
+            var writing = Latch();
+            var written = Latch();
+            var ended = Latch();
+            var commits = 0;
+            runs.Changed += changed =>
+            {
+                if (changed == key && !runs.IsRunning(key))
+                    ended.TrySetResult();
+            };
+
+            Assert.True(WorkspaceCommitMessageFirst.TryStart(
+                runs,
+                key,
+                ct => WorkspaceCommitMessageFirst.WithOverlayAsync(tab, jobKey, "Writing the commit message...", "ai", async (_, writeToken) =>
+                {
+                    writing.SetResult();
+                    await written.Task.WaitAsync(writeToken);
+                    return WorkspaceGitChangesCommitGeneration.Outcome.Succeeded("Add the overlay", "Example provider", textAtClick: "");
+                }, ct),
+                _ => { commits++; return Task.CompletedTask; },
+                NullLogger.Instance));
+            await writing.Task;
+
+            if (abort)
+            {
+                tab.GetJob(jobKey)!.Abort();
+            }
+            else
+            {
+                tab.Dispose();
+                written.SetResult();
+            }
+
+            await ended.Task;
+            Assert.Equal(abort ? 0 : 1, commits);
+            Assert.Null(runs.Error(key));
+            tab.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task A_cancelled_or_failed_message_write_commits_nothing()
     {
         var memory = new WorkspaceGitChangesCommitMessageMemory();

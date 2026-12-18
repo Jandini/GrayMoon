@@ -210,13 +210,20 @@ public sealed partial class WorkspaceGitChanges
 
         // The message is written first, with no lock (the AI CLI can take minutes); the commit job, which takes the
         // context lock, starts only when the message is ready, and commits only the repositories it was written for.
+        // Both steps show the loading overlay under this page's key; the first one holds only that key.
         var generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mode, clickedTargets));
         var key = new WorkspaceGitChangesCommitGeneration.Key(WorkspaceId, committedContextId.Value);
         _aiLocalError = null;
         var started = WorkspaceCommitMessageFirst.TryStart(
             CommitGeneration,
             key,
-            ct => WriteCommitMessageAsync(generation, ct),
+            ct => WorkspaceCommitMessageFirst.WithOverlayAsync(
+                JobService,
+                jobKey,
+                $"Writing the commit message with {writer.Label}...",
+                AiTerminalLabel,
+                (progress, writeToken) => WriteCommitMessageAsync(generation, progress, writeToken),
+                ct),
             message => InvokeAsync(() =>
                 StartCommitJob(jobKey, committedContextId, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
             Logger);

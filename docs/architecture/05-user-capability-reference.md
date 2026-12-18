@@ -1880,8 +1880,8 @@ New PR dialog     click the provider selector at the right of the tab bar to wri
                   the ticket id is put in front of the title
 both              pick an available provider in the menu (pins it for the Workspace on this machine; choosing the
                   provider that is already pinned removes it until another is pinned; never generates);
-                  a CLI that is not installed is omitted; when none are available the Changes menu opens on On Commit
-                  with no divider above it
+                  a CLI that is not installed is omitted; when none are available the menu says "No AI agents
+                  available" and links to the Worker page, or gives the reason an installed CLI cannot be used
 ```
 
 Providers are Claude (`claude`), Codex (`codex`) and Cursor Agent (`agent`, then `cursor-agent`; the editor's `cursor` command is not the agent). Each CLI must be installed and signed in for the Worker's user. Credentials never go in `graymoon.json`.
@@ -1892,7 +1892,9 @@ Providers are Claude (`claude`), Codex (`codex`) and Cursor Agent (`agent`, then
 generate on commit   with "Generate commit message" ticked, a provider pinned and an empty box, Commit writes
                      the message first, with no lock (other pages and contexts stay usable), puts it in the
                      box, then starts the commit job, which commits, then pushes if "Push committed" is
-                     ticked; the overlay terminal shows the message labelled "ai" (never the prompt); only
+                     ticked; the loading overlay shows on Changes from the click, for the write and the commit
+                     (Abort during the write cancels it); its terminal shows the AI steps, the CLI call and
+                     the message labelled "ai" (never the prompt); only
                      the repositories the message was written for are committed, and one that changed while
                      it was written is left for the next commit and named in a warning; if the provider fails
                      or the write is cancelled nothing is committed; a typed message is always committed as typed

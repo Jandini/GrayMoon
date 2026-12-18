@@ -203,6 +203,15 @@
     opacity: 0.45;
 }
 
+/* "No AI agents available": a link to the Worker page (never link blue), or plain text with the reason. */
+.gm-ai-menu__item--empty {
+    text-decoration: none;
+}
+
+div.gm-ai-menu__item--empty:hover:not(:disabled) {
+    background: transparent;
+}
+
 .gm-ai-menu__item--pinned .gm-ai-menu__name {
     font-weight: 600;
 }

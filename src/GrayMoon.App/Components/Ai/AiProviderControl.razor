@@ -49,19 +49,20 @@
         @{
             var available = Menu?.Options.Where(o => o.IsAvailable).ToList();
         }
-        @if (Menu is null || available!.Count > 0)
-        {
-            <div class="gm-ai-menu__header">AI provider</div>
-        }
+        <div class="gm-ai-menu__header">AI provider</div>
         @if (Menu is null)
         {
             <div class="gm-ai-menu__status text-muted">
                 <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Checking AI CLIs...
             </div>
         }
+        else if (available!.Count == 0)
+        {
+            <AiMenuEmptyItem Menu="Menu" WorkerAvailable="@(WorkerNotice.UnavailableReason is null)" />
+        }
         else
         {
-            @foreach (var option in available!)
+            @foreach (var option in available)
             {
                 var isPinned = string.Equals(option.Id, Menu.PinnedProviderId, StringComparison.Ordinal);
                 <button type="button"
@@ -85,10 +86,7 @@
         @if (Options is not null)
         {
             @* Host options are usable while the providers are still being checked; they need not depend on AI. *@
-            @if (Menu is null || available!.Count > 0)
-            {
-                <div class="gm-ai-menu__divider" role="separator"></div>
-            }
+            <div class="gm-ai-menu__divider" role="separator"></div>
             @Options
         }
         @if (!string.IsNullOrEmpty(Menu?.Notice))

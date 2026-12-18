@@ -38,6 +38,16 @@ public interface IBackgroundJobService
         OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work);
 
     /// <summary>
+    /// Shows <paramref name="work"/> in this tab's overlay under <paramref name="jobKey"/> without taking any Workspace
+    /// or context lock, for a long step that changes nothing (the AI writing a commit message). The task ends when the
+    /// work has ended and the key is free again, so a locked job can start under the same key right after it. False when
+    /// the key's own job already runs: nothing ran, and this tab is told like <see cref="StartJob"/>. Abort cancels the
+    /// work and throws <see cref="OperationCanceledException"/>; closing the tab only hides it.
+    /// </summary>
+    Task<bool> RunWithoutLockAsync(string jobKey, string displayMessage,
+        Func<BackgroundJobHandle, CancellationToken, Task> work, CancellationToken cancellationToken);
+
+    /// <summary>
     /// True when a start of <paramref name="scope"/> under <paramref name="jobKey"/> would be refused now: the key's own
     /// job runs, the Workspace is structurally busy, or (for a context) that context is busy, or (for structural) any
     /// context is. Unlike <see cref="IsRunning"/>, work in another context does not count.
@@ -167,6 +177,54 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
 
         RaiseChanged();
         return handle;
+    }
+
+    public async Task<bool> RunWithoutLockAsync(
+        string jobKey,
+        string displayMessage,
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        CancellationToken cancellationToken)
+    {
+        if (GetJob(jobKey) is { State: BackgroundJobState.Running } existing)
+        {
+            _logger.LogInformation(
+                "Background job {JobKey} was not started: '{Running}' is already running for this key.",
+                jobKey, existing.DisplayMessage);
+            _toast.ShowWarning(StartRefusedMessage);
+            return false;
+        }
+
+        var handle = new BackgroundJobHandle(jobKey, displayMessage);
+        // Not the handle's own token: that one is also cancelled when the circuit ends, and a reload must not stop the work.
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        void OnHandleChanged()
+        {
+            if (handle.State == BackgroundJobState.Aborted)
+                cts.Cancel();
+            RaiseChanged();
+        }
+
+        handle.Changed += OnHandleChanged;
+        _jobs[jobKey] = handle;
+        RaiseChanged();
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var _ = TerminalSinkContext.Use(handle.Terminal);
+                await work(handle, cts.Token);
+            }, CancellationToken.None);
+            // An Abort that arrives as the work ends still counts: the caller must not go on.
+            cts.Token.ThrowIfCancellationRequested();
+            return true;
+        }
+        finally
+        {
+            handle.Changed -= OnHandleChanged;
+            if (handle.State == BackgroundJobState.Running)
+                handle.MarkCompleted();
+            RaiseChanged();
+        }
     }
 
     private BackgroundJobHandle StartWorkspaceJob(
