@@ -4,6 +4,7 @@ using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.PullRequests;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
+using GrayMoon.App.Services.Merging;
 using GrayMoon.Application.Ai;
 using GrayMoon.Common.Ai;
 using GrayMoon.Application.Features;
@@ -42,12 +43,12 @@ public sealed class PullRequestCreateTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_pull_request_create",
         "Create pull requests",
-        "Create PR for a context in one operation, as the New Pull Request dialog: every repository with commits to merge and no open pull request (or only repositoryIds), each to the base GrayMoon resolves (its parent branch, else the default branch), one title and body for all. Unpushed branches are pushed first. Never force-pushes or merges; safe to repeat.",
+        "Create PR for a context in one operation, as the New Pull Request dialog: every repository with commits to merge and no open pull request (or only repositoryIds), each to the base GrayMoon resolves (its parent branch, else the default branch), one title and body for all. Omit title and body: GrayMoon's pinned AI provider writes them. Unpushed branches are pushed first. Never force-pushes or merges; safe to repeat.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for every eligible repository.", maxItems: 200),
-            McpProperty.String("title", "One title for all; default: made from the branch name, as the dialog does.", maxLength: 256),
+            McpProperty.String("title", "One title for all. With body only: made from the branch name.", maxLength: 256),
             McpProperty.String("body", "One description (Markdown) for all.", maxLength: 20000),
             McpProperty.Boolean("draft", "Open as drafts."),
             McpProperty.String("evidenceId", "Overview the text is from.", maxLength: 40),
@@ -103,13 +104,33 @@ public sealed class PullRequestCreateTool(
             evidence = snapshot;
         }
 
-        var title = call.Arguments.StringOrNull("title")?.Trim() is { Length: > 0 } given
-            ? given
-            : PullRequestTitleHelper.BuildDefaultTitle(scopePlan.Planned[0].Repository.State!.BranchName);
-        if (string.IsNullOrWhiteSpace(title))
-            return McpResult.Refused("TitleRequired", McpNextAction.FixArguments, "No title could be made from the branch name. Pass a title.");
-        var body = call.Arguments.StringOrNull("body") is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
+        var givenTitle = call.Arguments.StringOrNull("title")?.Trim() is { Length: > 0 } given ? given : null;
+        var givenBody = call.Arguments.StringOrNull("body") is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
         var draft = call.Arguments.BoolOrNull("draft") == true;
+
+        // Neither given: GrayMoon writes the text with the provider a person pinned, as a wrap does, at no agent tokens.
+        // Without a usable one the call is refused; a title made from the branch name is never a silent replacement.
+        string? providerId = null;
+        var title = givenTitle;
+        if (givenTitle is null && givenBody is null)
+        {
+            if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorkerForText)
+                return noWorkerForText;
+            await using var services = scopeFactory.CreateAsyncScope();
+            (providerId, var noProvider) = await MergeWrapSteps.PinnedProviderAsync(
+                services.ServiceProvider.GetRequiredService<IWorkspaceAiGenerationOperations>(), context!.Workspace.WorkspaceId, cancellationToken);
+            if (providerId is null)
+            {
+                return McpResult.Refused("NoAiProvider", McpNextAction.FixArguments,
+                    $"{noProvider} Pass a title and body (from gm_git_evidence detail overview), or ask the user to pin a provider. Nothing was sent.");
+            }
+        }
+        else
+        {
+            title ??= PullRequestTitleHelper.BuildDefaultTitle(scopePlan.Planned[0].Repository.State!.BranchName);
+            if (string.IsNullOrWhiteSpace(title))
+                return McpResult.Refused("TitleRequired", McpNextAction.FixArguments, "No title could be made from the branch name. Pass a title.");
+        }
 
         if (scopePlan.Planned.Any(p => McpPullRequestOpener.NeedsPush(p.Repository)) && McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
@@ -126,7 +147,26 @@ public sealed class PullRequestCreateTool(
                     scopePlan.Planned.Select(p => new OperationTargetResult(p.Repository.Name, OperationOutcomeStatus.Failed, "EvidenceStale: nothing was pushed or sent.")).ToList());
             }
 
-            var opening = await opener.OpenAsync(context!, scopePlan.Planned, title, body, draft, op.ReportProgress, ct);
+            var (useTitle, useBody) = (title, givenBody);
+            if (providerId is not null)
+            {
+                op.ReportProgress("Writing the pull request text...");
+                await using var services = scopeFactory.CreateAsyncScope();
+                var written = await services.ServiceProvider.GetRequiredService<IWorkspaceAiGenerationOperations>().GeneratePullRequestTextAsync(
+                    new AiPullRequestScope(context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId),
+                        [.. scopePlan.Planned.Select(p => new AiPullRequestRepository(p.Repository.RepositoryId, p.HeadBranch, p.BaseBranch))]),
+                    providerId, ct);
+                if (written.Value is null)
+                {
+                    return new OperationOutcomeReport(OperationOutcomeStatus.Failed,
+                        $"GrayMoon could not write the pull request text: {(written.Failure?.Message ?? "no text came back").TrimEnd('.', ' ')}. Nothing was pushed or sent. Try again, or pass a title and body.",
+                        scopePlan.Planned.Select(p => new OperationTargetResult(p.Repository.Name, OperationOutcomeStatus.Failed, "Nothing was pushed or sent.")).ToList());
+                }
+
+                (useTitle, useBody) = (written.Value.Title, written.Value.Description);
+            }
+
+            var opening = await opener.OpenAsync(context!, scopePlan.Planned, useTitle!, useBody, draft, op.ReportProgress, ct);
             var targets = opening.Targets.ToList();
             var summary = opening.Single ? opening.Summary : opening.Summary + (skipped.Count > 0 ? $"; {skipped.Count} other repositories need none" : string.Empty) + ".";
             var status = opening.Status;

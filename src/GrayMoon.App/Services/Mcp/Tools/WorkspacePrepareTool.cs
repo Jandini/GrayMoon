@@ -14,7 +14,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// fresh remote base in every selected repository, and updates and commits the dependencies, all in one call. Its
 /// defaults are those of the Prepare Workspace dialog: the update is on where the profile has one, and repositories on
 /// a tag are left out unless the call names them. Unlike the dialog it never pushes: a push goes through
-/// <c>gm_push_plan</c> and <c>gm_push_execute</c>. An update commits, so it needs the commit capability; without it the
+/// <c>gm_push</c>. An update commits, so it needs the commit capability; without it the
 /// call is refused instead of leaving the dependencies out of date. Structural, as the update writes rows every context reads.
 /// </summary>
 public sealed class WorkspacePrepareTool(

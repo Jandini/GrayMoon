@@ -26,7 +26,11 @@ public sealed record MergeRepositoryFacts(
     string? BranchName = null,
     string? DefaultBranchName = null,
     int? AheadOfDefault = null,
-    int UncommittedChanges = 0);
+    int UncommittedChanges = 0)
+{
+    /// <summary>The first of the uncommitted paths (at most <see cref="MergeSteps.PathsShown"/>), so a person can tell whose they are.</summary>
+    public IReadOnlyList<string> UncommittedPaths { get; init; } = [];
+}
 
 public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories);
 
@@ -76,6 +80,9 @@ public interface IMergeSteps
     /// </summary>
     Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken);
 
+    /// <summary>The merge methods GitHub permits now, rulesets of the base branch included. A repository it did not answer for is missing.</summary>
+    Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken);
+
     Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken);
 
     /// <summary>After a wave: the context's pull requests and a Sync, so merged producers use the default tip version. Null or an error.</summary>
@@ -106,6 +113,9 @@ public sealed class MergeSteps(
     IWorkspaceCapabilitiesResolver capabilities,
     GitHubActionsService actions) : IMergeSteps
 {
+    /// <summary>Uncommitted paths named per repository in a refusal.</summary>
+    public const int PathsShown = 5;
+
     public async Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -139,6 +149,15 @@ public sealed class MergeSteps(
         var changes = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(s.WorkspaceRepositoryId))
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.StagedCount + s.ChangedCount + s.ConflictCount, cancellationToken);
+        var paths = new Dictionary<int, IReadOnlyList<string>>();
+        foreach (var dirty in changes.Where(c => c.Value > 0).Select(c => c.Key))
+        {
+            paths[dirty] = await db.WorkspaceGitContextChangeEntries.AsNoTracking()
+                .Where(e => e.WorkspaceFeatureContextId == contextId.Value && e.WorkspaceRepositoryId == dirty)
+                .Select(e => e.Path).Distinct().OrderBy(p => p).Take(PathsShown)
+                .ToListAsync(cancellationToken);
+        }
+
         var states = await db.WorkspaceRepositoryContextStates.AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberIds.Contains(s.WorkspaceRepositoryId))
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
@@ -159,7 +178,10 @@ public sealed class MergeSteps(
                 state?.HeadCommit, state?.BranchHasUpstream, state?.OutgoingCommits,
                 pr.Number, pr.State, pr.Merged,
                 state?.BranchName, l.DefaultBranchName, state?.DefaultBranchAheadCommits,
-                changes.GetValueOrDefault(l.WorkspaceRepositoryId));
+                changes.GetValueOrDefault(l.WorkspaceRepositoryId))
+            {
+                UncommittedPaths = paths.GetValueOrDefault(l.WorkspaceRepositoryId) ?? [],
+            };
         }).ToList());
     }
 
@@ -221,6 +243,9 @@ public sealed class MergeSteps(
     private static bool StartedByCommit(string? trigger) =>
         trigger is not null && (trigger.Equals("push", StringComparison.OrdinalIgnoreCase)
             || trigger.StartsWith("pull_request", StringComparison.OrdinalIgnoreCase));
+
+    public Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+        pullRequestOperations.GetMergeMethodsAsync(workspaceId, requests, cancellationToken);
 
     public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
         pullRequestOperations.MergeAsync(workspaceId, repositoryId, number, method, expectedHead, cancellationToken, contextId);

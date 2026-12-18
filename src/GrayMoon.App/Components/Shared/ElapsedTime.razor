@@ -1,0 +1,50 @@
+@inject TimeProvider Time
+@implements IDisposable
+
+@*
+    How long something runs, since a fixed start: m:ss, or h:mm:ss from one hour. It re-renders itself every second, so
+    the component around it does not have to; show it only while the thing runs. Text only: the caller puts it in its own
+    element.
+*@
+@_elapsed
+
+@code {
+    [Parameter, EditorRequired] public DateTimeOffset Since { get; set; }
+    private string _elapsed = string.Empty;
+    private ITimer? _clock;
+    private bool _disposed;
+
+    protected override void OnParametersSet()
+    {
+        Read();
+        _clock ??= Time.CreateTimer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void Read() => _elapsed = OperationProgressView.Duration(Time.GetUtcNow() - Since);
+
+    private void Tick()
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                    return;
+                Read();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _clock?.Dispose();
+    }
+}

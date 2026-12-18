@@ -153,18 +153,17 @@ public sealed class OperationProgressStructureTests
     }
 
     [Fact]
-    public void The_fields_show_level_waited_time_left_and_CI_apart_from_the_message()
+    public void The_fields_show_level_time_left_and_CI_apart_from_the_message()
     {
         var fields = OperationProgressView.Fields(CiReport(), Since.AddSeconds(65));
 
         Assert.Equal(
             [
                 new ProgressField("Level", "5 of 7"),
-                new ProgressField("Waited", "1:05"),
-                new ProgressField("Time left", "4:12"),
+                new ProgressField("Left", "4:12"),
             ],
-            fields.Take(3));
-        var ci = fields[3];
+            fields.Take(2));
+        var ci = fields[2];
         Assert.Equal("CI", ci.Label);
         Assert.Equal("2 of 3 done", ci.Value);
         Assert.Equal(", 1 failed", ci.Alert);
@@ -180,7 +179,7 @@ public sealed class OperationProgressStructureTests
 
         Assert.DoesNotContain(fields, field => field.Value.Contains("GrayMoon", StringComparison.Ordinal));
         Assert.DoesNotContain(fields, field => field.Value.Contains("89e731a0f046", StringComparison.Ordinal));
-        Assert.Equal(4, fields.Count);
+        Assert.Equal(3, fields.Count);
 
         var snapshot = NewOperationWith(report).ToSnapshot();
         var tooltip = AiOperations.TileTooltip(snapshot, snapshot.ProgressDetail, cancelling: false);
@@ -215,6 +214,25 @@ public sealed class OperationProgressStructureTests
         Assert.Equal("Waiting for CI\n04:12\nLevel 5", overlay);
         Assert.DoesNotContain("Waited", overlay, StringComparison.Ordinal);
         Assert.DoesNotContain("Time left", overlay, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Regression (session report 2026-12-18, section 6): Level, Waited, Time left and Packages did not fit the tile, so
+    /// "Packages 0 of 8 found" was cut off. The count is the message line, as on the loading overlay.
+    /// </summary>
+    [Fact]
+    public void A_package_wait_says_its_count_in_the_message_and_keeps_two_fields()
+    {
+        var wait = new OperationProgress("Waiting for packages")
+        {
+            Stage = OperationStage.Level(5, 7),
+            Wait = new OperationWait(OperationWaitReason.Packages, Since, Since.AddMinutes(5), 0, 8),
+        };
+
+        Assert.Equal([new ProgressField("Level", "5 of 7"), new ProgressField("Left", "3:55")], OperationProgressView.Fields(wait, Since.AddSeconds(65)));
+        Assert.Equal("Waiting for 8 packages...", OperationProgressView.Message(wait));
+        Assert.Equal("Found 3 of 8 packages", OperationProgressView.Message(wait with { Wait = wait.Wait! with { Found = 3 } }));
+        Assert.Equal("Waiting for CI", OperationProgressView.Message(CiReport()));
     }
 
     [Fact]

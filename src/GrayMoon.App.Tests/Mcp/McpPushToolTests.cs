@@ -11,8 +11,8 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// gm_push_plan and gm_push_execute: the plan comes from stored state and changes nothing; an execute pushes exactly the
-/// plan's repositories and refuses, pushing nothing, when a branch or head commit moved after the plan.
+/// gm_push: one call pushes what the context has to push when it runs, or only the named repositories; a dry run lists
+/// it from stored state and changes nothing.
 /// </summary>
 public sealed class McpPushToolTests
 {
@@ -73,22 +73,21 @@ public sealed class McpPushToolTests
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
 
         var tools = await client.ListToolsAsync();
-        Assert.DoesNotContain(tools, t => t.Name is "gm_push_plan" or "gm_push_execute");
+        Assert.DoesNotContain(tools, t => t.Name == "gm_push");
     }
 
     [Fact]
-    public async Task A_plan_lists_what_would_be_pushed_and_an_execute_pushes_exactly_that()
+    public async Task A_dry_run_lists_what_would_be_pushed_and_one_call_pushes_it()
     {
         var (server, push, workspaceId, _, ids) = await StartAsync();
         await using var _ = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
 
-        var plan = McpResultReader.Read(await Call(client, "gm_push_plan", new { workspaceId })).Payload;
+        var plan = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, dryRun = true })).Payload;
         Assert.Equal([ids[0], ids[1]], plan.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
         Assert.Empty(push.Pushes);
 
-        var receipt = McpResultReader.Read(await Call(client, "gm_push_execute",
-            new { workspaceId, planId = plan.GetProperty("planId").GetString(), waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         var (pushed, synchronized) = Assert.Single(push.Pushes);
@@ -108,9 +107,8 @@ public sealed class McpPushToolTests
         var feature = await AddFeatureAsync(server, workspaceId);
         push.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
-        var planId = McpResultReader.Read(await Call(client, "gm_push_plan", new { workspaceId, contextId })).Payload.GetProperty("planId").GetString();
 
-        await Call(client, "gm_push_execute", new { workspaceId, contextId, planId, waitMs = 0 });
+        await Call(client, "gm_push", new { workspaceId, contextId, waitMs = 0 });
         await push.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal(contextId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);
@@ -143,50 +141,25 @@ public sealed class McpPushToolTests
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
         var selection = new[] { ids[0], ids[2] };
 
-        var plan = McpResultReader.Read(await Call(client, "gm_push_plan", new { workspaceId, repositoryIds = selection })).Payload;
+        var plan = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, repositoryIds = selection, dryRun = true })).Payload;
 
         // repo1 also has something to push, but nobody asked for it; repo2 was asked for and has nothing.
         Assert.Equal([ids[0]], plan.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
         Assert.Equal([ids[1]], plan.GetProperty("notSelected").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
         Assert.Equal([ids[2]], plan.GetProperty("nothingToPush").EnumerateArray().Select(r => r.GetInt32()));
-        var planId = plan.GetProperty("planId").GetString();
-
-        // The plan of a selection is not the plan of the context: without the selection the execute stops.
-        var mismatch = McpResultReader.Read(await Call(client, "gm_push_execute", new { workspaceId, planId, waitMs = 15000 })).Payload;
-        Assert.Equal("Blocked", mismatch.GetProperty("outcome").GetString());
-        Assert.StartsWith("ChangedSinceReview", mismatch.GetProperty("summary").GetString());
         Assert.Empty(push.Pushes);
 
-        var receipt = McpResultReader.Read(await Call(client, "gm_push_execute", new { workspaceId, planId, repositoryIds = selection, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, repositoryIds = selection, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         Assert.Equal(new HashSet<int> { ids[0] }, Assert.Single(push.Pushes).Ids);
 
-        var empty = await Call(client, "gm_push_plan", new { workspaceId, repositoryIds = Array.Empty<int>() });
+        // The named repository that had nothing to push is in the receipt too.
+        var nothing = receipt.GetProperty("targets").EnumerateArray().Single(t => t.GetProperty("status").GetString() == "Skipped");
+        Assert.Equal($"repository {ids[2]}", nothing.GetProperty("target").GetString());
+        Assert.Equal("Nothing to push.", nothing.GetProperty("message").GetString());
+
+        var empty = await Call(client, "gm_push", new { workspaceId, repositoryIds = Array.Empty<int>() });
         Assert.True(empty.IsError);
         Assert.Equal("EmptySelection", McpResultReader.Read(empty).Payload.GetProperty("reason").GetString());
-    }
-
-    [Fact]
-    public async Task An_execute_after_a_head_moved_pushes_nothing()
-    {
-        var (server, push, workspaceId, contextId, _) = await StartAsync();
-        await using var _ = server;
-        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
-        var planId = McpResultReader.Read(await Call(client, "gm_push_plan", new { workspaceId })).Payload.GetProperty("planId").GetString();
-
-        await using (var db = await server.CreateDbAsync())
-        {
-            var state = await db.WorkspaceRepositoryContextStates.FirstAsync(s => s.WorkspaceFeatureContextId == contextId && s.OutgoingCommits == 1);
-            state.HeadCommit = "dddddddddddddddd";
-            state.OutgoingCommits = 2;
-            await db.SaveChangesAsync();
-        }
-
-        var receipt = McpResultReader.Read(await Call(client, "gm_push_execute", new { workspaceId, planId, waitMs = 15000 })).Payload;
-
-        Assert.Equal("Blocked", receipt.GetProperty("outcome").GetString());
-        Assert.StartsWith("ChangedSinceReview", receipt.GetProperty("summary").GetString());
-        Assert.Equal("ask_user", receipt.GetProperty("nextAction").GetString());
-        Assert.Empty(push.Pushes);
     }
 }

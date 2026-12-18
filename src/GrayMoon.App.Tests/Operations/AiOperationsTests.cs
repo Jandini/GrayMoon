@@ -169,7 +169,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         var release = Latch();
         var operation = await StartAgentWorkAsync(release);
         var approval = await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(WorkspaceId, ContextA), "args", "evidence", "Merge pull request 7");
-        var authorization = await _authorizations.RequestAsync(1, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
+        var authorization = await _authorizations.RequestAsync(1, WorkspaceId, ContextB, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
         using var controls = Controls();
 
         var view = await controls.LoadAsync();
@@ -280,7 +280,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         await AddWorkspaceAsync(WorkspaceId, "Beta");
         await AddWorkspaceAsync(OtherWorkspaceId, "Alpha");
         await _approvals.RequestAsync(1, "pull-request.merge", OperationScope.Context(WorkspaceId, ContextA), "args", "evidence", "Merge pull request 7");
-        await _authorizations.RequestAsync(1, OtherWorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
+        await _authorizations.RequestAsync(1, OtherWorkspaceId, ContextB, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
         using var controls = Controls();
 
         var attention = (await controls.LoadAsync()).Attention(null);
@@ -322,8 +322,8 @@ public sealed class AiOperationsTests : IAsyncLifetime
             out var otherOperation,
             out _));
         await otherEntered.Task;
-        var authorization = await _authorizations.RequestAsync(mine.GrantId, WorkspaceId, ContextB, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
-        var otherAuthorization = await _authorizations.RequestAsync(other.GrantId, WorkspaceId, ContextA, [3], GrayMoon.App.Models.MergeMethod.Merge, 10, true, "plan", "Merge");
+        var authorization = await _authorizations.RequestAsync(mine.GrantId, WorkspaceId, ContextB, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
+        var otherAuthorization = await _authorizations.RequestAsync(other.GrantId, WorkspaceId, ContextA, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
         Assert.True(await _authorizations.ApproveAsync(authorization.AuthorizationId));
         Assert.True(await _authorizations.ApproveAsync(otherAuthorization.AuthorizationId));
         using var controls = Controls();

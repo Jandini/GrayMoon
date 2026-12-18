@@ -19,8 +19,11 @@ public sealed class MergeAuthorizationRecord
     /// <summary>The frozen repository ids, comma separated, ascending.</summary>
     public string RepositoryIds { get; set; } = string.Empty;
 
-    /// <summary><c>MergeMethod</c>.</summary>
+    /// <summary>The <c>MergeMethod</c> the caller asked for, or -1 when each repository uses its own default.</summary>
     public int Method { get; set; }
+
+    /// <summary>The merge method of each repository the person saw: <c>id=method</c>, comma separated. Null on rows older than the column.</summary>
+    public string? Methods { get; set; }
 
     public int MaxWaves { get; set; }
 
@@ -30,8 +33,11 @@ public sealed class MergeAuthorizationRecord
     /// <summary>The whole wrap of the context (<c>WrapPlan</c>): open the missing pull requests, merge, and the follow-up.</summary>
     public bool Wrap { get; set; }
 
-    /// <summary>The plan the person saw (targets, waves, heads).</summary>
+    /// <summary>The hash of <see cref="PlanLines"/>.</summary>
     public string PlanFingerprint { get; set; } = string.Empty;
+
+    /// <summary>What the person approved, one fact per line, so a refused run says what changed. Null on rows older than the column.</summary>
+    public string? PlanLines { get; set; }
 
     public string Summary { get; set; } = string.Empty;
 

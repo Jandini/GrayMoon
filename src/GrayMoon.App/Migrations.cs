@@ -67,6 +67,7 @@ public static partial class Migrations
         (32, "Merge authorizations rename and Return to Default", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
         (33, "Merge authorizations wrap", dbContext => MigrateMergeAuthorizationWrapAsync(dbContext)),
         (34, "Shared and local read only projections", dbContext => MigrateLocalSettingsProjectionAsync(dbContext)),
+        (35, "Merge authorization plan lines and methods", dbContext => MigrateMergeAuthorizationPlanAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

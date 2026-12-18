@@ -97,9 +97,25 @@ public sealed class MergeEngineTests
             return Task.FromResult<MergeChecks?>(new(state, $"{passed} passed, {failed} failed, {running} running", passed, failed, running));
         }
 
+        /// <summary>What GitHub permits per repository now (default everything).</summary>
+        public Dictionary<int, MergeMethodOptions> AllowedMethods { get; } = [];
+        public List<(int Repo, MergeMethod Method)> MergedWith { get; } = [];
+
+        /// <summary>How many method reads GitHub does not answer before it does.</summary>
+        public int NoMethodAnswer { get; set; }
+
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken)
+        {
+            if (NoMethodAnswer == 0)
+                return Task.FromResult(TestMergeMethods.Answer(requests, AllowedMethods));
+            NoMethodAnswer--;
+            return Task.FromResult<IReadOnlyDictionary<int, MergeMethodOptions>>(new Dictionary<int, MergeMethodOptions>());
+        }
+
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
         {
             Merges.Add((repositoryId, expectedHead));
+            MergedWith.Add((repositoryId, method));
             Log.Add($"merge {repositoryId}");
             if (MergeThrows(repositoryId) is { } ex)
                 throw ex;
@@ -153,7 +169,7 @@ public sealed class MergeEngineTests
         new(steps, clock ?? new ManualClock(), NullLogger<WorkspaceMergeOperations>.Instance, new MergeTiming(TimeSpan.FromSeconds(1), TimeSpan.Zero));
 
     private static MergeRun Run(Func<CancellationToken, Task<string?>>? check = null, int maxWaves = 10, int[]? repositoryIds = null, bool returnToDefault = true) =>
-        new(WorkspaceId, Feature, (repositoryIds ?? [1, 2, 3]).ToHashSet(), MergeMethod.Squash, maxWaves, returnToDefault, check ?? (_ => Task.FromResult<string?>(null)));
+        new(WorkspaceId, Feature, (repositoryIds ?? [1, 2, 3]).ToHashSet(), TestMergeMethods.Methods(repositoryIds ?? [1, 2, 3], MergeMethod.Squash), maxWaves, returnToDefault, check ?? (_ => Task.FromResult<string?>(null)));
 
     [Fact]
     public async Task One_authorization_merges_three_waves_in_order_at_each_new_pushed_head()
@@ -188,7 +204,7 @@ public sealed class MergeEngineTests
     {
         var steps = new FakeSteps { IsFeature = false };
         steps.AddUnchanged(4, "example-workspace", 4);
-        steps.Repos[4] = steps.Repos[4] with { UncommittedChanges = 2 };
+        steps.Repos[4] = steps.Repos[4] with { UncommittedChanges = 2, UncommittedPaths = ["notes.md"] };
         steps.Repos[5] = new(5, "example-elsewhere", 1, false, FakeSteps.Sha('t'), true, 0, null, null, false, "spike", "main", 0, UncommittedChanges: 7);
 
         var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
@@ -199,6 +215,7 @@ public sealed class MergeEngineTests
         Assert.Equal(["example-workspace"], plan.Uncommitted.Select(t => t.RepositoryName));
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
         Assert.Contains("example-workspace (2) has uncommitted changes", result.Summary);
+        Assert.Contains("Files: example-workspace: notes.md and 1 more.", result.Summary);
         Assert.Empty(steps.Merges);
         Assert.Empty(steps.Log);
     }
@@ -744,8 +761,94 @@ public sealed class MergeEngineTests
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
         Assert.Equal([1], steps.Merges.Select(m => m.Repo));
         Assert.Contains("approving review is required", result.Summary);
+        // Regression: GitHub's own full stop was followed by another one.
+        Assert.DoesNotContain("..", result.Summary);
         Assert.DoesNotContain(steps.Log, l => l is "merge 4" or "update-and-push 2");
         Assert.Equal(OperationOutcomeStatus.Failed, result.Targets.Single(t => t.Target == "example-core").Status);
+    }
+
+    /// <summary>
+    /// Regression (session report 2026-12-18, section 2): a repository that forbids the method was found only by its own
+    /// merge, after others of the level had merged. The methods are read again before the level's first merge.
+    /// </summary>
+    [Fact]
+    public async Task A_method_forbidden_since_the_plan_merges_nothing_of_the_level()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[4] = new(4, "example-tools", 1, false, FakeSteps.Sha('d'), true, 0, 14, "open", false, Branch, "main", 1);
+        steps.LiveHeads[4] = FakeSteps.Sha('d');
+        steps.AllowedMethods[4] = TestMergeMethods.Only(MergeMethod.Merge);
+
+        var result = await Engine(steps).RunAsync(Run(repositoryIds: [1, 2, 3, 4]), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Contains("example-tools: MergeMethodNotAllowed: squash is not allowed; allowed: merge.", result.Summary);
+        Assert.Contains("Nothing of the level was merged", result.Summary);
+    }
+
+    [Fact]
+    public async Task Methods_GitHub_never_answers_for_merge_nothing_at_the_deadline()
+    {
+        var steps = new FakeSteps { NoMethodAnswer = int.MaxValue };
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Contains("did not answer which merge methods", result.Summary);
+        Assert.Empty(steps.Merges);
+    }
+
+    /// <summary>One read GitHub did not answer is "not yet", never a refusal of the level.</summary>
+    [Fact]
+    public async Task A_method_read_without_an_answer_is_asked_again()
+    {
+        var steps = new FakeSteps { NoMethodAnswer = 2 };
+        var clock = new ManualClock();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance, new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+
+        var run = engine.RunAsync(Run(maxWaves: 1), null, CancellationToken.None);
+        while (!run.IsCompleted)
+        {
+            clock.Advance(TimeSpan.FromSeconds(15));
+            await Task.WhenAny(run, Task.Delay(10));
+        }
+
+        await run;
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+    }
+
+    [Fact]
+    public async Task Each_repository_merges_with_its_own_method()
+    {
+        var steps = new FakeSteps();
+        steps.AllowedMethods[2] = TestMergeMethods.Only(MergeMethod.Merge);
+        var methods = new Dictionary<int, MergeMethod> { [1] = MergeMethod.Squash, [2] = MergeMethod.Merge, [3] = MergeMethod.Squash };
+
+        var result = await Engine(steps).RunAsync(Run() with { Methods = methods }, null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal([(1, MergeMethod.Squash), (2, MergeMethod.Merge), (3, MergeMethod.Squash)], steps.MergedWith);
+    }
+
+    [Fact]
+    public async Task A_method_plan_takes_each_default_and_names_what_is_forbidden_unanswered_or_unread()
+    {
+        var steps = new FakeSteps();
+        steps.AllowedMethods[2] = new([MergeMethod.Merge], MergeMethod.Merge, RulesRead: false);
+        MergeMethodTarget[] targets = [new(1, "example-core", 11, null), new(2, "example-api", 12, null)];
+
+        var defaults = await Engine(steps).PlanMethodsAsync(WorkspaceId, targets, null, CancellationToken.None);
+        var squash = await Engine(steps).PlanMethodsAsync(WorkspaceId, targets, MergeMethod.Squash, CancellationToken.None);
+        steps.NoMethodAnswer = 1;
+        var unanswered = await Engine(steps).PlanMethodsAsync(WorkspaceId, targets, null, CancellationToken.None);
+
+        Assert.Equal((MergeMethod.Squash, MergeMethod.Merge), (defaults.Methods[1], defaults.Methods[2]));
+        Assert.Equal(["example-api"], defaults.RulesUnread);
+        Assert.Empty(defaults.NotAllowed);
+        Assert.Equal("example-api", Assert.Single(squash.NotAllowed).RepositoryName);
+        Assert.Equal(["example-core", "example-api"], unanswered.Unknown);
+        Assert.Empty(unanswered.Methods);
     }
 
     [Fact]
@@ -756,7 +859,7 @@ public sealed class MergeEngineTests
         var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
             new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
 
-        var run = engine.RunAsync(new MergeRun(WorkspaceId, Feature, new HashSet<int> { 1 }, MergeMethod.Merge, 10, true, _ => Task.FromResult<string?>(null)), null, CancellationToken.None);
+        var run = engine.RunAsync(new MergeRun(WorkspaceId, Feature, new HashSet<int> { 1 }, TestMergeMethods.Methods([1], MergeMethod.Merge), 10, true, _ => Task.FromResult<string?>(null)), null, CancellationToken.None);
         await steps.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Empty(steps.Merges);
         steps.Clean = true;
@@ -788,6 +891,9 @@ public sealed class MergeEngineTests
 
         public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
             _inner.ReadChecksAsync(workspaceId, repositoryId, number, headSha, branch, cancellationToken);
+
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+            _inner.ReadMergeMethodsAsync(workspaceId, requests, cancellationToken);
 
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken) =>
             _inner.MergeAsync(workspaceId, contextId, repositoryId, number, method, expectedHead, cancellationToken);
@@ -838,7 +944,8 @@ public sealed class MergeAuthorizationStoreTests : IAsyncLifetime
     }
 
     private Task<MergeAuthorization> RequestAsync(int grant = 1) =>
-        _store.RequestAsync(grant, 3, Feature, [5, 4], MergeMethod.Squash, 10, true, "plan", "Merge feature-one");
+        _store.RequestAsync(grant, 3, Feature, [5, 4], null, new Dictionary<int, MergeMethod> { [4] = MergeMethod.Squash, [5] = MergeMethod.Merge }, 10, true,
+            ["4|example-core|head|aaaa", "5|example-web|head|bbbb"], "Merge feature-one");
 
     [Fact]
     public async Task An_approved_authorization_starts_one_run_for_its_own_grant_and_Feature_only()
@@ -889,6 +996,33 @@ public sealed class MergeAuthorizationStoreTests : IAsyncLifetime
         Assert.Equal(OperationHoldReason.ApprovalDenied, _holds.FindHolding(OperationScope.Context(3, Feature))?.Reason);
         Assert.False(await _store.ApproveAsync(authorization.AuthorizationId));
         Assert.Equal(MergeStartResult.Denied, await _store.TryStartAsync(authorization.AuthorizationId, 1, 3, Feature.Value));
+    }
+
+    [Fact]
+    public async Task The_plan_and_the_methods_the_person_approved_are_stored()
+    {
+        var stored = await _store.GetAsync((await RequestAsync()).AuthorizationId);
+
+        Assert.Equal(["4|example-core|head|aaaa", "5|example-web|head|bbbb"], stored!.PlanLines);
+        Assert.Equal((MergeMethod.Squash, MergeMethod.Merge), (stored.Methods[4], stored.Methods[5]));
+    }
+
+    /// <summary>A request made before the update stays as it is; the two new columns are null on it.</summary>
+    [Fact]
+    public async Task Migration_35_adds_the_plan_columns_keeps_the_rows_and_is_idempotent()
+    {
+        var before = await RequestAsync();
+        await using var db = await _factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE MergeAuthorizations DROP COLUMN PlanLines; ALTER TABLE MergeAuthorizations DROP COLUMN Methods; PRAGMA user_version = 34;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, _clock, _ => Task.FromResult(true));
+        await Migrations.MigrateMergeAuthorizationPlanAsync(db);
+
+        var kept = await db.MergeAuthorizations.AsNoTracking().SingleAsync();
+        Assert.Equal(before.AuthorizationId, kept.AuthorizationId);
+        Assert.Null(kept.PlanLines);
+        Assert.Null(kept.Methods);
+        Assert.Contains(Migrations.StrictSteps, s => s.Version == 35);
     }
 
     [Fact]

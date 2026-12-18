@@ -78,7 +78,12 @@ public sealed class MergeWrapSteps(
         return ([.. plan.Planned.Select(p => new WrapPullRequest(p.Repository.RepositoryId, p.Repository.Name, p.Repository.State?.DependencyLevel, p.HeadBranch, p.BaseBranch))], null);
     }
 
-    public async Task<(string? ProviderId, string? Refusal)> PinnedProviderAsync(int workspaceId, CancellationToken cancellationToken)
+    public Task<(string? ProviderId, string? Refusal)> PinnedProviderAsync(int workspaceId, CancellationToken cancellationToken) =>
+        PinnedProviderAsync(ai, workspaceId, cancellationToken);
+
+    /// <summary>The pinned provider that writes pull request text without a person choosing one: here and in <c>gm_pull_request_create</c>.</summary>
+    internal static async Task<(string? ProviderId, string? Refusal)> PinnedProviderAsync(
+        IWorkspaceAiGenerationOperations ai, int workspaceId, CancellationToken cancellationToken)
     {
         var menu = await ai.GetProvidersAsync(workspaceId, cancellationToken);
         return menu.Pinned switch

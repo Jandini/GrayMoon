@@ -20,12 +20,14 @@ public static class OperationProgressView
 {
     public const string LevelLabel = "Level";
     public const string WaveLabel = "Wave";
-    public const string WaitedLabel = "Waited";
-    public const string TimeLeftLabel = "Time left";
+    public const string TimeLeftLabel = "Left";
     public const string ChecksLabel = "CI";
     public const string PackagesLabel = "Packages";
 
-    /// <summary>The labeled fields in display order: stage, waited, time left, then what is found or done.</summary>
+    /// <summary>
+    /// The labeled fields in display order: stage, time left, CI. A package wait's counts are in the message
+    /// (<see cref="Message"/>), and how long the operation runs is beside its start time, so the row fits the tile.
+    /// </summary>
     public static IReadOnlyList<ProgressField> Fields(OperationProgress? progress, DateTimeOffset now)
     {
         if (progress is null)
@@ -37,10 +39,9 @@ public static class OperationProgressView
 
         if (progress.Wait is { } wait)
         {
-            fields.Add(new ProgressField(WaitedLabel, Duration(now - wait.Since)));
             if (wait.Deadline is { } deadline)
                 fields.Add(new ProgressField(TimeLeftLabel, Duration(deadline - now)));
-            if (CountField(progress, wait) is { } count)
+            if (wait.Reason != OperationWaitReason.Packages && CountField(progress, wait) is { } count)
                 fields.Add(count);
         }
 
@@ -54,7 +55,7 @@ public static class OperationProgressView
     /// </summary>
     public static string OverlayMessage(OperationProgress progress, DateTimeOffset now)
     {
-        var lines = new List<string> { OverlayPrimary(progress) };
+        var lines = new List<string> { Message(progress) };
         if (progress.Wait?.Deadline is { } deadline)
         {
             var left = deadline - now;
@@ -67,7 +68,8 @@ public static class OperationProgressView
         return string.Join('\n', lines);
     }
 
-    private static string OverlayPrimary(OperationProgress progress)
+    /// <summary>The message line of the tile and the overlay: a package wait says how many packages it waits for or found.</summary>
+    public static string Message(OperationProgress progress)
     {
         if (progress.Wait is { Reason: OperationWaitReason.Packages, Needed: { } needed } wait && needed > 0)
         {

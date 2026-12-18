@@ -2,7 +2,7 @@
 name: graymoon-changes
 description: Review and commit file changes across GrayMoon repositories in one call each, with commit messages written from GrayMoon's evidence. Use when the user asks what changed or to commit, including "commit workspace" or "commit feature".
 metadata:
-  graymoon-bundle: "14"
+  graymoon-bundle: "15"
 ---
 # Changes and commits
 

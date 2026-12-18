@@ -1,6 +1,6 @@
 # Wrap the Workspace, wrap a Feature
 
-Status: built (2026-12-18), uncommitted. The current behavior is described in `docs/architecture/02-system-architecture.md` (the wrap paragraph after the merge workflow) and `05-user-capability-reference.md` ("Versions from default"); this note keeps the decisions.
+Status: built (2026-12-18), uncommitted. The current behavior is described in `docs/architecture/02-system-architecture.md` (the wrap paragraph after the merge workflow) and `05-user-capability-reference.md` ("Versions from default"); this note keeps the decisions. `gm_merge_plan` and `gm_merge_execute` below are one tool since 2026-12-18, `gm_merge`.
 
 ## What the user says and wants
 

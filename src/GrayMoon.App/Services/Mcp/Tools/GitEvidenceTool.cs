@@ -53,7 +53,7 @@ public sealed partial class GitEvidenceTool(
             McpProperty.Integer("maxFiles", "Files per repository.", minimum: 1, maximum: 100),
             McpProperty.Integer("budgetTokens", "Answer size.", minimum: MinBudgetTokens, maximum: MaxBudgetTokens),
             McpProperty.String("evidenceId", "Overview id.", maxLength: 40),
-            McpProperty.StringArray("evidenceIds", "Ids to expand, else next.", maxItems: MaxExpansionIds, maxLength: 40)),
+            McpProperty.StringArray("evidenceIds", "Ids to expand, else the next with a diff.", maxItems: MaxExpansionIds, maxLength: 40)),
         McpCapabilities.Read,
         ReadOnly: true);
 

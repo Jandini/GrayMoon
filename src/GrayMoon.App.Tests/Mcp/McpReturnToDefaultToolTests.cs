@@ -13,7 +13,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// gm_return_to_default_plan and gm_return_to_default: a repository where no commit can be lost (merged pull request,
+/// gm_return_to_default: a repository where no commit can be lost (merged pull request,
 /// nothing unpushed, or nothing beyond the default branch) returns without approval; any other is left untouched until a
 /// person approved exactly what was reviewed, and a change since the review returns nothing at all.
 /// </summary>
@@ -127,21 +127,23 @@ public sealed class McpReturnToDefaultToolTests
     }
 
     [Fact]
-    public async Task The_plan_requests_a_review_of_only_the_risky_repositories_and_the_approval_returns_them()
+    public async Task The_safe_ones_return_at_once_and_a_review_of_only_the_risky_one_is_requested_in_the_same_call()
     {
         var f = await StartAsync();
         await using var owned = f.Server;
         await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
 
-        var (status, plan) = McpResultReader.Read(await Call(client, "gm_return_to_default_plan", new { workspaceId = f.WorkspaceId, branch = "topic" }));
-        Assert.Contains("state=awaiting_approval", status);
-        Assert.Empty(f.Executions);
-        var statuses = plan.GetProperty("payload").GetProperty("repositories").EnumerateArray()
-            .ToDictionary(r => r.GetProperty("name").GetString()!, r => r.GetProperty("status").GetString());
-        Assert.Equal("safe", statuses["alpha-repo0"]);
-        Assert.Equal("safe", statuses["alpha-repo1"]);
-        Assert.Equal("needs_review", statuses["alpha-repo2"]);
-        var approvalId = plan.GetProperty("approvalId").GetString()!;
+        var first = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, branch = "topic", waitMs = 15000 })).Payload;
+        Assert.Equal("Partial", first.GetProperty("outcome").GetString());
+        Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Returned(f));
+        var approvals = f.Server.Services.GetRequiredService<OperationApprovalStore>();
+        var requested = Assert.Single(await approvals.ListPendingAsync());
+        Assert.StartsWith("Return 1 repository of", requested.Summary);
+        Assert.Contains("alpha-repo2", requested.Summary);
+        Assert.DoesNotContain("alpha-repo0", requested.Summary);
+        var approvalId = requested.ApprovalId;
+        Assert.Contains($"approvalId {approvalId}", first.GetProperty("summary").GetString());
+        f.Executions.Clear();
 
         var pending = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, branch = "topic", approvalId })).Payload;
         Assert.Equal("ApprovalPending", pending.GetProperty("reason").GetString());
@@ -151,7 +153,7 @@ public sealed class McpReturnToDefaultToolTests
         var receipt = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, branch = "topic", approvalId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1], f.RepositoryIds[2]], Returned(f));
+        Assert.Contains(f.RepositoryIds[2], Returned(f));
         Assert.Contains(f.RepositoryIds[2], f.Executions.Single(e => e.Options.AllowForceDeleteLocalBranch).Ids);
     }
 
@@ -161,7 +163,9 @@ public sealed class McpReturnToDefaultToolTests
         var f = await StartAsync();
         await using var owned = f.Server;
         await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
-        var approvalId = McpResultReader.Read(await Call(client, "gm_return_to_default_plan", new { workspaceId = f.WorkspaceId })).Payload.GetProperty("approvalId").GetString()!;
+        await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, waitMs = 15000 });
+        var approvalId = Assert.Single(await f.Server.Services.GetRequiredService<OperationApprovalStore>().ListPendingAsync()).ApprovalId;
+        f.Executions.Clear();
         Assert.True(await f.Server.Services.GetRequiredService<OperationApprovalStore>().ApproveAsync(approvalId));
 
         // A commit landed on the risky branch after the person looked.
@@ -183,11 +187,12 @@ public sealed class McpReturnToDefaultToolTests
         await using var owned = f.Server;
         await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Local));
 
-        var (status, plan) = McpResultReader.Read(await Call(client, "gm_return_to_default_plan", new { workspaceId = f.WorkspaceId }));
+        var receipt = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, waitMs = 15000 })).Payload;
+        f.Executions.Clear();
         var refused = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, approvalId = "anything" })).Payload;
 
-        Assert.DoesNotContain("awaiting_approval", status);
-        Assert.False(plan.TryGetProperty("approvalId", out _));
+        Assert.Contains("ask the user to return them in GrayMoon", receipt.GetProperty("summary").GetString());
+        Assert.Empty(await f.Server.Services.GetRequiredService<OperationApprovalStore>().ListPendingAsync());
         Assert.Equal("CapabilityRequired", refused.GetProperty("reason").GetString());
         Assert.Empty(f.Executions);
     }
@@ -201,10 +206,6 @@ public sealed class McpReturnToDefaultToolTests
         await using var owned = f.Server;
         await using var local = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Local));
         var selection = new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[0], f.RepositoryIds[1] } };
-
-        var plan = McpResultReader.Read(await Call(local, "gm_return_to_default_plan", selection)).Payload;
-        Assert.All(plan.GetProperty("payload").GetProperty("repositories").EnumerateArray(),
-            r => Assert.True(r.GetProperty("deletesRemoteBranch").GetBoolean()));
 
         var receipt = McpResultReader.Read(await Call(local, "gm_return_to_default",
             new { selection.workspaceId, selection.repositoryIds, deleteRemoteBranches = true, waitMs = 15000 })).Payload;
@@ -247,18 +248,16 @@ public sealed class McpReturnToDefaultToolTests
         Assert.Equal("Blocked", unapproved.GetProperty("outcome").GetString());
         Assert.Empty(f.Executions);
 
-        var plan = McpResultReader.Read(await Call(client, "gm_return_to_default_plan", selection)).Payload;
-        var repo = plan.GetProperty("payload").GetProperty("repositories").EnumerateArray().Single();
-        Assert.Equal("needs_review", repo.GetProperty("status").GetString());
-        Assert.True(repo.GetProperty("deletesRemoteBranch").GetBoolean());
-        var approvalId = plan.GetProperty("approvalId").GetString()!;
         var store = f.Server.Services.GetRequiredService<OperationApprovalStore>();
+        var approvalId = Assert.Single(await store.ListPendingAsync()).ApprovalId;
         Assert.Contains("remote branch is deleted too in: alpha-repo1", (await store.GetAsync(approvalId))!.Summary);
         Assert.True(await store.ApproveAsync(approvalId));
 
         var receipt = McpResultReader.Read(await Call(client, "gm_return_to_default", new { selection.workspaceId, selection.repositoryIds, approvalId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        // Regression: "Returned 1 repositories".
+        Assert.StartsWith("Returned 1 repository to the default branch", receipt.GetProperty("summary").GetString());
         var run = Assert.Single(f.Executions);
         Assert.Equal([ids[1]], run.Ids);
         Assert.True(run.Options.DeleteRemoteBranch);

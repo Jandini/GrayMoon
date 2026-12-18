@@ -108,6 +108,9 @@ public sealed partial class GitEvidenceTool
         var ids = call.Arguments.StringListOrNull("evidenceIds");
         List<(EvidenceUnit Unit, bool ExcerptOnly)> wanted;
         var offset = 0;
+        // Without ids: where each wanted fact is in the snapshot's omitted list, and how many facts have no diff.
+        var positions = new List<int>();
+        var withoutDiff = 0;
         if (ids is not null)
         {
             if (ids.Count == 0 || ids.Count > MaxExpansionIds)
@@ -130,11 +133,24 @@ public sealed partial class GitEvidenceTool
         }
         else
         {
-            // Without ids: the next omitted facts, from where the last expansion without ids stopped.
+            // Without ids: the next omitted facts that have a diff, from where the last expansion without ids stopped. A
+            // fact without one is only a path line; it is counted, and returned when it is named.
             offset = snapshot!.NextOmitted;
-            wanted = snapshot.Omitted.Skip(offset)
-                .Select(o => o.EndsWith(":excerpt", StringComparison.Ordinal) ? (snapshot.Index.Unit(o[..^":excerpt".Length])!, true) : (snapshot.Index.Unit(o)!, false))
-                .ToList();
+            wanted = [];
+            for (var i = offset; i < snapshot.Omitted.Count; i++)
+            {
+                var omitted = snapshot.Omitted[i];
+                var excerptOnly = omitted.EndsWith(":excerpt", StringComparison.Ordinal);
+                var unit = snapshot.Index.Unit(excerptOnly ? omitted[..^":excerpt".Length] : omitted)!;
+                if (unit.Excerpt is null)
+                {
+                    withoutDiff++;
+                    continue;
+                }
+
+                wanted.Add((unit, excerptOnly));
+                positions.Add(i);
+            }
         }
 
         var budget = BudgetBytes(call);
@@ -163,7 +179,7 @@ public sealed partial class GitEvidenceTool
         if (!snapshot.TrySpend(used, McpEvidenceSnapshots.MaxExpandedBytes))
             return McpResult.Refused("ExpansionBudgetExhausted", McpNextAction.None,
                 "This evidence was expanded as far as one snapshot allows. Write from what you have, or ask for a new overview.");
-        if (ids is null && !snapshot.TryAdvance(offset, offset + taken))
+        if (ids is null && !snapshot.TryAdvance(offset, taken < wanted.Count ? positions[taken] : snapshot.Omitted.Count))
             return McpResult.Refused("ExpansionConflict", McpNextAction.FixArguments, "Another expansion of this evidence ran at the same time. Expand again.");
 
         var rest = wanted.Skip(taken).ToList();
@@ -175,6 +191,7 @@ public sealed partial class GitEvidenceTool
             items,
             notReturned = ids is not null && rest.Count > 0 ? rest.Select(r => r.ExcerptOnly ? r.Unit.Id + ":excerpt" : r.Unit.Id).ToList() : null,
             omittedLeft = ids is null && rest.Count > 0 ? rest.Count : (int?)null,
+            withoutDiff = withoutDiff > 0 ? withoutDiff : (int?)null,
         });
     }
 

@@ -33,6 +33,15 @@ public interface IWorkspacePullRequestOperations
         CancellationToken cancellationToken,
         GrayMoon.Application.Features.WorkspaceFeatureContextId? contextId = null);
 
+    /// <summary>
+    /// The merge methods GitHub permits for each pull request, rulesets of its base branch included. A repository GitHub
+    /// did not answer for is missing from the result.
+    /// </summary>
+    Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(
+        int workspaceId,
+        IReadOnlyList<MergeMethodRequest> requests,
+        CancellationToken cancellationToken);
+
     Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(
         int workspaceId,
         IReadOnlyList<MergePullRequestRequest> requests,

@@ -28,10 +28,10 @@ public sealed record MergeAuthorization(
     int WorkspaceId,
     int ContextId,
     IReadOnlySet<int> RepositoryIds,
-    MergeMethod Method,
+    IReadOnlyDictionary<int, MergeMethod> Methods,
     int MaxWaves,
     bool ReturnToDefault,
-    string PlanFingerprint,
+    IReadOnlyList<string> PlanLines,
     string Summary,
     MergeAuthorizationState State,
     DateTimeOffset RequestedAt,
@@ -70,13 +70,20 @@ public sealed class MergeAuthorizationStore(
 
     public const int DefaultMaxWaves = 10;
     private const int SummaryLimit = 4000;
+    private const int PerRepositoryMethod = -1;
+
+    private static string Fingerprint(IReadOnlyList<string> lines) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines))));
 
     /// <summary>Raised after an authorization is requested, decided, started or closed (the Agents page re-reads).</summary>
     public event Action? Changed;
 
+    /// <param name="requestedMethod">The method the caller asked for; null when each repository uses its own default.</param>
+    /// <param name="planLines">What the person approves, one fact per line; a run compares them with the plan read again.</param>
     public async Task<MergeAuthorization> RequestAsync(
         int grantId, int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
-        MergeMethod method, int maxWaves, bool returnToDefault, string planFingerprint, string summary, CancellationToken cancellationToken = default, bool wrap = false)
+        MergeMethod? requestedMethod, IReadOnlyDictionary<int, MergeMethod> methods, int maxWaves, bool returnToDefault,
+        IReadOnlyList<string> planLines, string summary, CancellationToken cancellationToken = default, bool wrap = false)
     {
         var now = Now;
         var row = new MergeAuthorizationRecord
@@ -86,11 +93,13 @@ public sealed class MergeAuthorizationStore(
             WorkspaceId = workspaceId,
             ContextId = contextId.Value,
             RepositoryIds = string.Join(",", repositoryIds.Distinct().Order()),
-            Method = (int)method,
+            Method = requestedMethod is { } method ? (int)method : PerRepositoryMethod,
+            Methods = string.Join(",", methods.OrderBy(m => m.Key).Select(m => $"{m.Key}={(int)m.Value}")),
             MaxWaves = maxWaves,
             ReturnToDefault = returnToDefault,
             Wrap = wrap,
-            PlanFingerprint = planFingerprint,
+            PlanFingerprint = Fingerprint(planLines),
+            PlanLines = string.Join("\n", planLines),
             Summary = summary.Length <= SummaryLimit ? summary : summary[..(SummaryLimit - 3)] + "...",
             State = (int)MergeAuthorizationState.Pending,
             RequestedAt = now,
@@ -286,10 +295,11 @@ public sealed class MergeAuthorizationStore(
         row.WorkspaceId,
         row.ContextId,
         row.RepositoryIds.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToHashSet(),
-        (MergeMethod)row.Method,
+        (row.Methods ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries).Select(m => m.Split('='))
+            .ToDictionary(m => int.Parse(m[0]), m => (MergeMethod)int.Parse(m[1])),
         row.MaxWaves,
         row.ReturnToDefault,
-        row.PlanFingerprint,
+        (row.PlanLines ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries),
         row.Summary,
         (MergeAuthorizationState)row.State,
         new DateTimeOffset(DateTime.SpecifyKind(row.RequestedAt, DateTimeKind.Utc)),

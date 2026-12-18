@@ -1,6 +1,6 @@
 # MCP "create workspace prs": what happened to the 31 Edx1 pull requests
 
-**Priority: HIGH.** Written 2026-12-15. Status: dependency update commits are filtered (see "Built"); the MCP flow ("What needs to change") is open and is being decided one question at a time.
+**Priority: HIGH.** Written 2026-12-15. Status: dependency update commits are filtered (see "Built"); since 2026-12-18 `gm_pull_request_create` without a title and body has the pinned AI provider write the text as New Pull Request does, and an agent's own text comes from the `gm_git_evidence` overview; check what is left of "What needs to change" against that.
 
 ## Built (2026-12-15)
 

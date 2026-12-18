@@ -222,14 +222,22 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
     private static readonly string[] Removed =
         ["gm_changes_stage", "gm_changes_unstage", "gm_documents_read", "gm_documents_search", "gm_pull_request_list", "gm_repository_add", "gm_repository_search"];
 
+    /// <summary>Plan and execute pairs that became one tool (2026-12-18): the plan is left out, the execute has the new name.</summary>
+    private static readonly Dictionary<string, string?> Merged = new()
+    {
+        ["gm_push_plan"] = null, ["gm_push_execute"] = "gm_push",
+        ["gm_merge_plan"] = null, ["gm_merge_execute"] = "gm_merge",
+        ["gm_feature_remove_plan"] = null, ["gm_return_to_default_plan"] = null,
+    };
+
     /// <summary>Tools by grant: before (variants A and B) and after the read consolidations and removals (variant C).</summary>
     private static readonly (string Label, int Before, int After)[] ExpectedCounts =
     [
         ("Read only", 17, 9),
-        ("Change local files", 28, 17),
-        ("Change and commit", 30, 19),
-        ("Commit and push", 34, 23),
-        ("Commit, push and ask to merge", 39, 28),
+        ("Change local files", 28, 16),
+        ("Change and commit", 30, 18),
+        ("Commit and push", 34, 21),
+        ("Commit, push and ask to merge", 39, 24),
     ];
 
     private static JsonNode Snapshot(string variant) =>
@@ -256,7 +264,8 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             Assert.DoesNotContain(now["names"]!.AsArray().Select(n => n!.GetValue<string>()), Absorbed.Contains);
             // Every other tool of the grant is still there: nothing but the four absorbed names left the list.
             Assert.Equal(
-                a["catalog"]![label]!["names"]!.AsArray().Select(n => n!.GetValue<string>()).Except(Absorbed).Except(Removed),
+                a["catalog"]![label]!["names"]!.AsArray().Select(n => n!.GetValue<string>()).Except(Absorbed).Except(Removed)
+                    .Select(n => Merged.TryGetValue(n, out var now) ? now : n).OfType<string>(),
                 now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
             Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![label]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
             output.WriteLine($"{label}: tools {before} -> {after}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");

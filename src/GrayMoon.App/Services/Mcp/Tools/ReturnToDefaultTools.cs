@@ -8,7 +8,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// Return to Default for AI agents, shared by <c>gm_return_to_default_plan</c> and <c>gm_return_to_default</c>: which
+/// Return to Default for AI agents (<c>gm_return_to_default</c> and the merge run): which
 /// repositories of the Workspace context to return (named ones, those on one branch, or every one not on its default
 /// branch), and for each whether it is safe to return without a person or needs a person's review.
 /// <para>
@@ -64,7 +64,7 @@ public static class McpReturnToDefault
         if (!context!.IsWorkspace)
         {
             return (null, McpResult.Refused("NotWorkspace", McpNextAction.FixArguments,
-                "Return to Default runs only in the Workspace's main checkouts. A finished Feature is removed with gm_feature_remove_plan instead."));
+                "Return to Default runs only in the Workspace's main checkouts. A finished Feature is removed with gm_feature_remove instead."));
         }
 
         if (call.Arguments.IntListOrNull("repositoryIds") is { Count: 0 })
@@ -200,27 +200,17 @@ public static class McpReturnToDefault
 
     public static OperationScope ScopeOf(McpContextRef context) => OperationScope.Structural(context.Workspace.WorkspaceId);
 
-    public static object Describe(Entry e) => new
+    /// <summary>"1 repository" or "3 repositories".</summary>
+    public static string Repositories(int count) => count == 1 ? "1 repository" : $"{count} repositories";
+
+    /// <summary>What the person approves: the repositories whose return could lose commits, why, and what is deleted.</summary>
+    public static string ReviewSummary(McpContextRef context, IReadOnlyList<Entry> review)
     {
-        repositoryId = e.Repository.RepositoryId,
-        name = e.Repository.RepositoryName,
-        branch = e.Repository.CurrentBranch,
-        defaultBranch = e.Repository.DefaultBranch,
-        status = e.Kind switch
-        {
-            Kind.AlreadyOnDefault => "already_on_default",
-            Kind.Skipped => "skipped",
-            Kind.Safe => "safe",
-            _ => "needs_review",
-        },
-        reason = e.Kind == Kind.Skipped ? (e.Repository.IsReference ? "read only" : "on a tag") : null,
-        pullRequest = e.Repository.PullRequestNumber,
-        pullRequestState = e.Repository.PullRequestState,
-        aheadOfDefault = e.Repository.AheadOfDefaultIfKnown is > 0 ? e.Repository.AheadOfDefaultIfKnown : null,
-        deletesLocalBranch = e.Kind is Kind.Safe or Kind.NeedsReview ? true : (bool?)null,
-        deletesRemoteBranch = e.DeleteRemote ? true : (bool?)null,
-        risks = e.Risks.Count > 0 ? e.Risks : null,
-    };
+        var remoteDeletes = review.Where(e => e.DeleteRemote).Select(e => e.Repository.RepositoryName).ToList();
+        return $"Return {Repositories(review.Count)} of {context.Workspace.Name} to the default branch and delete their branches, though commits could be lost: "
+            + string.Join("; ", review.Select(e => $"{e.Repository.RepositoryName} ({e.Repository.CurrentBranch}): {string.Join(", ", e.Risks)}"))
+            + (remoteDeletes.Count > 0 ? $". The remote branch is deleted too in: {string.Join(", ", remoteDeletes)}." : ". Remote branches are kept.");
+    }
 
     /// <summary>Runs the returns, one call per remote and force choice. Force only where <see cref="Entry.Force"/> says so.</summary>
     public static async Task<List<OperationTargetResult>> ExecuteAsync(
@@ -273,95 +263,11 @@ public static class McpReturnToDefault
 }
 
 /// <summary>
-/// <c>gm_return_to_default_plan</c>: fetches and refreshes pull requests for the selected repositories (as the page's
-/// Return to Default does), shows which are safe and which need a person's review, and, when some need review and the
-/// client may ask for destructive work, requests that review in GrayMoon. Deletes nothing.
-/// </summary>
-public sealed class ReturnToDefaultPlanTool(
-    McpWorkspaceAccess access, IServiceScopeFactory scopeFactory, IDbContextFactory<AppDbContext> dbContextFactory, OperationApprovalStore approvals, IWorkerBridge worker) : IMcpTool
-{
-    public McpToolDefinition Definition { get; } = new(
-        "gm_return_to_default_plan",
-        "Plan return to default",
-        "Fetch and review returning the main checkouts to default (a Feature is removed instead, gm_feature_remove_plan): lists each as safe (no commit can be lost) or needs_review, and requests a person's review of the risky ones. Deletes nothing.",
-        McpSchema.Object([.. McpReturnToDefault.SelectionArguments]),
-        McpCapabilities.LocalMutation,
-        ReadOnly: false,
-        Idempotent: false,
-        OpenWorld: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
-    {
-        var (context, refusal) = await McpReturnToDefault.ResolveAsync(access, call, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
-
-        var deleteRemote = McpReturnToDefault.RemoteChoice(call);
-        var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
-        if (ids.Count == 0)
-            return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new { message = "No selected repository is off its default branch. Nothing to return." });
-
-        ReturnToDefaultPlan plan;
-        await using (var services = scopeFactory.CreateAsyncScope())
-            plan = await services.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>()
-                .AnalyzeReturnToDefaultAsync(context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), ids, null, cancellationToken);
-        if (plan.AnalysisFailed)
-            return McpResult.Refused("AnalysisFailed", McpNextAction.AskUser, plan.AnalysisError ?? "The repositories could not be read. Nothing was requested.");
-
-        var entries = McpReturnToDefault.Classify(plan, deleteRemote);
-        var review = entries.Where(e => e.Kind == McpReturnToDefault.Kind.NeedsReview).ToList();
-        var safe = entries.Count(e => e.Kind == McpReturnToDefault.Kind.Safe);
-        var payload = new
-        {
-            contextId = context.ContextId,
-            safe,
-            needsReview = review.Count,
-            pullRequestStateUnknown = plan.PullRequestRefreshFailed ? true : (bool?)null,
-            repositories = entries.Select(McpReturnToDefault.Describe),
-            effects = "Each returned repository checks out its default branch, pulls, and deletes the old branch locally. Its remote branch is deleted too unless deleteRemoteBranches is false: without review only when it holds nothing to lose, otherwise with the person's approval. Pull requests are never closed.",
-        };
-        if (review.Count == 0)
-        {
-            return McpResult.Query(safe == 0 ? McpQueryState.NoMatch : McpQueryState.Matches, McpCoverage.Complete, new
-            {
-                payload,
-                message = safe == 0 ? "Nothing to return." : "Every repository is safe. Call gm_return_to_default with the same selection; no approval is needed.",
-            });
-        }
-
-        if (!call.Caller.Has(McpCapabilities.Destructive))
-        {
-            return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
-            {
-                payload,
-                message = "Some repositories could lose commits and need a person's review, which this client may not request. gm_return_to_default returns only the safe ones; ask the user to return the others in GrayMoon.",
-            });
-        }
-
-        var remoteDeletes = review.Where(e => e.DeleteRemote).Select(e => e.Repository.RepositoryName).ToList();
-        var summary = $"Return {review.Count} repositories of {context.Workspace.Name} to the default branch and delete their branches, though commits could be lost: "
-            + string.Join("; ", review.Select(e => $"{e.Repository.RepositoryName} ({e.Repository.CurrentBranch}): {string.Join(", ", e.Risks)}"))
-            + (remoteDeletes.Count > 0 ? $". The remote branch is deleted too in: {string.Join(", ", remoteDeletes)}." : ". Remote branches are kept.");
-        var approval = await approvals.RequestAsync(
-            call.Caller.GrantId, McpReturnToDefault.Intent.Intent, McpReturnToDefault.ScopeOf(context),
-            McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review), summary, cancellationToken);
-        return McpResult.ApprovalRequested(approval.ApprovalId, new
-        {
-            approval.ApprovalId,
-            approval.ExpiresAt,
-            payload,
-            message = "Ask the user to review and approve this in GrayMoon, on the Agents page. Then call gm_return_to_default with the same selection and the approvalId: it waits for the decision. Without it, gm_return_to_default returns only the safe repositories.",
-        });
-    }
-}
-
-/// <summary>
 /// <c>gm_return_to_default</c>: returns the selected Workspace repositories to their default branch. The analysis is read
-/// again inside the admitted work. Safe repositories run without approval. A repository that needs review runs only
-/// with a person's approval of exactly the facts reviewed; otherwise it is left untouched and reported Blocked. A change
-/// since the review runs nothing at all.
+/// inside the admitted work. Safe repositories run without approval. A repository that needs review is left untouched and
+/// reported Blocked, and the same call requests a person's review of exactly those repositories and facts (when the client
+/// may ask for destructive work); a call with that <c>approvalId</c> waits for the decision, reads everything again and
+/// returns them. A change since the review runs nothing at all.
 /// </summary>
 public sealed class ReturnToDefaultTool(
     McpWorkspaceAccess access,
@@ -376,7 +282,7 @@ public sealed class ReturnToDefaultTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default",
         "Return to default",
-        "Return Workspace repositories to default and delete the old branch, locally and (as the dialog does) on the remote, instead of git checkout and branch -D. Safe ones run without approval; risky ones only with the approvalId from gm_return_to_default_plan.",
+        "Return Workspace repositories to default and delete the old branch, locally and (as the dialog does) on the remote, instead of git checkout and branch -D. Safe ones (no commit can be lost) run at once; for the others it asks a person and names an approvalId: call again with the same selection and that id. A Feature is removed instead.",
         McpSchema.Object([.. McpReturnToDefault.SelectionArguments, McpApprovalGate.ApprovalId(required: false), McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs]),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
@@ -433,7 +339,7 @@ public sealed class ReturnToDefaultTool(
                 if (use == ApprovalUseResult.NotFound)
                 {
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
-                        "ChangedSinceReview: the repositories that need review are not the ones the person approved. Nothing was done; plan again.");
+                        "ChangedSinceReview: the repositories that need review are not the ones the person approved. Nothing was done. " + McpApprovalGate.AskAnew);
                 }
 
                 if (McpApprovalGate.BlockedUnlessGranted(use) is { } blocked)
@@ -443,7 +349,7 @@ public sealed class ReturnToDefaultTool(
             else
             {
                 targets.AddRange(review.Select(e => new OperationTargetResult(e.Repository.RepositoryName, OperationOutcomeStatus.Blocked,
-                    "Needs a person's review: " + string.Join(", ", e.Risks) + ". Left untouched; call gm_return_to_default_plan to request the review.")));
+                    "Needs a person's review: " + string.Join(", ", e.Risks) + ". Left untouched.")));
             }
 
             targets.AddRange(entries.Where(e => e.Kind == McpReturnToDefault.Kind.Skipped).Select(e => new OperationTargetResult(
@@ -461,10 +367,28 @@ public sealed class ReturnToDefaultTool(
                 : returned == 0 && waiting > 0 && failed == 0 ? OperationOutcomeStatus.Blocked
                 : returned == 0 ? OperationOutcomeStatus.Failed
                 : OperationOutcomeStatus.Partial;
-            var message = $"Returned {returned} repositories to the default branch; {failed} failed."
-                + (waiting > 0 ? $" {waiting} need a person's review and were left untouched." : "");
+            var message = $"Returned {McpReturnToDefault.Repositories(returned)} to the default branch; {failed} failed.";
+            if (waiting > 0)
+            {
+                message += $" {waiting} {(waiting == 1 ? "needs" : "need")} a person's review and {(waiting == 1 ? "was" : "were")} left untouched.";
+                message += await RequestReviewAsync(call, context, scope, deleteRemote, review, ct);
+            }
+
             return new OperationOutcomeReport(status, message, targets);
         }, cancellationToken);
+    }
+
+    /// <summary>Requests the person's review of the repositories left untouched, and says what the agent does next.</summary>
+    private async Task<string> RequestReviewAsync(
+        McpToolCall call, McpContextRef context, OperationScope scope, bool deleteRemote, IReadOnlyList<McpReturnToDefault.Entry> review, CancellationToken cancellationToken)
+    {
+        if (!call.Caller.Has(McpCapabilities.Destructive))
+            return " This client may not request that review: ask the user to return them in GrayMoon.";
+        var approval = await approvals.RequestAsync(
+            call.Caller.GrantId, McpReturnToDefault.Intent.Intent, scope,
+            McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review),
+            McpReturnToDefault.ReviewSummary(context, review), cancellationToken);
+        return $" The review was requested: ask the user to approve it in GrayMoon, on the Agents page, then call gm_return_to_default with the same selection and approvalId {approval.ApprovalId}; it waits for the decision.";
     }
 
     private static OperationOutcomeReport OperationReportNoChange() =>

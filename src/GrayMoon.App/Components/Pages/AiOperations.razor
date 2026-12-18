@@ -263,11 +263,12 @@
                                         }
                                         <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
                                         <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
+                                        <span title="Running for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="operation.StartedAt" /></span>
                                     </div>
                                     @{
                                         // The structured report: its message here, its labeled values in the fixed row below.
                                         var report = cancelling || operation.ProgressDetail is not { HasDetail: true } ? null : operation.ProgressDetail;
-                                        var (step, detail) = report is null ? ProgressParts(ProgressText(operation, cancelling)) : (null, report.Message);
+                                        var (step, detail) = report is null ? ProgressParts(ProgressText(operation, cancelling)) : (null, OperationProgressView.Message(report));
                                     }
                                     <div class="ai-op-tile__progress-text" title="@TileTooltip(operation, report, cancelling)">
                                         @if (step is not null)

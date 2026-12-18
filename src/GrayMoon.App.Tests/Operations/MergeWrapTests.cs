@@ -64,6 +64,9 @@ public sealed class MergeWrapEngineTests
         public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken) =>
             Task.FromResult<MergeChecks?>(new(MergeChecksState.Passed, "1 passed", 1));
 
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+            Task.FromResult(TestMergeMethods.Answer(requests));
+
         public Task<MergeResult> MergeAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int number, MergeMethod method, string expectedHead, CancellationToken cancellationToken)
         {
             Log.Add($"merge {repositoryId}");
@@ -137,7 +140,7 @@ public sealed class MergeWrapEngineTests
         var plan = await Engine(fakes).PlanWrapAsync(WorkspaceId, contextId, CancellationToken.None);
         if (plan.Refusal is not null)
             return (plan, null);
-        var run = new MergeRun(WorkspaceId, contextId, plan.Scope.ToHashSet(), MergeMethod.Squash, 20, plan.Merge.IsWorkspaceContext,
+        var run = new MergeRun(WorkspaceId, contextId, plan.Scope.ToHashSet(), TestMergeMethods.Methods(plan.Scope, MergeMethod.Squash), 20, plan.Merge.IsWorkspaceContext,
             _ => Task.FromResult<string?>(null), Wrap: true);
         return (plan, await Engine(fakes).RunAsync(run, null, CancellationToken.None));
     }
@@ -246,7 +249,7 @@ public sealed class MergeWrapEngineTests
         var plan = await Engine(fakes).PlanWrapAsync(WorkspaceId, FeatureContext, CancellationToken.None);
         // A person starts editing in the main checkout after the plan.
         fakes.Main[1] = fakes.Main[1] with { UncommittedChanges = 1 };
-        var run = new MergeRun(WorkspaceId, FeatureContext, plan.Scope.ToHashSet(), MergeMethod.Squash, 20, false, _ => Task.FromResult<string?>(null), Wrap: true);
+        var run = new MergeRun(WorkspaceId, FeatureContext, plan.Scope.ToHashSet(), TestMergeMethods.Methods(plan.Scope, MergeMethod.Squash), 20, false, _ => Task.FromResult<string?>(null), Wrap: true);
 
         var result = await Engine(fakes).RunAsync(run, null, CancellationToken.None);
 

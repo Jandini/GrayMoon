@@ -220,6 +220,29 @@ public sealed class McpReadToolTests
         Assert.True(payload.TryGetProperty("profile", out _));
     }
 
+    /// <summary>Regression (session report 2026-12-18, section 3): an agent took the Workspace repository for the Workspace.</summary>
+    [Fact]
+    public async Task Workspace_get_names_the_Workspace_repository_by_its_role()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+        Assert.False(McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId })).Payload.TryGetProperty("workspaceRepository", out _));
+        int repositoryId;
+        await using (var db = await server.CreateDbAsync())
+        {
+            var link = db.WorkspaceRepositories.OrderBy(l => l.WorkspaceRepositoryId).Last(l => l.WorkspaceId == seed.WorkspaceId);
+            link.Role = WorkspaceRepositoryRole.Workspace;
+            repositoryId = link.RepositoryId;
+            await db.SaveChangesAsync();
+        }
+
+        var repository = McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId })).Payload.GetProperty("workspaceRepository");
+
+        Assert.Equal(repositoryId, repository.GetProperty("repositoryId").GetInt32());
+        Assert.Equal("workspace", repository.GetProperty("role").GetString());
+    }
+
     [Fact]
     public async Task Workspace_get_lists_contexts_only_on_request_with_the_workspace_first_and_counts_only_repositories_not_removed()
     {

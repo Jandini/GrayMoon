@@ -20,7 +20,6 @@
 
 .progress-field__label {
     color: var(--text-muted);
-    font-size: 0.75rem;
 }
 
 .progress-field__value {

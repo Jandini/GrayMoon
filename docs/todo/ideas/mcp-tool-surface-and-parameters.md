@@ -1,6 +1,6 @@
 # MCP tool surface and parameters (issue #17)
 
-Status: proposal, not built. Raised in `../2026-12-17-issue-triage-report.md`. It extends `mcp-workspace-level-tools.md`; its changes #1-6 are covered here.
+Status: partly built (2026-12-18). Built: the plan/execute pairs are one tool each (28 to 24 tools: `gm_push`, `gm_merge`, `gm_feature_remove`, `gm_return_to_default`), and `method`, `title` and `body` default to what the UI does. Open: the 8-tool surface and the other parameters to remove. Raised in `../2026-12-17-issue-triage-report.md`. It extends `mcp-workspace-level-tools.md`; its changes #1-6 are covered here.
 
 ## The question
 

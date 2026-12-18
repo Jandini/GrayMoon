@@ -42,7 +42,28 @@ public interface IWorkspaceMergeOperations
     /// why it cannot be authorized. The caller passes only the context.
     /// </summary>
     Task<WrapPlan> PlanWrapAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Read only: the merge method of each pull request of a plan. With <paramref name="requested"/> every repository must
+    /// allow it; without it each gets its own default, the one the merge dialog preselects.
+    /// </summary>
+    Task<MergeMethodPlan> PlanMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodTarget> targets, MergeMethod? requested, CancellationToken cancellationToken);
 }
+
+/// <summary>A pull request to merge: open (its number), or not opened yet (the base branch it will merge into).</summary>
+public sealed record MergeMethodTarget(int RepositoryId, string RepositoryName, int? PullRequestNumber, string? BaseBranch = null);
+
+/// <param name="Methods">The method per repository; only complete when <see cref="NotAllowed"/> and <see cref="Unknown"/> are empty.</param>
+/// <param name="NotAllowed">Repositories that forbid the requested method (or every method), with the ones they allow.</param>
+/// <param name="Unknown">Repositories GitHub did not answer for: their allowed methods are not known.</param>
+/// <param name="RulesUnread">Repositories whose rulesets could not be read; their method comes from the repository's own switches.</param>
+public sealed record MergeMethodPlan(
+    IReadOnlyDictionary<int, MergeMethod> Methods,
+    IReadOnlyList<MergeMethodRefusal> NotAllowed,
+    IReadOnlyList<string> Unknown,
+    IReadOnlyList<string> RulesUnread);
+
+public sealed record MergeMethodRefusal(string RepositoryName, IReadOnlyList<MergeMethod> Allowed);
 
 /// <summary>
 /// "Wrap the Workspace up": everything left to take a context's work home, under one authorization given before
@@ -116,7 +137,11 @@ public sealed record MergeTarget(
     string? Branch = null,
     string? DefaultBranch = null,
     int UncommittedChanges = 0,
-    bool ReturnsToDefault = false);
+    bool ReturnsToDefault = false)
+{
+    /// <summary>The first uncommitted paths, for a refusal that names them.</summary>
+    public IReadOnlyList<string> UncommittedPaths { get; init; } = [];
+}
 
 /// <param name="IsWorkspaceContext">The main checkouts: merged repositories return to the default branch.</param>
 public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targets, bool IsWorkspaceContext = false)
@@ -147,6 +172,7 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
 }
 
 /// <param name="RepositoryIds">The frozen scope: only these repositories' pull requests are merged.</param>
+/// <param name="Methods">The merge method of each repository in scope, fixed by the plan the person authorized.</param>
 /// <param name="ReturnToDefault">Workspace context: after each level merges, its repositories return to the default branch
 /// as the merge dialog's Return To Default does (local branch deleted, the remote one too after a merged pull request).
 /// False merges one level only. A Feature is never returned.</param>
@@ -157,7 +183,7 @@ public sealed record MergeRun(
     int WorkspaceId,
     WorkspaceFeatureContextId ContextId,
     IReadOnlySet<int> RepositoryIds,
-    MergeMethod Method,
+    IReadOnlyDictionary<int, MergeMethod> Methods,
     int MaxWaves,
     bool ReturnToDefault,
     Func<CancellationToken, Task<string?>> CheckAuthorization,

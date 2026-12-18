@@ -261,4 +261,26 @@ public static partial class Migrations
             await ExecuteNonQueryAsync(conn, """ALTER TABLE "MergeAuthorizations" ADD COLUMN "Wrap" INTEGER NOT NULL DEFAULT 0""");
         logger?.LogDebug("MergeAuthorizations.Wrap is present.");
     }
+
+    /// <summary>
+    /// Strict step 35: <c>MergeAuthorizations.PlanLines</c> (what the person approved, so a refused run says what changed)
+    /// and <c>Methods</c> (the merge method per repository). Null on older rows. Idempotent. No try/catch: a failure
+    /// reaches <see cref="RunStrictStepAsync"/>, which rolls back.
+    /// </summary>
+    public static async Task MigrateMergeAuthorizationPlanAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        foreach (var column in new[] { "PlanLines", "Methods" })
+        {
+            await using var check = conn.CreateCommand();
+            check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('MergeAuthorizations') WHERE name = '{column}'";
+            if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 0)
+                await ExecuteNonQueryAsync(conn, $"""ALTER TABLE "MergeAuthorizations" ADD COLUMN "{column}" TEXT NULL""");
+        }
+
+        logger?.LogDebug("MergeAuthorizations.PlanLines and Methods are present.");
+    }
 }

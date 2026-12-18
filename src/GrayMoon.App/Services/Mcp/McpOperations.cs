@@ -72,32 +72,51 @@ public sealed class McpOperations
     public static TimeSpan WaitOf(McpArguments arguments) =>
         arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Min(ms, (int)MaxWait.TotalMilliseconds)) : DefaultWait;
 
+    /// <summary>
+    /// The receipt of the operation this key already started (or the refusal of a key used with other arguments); null when
+    /// the call is new. For a tool that plans before it starts: a retry must get its receipt, not a plan of what is left.
+    /// </summary>
+    public async Task<CallToolResult?> ReplayAsync(McpOperationStart start, CancellationToken requestToken)
+    {
+        if (await FindExistingAsync(start, requestToken) is not { } found)
+            return null;
+        if (!string.Equals(found.Fingerprint, start.ArgumentsFingerprint, StringComparison.Ordinal))
+            return KeyReused();
+        return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, start.Wait, replayed: true, requestToken);
+    }
+
+    private static string? KeyOf(McpOperationStart start) =>
+        start.IdempotencyKey is { } k ? $"{start.Caller.GrantId}|{start.Descriptor.Intent}|{k}" : null;
+
+    private async Task<(OperationId Id, string? Fingerprint)?> FindExistingAsync(McpOperationStart start, CancellationToken requestToken)
+    {
+        if (KeyOf(start) is not { } key)
+            return null;
+        return _inFlight.TryGetValue(key, out var live)
+            ? (live.Id, live.Fingerprint)
+            : await _journal.FindByKeyAsync(start.Caller.GrantId, start.Descriptor.Intent, start.IdempotencyKey!, requestToken);
+    }
+
+    private static CallToolResult KeyReused() => McpResult.Refused("IdempotencyKeyReused", McpNextAction.FixArguments,
+        "This idempotency key was already used with other arguments. Use a new key for a new request.");
+
+    /// <param name="plan">What the work was planned as, shown once, in the receipt of the call that starts it.</param>
     public async Task<CallToolResult> StartAsync(
         McpOperationStart start,
         Func<IOperationContext, CancellationToken, Task<OperationOutcomeReport>> work,
-        CancellationToken requestToken)
+        CancellationToken requestToken,
+        object? plan = null)
     {
         OperationId id;
         var replayed = false;
         await _admission.WaitAsync(requestToken);
         try
         {
-            var key = start.IdempotencyKey is { } k ? $"{start.Caller.GrantId}|{start.Descriptor.Intent}|{k}" : null;
-            (OperationId Id, string? Fingerprint)? existing = null;
-            if (key is not null)
-            {
-                existing = _inFlight.TryGetValue(key, out var live)
-                    ? (live.Id, live.Fingerprint)
-                    : await _journal.FindByKeyAsync(start.Caller.GrantId, start.Descriptor.Intent, start.IdempotencyKey!, requestToken);
-            }
-
-            if (existing is { } found)
+            var key = KeyOf(start);
+            if (await FindExistingAsync(start, requestToken) is { } found)
             {
                 if (!string.Equals(found.Fingerprint, start.ArgumentsFingerprint, StringComparison.Ordinal))
-                {
-                    return McpResult.Refused("IdempotencyKeyReused", McpNextAction.FixArguments,
-                        "This idempotency key was already used with other arguments. Use a new key for a new request.");
-                }
+                    return KeyReused();
 
                 id = found.Id;
                 replayed = true;
@@ -120,7 +139,7 @@ public sealed class McpOperations
             _admission.Release();
         }
 
-        return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken)
+        return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken, plan: replayed ? null : plan)
                ?? McpResult.Refused("OperationNotFound", McpNextAction.None, $"Operation {id} is no longer known.");
     }
 
@@ -130,9 +149,9 @@ public sealed class McpOperations
     /// </summary>
     public async Task<CallToolResult?> ReceiptAsync(
         McpCaller caller, OperationId id, long? afterSequence, TimeSpan wait, bool replayed, CancellationToken requestToken,
-        McpWorkspaceAccess? access = null) =>
+        McpWorkspaceAccess? access = null, object? plan = null) =>
         await ViewAsync(caller, id, afterSequence, wait, requestToken, access) is { } view
-            ? ToResult(view.Receipt with { Replayed = replayed ? true : null, Unchanged = view.Unchanged ? true : null })
+            ? ToResult(view.Receipt with { Replayed = replayed ? true : null, Unchanged = view.Unchanged ? true : null, Plan = plan })
             : null;
 
     /// <summary>
@@ -267,6 +286,9 @@ public sealed record McpReceipt(
     public bool? Replayed { get; init; }
 
     public bool? Unchanged { get; init; }
+
+    /// <summary>The plan of the work, only in the receipt of the call that started it.</summary>
+    public object? Plan { get; init; }
 
     public static McpReceipt From(OperationSnapshot s) => Build(
         s.Id, s.Intent, s.Scope, s.State, s.Outcome, s.Sequence,

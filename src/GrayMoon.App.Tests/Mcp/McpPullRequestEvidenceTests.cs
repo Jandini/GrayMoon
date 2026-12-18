@@ -25,6 +25,9 @@ public sealed class McpPullRequestEvidenceTests
 
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations
     {
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+            Task.FromResult(Operations.TestMergeMethods.Answer(requests));
+
         public List<CreatePullRequestRequest> Created { get; } = [];
 
         public Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(int workspaceId, IReadOnlyList<CreatePullRequestRequest> requests,
@@ -204,7 +207,10 @@ public sealed class McpPullRequestEvidenceTests
         var (_, next) = McpResultReader.Read(await Call(client, "gm_git_evidence",
             new { workspaceId = f.WorkspaceId, contextId = f.ContextId, purpose = "pull_request", detail = "expanded", evidenceId, budgetTokens = 2_000 }));
         var first = next.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()).ToList();
-        Assert.Equal(omitted[0].Split(':')[0], first[0]);
+        // Regression (session report 2026-12-18, section 5): it returned facts without a diff, only a path line each. They are counted.
+        Assert.All(next.GetProperty("items").EnumerateArray(), i => Assert.False(string.IsNullOrEmpty(i.GetProperty("diff").GetString())));
+        Assert.True(next.GetProperty("withoutDiff").GetInt32() > 0);
+        Assert.DoesNotContain(omitted[0].Split(':')[0], first);
         var (_, after) = McpResultReader.Read(await Call(client, "gm_git_evidence",
             new { workspaceId = f.WorkspaceId, contextId = f.ContextId, purpose = "pull_request", detail = "expanded", evidenceId, budgetTokens = 2_000 }));
         Assert.DoesNotContain(after.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()).First(), first);

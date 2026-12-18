@@ -62,6 +62,12 @@ public sealed class WorkspacePullRequestOperations(
             cancellationToken);
     }
 
+    public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(
+        int workspaceId,
+        IReadOnlyList<MergeMethodRequest> requests,
+        CancellationToken cancellationToken)
+        => workspacePullRequestService.GetMergeMethodsAsync(workspaceId, requests, cancellationToken);
+
     public async Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(
         int workspaceId,
         IReadOnlyList<MergePullRequestRequest> requests,

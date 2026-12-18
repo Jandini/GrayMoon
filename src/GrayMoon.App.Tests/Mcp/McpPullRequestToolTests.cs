@@ -1,6 +1,8 @@
 using System.Text.Json;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.GitHub;
+using GrayMoon.Application.Ai;
+using GrayMoon.Common.Ai;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -21,6 +23,9 @@ public sealed class McpPullRequestToolTests
 {
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations
     {
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+            Task.FromResult(Operations.TestMergeMethods.Answer(requests));
+
         public List<(CreatePullRequestRequest Request, WorkspaceFeatureContextId? Context)> Created { get; } = [];
 
         /// <summary>When set, a create signals <see cref="Entered"/> and then waits for it, holding the operation's lock.</summary>
@@ -73,7 +78,15 @@ public sealed class McpPullRequestToolTests
             throw new NotSupportedException();
     }
 
-    private sealed record Seeded(McpTestServer Server, RecordingPullRequests PullRequests, RecordingPush Push, int WorkspaceId, int ContextId, int[] RepositoryIds);
+    private sealed record Seeded(McpTestServer Server, RecordingPullRequests PullRequests, RecordingPush Push, int WorkspaceId, int ContextId, int[] RepositoryIds)
+    {
+        public List<AiPullRequestScope> Written { get; } = [];
+
+        /// <summary>The provider menu: Claude is pinned and available unless a test says otherwise.</summary>
+        public AiProviderMenu Providers { get; set; } = new([new AiProviderOption("claude", "Claude", "", true, null, null, true, null)], "claude", null);
+
+        public AiGenerationResult<GeneratedPullRequestText> Text { get; set; } = new(new GeneratedPullRequestText("Add sign-in", "Adds the sign-in page."), null, "claude", null);
+    }
 
     private const McpCapabilities Full = McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush;
 
@@ -89,8 +102,19 @@ public sealed class McpPullRequestToolTests
     {
         var pullRequests = new RecordingPullRequests();
         var push = new RecordingPush();
+        Seeded? seeded = null;
+        var (ai, _) = McpFake<IWorkspaceAiGenerationOperations>.Create(new()
+        {
+            ["GetProvidersAsync"] = _ => Task.FromResult(seeded!.Providers),
+            ["GeneratePullRequestTextAsync"] = args =>
+            {
+                seeded!.Written.Add((AiPullRequestScope)args[0]!);
+                return Task.FromResult(seeded.Text);
+            },
+        });
         var server = await McpTestServer.StartAsync(s =>
         {
+            s.AddSingleton(ai);
             s.AddSingleton<IWorkspacePullRequestOperations>(pullRequests);
             s.AddSingleton<IWorkspacePushOperations>(push);
         });
@@ -123,7 +147,7 @@ public sealed class McpPullRequestToolTests
         }
 
         await db.SaveChangesAsync();
-        return new Seeded(server, pullRequests, push, workspaceId, context.WorkspaceFeatureContextId, links.Select(l => l.RepositoryId).ToArray());
+        return seeded = new Seeded(server, pullRequests, push, workspaceId, context.WorkspaceFeatureContextId, links.Select(l => l.RepositoryId).ToArray());
     }
 
     [Fact]
@@ -140,15 +164,15 @@ public sealed class McpPullRequestToolTests
         f.Push.NeedingPush.Add(f.RepositoryIds[1]);
         await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
 
-        // No repository list, no title, no base: the dialog's defaults.
+        // No repository list, no text, no base: the dialog's defaults, and the pinned provider writes the text once for all.
         var receipt = McpResultReader.Read(await Call(client, "gm_pull_request_create",
             new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
-        var title = PullRequestTitleHelper.BuildDefaultTitle("feature/login");
         Assert.Equal(
-            [(f.RepositoryIds[0], "feature/login", "develop", title), (f.RepositoryIds[1], "feature/login", "develop", title)],
-            f.PullRequests.Created.Select(c => (c.Request.RepositoryId, c.Request.HeadBranch, c.Request.BaseBranch, c.Request.Title)));
+            [(f.RepositoryIds[0], "feature/login", "develop", "Add sign-in", "Adds the sign-in page."), (f.RepositoryIds[1], "feature/login", "develop", "Add sign-in", "Adds the sign-in page.")],
+            f.PullRequests.Created.Select(c => (c.Request.RepositoryId, c.Request.HeadBranch, c.Request.BaseBranch, c.Request.Title, c.Request.Body)));
+        Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Assert.Single(f.Written).Repositories.Select(r => r.RepositoryId));
         Assert.All(f.PullRequests.Created, c => Assert.Equal(f.ContextId, c.Context!.Value.Value));
         var (pushed, synchronized, pushContext) = Assert.Single(f.Push.Pushes);
         Assert.Equal(new HashSet<int> { f.RepositoryIds[1] }, pushed);
@@ -161,6 +185,55 @@ public sealed class McpPullRequestToolTests
         // repo2 is still at its branch point: reported, not opened.
         Assert.Equal("Skipped", targets[2].GetProperty("status").GetString());
         Assert.StartsWith("NothingToMerge", targets[2].GetProperty("message").GetString());
+    }
+
+    /// <summary>The text is never replaced by a title made from the branch name: no provider, or no text, opens and pushes nothing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Without_text_from_the_pinned_provider_nothing_is_pushed_or_opened(bool pinned)
+    {
+        var f = await FeatureAsync("develop", "main", "develop");
+        await using var owned = f.Server;
+        f.Push.NeedingPush.Add(f.RepositoryIds[1]);
+        if (pinned)
+            f.Text = AiGenerationResult<GeneratedPullRequestText>.Fail("claude", AiGenerationErrorKind.WorkerUnavailable, "The provider timed out.");
+        else
+            f.Providers = f.Providers with { PinnedProviderId = null };
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+
+        var payload = McpResultReader.Read(await Call(client, "gm_pull_request_create",
+            new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 15000 })).Payload;
+
+        if (pinned)
+        {
+            Assert.Equal("Failed", payload.GetProperty("outcome").GetString());
+            Assert.Contains("The provider timed out. Nothing was pushed or sent.", payload.GetProperty("summary").GetString());
+        }
+        else
+        {
+            Assert.Equal("NoAiProvider", payload.GetProperty("reason").GetString());
+            Assert.Contains("Pass a title and body", payload.GetProperty("message").GetString());
+        }
+
+        Assert.Empty(f.PullRequests.Created);
+        Assert.Empty(f.Push.Pushes);
+    }
+
+    /// <summary>With the agent's own text no provider is asked; a body alone gets the dialog's title.</summary>
+    [Fact]
+    public async Task Text_the_agent_passes_is_used_without_a_provider()
+    {
+        var f = await FeatureAsync("develop", "main", "develop");
+        await using var owned = f.Server;
+        f.Providers = AiProviderMenu.Empty;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Full));
+
+        await Call(client, "gm_pull_request_create", new { workspaceId = f.WorkspaceId, contextId = f.ContextId, body = "Why.", waitMs = 15000 });
+
+        Assert.Empty(f.Written);
+        Assert.Equal(2, f.PullRequests.Created.Count);
+        Assert.All(f.PullRequests.Created, c => Assert.Equal((PullRequestTitleHelper.BuildDefaultTitle("feature/login"), "Why."), (c.Request.Title, c.Request.Body)));
     }
 
     /// <summary>

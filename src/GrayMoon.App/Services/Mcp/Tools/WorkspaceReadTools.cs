@@ -72,6 +72,11 @@ public sealed class WorkspaceGetTool(
         var capabilities = await capabilitiesResolver.GetAsync(workspaceId, cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var repositoryCount = await db.WorkspaceRepositories.CountAsync(l => l.WorkspaceId == workspaceId, cancellationToken);
+        // One of the repositories, easily mixed up with the Workspace itself: "wrap the workspace" is all of them.
+        var workspaceRepository = await db.WorkspaceRepositories.AsNoTracking()
+            .Where(l => l.WorkspaceId == workspaceId && l.Role == WorkspaceRepositoryRole.Workspace)
+            .Select(l => new { l.RepositoryId, Name = l.Repository!.RepositoryName, Role = "workspace" })
+            .FirstOrDefaultAsync(cancellationToken);
         var contexts = await db.WorkspaceFeatureContexts.AsNoTracking()
             .Where(c => c.WorkspaceId == workspaceId)
             .Select(c => new { c.WorkspaceFeatureContextId, c.Kind, c.StateRevision })
@@ -95,6 +100,7 @@ public sealed class WorkspaceGetTool(
             },
             uses = McpAccessInfo.Uses(capabilities),
             repositoryCount,
+            workspaceRepository,
             workspaceContextId = special?.WorkspaceFeatureContextId,
             contextId = pathContextId,
             contextKind = pathContextId is null ? null : pathContextId == special?.WorkspaceFeatureContextId ? "workspace" : "feature",

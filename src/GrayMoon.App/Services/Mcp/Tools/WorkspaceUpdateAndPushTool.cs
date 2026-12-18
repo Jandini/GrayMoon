@@ -55,7 +55,7 @@ public sealed class WorkspaceUpdateAndPushTool(
         var workspaceId = context!.Workspace.WorkspaceId;
         var profile = await capabilities.GetAsync(workspaceId, cancellationToken);
         if (!profile.UsesDependencyAwareUpdate || !profile.UsesDependencyAwarePush)
-            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile has no Update and Push. Push with gm_push_plan and gm_push_execute.");
+            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile has no Update and Push. Push with gm_push.");
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 

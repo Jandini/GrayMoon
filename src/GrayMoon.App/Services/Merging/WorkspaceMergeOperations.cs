@@ -59,7 +59,8 @@ public sealed class WorkspaceMergeOperations(
         if (uncommitted.Count > 0)
         {
             return Refuse($"{string.Join(", ", uncommitted.Select(r => $"{r.Name} ({r.UncommittedChanges})"))} {(uncommitted.Count == 1 ? "has" : "have")} uncommitted changes. "
-                + "Nothing was planned; ask the user to commit or discard them, then plan again.");
+                + UncommittedFiles(uncommitted.Select(r => (r.Name, r.UncommittedChanges, r.UncommittedPaths)))
+                + $"Nothing was planned; ask the user to commit or discard them, then plan again. {OwnFilesNote}");
         }
 
         var (toOpen, noPlan) = await Wrap.PlanPullRequestsAsync(workspaceId, contextId, cancellationToken);
@@ -155,10 +156,40 @@ public sealed class WorkspaceMergeOperations(
             branches = branches.Union(WorkingBranches(facts.Repositories), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
         var byId = facts.Repositories.ToDictionary(r => r.RepositoryId);
         targets = targets.Select(t => NeedsPullRequest(t, byId[t.RepositoryId], branches) ?? t)
-            .Select(t => IsOffDefault(t) && branches.Contains(t.Branch!) ? t with { UncommittedChanges = byId[t.RepositoryId].UncommittedChanges } : t)
+            .Select(t => IsOffDefault(t) && branches.Contains(t.Branch!)
+                ? t with { UncommittedChanges = byId[t.RepositoryId].UncommittedChanges, UncommittedPaths = byId[t.RepositoryId].UncommittedPaths }
+                : t)
             .Select(t => !facts.IsFeature && IsSafeToReturn(t, byId[t.RepositoryId], branches) ? t with { ReturnsToDefault = true } : t)
             .OrderBy(t => t.Level ?? int.MaxValue).ThenBy(t => t.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList();
         return new MergePlan(null, targets, IsWorkspaceContext: !facts.IsFeature) { Branches = branches };
+    }
+
+    public async Task<MergeMethodPlan> PlanMethodsAsync(
+        int workspaceId, IReadOnlyList<MergeMethodTarget> targets, MergeMethod? requested, CancellationToken cancellationToken)
+    {
+        var options = await steps.ReadMergeMethodsAsync(
+            workspaceId, [.. targets.Select(t => new MergeMethodRequest(t.RepositoryId, t.PullRequestNumber, t.BaseBranch))], cancellationToken);
+        var methods = new Dictionary<int, MergeMethod>();
+        var notAllowed = new List<MergeMethodRefusal>();
+        var unknown = new List<string>();
+        var rulesUnread = new List<string>();
+        foreach (var target in targets)
+        {
+            if (!options.TryGetValue(target.RepositoryId, out var option))
+            {
+                unknown.Add(target.RepositoryName);
+                continue;
+            }
+
+            if (!option.RulesRead)
+                rulesUnread.Add(target.RepositoryName);
+            if ((requested ?? option.Default) is { } method && option.Allowed.Contains(method))
+                methods[target.RepositoryId] = method;
+            else
+                notAllowed.Add(new MergeMethodRefusal(target.RepositoryName, option.Allowed));
+        }
+
+        return new MergeMethodPlan(methods, notAllowed, unknown, rulesUnread);
     }
 
     /// <summary>The branches the writable repositories are on, other than their default branch.</summary>
@@ -275,7 +306,7 @@ public sealed class WorkspaceMergeOperations(
 
             if (plan.Uncommitted.Count > 0)
                 return Stop(OperationOutcomeStatus.Blocked,
-                    $"{UncommittedText(plan.Uncommitted)}; nothing more is merged. Ask the user what to do with them, then plan again.", wave - 1);
+                    $"{UncommittedText(plan.Uncommitted)}; nothing more is merged. {UncommittedFiles(plan.Uncommitted)}Ask the user what to do with them, then plan again. {OwnFilesNote}", wave - 1);
 
             var missing = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
             if (missing.Count > 0)
@@ -380,6 +411,31 @@ public sealed class WorkspaceMergeOperations(
                     $"Level {level}: {summary} Nothing of the level was merged and the merge run stopped.", wave - 1);
             }
 
+            // The methods are read again right before the level's first merge: a repository whose settings or rulesets changed
+            // since the plan stops the level whole, instead of after some of it merged.
+            var forbidden = new List<MergeTarget>();
+            var methods = await ReadMethodsAsync(current, deadline);
+            foreach (var target in current)
+            {
+                if (!methods.TryGetValue(target.RepositoryId, out var option))
+                {
+                    forbidden.Add(target);
+                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked, "GitHub did not answer which merge methods the repository allows.");
+                }
+                else if (!option.Allowed.Contains(run.Methods[target.RepositoryId]))
+                {
+                    forbidden.Add(target);
+                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Blocked,
+                        $"{MethodNotAllowedCode}: {run.Methods[target.RepositoryId].ToGitHubValue()} is not allowed; allowed: {MethodNames(option.Allowed)}.");
+                }
+            }
+
+            if (forbidden.Count > 0)
+            {
+                return Stop(OperationOutcomeStatus.Blocked,
+                    $"Level {level}: {string.Join(" ", forbidden.Select(t => $"{t.RepositoryName}: {results[t.RepositoryId].Message}"))} Nothing of the level was merged; plan again.", wave - 1);
+            }
+
             var mergedNow = new List<int>();
             foreach (var target in current)
             {
@@ -392,7 +448,7 @@ public sealed class WorkspaceMergeOperations(
                 MergeResult result;
                 try
                 {
-                    result = await steps.MergeAsync(run.WorkspaceId, run.ContextId, target.RepositoryId, target.PullRequestNumber!.Value, run.Method, target.HeadCommit!, cancellationToken);
+                    result = await steps.MergeAsync(run.WorkspaceId, run.ContextId, target.RepositoryId, target.PullRequestNumber!.Value, run.Methods[target.RepositoryId], target.HeadCommit!, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -405,12 +461,13 @@ public sealed class WorkspaceMergeOperations(
 
                 if (!result.Success)
                 {
-                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Failed, result.Message ?? "The provider did not merge it.");
+                    var code = result.MethodNotAllowed ? $"{MethodNotAllowedCode}: " : "";
+                    results[target.RepositoryId] = new(target.RepositoryName, OperationOutcomeStatus.Failed, code + (result.Message ?? "The provider did not merge it."));
                     var left = mergedNow.Count == 0
                         ? ""
                         : $" {string.Join(", ", mergedNow.Select(id => results[id].Target))} of this level merged and stay on the branch until a person returns them (Return to Default).";
                     return Stop(OperationOutcomeStatus.Blocked,
-                        $"GitHub did not merge {target.RepositoryName} pull request {target.PullRequestNumber}: {result.Message ?? "no reason given"}. The merge run stopped.{left}", wave);
+                        $"{code}GitHub did not merge {target.RepositoryName} pull request {target.PullRequestNumber}: {(result.Message ?? "no reason given").TrimEnd('.', ' ')}. The merge run stopped.{left}", wave);
                 }
 
                 merged++;
@@ -472,6 +529,20 @@ public sealed class WorkspaceMergeOperations(
             progress.Report($"Wave {wave}: refreshing after the merge");
             if (await steps.RefreshAfterMergeAsync(run.WorkspaceId, run.ContextId, mergedNow, cancellationToken) is { } refreshError)
                 return Stop(OperationOutcomeStatus.Blocked, refreshError, wave);
+        }
+
+        // No answer is "not yet": asked again until the level's deadline. What is still missing then is not merged.
+        async Task<IReadOnlyDictionary<int, MergeMethodOptions>> ReadMethodsAsync(IReadOnlyList<MergeTarget> level, DateTimeOffset deadline)
+        {
+            while (true)
+            {
+                var options = await steps.ReadMergeMethodsAsync(
+                    run.WorkspaceId, [.. level.Select(t => new MergeMethodRequest(t.RepositoryId, t.PullRequestNumber))], cancellationToken);
+                if (level.All(t => options.ContainsKey(t.RepositoryId)) || clock.GetUtcNow() >= deadline)
+                    return options;
+                progress.Report("Waiting for GitHub to answer which merge methods are allowed");
+                await Task.Delay(_timing.Poll, clock, cancellationToken);
+            }
         }
 
         // A Feature's wrap, after a wave: each merged repository's main checkout is pulled on the base it merged into. It
@@ -697,6 +768,25 @@ public sealed class WorkspaceMergeOperations(
     /// <summary>"Edx1.Workspace (2), Core (1) have uncommitted changes".</summary>
     internal static string UncommittedText(IEnumerable<MergeTarget> targets) =>
         $"{string.Join(", ", targets.Select(t => $"{t.RepositoryName} ({t.UncommittedChanges})"))} {(targets.Count() == 1 ? "has" : "have")} uncommitted changes";
+
+    /// <summary>The reason code of a merge method a repository or ruleset forbids, the same in a plan, a run and a single merge.</summary>
+    internal const string MethodNotAllowedCode = "MergeMethodNotAllowed";
+
+    internal static string MethodNames(IReadOnlyList<MergeMethod> methods) =>
+        methods.Count == 0 ? "none" : string.Join(", ", methods.Select(m => m.ToGitHubValue()));
+
+    internal const string OwnFilesNote = "If you created these files, say so to the user; do not delete, move or commit them yourself.";
+
+    /// <summary>"Files: example-web: notes.md, a.cs and 3 more. " or nothing when no path is stored.</summary>
+    internal static string UncommittedFiles(IEnumerable<MergeTarget> targets) =>
+        UncommittedFiles(targets.Select(t => (t.RepositoryName, t.UncommittedChanges, t.UncommittedPaths)));
+
+    private static string UncommittedFiles(IEnumerable<(string Name, int Count, IReadOnlyList<string> Paths)> repositories)
+    {
+        var named = repositories.Where(r => r.Paths.Count > 0)
+            .Select(r => $"{r.Name}: {string.Join(", ", r.Paths)}{(r.Count > r.Paths.Count ? $" and {r.Count - r.Paths.Count} more" : "")}").ToList();
+        return named.Count == 0 ? "" : $"Files: {string.Join("; ", named)}. ";
+    }
 
     private static string Short(string? sha) => string.IsNullOrEmpty(sha) ? "unknown" : sha[..Math.Min(12, sha.Length)];
 }

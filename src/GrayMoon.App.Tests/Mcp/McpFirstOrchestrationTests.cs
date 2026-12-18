@@ -58,6 +58,9 @@ public sealed class McpFirstOrchestrationTests
 
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations
     {
+        public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
+            Task.FromResult(Operations.TestMergeMethods.Answer(requests));
+
         public List<IReadOnlyList<CreatePullRequestRequest>> Batches { get; } = [];
 
         public Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(int workspaceId, IReadOnlyList<CreatePullRequestRequest> requests,

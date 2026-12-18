@@ -28,7 +28,7 @@ public sealed partial class AgentSkillsTests
     private static partial Regex Frontmatter();
 
     /// <summary>Output fields and words a skill may quote that are not tool arguments.</summary>
-    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state", "readOnly"];
+    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state", "readOnly", "workspaceRepository"];
 
     [Fact]
     public async Task Every_template_has_standard_frontmatter_and_names_only_real_tools_and_arguments()
@@ -80,7 +80,7 @@ public sealed partial class AgentSkillsTests
         Assert.Contains("never loop over them with git status or git diff", Content("graymoon-changes"));
     }
 
-    /// <summary>"Wrap the workspace up" is one gm_merge_plan call with wrap: the agent hands the whole job to GrayMoon.</summary>
+    /// <summary>"Wrap the workspace up" is one gm_merge call with wrap: the agent hands the whole job to GrayMoon.</summary>
     [Fact]
     public void Wrap_wording_triggers_the_merge_skill_and_the_agent_passes_only_wrap()
     {
@@ -89,8 +89,11 @@ public sealed partial class AgentSkillsTests
 
         Assert.Contains("\"wrap the workspace (up)\"", description);
         Assert.Contains("\"wrap the feature\"", description);
-        Assert.Contains("`gm_merge_plan` with `wrap` true and `method`", content);
+        Assert.Contains("`gm_merge` with `wrap` true", content);
         Assert.Contains("Pass nothing else.", content);
+        // Session report 2026-12-18, section 3: after a refused wrap the agent merged the Workspace repository alone.
+        Assert.Contains("never only the Workspace repository", content);
+        Assert.Contains("never wrap part of it with `gm_pull_request_merge`", content);
     }
 
     [Fact]
