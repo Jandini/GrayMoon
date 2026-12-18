@@ -37,6 +37,25 @@ public sealed class WorkspacePullRequestTextGenerationTests
     }
 
     [Fact]
+    public async Task A_remembered_text_keeps_the_commits_it_was_written_from_so_the_dialog_can_check_them()
+    {
+        var drafts = new WorkspacePullRequestDraftMemory();
+        var generation = NewGeneration(drafts);
+        var scope = new GrayMoon.Application.Ai.AiPullRequestScope(1, new GrayMoon.Application.Features.WorkspaceFeatureContextId(10),
+            [new GrayMoon.Application.Ai.AiPullRequestRepository(5, "feature/x", "main")]);
+        var run = new TaskCompletionSource<WorkspacePullRequestTextGeneration.Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        generation.TryStart(Feature, _ => run.Task, consult: null);
+        run.SetResult(WorkspacePullRequestTextGeneration.Outcome.Succeeded(
+            new PullRequestAiText(new GeneratedPullRequestText("Title", "description"), "fingerprint", "commits-1", scope), "Claude", ""));
+        await WaitUntilAsync(() => !generation.IsRunning(Feature));
+
+        var draft = drafts.Get(1, 10);
+        Assert.Equal("commits-1", draft?.EvidenceFingerprint);
+        Assert.Same(scope, draft?.EvidenceScope);
+    }
+
+    [Fact]
     public async Task Text_written_meanwhile_is_kept_and_the_result_is_a_suggestion()
     {
         var drafts = new WorkspacePullRequestDraftMemory();

@@ -24,7 +24,7 @@ public interface IWorkspacePushStrategy
     /// <summary>Pushes <see cref="WorkspacePushRun.RepositoryIds"/>, reporting failures through the callbacks instead of throwing.</summary>
     Task PushAsync(
         WorkspacePushRun run,
-        Action<string> setProgress,
+        IProgress<OperationProgress>? progress,
         Action<int, string> onRepoError,
         Action<int, string> onLevelError,
         Action? onAppSideComplete,

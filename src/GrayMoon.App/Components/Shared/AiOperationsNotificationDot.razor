@@ -1,0 +1,112 @@
+﻿﻿@using GrayMoon.App.Components.AiOperations
+@inject AiOperationsControls Controls
+@inject ILogger<AiOperationsNotificationDot> Logger
+@rendermode @(new InteractiveServerRenderMode(prerender: true))
+@implements IDisposable
+
+@*
+    Agents nav dot. Workspace menu: solid while something in this Workspace needs a person, hollow while AI work in
+    this Workspace only runs. Main menu: solid only, for every Workspace, and the title names the Workspaces.
+*@
+@if (Determine(_attention, WorkspaceId) is { } dot)
+{
+    <span class="@dot.CssClass"
+          title="@dot.Title"
+          aria-label="@dot.Title"
+          role="status"></span>
+}
+
+@code {
+    internal const string NeedsPersonClass = "nav-notification-dot nav-notification-dot--ai";
+    internal const string RunningClass = "nav-notification-dot nav-notification-dot--ai-running";
+
+    /// <summary>
+    /// The Workspace whose AI work the dot shows (the Workspace menu). Null in the main menu: the dot then shows only
+    /// items that need a person, in every Workspace.
+    /// </summary>
+    [Parameter] public int? WorkspaceId { get; set; }
+
+    private AiOperationsAttention _attention = AiOperationsAttention.None;
+    private bool _subscribed;
+    private bool _disposed;
+    private int _reloads;
+    private int? _loadedFor;
+    private bool _loaded;
+
+    internal sealed record DotState(string CssClass, string Title);
+
+    /// <summary>
+    /// Solid when something needs a person; hollow while AI work only runs (Workspace menu only); otherwise no dot.
+    /// </summary>
+    internal static DotState? Determine(AiOperationsAttention attention, int? workspaceId)
+    {
+        if (attention.NeedsPerson > 0)
+        {
+            var title = attention.NeedsPerson == 1 ? "1 AI item needs your attention" : $"{attention.NeedsPerson} AI items need your attention";
+            if (workspaceId is null && attention.NeedsPersonWorkspaces.Count > 0)
+                title += $" in {string.Join(", ", attention.NeedsPersonWorkspaces)}";
+            return new DotState(NeedsPersonClass, title);
+        }
+
+        if (workspaceId is not null && attention.Running > 0)
+            return new DotState(RunningClass, attention.Running == 1 ? "1 AI operation is running" : $"{attention.Running} AI operations are running");
+
+        return null;
+    }
+
+    protected override void OnInitialized()
+    {
+        // The prerender reads nothing; the interactive render reads now and then on every change of AI work.
+        if (!RendererInfo.IsInteractive)
+            return;
+        Controls.Changed += OnChanged;
+        _subscribed = true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_subscribed || (_loaded && _loadedFor == WorkspaceId))
+            return;
+        await ReloadAsync();
+    }
+
+    private void OnChanged()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(ReloadAsync);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        var reload = ++_reloads;
+        var workspaceId = WorkspaceId;
+        try
+        {
+            var view = await Controls.LoadAsync();
+            if (_disposed || reload != _reloads)
+                return;
+            _attention = view.Attention(workspaceId);
+            _loadedFor = workspaceId;
+            _loaded = true;
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "The Agents count could not be read");
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_subscribed)
+            Controls.Changed -= OnChanged;
+    }
+}

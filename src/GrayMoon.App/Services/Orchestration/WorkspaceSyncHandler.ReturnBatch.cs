@@ -306,11 +306,16 @@ public sealed partial class WorkspaceSyncHandler
         async Task ReturnOneAsync(int index, ReturnToDefaultRepositoryPlan plan)
         {
             var admitted = false;
+            var attempted = false;
             var started = Stopwatch.GetTimestamp();
             try
             {
                 await returnSemaphore.WaitAsync(cancellationToken);
                 admitted = true;
+                // A slot freed at the moment of the cancellation still goes to the waiter (SemaphoreSlim does not throw
+                // then), so a cancelled batch must not count this repository as attempted: nothing was sent for it.
+                cancellationToken.ThrowIfCancellationRequested();
+                attempted = true;
                 Interlocked.Increment(ref mutationAttempted);
                 var nowActive = Interlocked.Increment(ref activeReturns);
                 int snapshot;
@@ -343,21 +348,20 @@ public sealed partial class WorkspaceSyncHandler
                     plan.RepositoryId,
                     UnattendedReturnToDefaultBatchResult.CancelledMessage,
                     UnattendedReturnFailureStage.Cancelled,
-                    mutationAttempted: admitted,
+                    mutationAttempted: attempted,
                     mutationCompleted: false);
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Unattended return failed. WorkspaceId={WorkspaceId}, RepositoryId={RepositoryId}", workspaceId, plan.RepositoryId);
-                results[index] = Failed(plan.RepositoryId, ex.Message, UnattendedReturnFailureStage.Execution, mutationAttempted: admitted, mutationCompleted: false);
+                results[index] = Failed(plan.RepositoryId, ex.Message, UnattendedReturnFailureStage.Execution, mutationAttempted: attempted, mutationCompleted: false);
             }
             finally
             {
-                if (admitted)
-                {
+                if (attempted)
                     Interlocked.Decrement(ref activeReturns);
+                if (admitted)
                     returnSemaphore.Release();
-                }
 
                 var outcome = results[index];
                 if (outcome != null)

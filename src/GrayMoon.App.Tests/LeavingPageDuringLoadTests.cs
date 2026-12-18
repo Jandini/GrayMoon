@@ -116,6 +116,7 @@ public sealed class LeavingPageDuringLoadTests
         services.AddSingleton<LoadingOverlayUiSettingsService>();
         services.AddSingleton<WorkerQueueStateService>();
         services.AddSingleton<OverlayCommandTerminalService>();
+        services.AddSingleton(TimeProvider.System);
         return services;
     }
 

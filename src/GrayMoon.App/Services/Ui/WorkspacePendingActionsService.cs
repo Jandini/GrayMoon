@@ -22,7 +22,23 @@ public sealed record WorkspaceNotification(
     bool HasIncomingCommits,
     IReadOnlyList<NotificationRepo> Repos,
     int? LowestLevelNeedingWork,
-    int TotalActionRepoCount);
+    int TotalActionRepoCount,
+    int? ContextId = null,
+    string? FeatureName = null,
+    string Fingerprint = "");
+
+/// <summary>What made the card's state be recomputed.</summary>
+public enum NotificationRefreshTrigger
+{
+    /// <summary>A sync, a finished operation or a membership change: may add, update or remove the card.</summary>
+    StateChange,
+
+    /// <summary>A page change: may update or remove a card that is shown, never add one.</summary>
+    Navigation,
+
+    /// <summary>The panel's first load in a circuit (the tab opened or reloaded): may add the card, like a state change.</summary>
+    Initial,
+}
 public sealed class WorkspacePendingActionsService(
     IWorkspaceSelectedFeatureContextService selectedContextService,
     IWorkspaceFeatureContextResolver contextResolver,
@@ -32,7 +48,54 @@ public sealed class WorkspacePendingActionsService(
     private readonly List<WorkspaceNotification> _notifications = new();
     public IReadOnlyList<WorkspaceNotification> Notifications => _notifications;
     public event Action? Changed;
-    public void OnWorkspaceSynced(WorkspaceNotification? notification, int workspaceId)
+    // Dismissed cards per (Workspace, context; null for the Workspace context) with the fingerprint they had. Per circuit only.
+    private readonly Dictionary<(int WorkspaceId, int? ContextId), string> _dismissed = new();
+
+    /// <summary>
+    /// Applies a recomputed notification for one Workspace and the context it was computed for. A dismissed card stays
+    /// hidden while its fingerprint is unchanged; the dismissal ends when the notification goes away or the state
+    /// changes. A <see cref="NotificationRefreshTrigger.Navigation"/> refresh never adds a card that is not already shown.
+    /// </summary>
+    public void Apply(int workspaceId, int? contextId, WorkspaceNotification? notification, NotificationRefreshTrigger trigger)
+    {
+        var key = (workspaceId, contextId);
+        if (notification == null)
+        {
+            _dismissed.Remove(key);
+            SetCard(workspaceId, null);
+            return;
+        }
+
+        if (_dismissed.TryGetValue(key, out var dismissedFingerprint))
+        {
+            if (dismissedFingerprint == notification.Fingerprint)
+            {
+                SetCard(workspaceId, null);
+                return;
+            }
+            _dismissed.Remove(key);
+        }
+
+        // A shown card of another context is stale too: its actions would run on the newly selected context.
+        var shown = _notifications.FirstOrDefault(n => n.WorkspaceId == workspaceId);
+        if (trigger == NotificationRefreshTrigger.Navigation && (shown == null || shown.ContextId != contextId))
+        {
+            SetCard(workspaceId, null);
+            return;
+        }
+
+        SetCard(workspaceId, notification);
+    }
+
+    /// <summary>Hides the Workspace's card until its state changes (see <see cref="Apply"/>).</summary>
+    public void Dismiss(int workspaceId)
+    {
+        if (_notifications.FirstOrDefault(n => n.WorkspaceId == workspaceId) is { } shown)
+            _dismissed[(workspaceId, shown.ContextId)] = shown.Fingerprint;
+        SetCard(workspaceId, null);
+    }
+
+    private void SetCard(int workspaceId, WorkspaceNotification? notification)
     {
         _notifications.RemoveAll(n => n.WorkspaceId == workspaceId);
         if (notification != null)
@@ -43,18 +106,20 @@ public sealed class WorkspacePendingActionsService(
         }
         Changed?.Invoke();
     }
-    public void Dismiss(int workspaceId)
-    {
-        _notifications.RemoveAll(n => n.WorkspaceId == workspaceId);
-        Changed?.Invoke();
-    }
+
     /// <summary>Reloads the workspace's repository state for the selected context (the special Workspace or a Feature) and recomputes the notification for it immediately, so callers that just changed repository membership (e.g. removing a repository from a workspace) don't have to wait for the next Worker-driven WorkspaceSynced hub event.</summary>
-    public async Task RefreshAsync(int workspaceId, WorkspaceRepository workspaceRepository, WorkspaceProjectRepository workspaceProjectRepository)
+    public async Task RefreshAsync(
+        int workspaceId,
+        WorkspaceRepository workspaceRepository,
+        WorkspaceProjectRepository workspaceProjectRepository,
+        NotificationRefreshTrigger trigger = NotificationRefreshTrigger.StateChange)
     {
         var workspace = await workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null)
         {
-            OnWorkspaceSynced(null, workspaceId);
+            foreach (var key in _dismissed.Keys.Where(k => k.WorkspaceId == workspaceId).ToList())
+                _dismissed.Remove(key);
+            SetCard(workspaceId, null);
             return;
         }
         var contextId = await selectedContextService.GetSelectedAsync(workspaceId)
@@ -79,14 +144,18 @@ public sealed class WorkspacePendingActionsService(
                 .GroupBy(x => x.PackageId)
                 .Select(g => g.First())
                 .ToList());
-        var notification = ComputeNotification(workspaceId, workspace.Name, links, mismatchedDeps);
-        OnWorkspaceSynced(notification, workspaceId);
+        int? cardContextId = contextInfo.IsSpecialWorkspace ? null : contextId.Value;
+        var featureName = contextInfo.IsSpecialWorkspace ? null : contextInfo.FeatureName;
+        var notification = ComputeNotification(workspaceId, workspace.Name, links, mismatchedDeps, cardContextId, featureName);
+        Apply(workspaceId, cardContextId, notification, trigger);
     }
     public static WorkspaceNotification? ComputeNotification(
         int workspaceId,
         string workspaceName,
         IReadOnlyList<WorkspaceRepositoryLinkListItemDto> links,
-        IReadOnlyDictionary<int, IReadOnlyList<(string PackageId, string CurrentVersion, string NewVersion)>>? mismatchedDeps = null)
+        IReadOnlyDictionary<int, IReadOnlyList<(string PackageId, string CurrentVersion, string NewVersion)>>? mismatchedDeps = null,
+        int? contextId = null,
+        string? featureName = null)
     {
         bool hasUnmatched = links.Any(NeedsUpdate);
         bool isPushRecommended = links.Any(NeedsPush);
@@ -129,8 +198,20 @@ public sealed class WorkspacePendingActionsService(
             hasIncoming,
             repos,
             lowestLevel,
-            totalActionRepoCount);
+            totalActionRepoCount,
+            contextId,
+            featureName,
+            Fingerprint(actionLinks));
     }
+
+    /// <summary>
+    /// What a dismissal is held against: every repository with work (not capped by the list), with its unmatched
+    /// dependency count, out-of-date files, and whether it has commits to push and to pull.
+    /// </summary>
+    private static string Fingerprint(IEnumerable<WorkspaceRepositoryLinkListItemDto> actionLinks) =>
+        string.Join('|', actionLinks
+            .OrderBy(wr => wr.RepositoryId)
+            .Select(wr => $"{wr.RepositoryId}:{wr.UnmatchedDeps ?? 0}:{wr.OutOfDateFileRepos ?? 0}:{((wr.OutgoingCommits ?? 0) > 0 ? 1 : 0)}:{((wr.IncomingCommits ?? 0) > 0 ? 1 : 0)}"));
     private static bool NeedsUpdate(WorkspaceRepositoryLinkListItemDto link) =>
         link.Allows(RepositoryOperation.UpdateDependencies) && ((link.UnmatchedDeps ?? 0) > 0 || (link.OutOfDateFileRepos ?? 0) > 0);
 

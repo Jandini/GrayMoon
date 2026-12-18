@@ -57,6 +57,17 @@ public static partial class Migrations
         (23, "Feature repository removal outcome", dbContext => MigrateFeatureRepositoryRemovalOutcomeAsync(dbContext)),
         (24, "Effective version evidence key", dbContext => MigrateEffectiveVersionEvidenceKeyAsync(dbContext)),
         (25, "Remove the terminal colour setting", dbContext => MigrateRemovedTerminalColorSchemeAsync(dbContext)),
+        (26, "MCP grants and Workspace switch", dbContext => MigrateMcpAccessAsync(dbContext)),
+        (27, "Context state revision", dbContext => MigrateContextStateRevisionAsync(dbContext)),
+        (28, "Repository catalog freshness", dbContext => MigrateCatalogFreshnessAsync(dbContext)),
+        (29, "Operation journal, holds and approvals", dbContext => MigrateOperationJournalAsync(dbContext)),
+        (30, "Merge authorizations", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
+        (31, "Agent skills switch", dbContext => MigrateAgentSkillsSwitchAsync(dbContext)),
+        // A database past step 30 made the table under its first name and without the ReturnToDefault column.
+        (32, "Merge authorizations rename and Return to Default", dbContext => MigrateMergeAuthorizationsAsync(dbContext)),
+        (33, "Merge authorizations wrap", dbContext => MigrateMergeAuthorizationWrapAsync(dbContext)),
+        (34, "Shared and local read only projections", dbContext => MigrateLocalSettingsProjectionAsync(dbContext)),
+        (35, "Merge authorization plan lines and methods", dbContext => MigrateMergeAuthorizationPlanAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -95,6 +106,15 @@ public static partial class Migrations
             await AddEffectiveVersionColumnsAsync(conn);
             // The same reason: strict step 24 repeats this idempotently.
             await AddEffectiveVersionEvidenceKeyColumnAsync(conn);
+            // Older strict steps load Workspaces and Feature contexts through EF, whose model has these columns;
+            // strict steps 26, 27, 28 and 31 repeat them idempotently and record the version.
+            await MigrateMcpAccessAsync(dbContext, logger);
+            await MigrateContextStateRevisionAsync(dbContext, logger);
+            await MigrateCatalogFreshnessAsync(dbContext, logger);
+            await MigrateAgentSkillsSwitchAsync(dbContext, logger);
+            // Strict step 16 loads links through EF, whose model has the shared and local read only columns; strict
+            // step 34 repeats this idempotently. The reference columns above exist by now, so the backfill reads them.
+            await MigrateLocalSettingsProjectionAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

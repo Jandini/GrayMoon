@@ -70,7 +70,7 @@ public sealed partial class WorkspaceRepositories
                         request.PushChanges,
                         request.RestorePackages,
                         commitMessage: null,
-                        progress: new SynchronousProgress(job.ReportProgress),
+                        progress: job.ToOperationProgress(),
                         setRepositoryError: (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
                         setLevelError: (level, msg) => SafeInvoke(() => SetLevelError(level, msg)),
                         cancellationToken: ct));

@@ -1,12 +1,9 @@
 @using GrayMoon.Application
 @using GrayMoon.Application.Features
-@using GrayMoon.Application.WorkspaceManifest
-@using GrayMoon.App.Services.Worker
+@using GrayMoon.App.Services.Features
 @using GrayMoon.Common.Features
 @inject IWorkspaceFeatureOperations FeatureOperations
-@inject IWorkspaceManifestService ManifestService
-@inject HostInfoCache HostInfo
-@inject IWorkerBridge WorkerBridge
+@inject FeatureCodeGraphService CodeGraph
 @inject ILogger<CreateFeatureModal> Logger
 @inject IToastService ToastService
 
@@ -157,22 +154,20 @@
     }
 
     /// <summary>
-    /// The checkbox is offered when the CodeGraph CLI is installed, including when this Workspace has no Workspace
-    /// repository and no <c>graymoon.json</c>. An explicit <c>"codegraph": false</c> is the workspace-wide off switch.
+    /// The checkbox is offered, ticked, when Create indexes by default (<see cref="FeatureCodeGraphService.ShouldIndexByDefaultAsync"/>):
+    /// the CodeGraph CLI is installed, including when this Workspace has no Workspace repository and no
+    /// <c>graymoon.json</c>, and the switch is not an explicit <c>"codegraph": false</c>. <c>gm_feature_create</c> uses
+    /// the same rule.
     /// </summary>
     private async Task LoadCodeGraphOfferAsync(int generation)
     {
         try
         {
-            var installedTask = HostInfo.GetAsync(WorkerBridge, refresh: false, CancellationToken.None);
-            var switchTask = ManifestService.GetCodeGraphSwitchAsync(WorkspaceId);
-            var installedRead = await installedTask;
-            var codeGraphSwitch = await switchTask;
+            var offer = await CodeGraph.ShouldIndexByDefaultAsync(WorkspaceId);
             if (generation != _codeGraphCheck)
                 return;
 
-            var installed = installedRead.Read?.IsCodeGraphInstalled == true;
-            _offerCodeGraphIndex = installed && codeGraphSwitch != false;
+            _offerCodeGraphIndex = offer;
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

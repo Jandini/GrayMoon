@@ -394,6 +394,44 @@ public sealed class FeatureContextIsolationTests
         Assert.DoesNotContain(@"C:\.graymoon", requestedPath.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Triage 2026-12-17, #3: a Feature's Update (now under the Feature's own lock, beside other contexts) re-read the
+    /// projects and wrote the repository type it found onto the shared link, the special Workspace's own row.
+    /// </summary>
+    [Fact]
+    public async Task Refreshing_projects_in_a_Feature_leaves_the_Workspace_s_repository_type_alone()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await ctx.UseDotNetDependencyProfileAsync();
+        await ctx.MutateLinkAsync(link => link.RepositoryType = ProjectType.Library);
+        ctx.WorkerBridge.Respond("RefreshRepositoryProjects", new
+        {
+            projects = new[]
+            {
+                new { name = "Acme.Api", projectType = (int)ProjectType.Service, projectPath = "src/Acme.Api/Acme.Api.csproj", targetFramework = "net10.0", packageId = (string?)null, packageReferences = Array.Empty<object>() },
+            },
+        });
+        WorkspaceFeatureContextId feature;
+        await using (var seedScope = ctx.CreateScope())
+            feature = await CreateFeatureContextAsync(seedScope.ServiceProvider.GetRequiredService<AppDbContext>(), ctx.WorkspaceId, "feat-type");
+
+        await using (var scope = ctx.CreateScope())
+        {
+            var git = scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Git.WorkspaceGitService>();
+            await git.RefreshWorkspaceProjectsAsync(ctx.WorkspaceId, feature);
+            Assert.True(await git.RefreshSingleRepositoryProjectsAsync(ctx.WorkspaceId, feature, ctx.RepositoryId));
+        }
+
+        Assert.Contains(ctx.WorkerBridge.Calls, c => c.Command == "RefreshRepositoryProjects");
+        Assert.Equal(ProjectType.Library, (await ctx.ReadLinkAsync()).RepositoryType);
+
+        // The special Workspace still records it on its own row.
+        await using (var scope = ctx.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Git.WorkspaceGitService>()
+                .RefreshWorkspaceProjectsAsync(ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync());
+        Assert.Equal(ProjectType.Service, (await ctx.ReadLinkAsync()).RepositoryType);
+    }
+
     private static async Task<WorkspaceFeatureContextId> CreateFeatureContextAsync(
         AppDbContext db, int workspaceId, string name)
     {

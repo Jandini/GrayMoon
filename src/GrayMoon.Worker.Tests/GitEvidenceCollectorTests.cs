@@ -216,24 +216,337 @@ public sealed class GitEvidenceCollectorTests : IDisposable
     }
 
     [Fact]
-    public async Task Pull_request_history_of_a_long_branch_keeps_the_oldest_and_newest_halves()
+    public async Task Pull_request_history_of_a_long_branch_lists_a_strong_middle_commit_not_only_its_ends()
     {
+        // Regression: the history kept only the oldest and newest halves, so a decisive commit in the middle of a long
+        // branch was only counted. Candidates are now chosen across the whole branch.
         _repo.CommitInitial("base.txt", "base\n");
         Publish("main");
         _repo.RunGit("checkout", "-q", "-b", "feature/long");
+        string[] subjects = ["Start 1", "Tweak 2", "Tweak 3", "Remove the legacy importer API", "Tweak 5", "Tweak 6", "Final 7"];
         var content = new StringBuilder();
-        for (var i = 1; i <= 7; i++)
+        foreach (var subject in subjects)
         {
-            content.Append(i).Append('\n');
-            Commit("src/Long.cs", content.ToString(), $"Step {i}");
+            content.Append(subject).Append('\n');
+            Commit("src/Long.cs", content.ToString(), subject);
         }
 
         var evidence = await PullRequestEvidence("feature/long", "main", new GitEvidenceLimits { MaxHistoryCommits = 4 });
 
         Assert.True(evidence.Success, evidence.ErrorMessage);
         Assert.Equal(7, evidence.CommitCount);
-        Assert.Equal(["Step 1", "Step 2", "Step 6", "Step 7"], evidence.Commits.Select(c => c.Subject));
+        Assert.Equal(["Start 1", "Tweak 2", "Remove the legacy importer API", "Final 7"], evidence.Commits.Select(c => c.Subject));
+        Assert.All(evidence.Commits, c => Assert.False(c.StatsUnknown));
         Assert.Equal(3, evidence.CommitsOmitted);
+        Assert.Equal(GitEvidenceReadStatus.Complete, evidence.HistoryStatus);
+    }
+
+    [Fact]
+    public async Task A_chore_deps_line_in_a_commit_body_does_not_make_the_commit_a_dependency_update()
+    {
+        // Regression: git log --grep matched any message line, so this commit's work was filed under dependency updates.
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/body");
+        _repo.WriteFile("src/Orders.cs", "class Orders { }\n");
+        _repo.RunGit("add", "--all");
+        _repo.RunGit("commit", "-q", "-m", "Add order export", "-m", "chore(deps): also bumps nothing");
+
+        var evidence = await PullRequestEvidence("feature/body", "main");
+
+        Assert.Equal("Add order export", Assert.Single(evidence.Commits).Subject);
+        Assert.Empty(evidence.DependencyCommits);
+    }
+
+    [Fact]
+    public async Task Merge_commits_are_counted_and_never_listed()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/m");
+        Commit("src/A.cs", "a\n", "Add A");
+        _repo.RunGit("checkout", "-q", "-b", "side");
+        Commit("src/B.cs", "b\n", "Add B");
+        _repo.RunGit("checkout", "-q", "feature/m");
+        _repo.RunGit("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+
+        var evidence = await PullRequestEvidence("feature/m", "main");
+
+        Assert.Equal(3, evidence.CommitCount);
+        Assert.Equal(1, evidence.MergeCommitCount);
+        Assert.Equal(["Add A", "Add B"], evidence.Commits.Select(c => c.Subject).Order());
+        Assert.Equal(2, evidence.Files.Count);
+    }
+
+    [Fact]
+    public async Task A_history_cut_at_its_cap_is_marked_truncated_and_still_counted_exactly()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/many");
+        var content = new StringBuilder();
+        for (var i = 1; i <= 30; i++)
+        {
+            content.Append(i).Append('\n');
+            Commit("src/Many.cs", content.ToString(), $"Change number {i:00} of a branch with a rather long subject");
+        }
+
+        var evidence = await PullRequestEvidence("feature/many", "main", new GitEvidenceLimits { MaxHistoryMetadataBytes = 1_000, MaxHistoryCommits = 5 });
+
+        Assert.True(evidence.Success, evidence.ErrorMessage);
+        Assert.Equal(GitEvidenceReadStatus.Truncated, evidence.HistoryStatus);
+        Assert.Equal(30, evidence.CommitCount);
+        Assert.Equal(30, evidence.Commits.Count + evidence.CommitsOmitted);
+        Assert.Equal(5, evidence.Commits.Count);
+    }
+
+    [Fact]
+    public async Task Discovery_reads_no_patch_and_reads_nothing_after_the_refs_when_the_commits_are_the_expected_ones()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/d");
+        Commit("src/D.cs", "d\n", "Add D");
+
+        var first = await _collector.CollectPullRequestAsync(_repo.RepositoryPath, Scope("feature/d", "main"), new GitEvidenceLimits(), CancellationToken.None, GitEvidencePhase.Discovery);
+        Assert.True(first.Success, first.ErrorMessage);
+        Assert.False(first.Unchanged);
+        Assert.Null(Assert.Single(first.Files).Patch);
+        Assert.Equal(GitEvidenceReadStatus.Complete, first.InventoryStatus);
+
+        _runner.Calls.Clear();
+        var scope = Scope("feature/d", "main");
+        scope.ExpectedHeadOid = first.HeadOid;
+        scope.ExpectedBaseOid = first.BaseOid;
+        var again = await _collector.CollectPullRequestAsync(_repo.RepositoryPath, scope, new GitEvidenceLimits(), CancellationToken.None, GitEvidencePhase.Discovery);
+
+        Assert.True(again.Unchanged);
+        Assert.Equal(2, _runner.Calls.Count);
+        Assert.All(_runner.Calls, args => Assert.Contains("rev-parse", args));
+
+        Commit("src/D.cs", "d\ne\n", "Extend D");
+        var moved = await _collector.CollectPullRequestAsync(_repo.RepositoryPath, scope, new GitEvidenceLimits(), CancellationToken.None, GitEvidencePhase.Discovery);
+        Assert.False(moved.Unchanged);
+        Assert.Equal(2, moved.CommitCount);
+    }
+
+    [Fact]
+    public async Task Enrichment_reads_selected_patches_between_immutable_commits_and_identifies_equal_changes()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/e");
+        _repo.WriteFile("src/One.cs", "same line\n");
+        _repo.WriteFile("src/Two.cs", "same line\n");
+        _repo.WriteFile("src/Three.cs", "other line\n");
+        _repo.WriteFile(".env", "TOKEN=abcdefgh12345678\n");
+        _repo.RunGit("add", "--all");
+        _repo.RunGit("commit", "-q", "-m", "Add files");
+        var discovery = await _collector.CollectPullRequestAsync(_repo.RepositoryPath, Scope("feature/e", "main"), new GitEvidenceLimits(), CancellationToken.None, GitEvidencePhase.Discovery);
+        // The branch moves on after the discovery: the enrichment still reads the discovered commits.
+        Commit("src/One.cs", "changed later\n", "Later");
+
+        var scope = Scope();
+        scope.HeadOid = discovery.HeadOid;
+        scope.MergeBaseOid = discovery.MergeBaseOid;
+        scope.Files =
+        [
+            new GitEvidenceFileRequest { Path = "src/One.cs", Added = 1, Deleted = 0 },
+            new GitEvidenceFileRequest { Path = "src/Two.cs", Added = 1, Deleted = 0, HashOnly = true },
+            new GitEvidenceFileRequest { Path = "src/Three.cs", Added = 1, Deleted = 0 },
+            new GitEvidenceFileRequest { Path = ".env", Added = 1, Deleted = 0 },
+        ];
+        var enriched = await _collector.CollectEnrichmentAsync(_repo.RepositoryPath, scope, new GitEvidenceLimits(), 10_000, CancellationToken.None);
+
+        Assert.True(enriched.Success, enriched.ErrorMessage);
+        var one = Assert.Single(enriched.Files, f => f.Path == "src/One.cs");
+        var two = Assert.Single(enriched.Files, f => f.Path == "src/Two.cs");
+        var three = Assert.Single(enriched.Files, f => f.Path == "src/Three.cs");
+        Assert.Contains("+same line", one.Patch);
+        Assert.DoesNotContain("changed later", one.Patch);
+        Assert.Null(two.Patch);
+        Assert.NotNull(one.PatchHash);
+        Assert.Equal(one.PatchHash, two.PatchHash);
+        Assert.NotEqual(one.PatchHash, three.PatchHash);
+        Assert.DoesNotContain(enriched.Files, f => f.Path == ".env");
+        Assert.DoesNotContain(_runner.Calls, args => args.Any(a => a.Contains(".env", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("../outside.txt")]
+    [InlineData("/etc/passwd")]
+    [InlineData("C:/Windows/win.ini")]
+    [InlineData("src/./x.cs")]
+    [InlineData("")]
+    public async Task Enrichment_refuses_a_path_that_is_not_plain_and_relative(string path)
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        var head = Head();
+        var scope = Scope();
+        scope.HeadOid = head;
+        scope.MergeBaseOid = head;
+        scope.Files = [new GitEvidenceFileRequest { Path = path }];
+
+        var evidence = await _collector.CollectEnrichmentAsync(_repo.RepositoryPath, scope, new GitEvidenceLimits(), 10_000, CancellationToken.None);
+
+        Assert.Equal(GitEvidenceErrorCodes.InvalidComparison, evidence.ErrorCode);
+        Assert.DoesNotContain(_runner.Calls, args => args.Contains("diff"));
+    }
+
+    [Theory]
+    [InlineData("HEAD")]
+    [InlineData("main")]
+    [InlineData("--output=x")]
+    [InlineData("0123456789012345678901234567890123456789")]
+    public async Task Enrichment_compares_only_full_object_ids_that_exist(string oid)
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        var scope = Scope();
+        scope.HeadOid = oid;
+        scope.MergeBaseOid = Head();
+        scope.Files = [new GitEvidenceFileRequest { Path = "base.txt" }];
+
+        var evidence = await _collector.CollectEnrichmentAsync(_repo.RepositoryPath, scope, new GitEvidenceLimits(), 10_000, CancellationToken.None);
+
+        Assert.Equal(GitEvidenceErrorCodes.InvalidComparison, evidence.ErrorCode);
+        Assert.DoesNotContain(_runner.Calls, args => args.Contains("diff"));
+    }
+
+    [Fact]
+    public async Task The_process_gate_bounds_git_processes_across_parallel_collections()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/g");
+        Commit("src/G.cs", "g\n", "Add G");
+        var concurrency = new ConcurrencyRunner(new BoundedProcessRunner(NullLogger<BoundedProcessRunner>.Instance));
+        var collector = new GitEvidenceCollector(concurrency);
+
+        using var gate = new SemaphoreSlim(2);
+        using (GitEvidenceCollector.UseProcessGate(gate))
+        {
+            await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
+                collector.CollectPullRequestAsync(_repo.RepositoryPath, Scope("feature/g", "main"), new GitEvidenceLimits(), CancellationToken.None)));
+        }
+
+        Assert.True(concurrency.Peak <= 2, $"peak {concurrency.Peak}");
+        Assert.True(concurrency.Total > 6);
+    }
+
+    /// <summary>
+    /// Benchmark (Long): the git processes of one discovery do not grow with the branch. A branch twenty times longer
+    /// reads its history in the same number of processes (one metadata scan, one stats read of the chosen commits),
+    /// lists only the cap, still counts every commit exactly, and a second discovery of unmoved commits stops after the refs.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Long")]
+    public async Task Discovery_runs_the_same_number_of_git_processes_for_a_branch_twenty_times_longer()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/long");
+        for (var i = 1; i <= 20; i++)
+            _repo.RunGit("commit", "-q", "--allow-empty", "-m", $"Step {i} of the long branch");
+        Commit("src/Feature.cs", "feature\n", "Add the feature");
+        var limits = new GitEvidenceLimits { MaxHistoryCommits = 60 };
+
+        async Task<(RepositoryGitEvidence Evidence, int Processes)> DiscoverAsync(GitEvidenceRepositoryScope scope)
+        {
+            var counting = new ConcurrencyRunner(new BoundedProcessRunner(NullLogger<BoundedProcessRunner>.Instance));
+            var evidence = await new GitEvidenceCollector(counting).CollectPullRequestAsync(
+                _repo.RepositoryPath, scope, limits, CancellationToken.None, GitEvidencePhase.Discovery);
+            return (evidence, counting.Total);
+        }
+
+        var (shortBranch, shortProcesses) = await DiscoverAsync(Scope("feature/long", "main"));
+        for (var i = 21; i <= 420; i++)
+            _repo.RunGit("commit", "-q", "--allow-empty", "-m", $"Step {i} of the long branch");
+        var (longBranch, longProcesses) = await DiscoverAsync(Scope("feature/long", "main"));
+        var unmoved = Scope("feature/long", "main");
+        unmoved.ExpectedHeadOid = longBranch.HeadOid;
+        unmoved.ExpectedBaseOid = longBranch.BaseOid;
+        var (again, againProcesses) = await DiscoverAsync(unmoved);
+
+        Assert.Equal(21, shortBranch.CommitCount);
+        Assert.Equal(421, longBranch.CommitCount);
+        Assert.Equal(GitEvidenceReadStatus.Complete, longBranch.HistoryStatus);
+        Assert.Equal(60, longBranch.Commits.Count);
+        Assert.Equal(361, longBranch.CommitsOmitted);
+        Assert.Equal(shortProcesses, longProcesses);
+        Assert.True(again.Unchanged);
+        Assert.True(againProcesses < longProcesses, $"unchanged {againProcesses}, read {longProcesses}");
+    }
+
+    /// <summary>Records how many processes ran at the same time.</summary>
+    private sealed class ConcurrencyRunner(IBoundedProcessRunner inner) : IBoundedProcessRunner
+    {
+        private int _running;
+
+        public int Peak { get; private set; }
+
+        public int Total { get; private set; }
+
+        public async Task<BoundedProcessResult> RunAsync(BoundedProcessRequest request, CancellationToken cancellationToken)
+        {
+            var now = Interlocked.Increment(ref _running);
+            lock (this)
+            {
+                Peak = Math.Max(Peak, now);
+                Total++;
+            }
+
+            try
+            {
+                return await inner.RunAsync(request, cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _running);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Pull_request_history_reads_dependency_updates_apart_so_they_never_take_the_room_of_the_work()
+    {
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/text");
+        Commit("src/Text.cs", "1\n", "Expand text decoding");
+        Commit("src/App.csproj", "v1\n", "chore(deps): update package versions");
+        Commit("src/Text.cs", "1\n2\n", "Add code page tests");
+        Commit("src/App.csproj", "v2\n", "chore(deps): update versions (1)");
+        Commit("src/App.csproj", "v3\n", "Chore(Deps): Update package versions");
+        Commit("src/Text.cs", "1\n2\n3\n", "Mention chore(deps) in a subject that is not one");
+
+        var evidence = await PullRequestEvidence("feature/text", "main", new GitEvidenceLimits { MaxHistoryCommits = 3 });
+
+        Assert.True(evidence.Success, evidence.ErrorMessage);
+        Assert.Equal(6, evidence.CommitCount);
+        // Three commits of work fit a cap of three: the dependency updates did not push any of them out.
+        Assert.Equal(["Expand text decoding", "Add code page tests", "Mention chore(deps) in a subject that is not one"], evidence.Commits.Select(c => c.Subject));
+        Assert.Equal(0, evidence.CommitsOmitted);
+        Assert.Equal(
+            ["chore(deps): update package versions", "chore(deps): update versions (1)", "Chore(Deps): Update package versions"],
+            evidence.DependencyCommits.Select(c => c.Subject));
+        Assert.Equal(0, evidence.DependencyCommitsOmitted);
+    }
+
+    [Fact]
+    public async Task Pull_request_dependency_updates_are_selected_even_when_git_is_set_to_extended_patterns()
+    {
+        // With grep.patternType=extended, "^chore(deps)" would be a group that matches "choredeps" and never "chore(deps)".
+        _repo.RunGit("config", "grep.patternType", "extended");
+        _repo.CommitInitial("base.txt", "base\n");
+        Publish("main");
+        _repo.RunGit("checkout", "-q", "-b", "feature/x");
+        Commit("src/A.cs", "a\n", "Add A");
+        Commit("src/App.csproj", "v1\n", "chore(deps): update package versions");
+
+        var evidence = await PullRequestEvidence("feature/x", "main");
+
+        Assert.Equal("Add A", Assert.Single(evidence.Commits).Subject);
+        Assert.Equal("chore(deps): update package versions", Assert.Single(evidence.DependencyCommits).Subject);
     }
 
     [Fact]

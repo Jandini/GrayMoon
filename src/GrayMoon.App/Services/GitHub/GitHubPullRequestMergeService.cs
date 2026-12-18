@@ -39,6 +39,14 @@ public sealed class GitHubPullRequestMergeService(
 {
     private static readonly MergeMethod[] DefaultMethodPriority = [MergeMethod.Squash, MergeMethod.Merge, MergeMethod.Rebase];
 
+    /// <summary>
+    /// How long the review details (read again on every refresh of the dialog and every poll of a merge run) do not ask
+    /// again for rulesets that could not be read: a private repository on a plan without rulesets answers 403 each time.
+    /// </summary>
+    private static readonly TimeSpan UnreadableRulesRetry = TimeSpan.FromMinutes(10);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _unreadableRules = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Fetches everything the merge dialog needs in one call (used by the periodic silent in-dialog refresh, which has no spinner to split around). Returns null when the repository/connector is not GitHub-backed or the PR cannot be found.</summary>
     public async Task<PullRequestMergeDetails?> GetMergeDetailsAsync(
         Repository repository,
@@ -165,8 +173,11 @@ public sealed class GitHubPullRequestMergeService(
 
         var (approvedCount, changesRequestedCount, outstandingReviewers, approvedByUsers, hasReviewerComments) = SummarizeReviews(reviews, pr?.RequestedReviewers, pr?.RequestedTeams);
         var checksSummary = SummarizeChecks(checkRuns, repository.CloneUrl, owner, repo, prNumber, connector.ApiBaseUrl);
-        var allowedMethods = GetAllowedMergeMethods(settings);
-        var defaultMethod = DefaultMethodPriority.FirstOrDefault(m => allowedMethods.Contains(m), allowedMethods.FirstOrDefault());
+        var rulesKey = $"{connector.ConnectorId}|{owner}/{repo}|{pr?.Base?.Ref}";
+        var skipRules = _unreadableRules.TryGetValue(rulesKey, out var failedAt) && DateTime.UtcNow - failedAt < UnreadableRulesRetry;
+        var methods = await ToOptionsAsync(connector, owner, repo, settings, skipRules ? null : pr?.Base?.Ref, cancellationToken);
+        if (!skipRules && methods is { RulesRead: false })
+            _unreadableRules[rulesKey] = DateTime.UtcNow;
 
         return new PullRequestMergeReviewData(
             approvedCount,
@@ -175,8 +186,63 @@ public sealed class GitHubPullRequestMergeService(
             approvedByUsers,
             hasReviewerComments,
             checksSummary,
-            allowedMethods,
-            allowedMethods.Count > 0 ? defaultMethod : null);
+            methods?.Allowed ?? [],
+            methods?.Default);
+    }
+
+    /// <summary>
+    /// The merge methods GitHub permits for one pull request, or into <paramref name="baseBranch"/> for one that is not
+    /// open yet: repository switches narrowed by the base branch's rulesets. Null when GitHub did not answer (or the
+    /// repository is not GitHub-backed); the caller must not assume any method is allowed then.
+    /// </summary>
+    public async Task<MergeMethodOptions?> GetMergeMethodsAsync(
+        Repository repository, Connector? connector, int? prNumber, string? baseBranch, CancellationToken cancellationToken = default)
+    {
+        if (connector == null || connector.ConnectorType != ConnectorType.GitHub || string.IsNullOrWhiteSpace(connector.UserToken))
+            return null;
+        if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(repository.CloneUrl, out var owner, out var repo) || owner == null || repo == null)
+            return null;
+
+        if (string.IsNullOrWhiteSpace(baseBranch) && prNumber is { } number)
+            baseBranch = (await gitHubService.GetPullRequestByNumberAsync(connector, owner, repo, number, cancellationToken))?.Base?.Ref;
+        if (string.IsNullOrWhiteSpace(baseBranch))
+            return null;
+
+        var settings = await gitHubService.GetRepositoryMergeSettingsAsync(connector, owner, repo, cancellationToken);
+        return await ToOptionsAsync(connector, owner, repo, settings, baseBranch, cancellationToken);
+    }
+
+    private async Task<MergeMethodOptions?> ToOptionsAsync(
+        Connector connector, string owner, string repo, GitHubRepositoryMergeSettingsDto? settings, string? baseBranch, CancellationToken cancellationToken)
+    {
+        if (settings == null)
+            return null;
+
+        var rules = string.IsNullOrWhiteSpace(baseBranch)
+            ? null
+            : await gitHubService.GetBranchRulesAsync(connector, owner, repo, baseBranch, cancellationToken);
+        var allowed = ApplyBranchRules(GetAllowedMergeMethods(settings), rules ?? []);
+        return new MergeMethodOptions(
+            allowed,
+            allowed.Count == 0 ? null : DefaultMethodPriority.First(allowed.Contains),
+            RulesRead: rules is not null);
+    }
+
+    /// <summary>
+    /// Every rule of the branch applies at once: each <c>pull_request</c> rule that names methods narrows them, and
+    /// <c>required_linear_history</c> excludes a merge commit.
+    /// </summary>
+    internal static IReadOnlyList<MergeMethod> ApplyBranchRules(IReadOnlyList<MergeMethod> allowed, IReadOnlyList<GitHubBranchRuleDto> rules)
+    {
+        foreach (var rule in rules)
+        {
+            if (string.Equals(rule.Type, "pull_request", StringComparison.OrdinalIgnoreCase) && rule.Parameters?.AllowedMergeMethods is { } named)
+                allowed = [.. allowed.Where(m => named.Contains(m.ToGitHubValue(), StringComparer.OrdinalIgnoreCase))];
+            else if (string.Equals(rule.Type, "required_linear_history", StringComparison.OrdinalIgnoreCase))
+                allowed = [.. allowed.Where(m => m != MergeMethod.Merge)];
+        }
+
+        return allowed;
     }
 
     /// <summary>Merges the pull request via GitHub's merge endpoint. GitHub alone decides success/failure - this never pre-validates mergeability locally.</summary>
@@ -209,7 +275,7 @@ public sealed class GitHubPullRequestMergeService(
 
             var friendly = GitHubApiErrorHelper.FormatFriendlyGitHubHttpError(ex);
             logger.LogWarning(ex, "Merge PR failed for {Owner}/{Repo} PR #{Number}", owner, repo, prNumber);
-            return new MergeResult(false, friendly);
+            return new MergeResult(false, friendly, MethodNotAllowed: IsMethodRefusal(ex));
         }
         catch (Exception ex)
         {
@@ -217,6 +283,10 @@ public sealed class GitHubPullRequestMergeService(
             return new MergeResult(false, ex.Message);
         }
     }
+
+    /// <summary>GitHub answers 405 both for a pull request that is not mergeable and for a method the repository or a ruleset forbids; only its text tells them apart.</summary>
+    internal static bool IsMethodRefusal(HttpRequestException ex) =>
+        ex.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed && ex.Message.Contains("not allowed", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Closes an open pull request via GitHub without merging. Returns GitHub's own error text on failure.</summary>
     public async Task<MergeResult> ClosePullRequestAsync(Repository repository, Connector? connector, int prNumber, CancellationToken cancellationToken = default)

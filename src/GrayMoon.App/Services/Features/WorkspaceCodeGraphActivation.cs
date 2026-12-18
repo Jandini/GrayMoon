@@ -72,10 +72,14 @@ public sealed class WorkspaceCodeGraphActivation(
         string overlayKey,
         WorkspaceFeatureContextId? contextId = null,
         CancellationToken cancellationToken = default,
-        bool hasWorkspaceRepository = true)
+        bool hasWorkspaceRepository = true,
+        bool forTeam = true)
     {
         if (!ShouldWrite(storedSwitch, selected, hasWorkspaceRepository))
             return null;
+
+        if (!forTeam && hasWorkspaceRepository)
+            return await SaveLocalAsync(workspaceId, selected, overlayKey, contextId, cancellationToken);
 
         // Opened from a context: that context's definition, .gitignore, codegraph.json and index. Opened from the
         // Workspaces list (null): the special Workspace's.
@@ -100,6 +104,41 @@ public sealed class WorkspaceCodeGraphActivation(
 
         if (!selected)
             return null;
+
+        return await StartIndexAsync(workspaceId, overlayKey, contextId, cancellationToken);
+    }
+
+    internal const string SetupRequiredMessage =
+        "CodeGraph is on for this computer, but the Workspace repository has no codegraph.json, so no index was built. Save for the team to create it.";
+
+    /// <summary>
+    /// This computer only: writes <c>codegraph</c> in graymoon.local.json (a choice equal to the shared value removes the
+    /// override) and never touches graymoon.json, <c>.gitignore</c> or <c>codegraph.json</c>, which are tracked. When the
+    /// result is on, the index is built only if the Workspace repository already has <c>codegraph.json</c>; otherwise
+    /// setup by the team is required and that is reported. Turning it off does not delete an index.
+    /// </summary>
+    private async Task<string?> SaveLocalAsync(
+        int workspaceId,
+        bool selected,
+        string overlayKey,
+        WorkspaceFeatureContextId? contextId,
+        CancellationToken cancellationToken)
+    {
+        var setting = await workspaceManifest.GetCodeGraphSettingAsync(workspaceId, cancellationToken);
+        if (setting.LocalProblem is { } problem)
+            return problem;
+
+        // An absent shared switch reads as an unticked box, so unticking it here is no override either.
+        bool? local = selected == (setting.Shared ?? false) ? null : selected;
+        var write = await workspaceManifest.SetCodeGraphLocalAsync(workspaceId, local, cancellationToken);
+        if (!write.Success)
+            return write.Error ?? WorkspaceLocalSettings.NoWorkspaceRepositoryMessage;
+
+        if (!selected)
+            return null;
+
+        if (!await codeGraph.HasWorkspaceConfigAsync(workspaceId, contextId, cancellationToken))
+            return SetupRequiredMessage;
 
         return await StartIndexAsync(workspaceId, overlayKey, contextId, cancellationToken);
     }

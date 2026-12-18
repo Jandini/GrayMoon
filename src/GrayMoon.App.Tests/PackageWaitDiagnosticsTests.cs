@@ -399,7 +399,40 @@ public sealed class PackageWaitDiagnosticsTests
         Assert.Equal(new[] { "level-1", "level-1", "level-2" }, secondPushes);
     }
 
-    private static async Task<List<(int Level, string Message)>> RunPushAsync(SyncStateTestContext ctx, string runId)
+    /// <summary>
+    /// Issues 4 and 5: the wait reports the level as its stage and the wait as timestamps (since, deadline, found of
+    /// needed), once per real change. The old loop rewrote a "mm:ss" countdown into the message on every 10 ms tick.
+    /// </summary>
+    [Fact]
+    public async Task A_package_wait_reports_its_level_and_wait_once_per_change_not_once_per_tick()
+    {
+        var nuget = new ScriptedNuGetHandler { PackageFailuresRemaining = 15, FailureStatus = HttpStatusCode.NotFound };
+        nuget.VersionsByPackage["found.a"] = ["1.2.3"];
+        var logs = new CapturingLoggerProvider();
+        await using var ctx = await CreateContextAsync(nuget, logs);
+        await SeedGraphAsync(ctx,
+            [new GraphRepo("producer-a", 1, "Found.A", "1.2.3"), new GraphRepo("consumer-one", 2, null, "2.0.0")],
+            [new GraphEdge("consumer-one", "Found.A", "1.2.3")]);
+        var reports = new ConcurrentQueue<OperationProgress>();
+
+        var errors = await RunPushAsync(ctx, "ticks", new SynchronousOperationProgress(reports.Enqueue));
+
+        Assert.Empty(errors);
+        // 15 lookups answered "not found" before the package appeared: the wait went round its loop many times.
+        Assert.True(nuget.Urls.Count(url => url.StartsWith("https://nuget.test/flat/", StringComparison.OrdinalIgnoreCase)) > 15);
+        var waits = reports.Where(report => report.Wait is not null).ToList();
+        var wait = Assert.Single(waits);
+        Assert.Equal("Waiting for packages", wait.Message);
+        Assert.Equal(OperationStage.Level(2, 2), wait.Stage);
+        Assert.Equal(OperationWaitReason.Packages, wait.Wait!.Reason);
+        Assert.Equal(0, wait.Wait.Found);
+        Assert.Equal(1, wait.Wait.Needed);
+        Assert.True(wait.Wait.Deadline > wait.Wait.Since);
+        Assert.DoesNotContain(reports, report => report.Message.Contains('\n'));
+        Assert.Contains(reports, report => report.Stage == OperationStage.Level(2, 2) && report.Message == "Pushing 1 repository...");
+    }
+
+    private static async Task<List<(int Level, string Message)>> RunPushAsync(SyncStateTestContext ctx, string runId, IProgress<OperationProgress>? progress = null)
     {
         ctx.WorkerBridge.Respond("PushRepository", new { success = true });
         ctx.WorkerBridge.Respond("GetCommitCounts", new { outgoingCommits = 0, incomingCommits = 0, hasUpstream = true });
@@ -412,6 +445,7 @@ public sealed class PackageWaitDiagnosticsTests
         await scope.ServiceProvider.GetRequiredService<WorkspacePushService>().RunPushAsync(
             ctx.WorkspaceId,
             special,
+            progress: progress,
             onLevelError: (level, message) => errors.Add((level, message)),
             packageRegistriesAlreadySynced: true,
             cancellationToken: CancellationToken.None,

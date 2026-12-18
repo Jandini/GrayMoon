@@ -12,7 +12,7 @@ internal static class WorkerStatusText
 
         return state switch
         {
-            // Queue activity keeps this label so the badge does not grow. The activity frame shows the work.
+            // Queue activity keeps this label so the badge does not grow. The pulsing dot shows the work.
             WorkerConnectionState.Online => "online",
             WorkerConnectionState.Offline => "offline",
             WorkerConnectionState.Connecting => "connecting",

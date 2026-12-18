@@ -105,9 +105,23 @@ public sealed partial class WorkspaceRepositories
     private string searchTerm = string.Empty;
     private bool _disposed;
     private readonly SemaphoreSlim _reloadGate = new(1, 1);
+    /// <summary>The key of the page's structural jobs (Sync, Pull, Update, Push, ...): the path, which takes the Workspace lock.</summary>
     private string PageJobKey => new Uri(NavigationManager.Uri).AbsolutePath.ToLowerInvariant();
     private string WorkspacePanelJobKey => $"/workspaces/{WorkspaceId}";
-    private bool IsJobRunning => JobService.IsRunning(PageJobKey);
+
+    /// <summary>
+    /// True when a start in the selected context would be refused now (<see cref="RepositoriesPageJobs.IsBusy"/>): this
+    /// context's own job, a structural one, or another person's work in this context. A job in another context of the
+    /// Workspace, or AI work, does not disable the actions here.
+    /// </summary>
+    private bool IsJobRunning => RepositoriesPageJobs.IsBusy(JobService, WorkspaceId, _selectedContextId, _isFeatureContext);
+
+    /// <summary>
+    /// True only while the job this page's overlay shows runs (this context's own job, or a structural one). The
+    /// context selector binds here, not to <see cref="IsJobRunning"/>.
+    /// </summary>
+    private bool IsOwnPageJobRunning => RepositoriesPageJobs.IsContextSelectorLocked(JobService, new Uri(NavigationManager.Uri));
+
     /// <summary>True when either the repos page or the floating notification panel has a job for this workspace.</summary>
     private bool IsBackgroundJobRunning => IsJobRunning || JobService.IsRunning(WorkspacePanelJobKey);
     /// <summary>
@@ -116,9 +130,7 @@ public sealed partial class WorkspaceRepositories
     /// for a mutation started on another workspace route (e.g. a Changes commit), and
     /// BackgroundJobOverlay only attaches on the originating path - so that flag must not hide the header spinner here.
     /// </summary>
-    private bool IsPageOverlayVisible =>
-        ShowRepositoriesFetchOverlay
-        || JobService.GetJob(PageJobKey) is { State: BackgroundJobState.Running };
+    private bool IsPageOverlayVisible => ShowRepositoriesFetchOverlay || IsOwnPageJobRunning;
     private bool _pendingRefreshAfterJob;
     private int WorkerTasksPendingCount => WorkerQueueStateService.GetPendingCountForWorkspace(WorkspaceId);
     private int AppTasksPendingCount => AppBackgroundWork.GetPendingCountForWorkspace(WorkspaceId);

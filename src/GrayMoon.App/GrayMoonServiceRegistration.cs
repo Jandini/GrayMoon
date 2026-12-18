@@ -88,6 +88,7 @@ public static class GrayMoonServiceRegistration
         services.AddHostedService<WorkerUpdateDesktopNotifier>();
         services.AddSingleton<WorkerQueueStateService>();
         services.AddSingleton<AppBackgroundWorkStateService>();
+        services.AddSingleton<WorkerCommandActivity>();
         services.AddSingleton<WorkerCommandCancelSender>();
         services.AddSingleton<OverlayCommandTerminalService>();
         services.AddScoped<IToastService, ToastService>();
@@ -214,8 +215,10 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<AiProviderAvailabilityCache>();
         services.AddSingleton<AgentEnvironmentStore>();
         services.AddScoped<WorkspaceAiProviderPins>();
+        services.AddSingleton<PullRequestEvidenceCache>();
         services.AddScoped<IWorkspaceAiGenerationOperations, WorkspaceAiGenerationOperations>();
         services.AddSingleton<IWorkspaceManifestFile, WorkspaceManifestFile>();
+        services.AddScoped<GrayMoon.App.Services.WorkspaceManifest.WorkspaceLocalSettings>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService, GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService>();
         services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceIncomingRepositories, GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories>();
         services.AddScoped<GrayMoon.App.Services.WorkspaceManifest.IRemoteWorkspaceManifestReader, GrayMoon.App.Services.WorkspaceManifest.GitHubRemoteWorkspaceManifestReader>();
@@ -228,8 +231,21 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<WorkspaceBranchHandler>();
         services.AddScoped<IPrepareWorkspacePhases, PrepareWorkspacePhases>();
         services.AddScoped<PrepareWorkspaceOrchestrator>();
-        services.AddSingleton<IWorkspaceOperationRunner, WorkspaceOperationRunner>();
-        services.AddSingleton<IWorkspaceOperationLock>(sp => (IWorkspaceOperationLock)sp.GetRequiredService<IWorkspaceOperationRunner>());
+        // The runner is the lock; only the coordinator starts work on it. Readers take IWorkspaceOperationRunner.
+        services.AddSingleton<WorkspaceOperationRunner>();
+        services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());
+        // Step C: the journal of AI operations, the person's holds on AI work and one-time approvals.
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationJournal>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
+        // Step E: the merge workflow, its steps over the existing services, and its authorizations.
+        services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        services.AddScoped<GrayMoon.App.Services.Merging.IMergeSteps, GrayMoon.App.Services.Merging.MergeSteps>();
+        services.AddScoped<GrayMoon.Application.Merging.IWorkspaceMergeOperations, GrayMoon.App.Services.Merging.WorkspaceMergeOperations>();
+        services.AddSingleton<OperationCoordinator>();
+        services.AddSingleton<GrayMoon.Application.Operations.IOperationCoordinator>(sp => sp.GetRequiredService<OperationCoordinator>());
+        services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());
+
         services.AddScoped<IBackgroundJobService, BackgroundJobService>();
         services.AddScoped<IWorkspacePageService, WorkspacePageService>();
         services.AddScoped<IWorkspaceTopBarService, WorkspaceTopBarService>();

@@ -1,0 +1,40 @@
+@using GrayMoon.Application.Ai
+@*
+    The entry AiProviderControl's menu shows instead of providers when none can be used, so the menu is never empty.
+    It opens the Worker page, where the CLIs are installed. When an installed CLI is held back by its configuration the
+    reason is shown instead; without the Worker nothing is known about the CLIs, and the Worker card says why.
+*@
+@if (WorkerAvailable && Problem is null)
+{
+    <a class="gm-ai-menu__item gm-ai-menu__item--empty" role="menuitem" href="worker" title="Open the Worker page">
+        <i class="bi bi-stars gm-ai-menu__glyph" aria-hidden="true"></i>
+        <span class="gm-ai-menu__text">
+            <span class="gm-ai-menu__name">No AI agents available</span>
+            <span class="gm-ai-menu__meta">Install agents...</span>
+        </span>
+        <i class="bi bi-chevron-right gm-ai-menu__check" aria-hidden="true"></i>
+    </a>
+}
+else
+{
+    <div class="gm-ai-menu__item gm-ai-menu__item--empty" role="menuitem" aria-disabled="true">
+        <i class="bi bi-stars gm-ai-menu__glyph" aria-hidden="true"></i>
+        <span class="gm-ai-menu__text">
+            <span class="gm-ai-menu__name">No AI agents available</span>
+            @if (WorkerAvailable)
+            {
+                <span class="gm-ai-menu__meta">@Problem</span>
+            }
+        </span>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public AiProviderMenu Menu { get; set; } = AiProviderMenu.Empty;
+
+    /// <summary>False while the Worker cannot run commands.</summary>
+    [Parameter] public bool WorkerAvailable { get; set; } = true;
+
+    /// <summary>Why an installed CLI (the host check read its version) cannot be used; null when none is installed.</summary>
+    private string? Problem => Menu.Options.FirstOrDefault(o => !o.IsAvailable && o.Version is not null)?.Problem;
+}

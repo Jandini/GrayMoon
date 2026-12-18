@@ -26,7 +26,7 @@ public interface IWorkspaceUpdateOperations
 
     /// <summary>
     /// Update and Push as a pipeline: each dependency level is pushed (and its packages awaited) while the levels above
-    /// it are still being updated. <paramref name="reportOverlay"/> receives one message carrying both lanes. Returns
+    /// it are still being updated. <paramref name="reportOverlay"/> receives one report carrying both lanes (message, level, wait). Returns
     /// <see cref="UpdateAndPushResult.NotPipelined"/> without changing anything when the push lane cannot run (required
     /// package mappings missing, registries unreachable); the caller then runs <see cref="UpdateAsync"/> and the push.
     /// </summary>
@@ -34,14 +34,15 @@ public interface IWorkspaceUpdateOperations
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         string? commitMessage = null,
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         bool restorePackages = true,
-        string? runId = null);
+        string? runId = null,
+        Action<UpdateAndPushLevelProgress>? onLevel = null);
 
     Task<int> RestorePackagesAsync(
         int workspaceId,

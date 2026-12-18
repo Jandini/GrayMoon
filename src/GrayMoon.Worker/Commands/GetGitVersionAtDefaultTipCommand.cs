@@ -28,7 +28,19 @@ public sealed class GetGitVersionAtDefaultTipCommand(IGitRepositoryReader reader
             };
         }
 
-        var defaultBranch = await reader.GetDefaultBranchNameAsync(repoPath, cancellationToken);
+        // A named branch (the base a Feature's pull request merged into) is versioned instead of the default branch.
+        string? defaultBranch;
+        if (!string.IsNullOrWhiteSpace(request.Branch))
+        {
+            if (!GitRefArgument.IsSafe(request.Branch))
+                return new GetGitVersionAtDefaultTipResponse { Success = false, ErrorMessage = GitRefArgument.NotValidMessage(request.Branch) };
+            defaultBranch = request.Branch.Trim();
+        }
+        else
+        {
+            defaultBranch = await reader.GetDefaultBranchNameAsync(repoPath, cancellationToken);
+        }
+
         if (string.IsNullOrWhiteSpace(defaultBranch))
         {
             return new GetGitVersionAtDefaultTipResponse
@@ -60,7 +72,7 @@ public sealed class GetGitVersionAtDefaultTipCommand(IGitRepositoryReader reader
             return new GetGitVersionAtDefaultTipResponse
             {
                 Success = false,
-                ErrorMessage = error ?? "GitVersion returned no version for default tip.",
+                ErrorMessage = error ?? $"GitVersion returned no version for the tip of origin/{defaultBranch}.",
                 CommitSha = sha,
                 DefaultBranch = defaultBranch
             };

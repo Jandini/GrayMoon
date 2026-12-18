@@ -15,6 +15,13 @@ public sealed partial class WorkspaceGitService
         CancellationToken cancellationToken)
         => _pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
 
+    /// <summary>Whether <paramref name="contextId"/> is the special Workspace context, whose state is the shared link row.</summary>
+    private async Task<bool> IsSpecialWorkspaceContextAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        CancellationToken cancellationToken)
+        => (await _contextResolver.GetRequiredAsync(contextId, workspaceId, cancellationToken)).IsSpecialWorkspace;
+
     /// <summary>
     /// Per-repository Feature parent branch for divergence / PR base.
     /// Empty dictionary for the special Workspace context (worker then uses the repo default).

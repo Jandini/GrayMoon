@@ -452,6 +452,7 @@ public sealed class GitHubActionsService(
             RunStartedAt = run.RunStartedAt,
             BranchName = branch,
             RunId = run.Id,
+            Event = run.Event,
             WorkflowId = workflowId,
             WorkflowName = displayName,
             WorkflowHtmlUrl = workflowPageUrl,

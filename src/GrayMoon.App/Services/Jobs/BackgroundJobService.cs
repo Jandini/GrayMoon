@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 
 namespace GrayMoon.App.Services.Jobs;
 
@@ -29,6 +30,30 @@ public interface IBackgroundJobService
     BackgroundJobHandle StartJob(string jobKey, string displayMessage,
         Func<BackgroundJobHandle, CancellationToken, Task> work);
 
+    /// <summary>
+    /// Starts a Workspace operation for one intent, as a human, with the lock <paramref name="scope"/> names. Refused
+    /// like <see cref="StartJob"/> when the key or the lock is busy.
+    /// </summary>
+    BackgroundJobHandle StartWorkspaceJob(string jobKey, string displayMessage, OperationDescriptor descriptor,
+        OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work);
+
+    /// <summary>
+    /// Shows <paramref name="work"/> in this tab's overlay under <paramref name="jobKey"/> without taking any Workspace
+    /// or context lock, for a long step that changes nothing (the AI writing a commit message). The task ends when the
+    /// work has ended and the key is free again, so a locked job can start under the same key right after it. False when
+    /// the key's own job already runs: nothing ran, and this tab is told like <see cref="StartJob"/>. Abort cancels the
+    /// work and throws <see cref="OperationCanceledException"/>; closing the tab only hides it.
+    /// </summary>
+    Task<bool> RunWithoutLockAsync(string jobKey, string displayMessage,
+        Func<BackgroundJobHandle, CancellationToken, Task> work, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// True when a start of <paramref name="scope"/> under <paramref name="jobKey"/> would be refused now: the key's own
+    /// job runs, the Workspace is structurally busy, or (for a context) that context is busy, or (for structural) any
+    /// context is. Unlike <see cref="IsRunning"/>, work in another context does not count.
+    /// </summary>
+    bool IsBusyFor(string jobKey, OperationScope scope);
+
     /// <summary>Fires on any job state change (start, progress, complete, fault, abort). Raised on a background thread.</summary>
     event Action? Changed;
 }
@@ -43,20 +68,27 @@ public interface IBackgroundJobService
 public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
 {
     private readonly ConcurrentDictionary<string, BackgroundJobHandle> _jobs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly OperationCoordinator _coordinator;
     private readonly IWorkspaceOperationRunner _runner;
     private readonly ILogger<BackgroundJobService> _logger;
     private readonly IToastService _toast;
+    private readonly MessageCornerService? _corner;
 
     /// <summary>The warning shown in this tab when a start is refused because another operation is running.</summary>
     internal const string StartRefusedMessage = "Another operation is still running, so this one was not started. Try again when it finishes.";
 
+    /// <summary>The key of the conflict card shown when an AI operation holds the lock this tab's action needs.</summary>
+    internal const string AiConflictKey = "ai-conflict";
+
     public event Action? Changed;
 
-    // Both this service and the toast service are scoped to the circuit, so the toast reaches the tab that asked.
-    public BackgroundJobService(IWorkspaceOperationRunner runner, IToastService toast, ILogger<BackgroundJobService> logger)
+    // This service, the toast service and the message corner are scoped to the circuit, so a message reaches the tab that asked.
+    public BackgroundJobService(OperationCoordinator coordinator, IToastService toast, ILogger<BackgroundJobService> logger, MessageCornerService? corner = null)
     {
-        _runner = runner;
+        _coordinator = coordinator;
+        _runner = coordinator.Runner;
         _toast = toast;
+        _corner = corner;
         _logger = logger;
         _runner.Changed += RaiseChanged;
     }
@@ -77,8 +109,27 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         if (_jobs.TryGetValue(jobKey, out var handle) && handle.State == BackgroundJobState.Running)
             return true;
 
-        return WorkspaceJobKeys.IsMutationKey(jobKey, out var workspaceId) && _runner.IsBusy(workspaceId);
+        return WorkspaceJobKeys.IsMutationKey(jobKey, out var workspaceId) && HasHumanWork(workspaceId, scope: null);
     }
+
+    public bool IsBusyFor(string jobKey, OperationScope scope)
+    {
+        if (_jobs.TryGetValue(jobKey, out var handle) && handle.State == BackgroundJobState.Running)
+            return true;
+
+        return HasHumanWork(scope.WorkspaceId, scope);
+    }
+
+    /// <summary>
+    /// True when work that is not an AI agent's runs in the Workspace (or, with a scope, would refuse that scope). AI
+    /// work never disables a page (plan 5.1): a person's click is still refused atomically by the coordinator, and the
+    /// refusal names the AI operation (<see cref="PostAiConflict"/>).
+    /// </summary>
+    private bool HasHumanWork(int workspaceId, OperationScope? scope) =>
+        _runner.ListActive(workspaceId).Any(o =>
+            o.Actor.Origin != OperationOrigin.Mcp
+            && o.State == BackgroundJobState.Running
+            && (scope is not { ContextId: { } contextId } || o.IsStructural || o.ContextId == contextId));
 
     public bool HasRunningJobs => _jobs.Values.Any(job => job.State == BackgroundJobState.Running);
 
@@ -128,6 +179,54 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         return handle;
     }
 
+    public async Task<bool> RunWithoutLockAsync(
+        string jobKey,
+        string displayMessage,
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        CancellationToken cancellationToken)
+    {
+        if (GetJob(jobKey) is { State: BackgroundJobState.Running } existing)
+        {
+            _logger.LogInformation(
+                "Background job {JobKey} was not started: '{Running}' is already running for this key.",
+                jobKey, existing.DisplayMessage);
+            _toast.ShowWarning(StartRefusedMessage);
+            return false;
+        }
+
+        var handle = new BackgroundJobHandle(jobKey, displayMessage);
+        // Not the handle's own token: that one is also cancelled when the circuit ends, and a reload must not stop the work.
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        void OnHandleChanged()
+        {
+            if (handle.State == BackgroundJobState.Aborted)
+                cts.Cancel();
+            RaiseChanged();
+        }
+
+        handle.Changed += OnHandleChanged;
+        _jobs[jobKey] = handle;
+        RaiseChanged();
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var _ = TerminalSinkContext.Use(handle.Terminal);
+                await work(handle, cts.Token);
+            }, CancellationToken.None);
+            // An Abort that arrives as the work ends still counts: the caller must not go on.
+            cts.Token.ThrowIfCancellationRequested();
+            return true;
+        }
+        finally
+        {
+            handle.Changed -= OnHandleChanged;
+            if (handle.State == BackgroundJobState.Running)
+                handle.MarkCompleted();
+            RaiseChanged();
+        }
+    }
+
     private BackgroundJobHandle StartWorkspaceJob(
         int workspaceId,
         string jobKey,
@@ -136,40 +235,45 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     {
         // Context-scoped overlay keys (/workspaces/{id}/ctx/{contextId}/...) use hierarchical context locks
         // so Feature A and Feature B mutations can run concurrently.
-        if (_runner is IWorkspaceOperationLock hierarchical
-            && WorkspaceJobKeys.TryGetContextId(jobKey, out _, out var contextIdValue))
-        {
-            var contextId = new WorkspaceFeatureContextId(contextIdValue);
-            var contextStarted = hierarchical.TryStartContext(
-                contextId,
-                workspaceId,
-                operationKind: jobKey,
-                overlayKey: jobKey,
-                displayMessage,
-                async (operation, ct) =>
-                {
-                    var bound = Attach(jobKey, (WorkspaceOperation)operation);
-                    await work(bound, ct);
-                },
-                out var locked);
+        var scope = WorkspaceJobKeys.TryGetContextId(jobKey, out _, out var contextIdValue)
+            ? OperationScope.Context(workspaceId, new WorkspaceFeatureContextId(contextIdValue))
+            : OperationScope.Structural(workspaceId);
+        var descriptor = OperationDescriptors.PageJob(displayMessage) with { Structural = scope.IsStructural };
+        return StartWorkspaceJob(jobKey, displayMessage, descriptor, scope, work);
+    }
 
-            var concrete = (WorkspaceOperation)locked;
-            return AttachStartResult(jobKey, concrete, contextStarted);
+    /// <summary>
+    /// Starts a page job for one intent through the coordinator, as a human. The lock follows
+    /// <paramref name="scope"/>: a context scope lets other contexts of the Workspace run at the same time.
+    /// </summary>
+    public BackgroundJobHandle StartWorkspaceJob(
+        string jobKey,
+        string displayMessage,
+        OperationDescriptor descriptor,
+        OperationScope scope,
+        Func<BackgroundJobHandle, CancellationToken, Task> work)
+    {
+        if (_jobs.TryGetValue(jobKey, out var existing) && existing.State == BackgroundJobState.Running)
+        {
+            _logger.LogInformation(
+                "Background job {JobKey} was not started: '{Running}' is already running for this key.",
+                jobKey, existing.DisplayMessage);
+            _toast.ShowWarning(StartRefusedMessage);
+            return existing.AsNotStarted();
         }
 
-        var started = _runner.TryStart(
-            workspaceId,
-            operationKind: jobKey,
-            overlayKey: jobKey,
-            displayMessage,
+        var started = _coordinator.TryAdmit(
+            new OperationRequest(descriptor, scope, OperationActor.Human, jobKey, displayMessage),
             async (operation, ct) =>
             {
                 var bound = Attach(jobKey, operation);
                 await work(bound, ct);
+                return null;
             },
-            out var operation);
+            out var operation,
+            out _);
 
-        return AttachStartResult(jobKey, operation, started);
+        return AttachStartResult(jobKey, operation!, started);
     }
 
     /// <summary>
@@ -179,6 +283,17 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     /// </summary>
     private BackgroundJobHandle AttachStartResult(string jobKey, WorkspaceOperation operation, bool started)
     {
+        if (!started && operation.Actor.Origin == OperationOrigin.Mcp)
+        {
+            // Not attached: an AI operation is never shown in this tab's overlay. The person learns which one holds
+            // the lock and chooses: view it, wait (close the card) or abort it. Nothing is queued or retried.
+            _logger.LogInformation(
+                "Background job {JobKey} was not started: AI operation {OperationId} ({Intent}) holds the lock.",
+                jobKey, operation.Id, operation.OperationKind);
+            PostAiConflict(operation);
+            return new BackgroundJobHandle(jobKey, operation).AsNotStarted();
+        }
+
         var handle = WorkspaceJobKeys.OverlayMatches(jobKey, operation)
             ? Attach(jobKey, operation)
             : Attach(operation.OverlayKey, operation);
@@ -192,21 +307,64 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         return handle.AsNotStarted();
     }
 
+    /// <summary>
+    /// The conflict card (plan 5.2): which AI operation holds the lock, with View Agents and an Abort of that
+    /// exact operation. Without a message corner (tests, a non-circuit scope) the generic warning toast is shown.
+    /// </summary>
+    private void PostAiConflict(WorkspaceOperation operation)
+    {
+        if (_corner is null)
+        {
+            _toast.ShowWarning(StartRefusedMessage);
+            return;
+        }
+
+        var id = operation.Id;
+        _corner.Post(new CornerResult(
+            AiConflictKey,
+            MessageSeverity.Warning,
+            "An AI agent is working here, so this was not started",
+            AiConflictText(operation),
+            [],
+            DateTime.UtcNow,
+            Actions:
+            [
+                new CornerAction("View Agents", Href: "ai-operations"),
+                new CornerAction("Abort AI operation", OnClick: () => _coordinator.RequestCancel(id, OperationActor.Human, "Aborted by a person in GrayMoon."), Danger: true),
+            ]));
+    }
+
+    /// <summary>
+    /// The card's text: the agent, the operation it runs (its intent's label, which stays the same for the whole run)
+    /// and, when the operation reported one, where it is now (its level, or what it waits for), so the person can
+    /// judge whether to wait or abort. No quotation marks: each text is its own sentence, its trailing dots removed.
+    /// </summary>
+    internal static string AiConflictText(WorkspaceOperation operation)
+    {
+        var label = Sentence(operation.Descriptor.DisplayText);
+        var progress = Sentence(operation.DisplayMessage);
+        var now = progress.Length == 0 || string.Equals(progress, label, StringComparison.Ordinal)
+            ? ""
+            : $" Now {progress}.";
+        return $"{operation.Actor.Label} is running {label}.{now} Wait for it to finish and try again, or abort it.";
+
+        static string Sentence(string text) => text.Trim().TrimEnd('.', '\u2026', ' ');
+    }
+
     private bool TryGetMatchingOperation(string jobKey, out WorkspaceOperation? operation)
     {
         operation = null;
         if (!WorkspaceJobKeys.TryGetWorkspaceId(jobKey, out var workspaceId))
             return false;
 
-        var running = _runner.GetRunning(workspaceId);
-        if (running == null || running.State != BackgroundJobState.Running)
-            return false;
-
-        if (!WorkspaceJobKeys.OverlayMatches(jobKey, running))
-            return false;
-
-        operation = running;
-        return true;
+        // Every running operation of the Workspace, not only GetRunning's pick: two contexts can each run one, and
+        // the key (with its ?context=) says which one this page shows.
+        // AI work never shows the page overlay, on any page (plan 5.1); it is shown on Agents instead.
+        operation = _runner.ListActive(workspaceId)
+            .FirstOrDefault(o => o.State == BackgroundJobState.Running
+                                 && o.Actor.Origin != OperationOrigin.Mcp
+                                 && WorkspaceJobKeys.OverlayMatches(jobKey, o));
+        return operation != null;
     }
 
     private BackgroundJobHandle Attach(string jobKey, WorkspaceOperation operation)

@@ -9,8 +9,12 @@ public static class WorkerResponseDelivery
     private sealed class PendingRequest(
         TaskCompletionSource<WorkerCommandResponse> completion,
         Action<WorkerCommandStreamLine>? onStreamLine,
-        string? connectionId)
+        string? connectionId,
+        Action? onLost)
     {
+        /// <summary>Told when the request is failed because its Worker connection went away (no reply will come).</summary>
+        public Action? OnLost { get; } = onLost;
+
         public TaskCompletionSource<WorkerCommandResponse> Completion { get; } = completion;
         public Action<WorkerCommandStreamLine>? OnStreamLine { get; } = onStreamLine;
 
@@ -38,10 +42,11 @@ public static class WorkerResponseDelivery
         string requestId,
         CancellationToken cancellationToken,
         Action<WorkerCommandStreamLine>? onStreamLine = null,
-        string? connectionId = null)
+        string? connectionId = null,
+        Action? onLost = null)
     {
         var completion = new TaskCompletionSource<WorkerCommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entry = new PendingRequest(completion, onStreamLine, connectionId);
+        var entry = new PendingRequest(completion, onStreamLine, connectionId, onLost);
 
         // The entry goes in before the cancellation callback is registered. Register runs the callback
         // synchronously for an already-cancelled token; registering first would run it before the entry
@@ -115,6 +120,7 @@ public static class WorkerResponseDelivery
                 continue;
 
             pending.Registration.Dispose();
+            pending.OnLost?.Invoke();
             pending.Completion.TrySetResult(new WorkerCommandResponse(false, null, reason));
         }
     }
@@ -131,6 +137,7 @@ public static class WorkerResponseDelivery
                 continue;
 
             pending.Registration.Dispose();
+            pending.OnLost?.Invoke();
             pending.Completion.TrySetResult(new WorkerCommandResponse(false, null, reason));
         }
     }

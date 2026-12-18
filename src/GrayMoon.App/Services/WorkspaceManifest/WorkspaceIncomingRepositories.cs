@@ -228,15 +228,9 @@ public sealed class WorkspaceIncomingRepositories(
                     if (!storedIds.Contains(repositoryId) || !linkedIds.Add(repositoryId))
                         continue;
 
-                    db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink
-                    {
-                        WorkspaceId = workspaceId,
-                        RepositoryId = repositoryId,
-                        Role = WorkspaceRepositoryRole.Source,
-                        SyncStatus = RepoSyncStatus.NeedsSync,
-                        // Set before the first Sync, so a read only repository is never cloned as a writable one.
-                        IsReference = candidate.Entry.IsReference,
-                    });
+                    // Set before the first Sync, so a read only repository is never cloned as a writable one. The
+                    // definition's state is the shared state; this computer's overrides are reconciled afterwards.
+                    db.WorkspaceRepositories.Add(WorkspaceReferenceProjection.NewSource(workspaceId, repositoryId, candidate.Entry.IsReference));
                     linked.Add(candidate);
                 }
 

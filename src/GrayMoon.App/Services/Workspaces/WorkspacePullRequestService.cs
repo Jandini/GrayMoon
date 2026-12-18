@@ -96,7 +96,8 @@ public sealed class WorkspacePullRequestService(
         IReadOnlyList<int> repositoryIds,
         bool force = false,
         CancellationToken cancellationToken = default,
-        bool backgroundPoll = false)
+        bool backgroundPoll = false,
+        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (repositoryIds.Count == 0) return outcomes;
@@ -172,7 +173,14 @@ public sealed class WorkspacePullRequestService(
         {
             outcomes[result.Wr.RepositoryId] = result.Outcome;
             if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
+            {
                 mutations.Add((result.Wr.WorkspaceRepositoryId, result.Prs));
+                // As for a Feature context: the commit the cloned repository's own merged pull request merged.
+                if (mergedHeadShaByRepositoryId != null
+                    && result.Prs.Own?.IsMerged == true
+                    && !string.IsNullOrWhiteSpace(result.Prs.Own.HeadSha))
+                    mergedHeadShaByRepositoryId[result.Wr.RepositoryId] = result.Prs.Own.HeadSha;
+            }
         }
 
         await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken);
@@ -530,6 +538,47 @@ public sealed class WorkspacePullRequestService(
             await RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken: cancellationToken);
         }
         return result;
+    }
+
+    /// <summary>
+    /// The merge methods GitHub permits for each pull request (open, or not opened yet with its base branch). A repository
+    /// GitHub did not answer for is left out of the result; it is never read as "everything is allowed".
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(
+        int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken = default)
+    {
+        if (requests.Count == 0)
+            return new Dictionary<int, MergeMethodOptions>();
+
+        var repositoryIds = requests.Select(r => r.RepositoryId).Distinct().ToList();
+        Dictionary<int, WorkspaceRepositoryLink> links;
+        await using (var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            links = await dbContext.WorkspaceRepositories
+                .AsNoTracking()
+                .Include(wr => wr.Repository)
+                .ThenInclude(r => r!.Connector)
+                .Where(wr => wr.WorkspaceId == workspaceId && repositoryIds.Contains(wr.RepositoryId))
+                .ToDictionaryAsync(wr => wr.RepositoryId, cancellationToken);
+        }
+
+        using var semaphore = new SemaphoreSlim(MaxConcurrency, MaxConcurrency);
+        var answers = await Task.WhenAll(requests.DistinctBy(r => r.RepositoryId).Select(async request =>
+        {
+            if (!links.TryGetValue(request.RepositoryId, out var link) || link.Repository is null)
+                return (request.RepositoryId, Options: (MergeMethodOptions?)null);
+            await semaphore.WaitAsync(cancellationToken);
+            try
+            {
+                return (request.RepositoryId, Options: await gitHubPullRequestMergeService.GetMergeMethodsAsync(
+                    link.Repository, link.Repository.Connector, request.PullRequestNumber, request.BaseBranch, cancellationToken));
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        }));
+        return answers.Where(a => a.Options is not null).ToDictionary(a => a.RepositoryId, a => a.Options!);
     }
 
     private async Task<WorkspaceRepositoryLink?> GetLinkWithConnectorAsync(int workspaceId, int repositoryId, CancellationToken cancellationToken)

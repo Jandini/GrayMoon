@@ -14,27 +14,48 @@
     }
     else
     {
-        <div class="form-text mt-0 mb-2">@StateText(_state.Aggregate) GrayMoon pulls a read only repository but never commits, pushes or updates it.</div>
+        <div class="form-text mt-0 mb-2">
+            @StateText(_state.Aggregate) GrayMoon pulls a read only repository but never commits, pushes or updates it.
+            @if (_state.HasWorkspaceRepository)
+            {
+                @(" " + SourceText(_state))
+            }
+        </div>
+        @if (_state.LocalSettingsProblem is { } localProblem)
+        {
+            <Callout Severity="MessageSeverity.Warning" Text="@localProblem" Class="mb-2" Role="status" />
+        }
         <div class="d-flex flex-nowrap align-items-center gap-2 mb-2">
             <button type="button" class="btn btn-secondary text-nowrap flex-shrink-0"
+                    title="@(_state.HasWorkspaceRepository ? "On this computer only (graymoon.local.json)" : null)"
                     disabled="@(Disabled || _state.Aggregate is WorkspaceReferenceAggregate.All or WorkspaceReferenceAggregate.NoSources)"
-                    @onclick="() => Ask(true)">
+                    @onclick="() => Ask(true, WorkspaceReferenceScope.Local)">
                 <ReferenceLockIcon AdditionalClass="me-1" />
                 Lock All
             </button>
             <button type="button" class="btn btn-secondary text-nowrap flex-shrink-0"
+                    title="@(_state.HasWorkspaceRepository ? "On this computer only (graymoon.local.json)" : null)"
                     disabled="@(Disabled || _state.Aggregate is WorkspaceReferenceAggregate.None or WorkspaceReferenceAggregate.NoSources)"
-                    @onclick="() => Ask(false)">
+                    @onclick="() => Ask(false, WorkspaceReferenceScope.Local)">
                 <ReferenceLockIcon Open="true" AdditionalClass="me-1" />
                 Unlock All
             </button>
+            @if (_state.HasWorkspaceRepository && _state.HasLocalOverrides)
+            {
+                <button type="button" class="btn btn-secondary text-nowrap flex-shrink-0"
+                        title="Remove this computer's choices; the team's settings apply"
+                        disabled="@Disabled"
+                        @onclick="AskResetAsync">
+                    Use shared
+                </button>
+            }
         </div>
 
         @if (_pending is { } pending)
         {
-            <Callout Severity="MessageSeverity.Info" Title="@(pending ? "Lock all repositories?" : "Unlock all repositories?")" ActionsBelow="true" Class="workspace-reference-confirm" Role="alert">
+            <Callout Severity="MessageSeverity.Info" Title="@ConfirmTitle(pending)" Text="@ConfirmText(pending)" ActionsBelow="true" Class="workspace-reference-confirm" Role="alert">
                 <Actions>
-                    <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@Disabled" @onclick="ApplyAsync">@(pending ? "Lock all" : "Unlock all")</button>
+                    <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@Disabled" @onclick="ApplyAsync">@ConfirmButton(pending)</button>
                     <button type="button" class="gm-callout__btn" @onclick="CancelConfirmationAsync">Cancel</button>
                 </Actions>
             </Callout>
@@ -47,6 +68,28 @@
                    @onchange="OnDefaultChangedAsync" />
             <label class="form-check-label text-nowrap" for="workspaceReferenceDefault">New repositories are locked as read only</label>
         </div>
+
+        @if (_state.HasWorkspaceRepository)
+        {
+            <div class="d-flex flex-nowrap align-items-center gap-2 mt-2 workspace-reference-team">
+                <span class="form-text m-0 text-nowrap">For the team:</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0"
+                        title="Writes graymoon.json, which you commit"
+                        disabled="@(Disabled || _state.SharedAggregate is WorkspaceReferenceAggregate.All or WorkspaceReferenceAggregate.NoSources)"
+                        @onclick="() => Ask(true, WorkspaceReferenceScope.Shared)">Lock All</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0"
+                        title="Writes graymoon.json, which you commit"
+                        disabled="@(Disabled || _state.SharedAggregate is WorkspaceReferenceAggregate.None or WorkspaceReferenceAggregate.NoSources)"
+                        @onclick="() => Ask(false, WorkspaceReferenceScope.Shared)">Unlock All</button>
+                <div class="form-check form-switch mb-0 ms-2" @key="(_attempt, 1)">
+                    <input class="form-check-input" type="checkbox" role="switch" id="workspaceReferenceSharedDefault"
+                           checked="@_state.SharedReferenceDefault"
+                           disabled="@Disabled"
+                           @onchange="OnSharedDefaultChangedAsync" />
+                    <label class="form-check-label text-nowrap" for="workspaceReferenceSharedDefault">New repositories locked</label>
+                </div>
+            </div>
+        }
 
         var suggested = _state.Repositories.Where(repository => repository.SuggestReference).ToList();
         @if (suggested.Count > 0)
@@ -117,6 +160,9 @@
     private WorkspaceReferenceState? _state;
     private int _loadedWorkspaceId;
     private bool? _pending;
+    private WorkspaceReferenceScope _pendingScope = WorkspaceReferenceScope.Local;
+    /// <summary>True while "Use shared" waits for confirmation; <see cref="_pending"/> is then null.</summary>
+    private bool _pendingReset;
     private bool _running;
     /// <summary>The step that is running, shown in the overlay.</summary>
     private string? _progressMessage;
@@ -159,13 +205,65 @@
 
     private void OnRunnerChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private Task Ask(bool reference) => SetPendingAsync(reference);
+    /// <summary>Where the effective state comes from, in one sentence. Empty when everything follows the team.</summary>
+    public static string SourceText(WorkspaceReferenceState state)
+    {
+        var overridden = state.Repositories.Count(repository => repository.IsLocal);
+        if (overridden == 0 && state.LocalReferenceDefault is null)
+            return "These are the team's settings.";
+        var repositories = overridden == 1 ? "1 repository is" : $"{overridden} repositories are";
+        return overridden == 0
+            ? "The default for new repositories is set on this computer."
+            : $"{repositories} set on this computer; the rest follow the team.";
+    }
+
+    private Task Ask(bool reference, WorkspaceReferenceScope scope)
+    {
+        _pendingScope = scope;
+        _pendingReset = false;
+        return SetPendingAsync(reference);
+    }
+
+    private async Task AskResetAsync()
+    {
+        _pendingReset = true;
+        _pendingScope = WorkspaceReferenceScope.Local;
+        await SetPendingAsync(true);
+    }
+
+    private string ConfirmTitle(bool reference) => _pendingReset
+        ? "Use the team's settings on this computer?"
+        : _pendingScope == WorkspaceReferenceScope.Shared
+            ? (reference ? "Lock all repositories for the team?" : "Unlock all repositories for the team?")
+            : (reference ? "Lock all repositories?" : "Unlock all repositories?");
+
+    /// <summary>The preview of a team action: what graymoon.json gets, and what this computer keeps.</summary>
+    private string? ConfirmText(bool reference)
+    {
+        if (_state is null || !_state.HasWorkspaceRepository)
+            return null;
+        if (_pendingReset)
+            return "This computer's choices are removed from graymoon.local.json; any repository that becomes read only is checked first.";
+        if (_pendingScope == WorkspaceReferenceScope.Local)
+            return "On this computer only. graymoon.json does not change.";
+
+        var changing = _state.Repositories.Count(repository => repository.SharedIsReference != reference);
+        var kept = _state.Repositories.Count(repository => repository.LocalIsReference is { } local && local != reference);
+        var text = $"Writes graymoon.json for {changing} {(changing == 1 ? "repository" : "repositories")}; commit it to share.";
+        return kept == 0 ? text : $"{text} {kept} {(kept == 1 ? "repository keeps its" : "repositories keep their")} setting on this computer.";
+    }
+
+    private string ConfirmButton(bool reference) => _pendingReset
+        ? "Use shared"
+        : reference ? "Lock all" : "Unlock all";
 
     private Task CancelConfirmationAsync() => SetPendingAsync(null);
 
     private async Task SetPendingAsync(bool? pending)
     {
         _pending = pending;
+        if (pending is null)
+            _pendingReset = false;
         if (ConfirmationChanged.HasDelegate)
             await ConfirmationChanged.InvokeAsync(pending is not null);
     }
@@ -190,13 +288,28 @@
         if (_pending is not { } reference)
             return;
 
+        var scope = _pendingScope;
+        var reset = _pendingReset;
         await SetPendingAsync(null);
+        if (reset)
+        {
+            await RunAsync(
+                "Using the team's settings...",
+                () => ReferenceOperations.ResetLocalAsync(WorkspaceId, null, OverlayProgress()),
+                "This computer uses the team's settings.");
+            return;
+        }
+
         // The default for new repositories is not touched here; it has its own switch below.
-        var count = _state?.Repositories.Count(repository => repository.IsReference != reference) ?? 0;
+        var count = _state?.Repositories.Count(repository =>
+            (scope == WorkspaceReferenceScope.Shared ? repository.SharedIsReference : repository.IsReference) != reference) ?? 0;
+        var team = scope == WorkspaceReferenceScope.Shared && _state?.HasWorkspaceRepository == true;
         await RunAsync(
             WorkspaceReferenceOperations.MakingMessage(count, reference),
-            () => ReferenceOperations.SetAllAsync(WorkspaceId, reference, alsoSetDefault: false, OverlayProgress()),
-            reference ? "Repositories are locked as read only." : "Repositories are writable.");
+            () => ReferenceOperations.SetAllAsync(WorkspaceId, reference, alsoSetDefault: false, scope, OverlayProgress()),
+            team
+                ? (reference ? "Repositories are locked for the team. Commit graymoon.json to share it." : "Repositories are unlocked for the team. Commit graymoon.json to share it.")
+                : (reference ? "Repositories are locked as read only." : "Repositories are writable."));
     }
 
     /// <summary>The suggestion for an archived repository. The same check runs as for any other repository.</summary>
@@ -213,8 +326,17 @@
         // path, so the page loading overlay does not flash.
         return RunAsync(
             null,
-            () => ReferenceOperations.SetDefaultAsync(WorkspaceId, value),
+            () => ReferenceOperations.SetDefaultAsync(WorkspaceId, value, WorkspaceReferenceScope.Local),
             value ? "New repositories are locked as read only." : "New repositories are writable.");
+    }
+
+    private Task OnSharedDefaultChangedAsync(ChangeEventArgs e)
+    {
+        var value = e.Value is true;
+        return RunAsync(
+            null,
+            () => ReferenceOperations.SetDefaultAsync(WorkspaceId, value, WorkspaceReferenceScope.Shared),
+            value ? "New repositories are locked for the team." : "New repositories are writable for the team.");
     }
 
     private async Task RunAsync(string? startMessage, Func<Task<WorkspaceReferenceChangeResult>> change, string doneMessage)

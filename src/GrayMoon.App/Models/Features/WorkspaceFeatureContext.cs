@@ -27,6 +27,13 @@ public sealed class WorkspaceFeatureContext
 
     public bool IsInSync { get; set; }
 
+    /// <summary>
+    /// Bumped (an atomic <c>+ 1</c> in SQL) whenever per-context repository state or the context's Git Changes
+    /// projection is written. A reader that saw revision N and sees N again knows those facts did not change.
+    /// Not persisted across a rebuild of the database; the value only ever grows while the row exists.
+    /// </summary>
+    public long StateRevision { get; set; }
+
     public ICollection<WorkspaceRepositoryContextState> RepositoryStates { get; set; } = new List<WorkspaceRepositoryContextState>();
 
     public ICollection<WorkspaceFeatureRepository> FeatureRepositories { get; set; } = new List<WorkspaceFeatureRepository>();

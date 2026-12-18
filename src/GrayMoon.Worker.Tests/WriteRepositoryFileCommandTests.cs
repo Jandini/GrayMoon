@@ -102,6 +102,129 @@ public sealed class WriteRepositoryFileCommandTests : IDisposable
         Assert.Equal("# hi\n", File.ReadAllText(Path.Combine(RootPath, "docs", "nested", "readme.md")));
     }
 
+    private static string Sha(string content) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+
+    [Fact]
+    public async Task A_create_that_must_not_exist_never_overwrites_a_file_that_is_there()
+    {
+        var path = Path.Combine(RootPath, ".agents/skills/graymoon-workspace/SKILL.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "my own skill\n");
+
+        var request = NewRequest(".agents/skills/graymoon-workspace/SKILL.md", "managed\n");
+        request.MustNotExist = true;
+        var response = await _command.ExecuteAsync(request);
+
+        Assert.False(response.Success);
+        Assert.True(response.Conflict);
+        Assert.False(response.Written);
+        Assert.Equal(Sha("my own skill\n"), response.CurrentSha256);
+        Assert.Equal("my own skill\n", File.ReadAllText(path));
+
+        File.Delete(path);
+        response = await _command.ExecuteAsync(request);
+        Assert.True(response.Written);
+        Assert.Equal("managed\n", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task A_replace_happens_only_while_the_file_still_has_the_expected_hash()
+    {
+        var path = Path.Combine(RootPath, "skill.md");
+        Directory.CreateDirectory(RootPath);
+        File.WriteAllText(path, "version 1\n");
+
+        var stale = NewRequest("skill.md", "version 2\n");
+        stale.ExpectedSha256 = Sha("version 0\n");
+        var refused = await _command.ExecuteAsync(stale);
+        Assert.True(refused.Conflict);
+        Assert.Equal(Sha("version 1\n"), refused.CurrentSha256);
+        Assert.Equal("version 1\n", File.ReadAllText(path));
+
+        var current = NewRequest("skill.md", "version 2\n");
+        current.ExpectedSha256 = Sha("version 1\n");
+        var replaced = await _command.ExecuteAsync(current);
+        Assert.True(replaced.Success, replaced.ErrorMessage);
+        Assert.True(replaced.Written);
+        Assert.Equal("version 2\n", File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(RootPath, "*.graymoon-tmp"));
+
+        File.Delete(path);
+        var deleted = await _command.ExecuteAsync(current);
+        Assert.True(deleted.Conflict);
+        Assert.Null(deleted.CurrentSha256);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task A_file_that_already_has_the_wanted_bytes_is_no_conflict_and_is_not_written()
+    {
+        var path = Path.Combine(RootPath, "skill.md");
+        Directory.CreateDirectory(RootPath);
+        File.WriteAllText(path, "wanted\n");
+        var before = File.GetLastWriteTimeUtc(path);
+
+        var request = NewRequest("skill.md", "wanted\n");
+        request.MustNotExist = true;
+        var response = await _command.ExecuteAsync(request);
+
+        Assert.True(response.Success);
+        Assert.False(response.Conflict);
+        Assert.False(response.Written);
+        Assert.Equal(Sha("wanted\n"), response.CurrentSha256);
+        Assert.Equal(before, File.GetLastWriteTimeUtc(path));
+    }
+
+    [Fact]
+    public async Task A_delete_happens_only_while_the_file_still_has_the_expected_hash_and_removes_the_folders_it_empties()
+    {
+        var folder = Path.Combine(RootPath, ".claude", "skills", "graymoon-x");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "SKILL.md");
+        File.WriteAllText(path, "a person's edit\n");
+        File.WriteAllText(Path.Combine(RootPath, ".claude", "settings.json"), "{}\n");
+
+        var stale = DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("GrayMoon's version\n"));
+        var refused = await _command.ExecuteAsync(stale);
+        Assert.True(refused.Conflict);
+        Assert.False(refused.Success);
+        Assert.Equal(Sha("a person's edit\n"), refused.CurrentSha256);
+        Assert.Equal("a person's edit\n", File.ReadAllText(path));
+
+        var deleted = await _command.ExecuteAsync(DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("a person's edit\n")));
+        Assert.True(deleted.Success, deleted.ErrorMessage);
+        Assert.True(deleted.Written);
+        Assert.False(File.Exists(path));
+        Assert.False(Directory.Exists(Path.Combine(RootPath, ".claude", "skills")));
+        Assert.True(File.Exists(Path.Combine(RootPath, ".claude", "settings.json")));
+        Assert.True(Directory.Exists(RootPath));
+
+        var gone = await _command.ExecuteAsync(DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("a person's edit\n")));
+        Assert.True(gone.Success, gone.ErrorMessage);
+        Assert.False(gone.Written);
+        Assert.False(gone.Conflict);
+    }
+
+    [Fact]
+    public async Task A_delete_without_an_expected_hash_is_refused()
+    {
+        var path = Path.Combine(RootPath, "skill.md");
+        File.WriteAllText(path, "kept\n");
+        var request = DeleteRequest("skill.md", expectedSha256: null);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _command.ExecuteAsync(request));
+        Assert.Equal("kept\n", File.ReadAllText(path));
+    }
+
+    private WriteRepositoryFileRequest DeleteRequest(string filePath, string? expectedSha256)
+    {
+        var request = NewRequest(filePath, content: null!);
+        request.Delete = true;
+        request.ExpectedSha256 = expectedSha256;
+        return request;
+    }
+
     private string RootPath => Path.Combine(_workspaceRoot, "ws");
 
     private WriteRepositoryFileRequest NewRequest(string filePath, string content, bool onlyIfChanged = true) => new()

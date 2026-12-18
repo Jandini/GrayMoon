@@ -46,7 +46,8 @@ public sealed class WorkspaceCommitSyncHandler(
         CancellationToken cancellationToken,
         IProgress<OperationProgress>? progress,
         Action<int, string?> setRepositoryError,
-        Action<string?> setPageError)
+        Action<string?> setPageError,
+        bool skipPush = false)
     {
         progress.Report("Synchronizing commits...");
 
@@ -108,6 +109,7 @@ public sealed class WorkspaceCommitSyncHandler(
                 workspaceRepositoryName,
                 divergenceBaseBranch,
                 pullOnly,
+                skipPush,
                 capabilities
             };
 

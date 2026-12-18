@@ -46,6 +46,10 @@ public sealed class DependencyUpdateOrchestrator(
     /// nothing to update, whose repositories may still hold unpushed commits - and never for a level that failed. A
     /// push running alongside the update uses it to start pushing the lowest levels while higher ones are still updating.
     /// </param>
+    /// <param name="onlyRepositoryIds">
+    /// Optional. The only repositories this run may write to or commit in, version files included.
+    /// <paramref name="repoIdsToUpdate"/> limits the project files only: it still commits version files elsewhere.
+    /// </param>
     public async Task<DependencyUpdateRunResult> RunAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -59,7 +63,8 @@ public sealed class DependencyUpdateOrchestrator(
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         string? runId = null,
-        Func<DependencyLevelCompletion, Task>? onLevelCompleted = null)
+        Func<DependencyLevelCompletion, Task>? onLevelCompleted = null,
+        IReadOnlySet<int>? onlyRepositoryIds = null)
     {
         runId = GrayMoon.Abstractions.Logging.GrayMoonOperationContext.EnsureId(runId);
 
@@ -109,7 +114,7 @@ public sealed class DependencyUpdateOrchestrator(
         if (!capabilities.UsesDependencyAwareUpdate)
         {
             var versionFilesOk = await RunVersionFileUpdateAsync(
-                workspaceId, contextId, cancellationToken, setProgress, onAppSideComplete, OnRepoError, OnLevelError, commitMessage, runId);
+                workspaceId, contextId, cancellationToken, setProgress, onAppSideComplete, OnRepoError, OnLevelError, commitMessage, runId, onlyRepositoryIds);
             return await WithSkippedAsync(
                 versionFilesOk && !hadError ? DependencyUpdateRunResult.Ok() : DependencyUpdateRunResult.Failed(),
                 RepositoryOperation.UpdateVersionFiles, workspaceId, contextId, runId, cancellationToken);
@@ -146,7 +151,7 @@ public sealed class DependencyUpdateOrchestrator(
         // Step 2+: Walk every dependency level (up to maxLevel). Do not limit the level walk to the
         // initial reposNeedingWork set - a lower-level csproj commit refreshes GitVersion and can mark
         // higher-level version files out of date; those repos must still be visited for file updates.
-        var levelRepoIds = await GetRepositoryIdsByDependencyLevelAsync(workspaceId, contextId, selectedRepositoryIds: null, OnLevelError, cancellationToken);
+        var levelRepoIds = await GetRepositoryIdsByDependencyLevelAsync(workspaceId, contextId, onlyRepositoryIds, OnLevelError, cancellationToken);
         if (maxLevel.HasValue)
             levelRepoIds = levelRepoIds.Where(x => x.Level <= maxLevel.Value).ToList();
         if (levelRepoIds.Count == 0)
@@ -215,7 +220,9 @@ public sealed class DependencyUpdateOrchestrator(
                 return;
             }
 
-            Action<string> levelProgress = msg => setProgress($"{msg}\nLevel {level}");
+            // The level is the report's stage, shown apart from the one-line message.
+            var levelStage = OperationStage.Level(level, levelRepoIds[^1].Level);
+            Action<string> levelProgress = msg => progress?.Report(new OperationProgress(msg) { Stage = levelStage });
 
             // Version files must be committed first because those commits can change
             // versions consumed by dependency updates at this and higher levels.
@@ -403,7 +410,8 @@ public sealed class DependencyUpdateOrchestrator(
         Action<int, string> onRepoError,
         Action<int, string> onLevelError,
         string? commitMessage,
-        string? runId)
+        string? runId,
+        IReadOnlySet<int>? onlyRepositoryIds)
     {
         var workspace = await workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null)
@@ -416,6 +424,7 @@ public sealed class DependencyUpdateOrchestrator(
             workspaceId, contextId, RepositoryOperation.UpdateVersionFiles, RepositorySubjectSource.Context, cancellationToken);
         var repoIds = workspace.Repositories
             .Where(link => link.Repository != null && !skippedIds.Contains(link.RepositoryId))
+            .Where(link => onlyRepositoryIds == null || onlyRepositoryIds.Contains(link.RepositoryId))
             .Select(link => link.RepositoryId)
             .ToHashSet();
         var outOfDateFileRepoIds = await workspaceRepository.GetRepositoryIdsWithOutOfDateFilesAsync(workspaceId, contextId.Value, cancellationToken);

@@ -661,6 +661,16 @@ internal sealed class ManifestTestFixture : IAsyncDisposable
         new FakeFeatureContextResolver(_contextIsSpecialWorkspace),
         NullLogger<WorkspaceManifestService>.Instance);
 
+    /// <summary>The service with this computer's settings (graymoon.local.json) wired to <paramref name="localSettings"/>.</summary>
+    public WorkspaceManifestService CreateService(WorkspaceLocalSettings localSettings) => new(
+        Factory,
+        new WorkspaceManifestFile(),
+        Bridge,
+        new FakeWorkspacePathResolver(Factory),
+        new FakeFeatureContextResolver(_contextIsSpecialWorkspace),
+        NullLogger<WorkspaceManifestService>.Instance,
+        localSettings);
+
     public static JsonElement ToJson(object value) => JsonSerializer.SerializeToElement(value);
 
     public async Task<Connector> AddConnectorAsync(string name, ConnectorType type, string apiBaseUrl)

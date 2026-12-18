@@ -28,6 +28,20 @@ public sealed class ServiceContainerConventionTests
         Assert.NotSame(tabA.ServiceProvider.GetRequiredService<IToastService>(), tabB.ServiceProvider.GetRequiredService<IToastService>());
     }
 
+    /// <summary>The merge engine of the App as Program.cs builds it (with the MCP core) has the wrap steps: a wrap never throws for want of them.</summary>
+    [Fact]
+    public async Task The_merge_engine_gets_the_wrap_steps_from_the_MCP_core()
+    {
+        var builder = CreateValidatingBuilder();
+        GrayMoon.App.Services.Mcp.McpHosting.AddGrayMoonMcpCore(builder.Services);
+
+        await using var app = builder.Build();
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var engine = Assert.IsType<GrayMoon.App.Services.Merging.WorkspaceMergeOperations>(scope.ServiceProvider.GetRequiredService<GrayMoon.Application.Merging.IWorkspaceMergeOperations>());
+        Assert.True(engine.CanWrap);
+    }
+
     [Fact]
     public void A_singleton_that_injects_a_scoped_service_fails_the_container_build()
     {
@@ -113,12 +127,10 @@ public sealed class SharedLinkWriteConventionTests
                 nameof(WorkspaceRepositoryLink.OutgoingCommits),
             ],
             "Overlays the Feature context's state on links loaded AsNoTracking before a handler filters them; nothing is saved."),
-        ["GrayMoon.App.Repositories.WorkspaceRepository"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
         ["GrayMoon.App.Services.Application.WorkspaceRepositoryOperations"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
-        ["GrayMoon.App.Services.WorkspaceManifest.WorkspaceIncomingRepositories"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
-            "Creates a new link row in its initial NeedsSync state; no context has state for it yet."),
+            "Creates the Workspace repository link row in its initial NeedsSync state; no context has state for it yet."),
+        ["GrayMoon.App.Data.WorkspaceReferenceProjection"] = ([nameof(WorkspaceRepositoryLink.SyncStatus)],
+            "Creates a new Source link row in its initial NeedsSync state (Add, Import, Restore, incoming repositories); no context has state for it yet."),
     };
 
     [Fact]

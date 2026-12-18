@@ -1,0 +1,122 @@
+/* Rules shared by the branch dialogs (BranchModal, SwitchBranchModal, and for the Based-on dropdown also
+   PrepareWorkspaceModal), kept once here instead of copied into each scoped file. Each selector starts with :root
+   so it keeps the specificity of the scoped rule it replaced (the scope attribute counted as one class). */
+
+/* Based-on dropdown. app.css also gives the trigger and the list their frame. */
+:root .new-branch-based-on-trigger {
+    height: calc(1.5em + 0.75rem + 2px);
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-input) !important;
+    box-shadow: none !important;
+}
+
+:root .new-branch-based-on-trigger .text-truncate {
+    color: var(--text-primary);
+}
+
+:root .new-branch-based-on-list {
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-input) !important;
+    box-shadow: none !important;
+    /* Show up to 3 items (py-2 + 1.5em line-height) plus list py-1 and 1px borders. */
+    max-height: calc(3 * (1.5em + 1rem) + 0.5rem + 2px);
+    overflow-y: hidden;
+}
+
+:root .new-branch-based-on-list.new-branch-based-on-list--scroll {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: auto;
+    scrollbar-color: #5a5a5a var(--bg-input, #252526);
+}
+
+:root .new-branch-based-on-list--scroll::-webkit-scrollbar {
+    width: 8px;
+}
+
+:root .new-branch-based-on-list--scroll::-webkit-scrollbar-track {
+    background: var(--bg-input, #252526);
+}
+
+:root .new-branch-based-on-list--scroll::-webkit-scrollbar-thumb {
+    background: #5a5a5a;
+    border-radius: 4px;
+}
+
+:root .new-branch-based-on-list--scroll::-webkit-scrollbar-thumb:hover {
+    background: #6a6a6a;
+}
+
+:root .new-branch-based-on-item {
+    color: var(--text-primary);
+}
+
+:root .new-branch-based-on-item.selected {
+    background-color: var(--bg-active);
+}
+
+:root .new-branch-based-on-item:hover {
+    background-color: var(--bg-hover);
+}
+
+/* Tab count / branch count next to a title: smaller, dark gray. */
+:root .switch-branch-tab-count {
+    font-size: 0.8em;
+    color: #5a5a5a;
+}
+
+/* Shared field block, so the filter and branch name inputs align. */
+:root .switch-branch-field-block .form-label {
+    margin-bottom: 0.5rem;
+}
+
+:root .switch-branch-label-row {
+    margin-bottom: 0.5rem;
+}
+
+/* Branch list (BranchModal, SwitchBranchModal): up to 4 branches, then it scrolls. */
+:root .branch-list {
+    background-color: var(--bg-card);
+    border-color: var(--border-color) !important;
+    max-height: 10.3rem;  /* ~4 branch rows (p-2 + one line each) */
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: auto;
+    scrollbar-color: #5a5a5a var(--bg-card, #252526);
+}
+
+:root .branch-list::-webkit-scrollbar {
+    width: 8px;
+}
+
+:root .branch-list::-webkit-scrollbar-track {
+    background: var(--bg-card, #252526);
+}
+
+:root .branch-list::-webkit-scrollbar-thumb {
+    background: #5a5a5a;
+    border-radius: 4px;
+}
+
+:root .branch-list::-webkit-scrollbar-thumb:hover {
+    background: #6a6a6a;
+}
+
+:root .branch-item {
+    border-bottom: 1px solid var(--border-color);
+    transition: background-color 0.15s ease;
+}
+
+:root .branch-item:last-child {
+    border-bottom: none;
+}
+
+:root .branch-item:hover {
+    background-color: var(--bg-hover) !important;
+}
+
+:root .branch-item.bg-light {
+    background-color: var(--bg-active) !important;
+}

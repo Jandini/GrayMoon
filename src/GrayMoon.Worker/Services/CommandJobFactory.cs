@@ -141,6 +141,8 @@ public sealed class CommandJobFactory
                 ?? throw new ArgumentException("Invalid DiscardWorkspaceRoot args"),
             WorkerHubMethods.WriteRepositoryFile => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.WriteRepositoryFileRequest)
                 ?? throw new ArgumentException("Invalid WriteRepositoryFile args"),
+            WorkerHubMethods.PrepareLocalSettingsFile => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.PrepareLocalSettingsFileRequest)
+                ?? throw new ArgumentException("Invalid PrepareLocalSettingsFile args"),
             WorkerHubMethods.InitCodeGraph => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.InitCodeGraphRequest)
                 ?? throw new ArgumentException("Invalid InitCodeGraph args"),
             WorkerHubMethods.UninitCodeGraph => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.UninitCodeGraphRequest)

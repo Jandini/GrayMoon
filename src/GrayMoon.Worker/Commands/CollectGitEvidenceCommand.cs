@@ -12,7 +12,10 @@ namespace GrayMoon.Worker.Commands;
 /// <summary>
 /// Collects bounded Git evidence for every repository of one AI generation with bounded parallelism (never one task
 /// per file). A repository that cannot be compared gets its own error entry; the others still complete, and the App
-/// decides whether partial coverage is acceptable (it is not for a pull request).
+/// decides whether partial coverage is acceptable (it is not for a pull request). Every git process of the request
+/// passes one gate, so the repositories collected in parallel never multiply the processes they each start. A pull
+/// request request names its <see cref="GitEvidencePhase"/>: the full collection, the cheap discovery, or the
+/// enrichment of selected files between immutable commits.
 /// </summary>
 public sealed class CollectGitEvidenceCommand(GitEvidenceCollector collector, ILogger<CollectGitEvidenceCommand> logger)
     : ICommandHandler<CollectGitEvidenceRequest, CollectGitEvidenceResponse>
@@ -27,21 +30,26 @@ public sealed class CollectGitEvidenceCommand(GitEvidenceCollector collector, IL
         var limits = request.Limits ?? new GitEvidenceLimits();
         var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(root, workspaceName);
         var started = Stopwatch.GetTimestamp();
+        var parallelism = Math.Clamp(request.MaxParallelOperations ?? DefaultParallelism, 1, 32);
+        // An even, fixed share of the total patch budget: the result does not depend on which repository finished first.
+        var patchShare = Math.Min(
+            Math.Max(256, limits.MaxPatchBytesPerRepository),
+            Math.Max(256, limits.MaxTotalPatchBytes / Math.Max(1, repositories.Count)));
 
         var results = new RepositoryGitEvidence[repositories.Count];
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, repositories.Count),
-            new ParallelOptions
-            {
-                MaxDegreeOfParallelism = Math.Clamp(request.MaxParallelOperations ?? DefaultParallelism, 1, 32),
-                CancellationToken = cancellationToken,
-            },
-            async (index, ct) => results[index] = await CollectOneAsync(workspacePath, request, repositories[index], limits, ct));
+        using var gate = new SemaphoreSlim(Math.Clamp(parallelism * 2, 2, 32));
+        using (GitEvidenceCollector.UseProcessGate(gate))
+        {
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, repositories.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = cancellationToken },
+                async (index, ct) => results[index] = await CollectOneAsync(workspacePath, request, repositories[index], limits, patchShare, ct));
+        }
 
         var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         logger.LogInformation(
-            "Git evidence collected. Kind={Kind} Mode={Mode} Repositories={Repositories} Failed={Failed} Files={Files} PatchFiles={PatchFiles} ElapsedMs={ElapsedMs}",
-            request.Kind, request.CommitMode, results.Length, results.Count(r => !r.Success),
+            "Git evidence collected. Kind={Kind} Phase={Phase} Mode={Mode} Repositories={Repositories} Failed={Failed} Unchanged={Unchanged} Files={Files} PatchFiles={PatchFiles} ElapsedMs={ElapsedMs}",
+            request.Kind, request.Phase, request.CommitMode, results.Length, results.Count(r => !r.Success), results.Count(r => r.Unchanged),
             results.Sum(r => r.TotalFiles), results.Sum(r => r.Files.Count(f => f.Patch is not null)), elapsed);
 
         return new CollectGitEvidenceResponse { Repositories = [.. results], ElapsedMs = elapsed };
@@ -52,6 +60,7 @@ public sealed class CollectGitEvidenceCommand(GitEvidenceCollector collector, IL
         CollectGitEvidenceRequest request,
         GitEvidenceRepositoryScope scope,
         GitEvidenceLimits limits,
+        int patchShare,
         CancellationToken cancellationToken)
     {
         var name = scope.RepositoryName?.Trim();
@@ -64,9 +73,11 @@ public sealed class CollectGitEvidenceCommand(GitEvidenceCollector collector, IL
 
         try
         {
-            return request.Kind == GitEvidenceKind.PullRequest
-                ? await collector.CollectPullRequestAsync(repositoryPath, scope, limits, cancellationToken)
-                : await collector.CollectCommitAsync(repositoryPath, scope, request.CommitMode, limits, cancellationToken);
+            if (request.Kind != GitEvidenceKind.PullRequest)
+                return await collector.CollectCommitAsync(repositoryPath, scope, request.CommitMode, limits, cancellationToken);
+            return request.Phase == GitEvidencePhase.Enrichment
+                ? await collector.CollectEnrichmentAsync(repositoryPath, scope, limits, patchShare, cancellationToken)
+                : await collector.CollectPullRequestAsync(repositoryPath, scope, limits, cancellationToken, request.Phase);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -12,15 +12,21 @@ public static class ManagedGitIgnoreSection
     public const string StartMarker = "# <graymoon-repositories>";
     public const string EndMarker = "# </graymoon-repositories>";
 
-    /// <summary>The CodeGraph data folder, ignored as a whole when CodeGraph is on (index, database and its own .gitignore).</summary>
+    /// <summary>
+    /// The CodeGraph data folder, always ignored (index, database and its own .gitignore): whether an index exists is a
+    /// personal choice, so the shared file must not depend on it.
+    /// </summary>
     public const string CodeGraphEntry = "/.codegraph/";
 
-    public static string Apply(string? existingContent, IEnumerable<string> sourceRepositoryNames, bool ignoreCodeGraph = false)
+    /// <summary>The personal settings file (<c>graymoon.local.json</c>), always ignored.</summary>
+    public const string LocalSettingsEntry = GrayMoon.Common.Manifest.WorkspaceLocalManifestFile.IgnoreEntry;
+
+    public static string Apply(string? existingContent, IEnumerable<string> sourceRepositoryNames)
     {
         ArgumentNullException.ThrowIfNull(sourceRepositoryNames);
 
         var newline = Newline(existingContent);
-        var section = BuildSection(sourceRepositoryNames, ignoreCodeGraph, newline);
+        var section = BuildSection(sourceRepositoryNames, newline);
         var content = existingContent ?? string.Empty;
 
         var start = FindMarkerAtLineStart(content, StartMarker, 0);
@@ -46,7 +52,7 @@ public static class ManagedGitIgnoreSection
         return sb.ToString();
     }
 
-    private static string BuildSection(IEnumerable<string> names, bool ignoreCodeGraph, string newline)
+    private static string BuildSection(IEnumerable<string> names, string newline)
     {
         var sb = new StringBuilder();
         sb.Append(StartMarker).Append(newline);
@@ -59,8 +65,8 @@ public static class ManagedGitIgnoreSection
             sb.Append('/').Append(name).Append('/').Append(newline);
         }
 
-        if (ignoreCodeGraph)
-            sb.Append(CodeGraphEntry).Append(newline);
+        sb.Append(CodeGraphEntry).Append(newline);
+        sb.Append(LocalSettingsEntry).Append(newline);
 
         sb.Append(EndMarker);
         return sb.ToString();

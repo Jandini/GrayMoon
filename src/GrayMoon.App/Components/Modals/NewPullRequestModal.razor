@@ -23,7 +23,7 @@
         <div class="modal-dialog modal-lg modal-dialog-centered new-pr-modal-dialog">
             <div class="modal-content">
                 <div class="modal-header">
-                    @* Title no-wrap/ellipsis — same .modal-title--compound convention as BranchModal/SwitchBranchModal/MergePullRequestModal. *@
+                    @* Title no-wrap/ellipsis - same .modal-title--compound convention as BranchModal/SwitchBranchModal/MergePullRequestModal. *@
                     <h5 class="modal-title modal-title--compound">
                         <span class="modal-title__primary">New Pull Request</span>
                         @{
@@ -120,6 +120,17 @@
                                     The title and description were written for a different branch selection.
                                 </div>
                             }
+                            else if (_aiCommitsMoved)
+                            {
+                                <div class="gm-ai-stale mb-2" role="status">
+                                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                                    The branches have new commits since the title and description were written.
+                                    @if (_aiMenu?.Pinned is { IsAvailable: true } && !_aiGenerating)
+                                    {
+                                        <button type="button" class="btn btn-link btn-sm p-0 align-baseline text-nowrap" @onclick="GeneratePullRequestTextAsync">Generate again</button>
+                                    }
+                                </div>
+                            }
                             <div class="mb-3">
                                 <label class="form-label" for="new-pr-title">Title</label>
                                 <input id="new-pr-title"
@@ -214,10 +225,18 @@
                                                         aria-label="@($"Target branch for {target.RepositoryName}")"
                                                         aria-haspopup="listbox"
                                                         aria-expanded="@menuOpen"
-                                                        title="@state.SelectedBase"
+                                                        title="@(string.IsNullOrEmpty(state.SelectedBase) ? state.NoticeDetail : state.SelectedBase)"
                                                         disabled="@(IsBusy || state.IsLoading)"
                                                         @onclick="() => ToggleTargetMenu(target.RepositoryId)">
-                                                    <span class="new-pr-branch-select-text text-truncate">@state.SelectedBase</span>
+                                                    @if (string.IsNullOrEmpty(state.SelectedBase))
+                                                    {
+                                                        @* The parent branch is not on the remote: nothing is preselected, never the default branch instead. *@
+                                                        <span class="new-pr-branch-select-text text-muted fw-normal text-truncate">@(state.Notice ?? "Choose a target")</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="new-pr-branch-select-text text-truncate">@state.SelectedBase</span>
+                                                    }
                                                 </button>
                                                 <span class="new-pr-branch-chevron" aria-hidden="true"></span>
                                                 @if (menuOpen)
@@ -642,6 +661,8 @@
                     IsLoading = resolution.Candidates.Count == 0 && resolution.NeedsRefresh,
                     Candidates = resolution.Candidates,
                     SelectedBase = resolution.SelectedBase,
+                    Notice = resolution.Notice,
+                    NoticeDetail = resolution.NoticeDetail,
                 };
             }
 
@@ -746,6 +767,8 @@
                     IsLoading = false,
                     Candidates = resolution.Candidates,
                     SelectedBase = resolution.SelectedBase,
+                    Notice = resolution.Notice,
+                    NoticeDetail = resolution.NoticeDetail,
                     Error = resolution.Candidates.Count == 0
                         ? (failed.Contains(target.RepositoryId) ? "Could not load branches" : "No target branches available")
                         : null,
@@ -952,6 +975,9 @@
         public bool IsLoading { get; init; }
         public IReadOnlyList<string> Candidates { get; init; } = Array.Empty<string>();
         public string SelectedBase { get; init; } = "";
+        /// <summary>Shown in place of the target while nothing is selected (the parent branch is not on the remote).</summary>
+        public string? Notice { get; init; }
+        public string? NoticeDetail { get; init; }
         public string? Error { get; init; }
     }
 }

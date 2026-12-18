@@ -55,117 +55,10 @@
     box-shadow: 0 0 0 1px var(--focus-ring-outer);
 }
 
-/* Tab count / branch count next to title: smaller, dark gray */
-.switch-branch-tab-count {
-    font-size: 0.8em;
-    color: #5a5a5a;
-}
+/* The tab count, field block, Based-on dropdown and branch list rules are in wwwroot/css/branch-picker.css
+   (shared with BranchModal and PrepareWorkspaceModal). */
 .switch-branch-tabs .switch-branch-tab-count {
     margin-left: 0.2em;
-}
-
-/* Shared field block: same spacing as New Branch so filter and branch name inputs align */
-.switch-branch-field-block .form-label {
-    margin-bottom: 0.5rem;
-}
-.switch-branch-label-row {
-    margin-bottom: 0.5rem;
-}
-
-/* Based-on dropdown (same as Branch modal) */
-.new-branch-based-on-trigger {
-    height: calc(1.5em + 0.75rem + 2px);
-    background-color: var(--bg-input);
-    color: var(--text-primary);
-    border: 1px solid var(--border-input) !important;
-    box-shadow: none !important;
-}
-
-.new-branch-based-on-trigger .text-truncate {
-    color: var(--text-primary);
-}
-
-.new-branch-based-on-list {
-    background-color: var(--bg-input);
-    color: var(--text-primary);
-    border: 1px solid var(--border-input) !important;
-    box-shadow: none !important;
-    /* Show up to 3 items (py-2 + 1.5em line-height) plus list py-1 and 1px borders. */
-    max-height: calc(3 * (1.5em + 1rem) + 0.5rem + 2px);
-    overflow-y: hidden;
-}
-
-.new-branch-based-on-list.new-branch-based-on-list--scroll {
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: auto;
-    scrollbar-color: #5a5a5a var(--bg-input, #252526);
-}
-
-.new-branch-based-on-list--scroll::-webkit-scrollbar {
-    width: 8px;
-}
-
-.new-branch-based-on-list--scroll::-webkit-scrollbar-track {
-    background: var(--bg-input, #252526);
-}
-
-.new-branch-based-on-list--scroll::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
-    border-radius: 4px;
-}
-
-.new-branch-based-on-list--scroll::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
-}
-
-.new-branch-based-on-item {
-    color: var(--text-primary);
-}
-
-.new-branch-based-on-item.selected {
-    background-color: var(--bg-active);
-}
-
-.new-branch-based-on-item:hover {
-    background-color: var(--bg-hover);
-}
-
-/* Branch list: show up to 4 branches then scroll; same gray scrollbar as grids */
-.branch-list {
-    background-color: var(--bg-card);
-    border-color: var(--border-color) !important;
-    max-height: 10.3rem;  /* ~4 branch rows (p-2 + one line each) */
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: auto;
-    scrollbar-color: #5a5a5a var(--bg-card, #252526);
-}
-
-.branch-list::-webkit-scrollbar {
-    width: 8px;
-}
-
-.branch-list::-webkit-scrollbar-track {
-    background: var(--bg-card, #252526);
-}
-
-.branch-list::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
-    border-radius: 4px;
-}
-
-.branch-list::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
-}
-
-.branch-item {
-    border-bottom: 1px solid var(--border-color);
-    transition: background-color 0.15s ease;
-}
-
-.branch-item:last-child {
-    border-bottom: none;
 }
 
 .branch-delete-confirm {
@@ -174,14 +67,6 @@
 }
 .branch-delete-confirm + .branch-item {
     border-top-width: 0;
-}
-
-.branch-item:hover {
-    background-color: var(--bg-hover) !important;
-}
-
-.branch-item.bg-light {
-    background-color: var(--bg-active) !important;
 }
 
 /* Pull Request icon on each branch row (same styling as dependency-level-pr-link in WorkspaceRepositories) */

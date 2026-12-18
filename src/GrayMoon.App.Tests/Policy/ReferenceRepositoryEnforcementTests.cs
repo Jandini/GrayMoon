@@ -66,6 +66,23 @@ public sealed class ReferenceRepositoryEnforcementTests
     }
 
     [Fact]
+    public async Task Only_a_pull_without_push_asks_the_Worker_to_skip_the_push()
+    {
+        await using var ctx = await CreateAsync();
+        var graph = await SeedReferenceProducerAsync(ctx);
+        var special = await ctx.GetSpecialContextIdAsync();
+
+        await using var scope = ctx.CreateScope();
+        var sync = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
+        await sync.PullAsync(ctx.WorkspaceId, special, graph.ConsumerId, null, CancellationToken.None);
+        await sync.PullWithoutPushAsync(ctx.WorkspaceId, special, graph.ConsumerId, null, CancellationToken.None);
+
+        var calls = Calls(ctx, "CommitSyncRepository");
+        Assert.Equal([false, true], calls.Select(call => call.GetProperty("skipPush").GetBoolean()));
+        Assert.All(calls, call => Assert.False(call.GetProperty("pullOnly").GetBoolean()));
+    }
+
+    [Fact]
     public async Task A_pull_of_the_Workspace_repository_is_never_pull_only()
     {
         await using var ctx = await CreateAsync();
@@ -302,6 +319,68 @@ public sealed class ReferenceRepositoryEnforcementTests
         Assert.Equal(RepositoryOperationPolicy.ReferenceMessage, result.ErrorMessage);
         Assert.False(merged.Success);
         Assert.Equal(RepositoryOperationPolicy.ReferenceMessage, merged.Message);
+    }
+
+    [Fact]
+    public async Task A_pull_request_from_a_Feature_is_refused_by_that_Feature_s_read_only_snapshot()
+    {
+        await using var ctx = await CreateAsync();
+        var graph = await SeedReferenceProducerAsync(ctx);
+        var feature = await SeedFeatureAsync(ctx, [new FeatureRepo(graph.ProducerId, Branch: null), new FeatureRepo(graph.ConsumerId)]);
+        // Read only in the Feature only; the Workspace's own link of the consumer is writable.
+        await MarkReferenceSnapshotAsync(ctx, feature, graph.ConsumerId);
+
+        await using var scope = ctx.CreateScope();
+        // The GitHub services are never reached: the Feature's snapshot refuses the request first.
+        var operations = new WorkspacePullRequestOperations(
+            null!,
+            scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
+            scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>());
+
+        var created = await operations.CreateAsync(
+            ctx.WorkspaceId,
+            [
+                new CreatePullRequestRequest
+                {
+                    RepositoryId = graph.ConsumerId,
+                    Owner = "acme",
+                    RepositoryName = ConsumerName,
+                    HeadBranch = "feature/x",
+                    BaseBranch = "main",
+                    Title = "title",
+                },
+            ],
+            progress: null,
+            CancellationToken.None,
+            feature);
+
+        var result = Assert.Single(created);
+        Assert.False(result.Success);
+        Assert.Equal(RepositoryOperationPolicy.ReferenceSnapshotMessage, result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task A_pull_request_merge_from_a_Feature_is_refused_by_that_Feature_s_read_only_snapshot()
+    {
+        await using var ctx = await CreateAsync();
+        var graph = await SeedReferenceProducerAsync(ctx);
+        var feature = await SeedFeatureAsync(ctx, [new FeatureRepo(graph.ProducerId, Branch: null), new FeatureRepo(graph.ConsumerId)]);
+        // Read only in the Feature only; the Workspace's own link of the consumer is writable (security review H-1).
+        await MarkReferenceSnapshotAsync(ctx, feature, graph.ConsumerId);
+
+        await using var scope = ctx.CreateScope();
+        // The merge service is never reached: the Feature's snapshot refuses the request first.
+        var operations = new WorkspacePullRequestOperations(
+            null!,
+            null!,
+            scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>());
+
+        var merged = await operations.MergeAsync(ctx.WorkspaceId, graph.ConsumerId, 7, MergeMethod.Squash, new string('a', 40), CancellationToken.None, feature);
+
+        Assert.False(merged.Success);
+        Assert.Equal(RepositoryOperationPolicy.ReferenceSnapshotMessage, merged.Message);
     }
 
     [Fact]

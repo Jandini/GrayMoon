@@ -1,4 +1,6 @@
 using GrayMoon.App.Services;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 
 namespace GrayMoon.App.Components.Pages;
 
@@ -28,6 +30,10 @@ public sealed partial class WorkspaceRepositories
     /// try/catch skeleton that handles OperationCanceledException and general Exception
     /// according to the supplied options.
     /// </summary>
+    /// <remarks>
+    /// The job takes the Workspace (structural) lock: <see cref="PageJobKey"/> is the path. Work that touches only the
+    /// selected context's checkouts uses <see cref="StartContextPageJob"/> instead.
+    /// </remarks>
     private void StartPageJob(
         string label,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
@@ -37,7 +43,47 @@ public sealed partial class WorkspaceRepositories
         if (options.NeedsWorker && WorkerNotice.RefuseIfUnavailable())
             return;
 
-        JobService.StartJob(PageJobKey, label, async (job, ct) =>
+        JobService.StartJob(PageJobKey, label, WrapPageJob(work, options));
+    }
+
+    /// <summary>
+    /// Like <see cref="StartPageJob"/>, for an intent that is per-context (<paramref name="descriptor"/> is not
+    /// structural): the job locks only <paramref name="contextId"/>, which the caller captured when it queued the job,
+    /// so work in another context of the Workspace runs at the same time. The key is that context's Repositories key
+    /// (<see cref="WorkspaceJobKeys.RepositoriesContextKey"/>), which the overlay finds from the page's URL.
+    /// </summary>
+    private void StartContextPageJob(
+        string label,
+        OperationDescriptor descriptor,
+        WorkspaceFeatureContextId contextId,
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        PageJobOptions? options = null)
+    {
+        options ??= new PageJobOptions();
+        if (options.NeedsWorker && WorkerNotice.RefuseIfUnavailable())
+            return;
+
+        StartContextJob(label, descriptor, contextId, WrapPageJob(work, options));
+    }
+
+    /// <summary>Starts <paramref name="work"/> as-is under the context's key and lock (see <see cref="StartContextPageJob"/>).</summary>
+    private void StartContextJob(
+        string label,
+        OperationDescriptor descriptor,
+        WorkspaceFeatureContextId contextId,
+        Func<BackgroundJobHandle, CancellationToken, Task> work)
+    {
+        if (descriptor.Structural)
+            throw new ArgumentException($"'{descriptor.Intent}' is structural; start it with StartPageJob.", nameof(descriptor));
+
+        // _isFeatureContext is read together with the caller's captured context id, before any await.
+        var key = WorkspaceJobKeys.RepositoriesContextKey(WorkspaceId, contextId.Value, _isFeatureContext);
+        JobService.StartWorkspaceJob(key, label, descriptor, OperationScope.Context(WorkspaceId, contextId), work);
+    }
+
+    private Func<BackgroundJobHandle, CancellationToken, Task> WrapPageJob(
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        PageJobOptions options) => async (job, ct) =>
         {
             try
             {
@@ -69,6 +115,5 @@ public sealed partial class WorkspaceRepositories
                 options.OnError?.Invoke(ex);
                 throw;
             }
-        });
-    }
+        };
 }

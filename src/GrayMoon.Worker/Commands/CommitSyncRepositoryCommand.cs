@@ -72,8 +72,8 @@ public sealed class CommitSyncRepositoryCommand(
         var branch = integrate.Branch!;
         var outgoing = integrate.Outgoing;
 
-        // A read-only repository is never pushed, whatever its counts say.
-        if (request.PullOnly)
+        // A read-only repository is never pushed, whatever its counts say; neither is a pull that asked not to push.
+        if (request.PullOnly || request.SkipPush)
             return await BuildStateResponseAsync(repoPath, request, branch, success: true, mergeConflict: false, errorMessage: null, cancellationToken);
 
         if (!outgoing.HasValue || outgoing.Value <= 0)

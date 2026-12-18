@@ -154,13 +154,14 @@ public sealed class WorkspaceUpdateAndPushOperations(
 
         Action<int, string> repoError = (id, message) => observer?.SetRepositoryError?.Invoke(id, message);
         Action<int, string> levelError = (level, message) => observer?.SetLevelError?.Invoke(level, message);
-        Action<string> report = message => observer?.ReportProgress?.Invoke(message);
+        var report = ProgressOf(observer);
 
         try
         {
             var pipeline = await updateOperations.UpdateAndPushAsync(
-                workspaceId, contextId, cancellationToken, report, repoError, levelError,
-                start.CommitMessage, start.IncludeDepsInCommitMessage, start.MaxLevel, start.RestorePackages, runId);
+                workspaceId, contextId, cancellationToken, report.Report, repoError, levelError,
+                start.CommitMessage, start.IncludeDepsInCommitMessage, start.MaxLevel, start.RestorePackages, runId,
+                onLevel: observer?.ReportLevel);
 
             if (pipeline.Pipelined)
                 return FromPipeline(start, runId, pipeline);
@@ -169,7 +170,7 @@ public sealed class WorkspaceUpdateAndPushOperations(
             logger.LogInformation("[UpdateAndPush {RunId}] Workspace {WorkspaceId}: pipeline not possible, running the sequential update then synchronized push.", runId, workspaceId);
 
             var update = await updateOperations.UpdateAsync(
-                workspaceId, contextId, cancellationToken, new SynchronousProgress(report), repoError, levelError,
+                workspaceId, contextId, cancellationToken, report, repoError, levelError,
                 repoIdsToUpdate: null,
                 commitMessage: start.CommitMessage,
                 includeDepsInCommitMessage: start.IncludeDepsInCommitMessage,
@@ -179,7 +180,7 @@ public sealed class WorkspaceUpdateAndPushOperations(
             if (!update.Success)
                 return Finish(start, runId, UpdateAndPushStatus.UpdateFailed, "Update stopped. Nothing was pushed.", update: update);
 
-            var plan = await pushOperations.GetPlanAsync(workspaceId, contextId, start.MaxLevel, cancellationToken, new SynchronousProgress(report));
+            var plan = await pushOperations.GetPlanAsync(workspaceId, contextId, start.MaxLevel, cancellationToken, report);
             if (plan.StopMessage is { } stopMessage)
                 return Finish(start, runId, UpdateAndPushStatus.PushFailed, stopMessage, update: update);
             if (!plan.HasUnpushed || plan.RepositoryIds.Count == 0)
@@ -189,7 +190,7 @@ public sealed class WorkspaceUpdateAndPushOperations(
             {
                 var push = await pushOperations.PushAsync(
                     workspaceId, contextId, plan.RepositoryIds, synchronizedPush: true, plan.RequiredPackageIds,
-                    new SynchronousProgress(report), update.SyncedRepoIds, cancellationToken, runId, start.RestorePackages);
+                    report, update.SyncedRepoIds, cancellationToken, runId, start.RestorePackages);
                 return FromSequentialPush(start, runId, update, push, plan.RepositoryIds.Count);
             }
             catch (SynchronizedPushNotPossibleException ex)
@@ -229,12 +230,12 @@ public sealed class WorkspaceUpdateAndPushOperations(
         var workspaceId = approval.WorkspaceId;
         var contextId = approval.ContextId;
         var recorder = outcomes.Begin(workspaceId, contextId, OperationName, runId);
-        Action<string> report = message => observer?.ReportProgress?.Invoke(message);
+        var report = ProgressOf(observer);
 
         try
         {
             // Never reuse the old plan: push only what is still pending and approved.
-            var plan = await pushOperations.GetPlanAsync(workspaceId, contextId, pending.MaxLevel, cancellationToken, new SynchronousProgress(report));
+            var plan = await pushOperations.GetPlanAsync(workspaceId, contextId, pending.MaxLevel, cancellationToken, report);
             if (plan.StopMessage is { } stopMessage)
                 return Finish(approval, runId, UpdateAndPushStatus.PushFailed, stopMessage);
             var repositoryIds = plan.RepositoryIds.Where(pending.RepositoryIds.Contains).ToHashSet();
@@ -243,13 +244,13 @@ public sealed class WorkspaceUpdateAndPushOperations(
 
             var push = await pushOperations.PushAsync(
                 workspaceId, contextId, repositoryIds, synchronizedPush: false, plan.RequiredPackageIds,
-                new SynchronousProgress(report), pending.SyncedRepoIds, cancellationToken, runId, pending.RestorePackages);
+                report, pending.SyncedRepoIds, cancellationToken, runId, pending.RestorePackages);
 
             if (!push.Success)
                 return Finish(approval, runId, UpdateAndPushStatus.PushFailed, PushOperationResult.Describe(push), push: push);
 
             if (pending.RestorePackages && pending.SyncedRepoIds.Count > 0)
-                await updateOperations.RestoreSyncedPackagesAsync(workspaceId, contextId, pending.SyncedRepoIds, new SynchronousProgress(report), cancellationToken);
+                await updateOperations.RestoreSyncedPackagesAsync(workspaceId, contextId, pending.SyncedRepoIds, report, cancellationToken);
 
             return Finish(approval, runId, UpdateAndPushStatus.Completed, "Update and Push completed.", push: push, pushedRepoCount: repositoryIds.Count);
         }
@@ -309,4 +310,14 @@ public sealed class WorkspaceUpdateAndPushOperations(
 
     private static string NothingToPushSummary(int? maxLevel)
         => maxLevel is { } level ? $"Up to Level {level} updated. Nothing to push." : "Update complete. Nothing to push.";
+
+    /// <summary>The observer's progress sink: the whole record when it takes one, else the message only.</summary>
+    private static IProgress<OperationProgress> ProgressOf(UpdateAndPushObserver? observer)
+        => new SynchronousOperationProgress(p =>
+        {
+            if (observer?.Report is { } report)
+                report(p);
+            else
+                observer?.ReportProgress?.Invoke(p.Message);
+        });
 }

@@ -1,3 +1,4 @@
+using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services;
@@ -150,7 +151,7 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Fetching branches...", async (job, ct) =>
+        StartContextPageJob("Fetching branches...", OperationDescriptors.RepositoriesFetchBranches, jobContextId, async (job, ct) =>
         {
             var outcome = await ScopedExecutor.ExecuteAsync<IWorkspaceBranchOperations, BranchHttpOutcome>(
                 svc => svc.RefreshBranchesAsync(WorkspaceId, jobContextId, repositoryId, ct));
@@ -183,7 +184,12 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || IsJobRunning)
             return;
 
+        // Captured before the first await: the user can switch context while the links load.
+        var jobContextId = RequireSelectedContextId();
+        var jobContextGeneration = _contextGeneration;
         var allLinks = await GetAllLinksForOperationAsync();
+        if (jobContextGeneration != _contextGeneration)
+            return;
         var repoIds = allLinks
             .Select(wr => wr.RepositoryId)
             .Distinct()
@@ -191,8 +197,7 @@ public sealed partial class WorkspaceRepositories
         if (repoIds.Count == 0)
             return;
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Fetching branches...", async (job, ct) =>
+        StartContextPageJob("Fetching branches...", OperationDescriptors.RepositoriesFetchBranches, jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<WorkspaceBranchHandler, WorkspaceBranchBulkResult>(
                 svc => svc.FetchBranchesForWorkspaceAsync(

@@ -80,6 +80,23 @@
                         }
                     </div>
                 }
+                @if (result.Actions is { Count: > 0 } actions)
+                {
+                    <div class="d-flex flex-nowrap gap-2 mt-2">
+                        @foreach (var action in actions)
+                        {
+                            @if (action.Href is not null)
+                            {
+                                <a class="btn btn-sm btn-outline-secondary text-nowrap" href="@action.Href" @onclick="() => Corner.Close(result.Key)">@action.Label</a>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-sm @(action.Danger ? "btn-outline-danger" : "btn-outline-secondary") text-nowrap"
+                                        @onclick="() => RunAction(result.Key, action)">@action.Label</button>
+                            }
+                        }
+                    </div>
+                }
             </div>
             <button type="button" class="gm-callout__close" aria-label="Close" title="Close" @onclick="() => Corner.Close(result.Key)">
                 <i class="bi bi-x-lg" aria-hidden="true"></i>
@@ -89,6 +106,12 @@
 </div>
 
 @code {
+    private void RunAction(string key, CornerAction action)
+    {
+        Corner.Close(key);
+        action.OnClick?.Invoke();
+    }
+
     // IToastService and MessageCornerService are scoped: one instance per circuit (browser tab), so what this tab's
     // pages raise shows in this tab only. This component is the single subscriber to them in the circuit.
     private readonly object _timerGate = new();

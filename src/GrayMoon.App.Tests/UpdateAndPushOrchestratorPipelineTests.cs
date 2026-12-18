@@ -27,7 +27,7 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
     }
 
     private static Task<UpdateAndPushResult> Run(
-        UpdateAndPushOrchestrator orchestrator, Action<int, string>? levelError = null, Action<string>? overlay = null)
+        UpdateAndPushOrchestrator orchestrator, Action<int, string>? levelError = null, Action<OperationProgress>? overlay = null)
         => orchestrator.RunAsync(WorkspaceId, Context, CancellationToken.None, overlay ?? (_ => { }), (_, _) => { }, levelError ?? ((_, _) => { }));
 
     [Fact]
@@ -250,7 +250,8 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
             int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken, IProgress<OperationProgress>? progress,
             Action<int, string> onRepoError, Action<int, string> onLevelError, Action? onAppSideComplete = null,
             IReadOnlySet<int>? repoIdsToUpdate = null, string? commitMessage = null, bool includeDepsInCommitMessage = true,
-            int? maxLevel = null, string? runId = null, Func<DependencyLevelCompletion, Task>? onLevelCompleted = null)
+            int? maxLevel = null, string? runId = null, Func<DependencyLevelCompletion, Task>? onLevelCompleted = null,
+            IReadOnlySet<int>? onlyRepositoryIds = null)
         {
             RunCount++;
             if (ReportAtStart != null)
@@ -307,6 +308,8 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
             }
         }
 
+        private Action<int, IReadOnlyList<int>>? _onLevelPushed;
+
         /// <summary>What the lane reports as left out by policy.</summary>
         public IReadOnlyList<RepositorySkip> Skipped { get; init; } = [];
 
@@ -315,10 +318,12 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
 
         public Task<int> RunPushLaneAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, ChannelReader<DependencyLevelCompletion> completedLevels,
-            Action<string>? onProgressMessage = null, Action<int, string>? onRepoError = null, Action<int, string>? onLevelError = null,
+            IProgress<OperationProgress>? progress = null, Action<int, string>? onRepoError = null, Action<int, string>? onLevelError = null,
             bool restorePackages = true, string? runId = null, CancellationToken cancellationToken = default,
-            Action<IReadOnlyList<RepositorySkip>>? onSkipped = null)
+            Action<IReadOnlyList<RepositorySkip>>? onSkipped = null,
+            Action<int, IReadOnlyList<int>>? onLevelPushed = null)
         {
+            _onLevelPushed = onLevelPushed;
             onSkipped?.Invoke(Skipped);
             // Ended is signalled only once the returned task is complete. Signalling it from inside the method let a
             // waiter run while the task still looked unfinished to the orchestrator, and one more level was committed.
@@ -358,6 +363,7 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
                         onRepoError?.Invoke(completion.Level, $"Package restore failed for repo-{completion.Level}: error NU1101");
 
                     pushed += completion.RepoIds.Count;
+                    _onLevelPushed?.Invoke(completion.Level, completion.RepoIds.Order().ToList());
                 }
 
                 Finished = true;

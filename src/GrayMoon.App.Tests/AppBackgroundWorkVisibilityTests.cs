@@ -87,6 +87,9 @@ public sealed class AppBackgroundWorkVisibilityTests
         var badge = File.ReadAllText(Path.Combine(components, "Shared", "WorkerStatusBadge.razor"));
         Assert.Contains("AppBackgroundWork.OnStateChanged(OnQueueStateChanged)", badge);
         Assert.Contains("AppBackgroundWork.RemoveStateChanged(OnQueueStateChanged)", badge);
+        // The coordinator is a singleton: the badge's AI "running" handler must leave with the tab.
+        Assert.Contains("Operations.Changed += OnOperationChanged", badge);
+        Assert.Contains("Operations.Changed -= OnOperationChanged", badge);
 
         var page = File.ReadAllText(Path.Combine(components, "Pages", "WorkspaceRepositories.razor.cs"));
         Assert.Contains("AppBackgroundWork.OnStateChanged(OnQueueStateChanged)", page);

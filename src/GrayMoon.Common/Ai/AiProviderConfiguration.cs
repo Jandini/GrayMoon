@@ -88,6 +88,18 @@ public static partial class AiProviderConfiguration
     }
 
     /// <summary>
+    /// True when <paramref name="ai"/> leaves nothing to record for <paramref name="providerId"/>: its one entry names a
+    /// model, or the provider is listed more than once (a configuration error that is left alone).
+    /// </summary>
+    public static bool NamesModel(WorkspaceManifestAi? ai, string providerId)
+    {
+        var entries = (ai?.Providers ?? [])
+            .Where(p => string.Equals(p.Provider, providerId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return entries.Count > 1 || (entries.Count == 1 && !string.IsNullOrWhiteSpace(entries[0].Model));
+    }
+
+    /// <summary>
     /// The section with <paramref name="providerId"/> recorded as in use with the model a run sent (null when the CLI
     /// default was used). A provider that is not listed gets an entry at the end; an entry without a model gets the
     /// model; an entry that names a model stays as written, and so does every other entry. Returns
