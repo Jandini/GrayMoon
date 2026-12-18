@@ -576,7 +576,7 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
                 active.outgoing.addClass('deps-outgoing');
                 active.incoming.intersection(active.outgoing).addClass('deps-both');
                 root.addClass('deps-selected');
-                if (selected) selected.addClass('deps-selected');
+                if (selected) selected.removeClass('deps-muted').addClass('deps-selected');
             }
         });
     }
@@ -703,7 +703,9 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: cy.pan() };
         var restore = !value && focused ? overviewViewport : null;
         if (restore) overviewViewport = null;
-        focused = value; pathResult = null; refresh();
+        focused = value; pathResult = null;
+        cy.autoungrabify(focused);
+        refresh();
         if (restore) cy.viewport(restore);
     }
     function clear() {
@@ -726,8 +728,10 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
     }
     container.parentElement.addEventListener('keydown', onKey);
     return { dispose: function () {
-        container.parentElement.removeEventListener('keydown', onKey);
-        container.parentElement.classList.remove('deps-explorer-open');
+        if (container.parentElement) {
+            container.parentElement.removeEventListener('keydown', onKey);
+            container.parentElement.classList.remove('deps-explorer-open');
+        }
         if (panel) { panel.hidden = true; panel.replaceChildren(); }
     }};
 }

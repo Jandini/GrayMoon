@@ -33,6 +33,9 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Dependency explorer JavaScript tests
+        run: node --test dev/dependency-explorer.test.cjs
+
       - name: Restore dotnet tools
         run: dotnet tool restore
 

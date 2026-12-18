@@ -27,7 +27,12 @@ public sealed class ExploreCodeGraphCommand(CodeGraphCli codeGraph, ICommandLine
         if (executable is null) return Result("NotInstalled", "CodeGraph is not installed on the Worker.");
         if (codeGraph.IsInitRunning(root)) return Result("Indexing", "CodeGraph is indexing this context.");
         if (!CodeGraphCli.IsInitialized(root)) return Result("NotIndexed", "Enable or build CodeGraph in the workspace or feature settings.");
-        if (request.Operation == "status") return Result("Ready");
+        if (request.Operation == "status")
+        {
+            if (!string.IsNullOrWhiteSpace(request.Scope) && !Within(root, Path.GetFullPath(request.Scope)))
+                return Result("Unavailable", "The repository is outside the indexed context.");
+            return Result("Ready");
+        }
 
         try
         {

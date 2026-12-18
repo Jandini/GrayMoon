@@ -150,6 +150,10 @@
                     <span class="deps-explorer-message" role="status">@(_codeBusy ? "Querying CodeGraph…" : _codeStatus)</span>
                 </form>
             }
+            @if (_codeScope == null && (_codeBusy || _projectBusy))
+            {
+                <p class="deps-explorer-message" role="status">@(_codeBusy ? "Checking CodeGraph…" : "Loading project graph…")</p>
+            }
             @if (_explorerMessage != null)
             {
                 <p class="deps-explorer-message" role="status">@_explorerMessage</p>
@@ -219,6 +223,7 @@
     private string _codeSearch = string.Empty;
     private string? _codeStatus;
     private bool _codeBusy;
+    private bool _projectBusy;
     private CancellationTokenSource? _codeRequest;
 
     private bool HasSearchFilter => !string.IsNullOrWhiteSpace(searchTerm);
@@ -483,13 +488,14 @@
     [JSInvokable]
     public async Task OnExploreRepository(string id)
     {
-        if (_disposed || isLoading || _selectedContextId is not { } contextId ||
+        if (_disposed || isLoading || _projectBusy || _codeBusy || _selectedContextId is not { } contextId ||
             !int.TryParse(id, out var repositoryId) ||
             graph?.Nodes.FirstOrDefault(n => n.RepositoryId == repositoryId) is not { } repository)
             return;
 
         var generation = _contextBinding.Generation;
         var revision = ++_explorerRequest;
+        _projectBusy = true;
         _explorerMessage = null;
         try
         {
@@ -522,7 +528,8 @@
         }
         finally
         {
-            if (!_disposed && _contextBinding.IsCurrent(generation))
+            _projectBusy = false;
+            if (!_disposed)
                 await InvokeAsync(StateHasChanged);
         }
     }
@@ -541,7 +548,7 @@
     public async Task OnOpenCodeExplorer(string kind, string id)
     {
         if (_disposed || isLoading || _selectedContextId is not { } contextId ||
-            !int.TryParse(id, out var entityId) || workspace == null || _codeBusy)
+            !int.TryParse(id, out var entityId) || workspace == null || _codeBusy || _projectBusy)
             return;
 
         var generation = _contextBinding.Generation;
