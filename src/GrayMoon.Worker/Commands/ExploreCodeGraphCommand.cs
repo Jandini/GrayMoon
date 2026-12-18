@@ -16,7 +16,7 @@ public sealed class ExploreCodeGraphCommand(CodeGraphCli codeGraph, ICommandLine
     private const int VisibleLimit = 50;
     private const int CallLimit = 30;
     private const int MaxJsonLength = 2_000_000;
-    private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(12);
 
     public async Task<ExploreCodeGraphResponse> ExecuteAsync(ExploreCodeGraphRequest request, CancellationToken cancellationToken = default)
     {

@@ -251,3 +251,6 @@
 .deps-explorer-section.outgoing h4 { color: #63c8ed; }
 
 .deps-explorer-message { font-size: .8rem; color: #a1a1aa; margin: .35rem 0; }
+
+.deps-code-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin-top: .5rem; }
+.deps-code-toolbar input { flex: 1 1 14rem; min-width: 8rem; max-width: 32rem; }

@@ -1,6 +1,9 @@
 @page "/workspaces/{WorkspaceId:int}/dependencies"
 @rendermode InteractiveServer
 @using GrayMoon.App.Models
+@using GrayMoon.Abstractions.Worker
+@using GrayMoon.App.Services.Worker
+@using GrayMoon.Application.WorkspaceManifest
 @using GrayMoon.App.Repositories
 @using GrayMoon.App.Services
 @using GrayMoon.App.Components.Shared
@@ -15,6 +18,9 @@
 @inject IWorkspacePageAccessResolver PageAccess
 @inject IJSRuntime JSRuntime
 @inject IWorkspaceFeatureContextResolver ContextResolver
+@inject IWorkspaceContextPathResolver ContextPaths
+@inject IWorkerBridge WorkerBridge
+@inject IWorkspaceManifestService WorkspaceManifestService
 @inject ILogger<WorkspaceDependencies> Logger
 @using WorkspaceModel = GrayMoon.App.Models.Workspace
 @implements IAsyncDisposable
@@ -33,7 +39,11 @@
                         {
                             var (nodeCount, edgeCount) = GetFilteredCounts();
                             var searchNote = HasSearchFilter ? " - matching search" : "";
-                            @if (_projectGraph != null)
+                            @if (_codeScope != null)
+                            {
+                                <span>Code · @_codeScope.Label</span>
+                            }
+                            else if (_projectGraph != null)
                             {
                                 <span>Projects in @_projectRepositoryName | @_projectGraph.Nodes.Count projects | @_projectGraph.Edges.Count references</span>
                             }
@@ -67,12 +77,16 @@
                                            InputId="workspace-dependencies-search"
                                            InputAdditionalClass="workspace-grid-search"
                                            Placeholder="Search repositories (shows each match and its dependency tree)..."
-                                           Disabled="@(isLoading || graph == null || _projectGraph != null)"
+                                           Disabled="@(isLoading || graph == null || _projectGraph != null || _codeScope != null)"
                                            AutoFocus="true"
                                            OnCommandKeyDown="OnSearchKeyDown"
                                            OnClear="ClearSearchFilter" />
                     </WorkspaceContextBar>
-                    @if (_projectGraph != null)
+                    @if (_codeScope != null)
+                    {
+                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="CloseCodeExplorer">← @(_projectGraph != null ? "Projects" : "Repositories")</button>
+                    }
+                    else if (_projectGraph != null)
                     {
                         <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="ReturnToRepositories">← Repositories</button>
                     }
@@ -127,6 +141,15 @@
                     }
                 </div>
             </div>
+            @if (_codeScope != null)
+            {
+                <form class="deps-code-toolbar" @onsubmit="SearchCodeAsync" @onsubmit:preventDefault>
+                    <input class="form-control form-control-sm" aria-label="Search indexed symbols" placeholder="Search classes, interfaces or methods…" @bind="_codeSearch" @bind:event="oninput" maxlength="160" />
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" disabled="@(_codeBusy || string.IsNullOrWhiteSpace(_codeSearch))">Search</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ReturnToCodeSearch" disabled="@(_codeSearchResults == null || _codeBusy)">Search results</button>
+                    <span class="deps-explorer-message" role="status">@(_codeBusy ? "Querying CodeGraph…" : _codeStatus)</span>
+                </form>
+            }
             @if (_explorerMessage != null)
             {
                 <p class="deps-explorer-message" role="status">@_explorerMessage</p>
@@ -149,7 +172,11 @@
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No dependencies to display. Sync repositories to discover projects and dependencies.</p>
                 }
-                else if (_projectGraph == null && NoRepositoriesMatchSearch)
+                else if (_codeScope != null && (_codeSlice == null || _codeSlice.Nodes.Count == 0))
+                {
+                    <p class="dependencies-empty-message text-muted text-center mb-0">@(_codeBusy ? "Querying CodeGraph…" : _codeSlice == null ? "Search for a class, interface or method to explore the index." : "No matching indexed symbols in this scope.")</p>
+                }
+                else if (_codeScope == null && _projectGraph == null && NoRepositoriesMatchSearch)
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No repositories match your search.</p>
                 }
@@ -184,6 +211,15 @@
     private string? _explorerMessage;
     private int _explorerRevision;
     private bool _disposed;
+    private int _explorerRequest;
+    private sealed record CodeScope(string Root, string RepositoryPath, string? ProjectFile, string Label);
+    private CodeScope? _codeScope;
+    private ExploreCodeGraphResponse? _codeSlice;
+    private ExploreCodeGraphResponse? _codeSearchResults;
+    private string _codeSearch = string.Empty;
+    private string? _codeStatus;
+    private bool _codeBusy;
+    private CancellationTokenSource? _codeRequest;
 
     private bool HasSearchFilter => !string.IsNullOrWhiteSpace(searchTerm);
 
@@ -346,7 +382,31 @@
             }
             catch { /* ignore */ }
 
-            if (_projectGraph is { } projects)
+            if (_codeScope != null)
+            {
+                if (_codeSlice is { Nodes.Count: > 0 } slice)
+                {
+                    try
+                    {
+                        var nodes = slice.Nodes.Select(n => new
+                        {
+                            id = "symbol:" + n.Id,
+                            label = n.Name,
+                            fullName = $"{n.Name} · {n.FilePath}:{n.StartLine}",
+                            nodeType = n.Kind switch { "interface" => "interface", "method" or "function" => "method", "class" or "struct" or "record" => "class", _ => "other" }
+                        }).ToList();
+                        var edges = slice.Edges.Select(e => new { source = "symbol:" + e.Source, target = "symbol:" + e.Target }).ToList();
+                        var roots = nodes.Select(n => n.id).Except(edges.Select(e => e.target)).ToList();
+                        await JSRuntime.InvokeVoidAsync("renderCytoscapeGraph", GraphContainerId, nodes, edges, roots,
+                            null, null, null, LayoutDotNetRef, "symbol");
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogWarning(ex, "Code graph render failed for workspace {WorkspaceId}", WorkspaceId);
+                    }
+                }
+            }
+            else if (_projectGraph is { } projects)
             {
                 try
                 {
@@ -429,19 +489,18 @@
             return;
 
         var generation = _contextBinding.Generation;
-        var revision = ++_explorerRevision;
+        var revision = ++_explorerRequest;
         _explorerMessage = null;
         try
         {
             var all = await WorkspaceProjectRepository.GetDependencyGraphAsync(WorkspaceId, contextId);
-            if (_disposed || revision != _explorerRevision || !_contextBinding.IsCurrent(generation)) return;
+            if (_disposed || revision != _explorerRequest || !_contextBinding.IsCurrent(generation)) return;
             var ownIds = all.Nodes.Where(n => string.Equals(n.RepositoryName, repository.RepositoryName, StringComparison.OrdinalIgnoreCase))
                 .Select(n => n.ProjectId).ToHashSet();
             if (ownIds.Count == 0)
             {
                 _explorerMessage = "No discovered .NET projects in " + repository.RepositoryName + ".";
                 // No view change: leave the existing graph and selection intact.
-                _explorerRevision--;
                 return;
             }
             var edges = all.Edges.Where(e => ownIds.Contains(e.DependentProjectId) || ownIds.Contains(e.ReferencedProjectId)).ToList();
@@ -451,14 +510,14 @@
             _projectGraph = new ProjectDependencyGraph(nodes,
                 edges.Where(e => present.Contains(e.DependentProjectId) && present.Contains(e.ReferencedProjectId)).ToList());
             _projectRepositoryName = repository.RepositoryName;
+            _explorerRevision++;
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Could not explore projects for {Repository}", repository.RepositoryName);
-            if (!_disposed && revision == _explorerRevision && _contextBinding.IsCurrent(generation))
+            if (!_disposed && revision == _explorerRequest && _contextBinding.IsCurrent(generation))
             {
                 _explorerMessage = "Could not load the project graph.";
-                _explorerRevision--;
             }
         }
         finally
@@ -470,8 +529,177 @@
 
     private void ReturnToRepositories()
     {
+        CloseCodeExplorer();
+        _explorerRequest++;
         _projectGraph = null;
         _projectRepositoryName = null;
+        _explorerMessage = null;
+        _explorerRevision++;
+    }
+
+    [JSInvokable]
+    public async Task OnOpenCodeExplorer(string kind, string id)
+    {
+        if (_disposed || isLoading || _selectedContextId is not { } contextId ||
+            !int.TryParse(id, out var entityId) || workspace == null || _codeBusy)
+            return;
+
+        var generation = _contextBinding.Generation;
+        var revision = ++_explorerRequest;
+        var cts = BeginCodeRequest();
+        var ct = cts.Token;
+        _explorerMessage = null;
+        try
+        {
+            if (await WorkspaceManifestService.GetCodeGraphSwitchAsync(WorkspaceId, ct) == false)
+            {
+                if (CurrentCodeRequest(generation, revision, ct))
+                    _explorerMessage = "CodeGraph is disabled in workspace settings.";
+                return;
+            }
+            int repositoryId;
+            string? projectFile = null;
+            string label;
+            if (kind == "repository" && graph?.Nodes.FirstOrDefault(n => n.RepositoryId == entityId) is { } repo)
+            {
+                repositoryId = repo.RepositoryId;
+                label = repo.RepositoryName;
+            }
+            else if (kind == "project" && _projectGraph?.Nodes.Any(n => n.ProjectId == entityId) == true)
+            {
+                var projects = await WorkspaceProjectRepository.GetByWorkspaceIdAsync(WorkspaceId, contextId, ct);
+                var project = projects.FirstOrDefault(p => p.ProjectId == entityId && !p.IsGenerated);
+                if (project == null)
+                {
+                    if (CurrentCodeRequest(generation, revision, ct))
+                        _explorerMessage = "This project has no physical source project.";
+                    return;
+                }
+                repositoryId = project.RepositoryId;
+                projectFile = project.ProjectFilePath;
+                label = project.ProjectName;
+            }
+            else return;
+            if (!CurrentCodeRequest(generation, revision, ct)) return;
+            var link = workspace.Repositories.FirstOrDefault(l => l.RepositoryId == repositoryId);
+            if (link == null) return;
+            var root = await ContextPaths.GetContextRootAsync(contextId, ct);
+            var scope = await ContextPaths.GetRepositoryPathAsync(contextId, link.WorkspaceRepositoryId, ct);
+            var response = await QueryCodeAsync(new { root, scope, operation = "status" }, ct);
+            if (!CurrentCodeRequest(generation, revision, ct)) return;
+            if (response.Outcome != "Ready")
+            {
+                _explorerMessage = response.Message ?? "CodeGraph is unavailable for this context.";
+                return;
+            }
+            _codeScope = new CodeScope(root, scope, projectFile, label);
+            _codeSlice = _codeSearchResults = null;
+            _codeSearch = string.Empty;
+            _codeStatus = "Indexed symbols · search to explore";
+            _explorerRevision++;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not open CodeGraph explorer");
+            if (CurrentCodeRequest(generation, revision, ct)) _explorerMessage = "CodeGraph is unavailable for this context.";
+        }
+        finally { await FinishCodeRequestAsync(cts); }
+    }
+
+    private async Task SearchCodeAsync()
+    {
+        if (_codeScope is not { } scope || _codeBusy || string.IsNullOrWhiteSpace(_codeSearch)) return;
+        await LoadCodeSliceAsync(new { root = scope.Root, scope = scope.RepositoryPath, projectFile = scope.ProjectFile,
+            operation = "search", search = _codeSearch.Trim() }, true);
+    }
+
+    [JSInvokable]
+    public async Task OnExploreSymbol(string id)
+    {
+        if (_disposed || _codeBusy || _codeScope is not { } scope || !id.StartsWith("symbol:", StringComparison.Ordinal) ||
+            _codeSlice?.Nodes.FirstOrDefault(n => n.Id == id[7..]) is not { } symbol) return;
+        await LoadCodeSliceAsync(new { root = scope.Root, operation = "calls", symbol }, false);
+    }
+
+    private async Task LoadCodeSliceAsync(object args, bool search)
+    {
+        var generation = _contextBinding.Generation;
+        var revision = ++_explorerRequest;
+        var cts = BeginCodeRequest();
+        var ct = cts.Token;
+        try
+        {
+            var result = await QueryCodeAsync(args, ct);
+            if (!CurrentCodeRequest(generation, revision, ct)) return;
+            if (result.Outcome != "Ready")
+            {
+                _codeStatus = result.Message ?? "CodeGraph query unavailable.";
+                return;
+            }
+            _codeSlice = result;
+            if (search) _codeSearchResults = result;
+            _codeStatus = $"{result.Nodes.Count} symbols · {result.Edges.Count} relationships" +
+                (result.Truncated ? " · limited results" : "") + (result.Stale ? " · index may be stale" : "");
+            _explorerRevision++;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "CodeGraph query failed");
+            if (CurrentCodeRequest(generation, revision, ct)) _codeStatus = "CodeGraph query failed. Try again.";
+        }
+        finally { await FinishCodeRequestAsync(cts); }
+    }
+
+    private async Task<ExploreCodeGraphResponse> QueryCodeAsync(object args, CancellationToken ct)
+    {
+        var response = await WorkerBridge.SendCommandAsync(WorkerHubMethods.ExploreCodeGraph, args, ct);
+        return response.Success ? WorkerResponseJson.DeserializeWorkerResponse<ExploreCodeGraphResponse>(response.Data)
+            ?? new ExploreCodeGraphResponse { Message = "Invalid CodeGraph response." }
+            : new ExploreCodeGraphResponse { Message = "CodeGraph query unavailable. Check Worker connectivity and version." };
+    }
+
+    private CancellationTokenSource BeginCodeRequest()
+    {
+        _codeRequest?.Cancel();
+        _codeRequest = new CancellationTokenSource();
+        _codeBusy = true;
+        return _codeRequest;
+    }
+
+    private bool CurrentCodeRequest(int generation, int revision, CancellationToken ct) =>
+        !_disposed && !ct.IsCancellationRequested && revision == _explorerRequest && _contextBinding.IsCurrent(generation);
+
+    private async Task FinishCodeRequestAsync(CancellationTokenSource cts)
+    {
+        if (ReferenceEquals(_codeRequest, cts))
+        {
+            _codeRequest = null;
+            _codeBusy = false;
+            if (!_disposed) await InvokeAsync(StateHasChanged);
+        }
+        cts.Dispose();
+    }
+
+    private void ReturnToCodeSearch()
+    {
+        if (_codeSearchResults == null) return;
+        _codeSlice = _codeSearchResults;
+        _codeStatus = $"{_codeSlice.Nodes.Count} search results" + (_codeSlice.Truncated ? " · limited results" : "");
+        _explorerRevision++;
+    }
+
+    private void CloseCodeExplorer()
+    {
+        _explorerRequest++;
+        _codeRequest?.Cancel();
+        _codeRequest = null;
+        _codeBusy = false;
+        _codeScope = null;
+        _codeSlice = _codeSearchResults = null;
+        _codeStatus = null;
+        _codeSearch = string.Empty;
         _explorerMessage = null;
         _explorerRevision++;
     }
@@ -757,7 +985,7 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
-        _explorerRevision++;
+        CloseCodeExplorer();
         try
         {
             await JSRuntime.InvokeVoidAsync("destroyCytoscapeGraph", GraphContainerId);

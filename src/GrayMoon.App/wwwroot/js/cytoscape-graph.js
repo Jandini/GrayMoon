@@ -119,6 +119,9 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'text-max-width': '90px'
                 }
             },
+            { selector: 'node[nodeType = "interface"]', style: { shape: 'round-rectangle', 'background-color': '#2e1f3d', 'border-color': '#c084fc', color: '#e9d5ff' } },
+            { selector: 'node[nodeType = "class"]', style: { shape: 'rectangle', 'background-color': '#1e293b', 'border-color': '#7c9ab8' } },
+            { selector: 'node[nodeType = "method"]', style: { shape: 'round-rectangle', 'background-color': '#16353f', 'border-color': '#38bdf8' } },
             {
                 selector: 'edge',
                 style: {
@@ -466,7 +469,10 @@ var dependencyTypeLabels = {
     package: 'Package',
     library: 'Library',
     executable: 'Executable',
-    test: 'Test'
+    test: 'Test',
+    interface: 'Interface',
+    class: 'Class / type',
+    method: 'Method / function'
 };
 
 function dependencyTypeLegendElement() {
@@ -616,7 +622,7 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         top.firstChild.setAttribute('aria-label', 'Previous ' + kind);
         top.children[1].setAttribute('aria-label', 'Next ' + kind);
         panel.append(top, element('div', 'SELECTED ' + kind.toUpperCase(), 'deps-explorer-kicker'),
-            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : 'Repository'), 'deps-explorer-muted'));
+            element('h3', selected.data('fullName')), element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : kind === 'symbol' ? 'Code symbol' : 'Repository'), 'deps-explorer-muted'));
         var mode = element('div', undefined, 'deps-explorer-controls');
         mode.append(button('Overview', function () { setFocus(false); }, false, !focused),
             button('Focus', function () { setFocus(true); }, false, focused));
@@ -634,10 +640,10 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         var allIn = walk(selected, false, Infinity).nodes.difference(selected);
         var allOut = walk(selected, true, Infinity).nodes.difference(selected);
         panel.append(element('p', allIn.length + ' reachable dependents · ' + allOut.length + ' reachable dependencies', 'deps-explorer-counts'));
-        panel.append(element('p', 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'deps-explorer-muted'));
+        panel.append(element('p', kind === 'symbol' ? 'Counts reflect the loaded symbol slice only. Arrows point from caller to callee.' : 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'deps-explorer-muted'));
         var incoming = walk(selected, false, 1).nodes.difference(selected);
         var outgoing = walk(selected, true, 1).nodes.difference(selected);
-        var inGroup = group('Used by', incoming), outGroup = group('Depends on', outgoing);
+        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming), outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing);
         inGroup.classList.add('incoming'); outGroup.classList.add('outgoing');
         panel.append(inGroup, outGroup);
         if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
@@ -647,6 +653,18 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
                 dotNetRef.invokeMethodAsync('OnExploreRepository', selected.id()).catch(function () {});
             }));
             panel.append(drill);
+        }
+        if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
+            var code = element('section', undefined, 'deps-explorer-section');
+            code.append(element('h4', 'CodeGraph'));
+            code.append(button(kind === 'symbol' ? 'Explore callers and callees ›' : 'Explore indexed code ›', function () {
+                var promise = kind === 'symbol'
+                    ? dotNetRef.invokeMethodAsync('OnExploreSymbol', selected.id())
+                    : dotNetRef.invokeMethodAsync('OnOpenCodeExplorer', kind, selected.id());
+                promise.catch(function () {});
+            }));
+            if (kind !== 'symbol') code.append(element('p', 'Available when this context has a CodeGraph index.', 'deps-explorer-muted'));
+            panel.append(code);
         }
         var path = element('section', undefined, 'deps-explorer-section');
         path.append(element('h4', 'Dependency path'));
