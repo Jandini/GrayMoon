@@ -546,6 +546,7 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
     var panel = document.getElementById('deps-explorer-inspector');
     var selected = null, hovered = null, focused = false, depth = 1, direction = 'both';
     var history = [], cursor = -1, overviewViewport = null, pathStart = null, pathResult = null;
+    var collapsedSections = new Set();
     var classes = 'deps-muted deps-incoming deps-outgoing deps-both deps-selected deps-hidden';
 
     function walk(root, outgoing, maxDepth) {
@@ -622,25 +623,43 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         b.addEventListener('click', fn);
         return b;
     }
-    function group(title, nodes, directionClass, iconClass) {
+    function navigationRow(text, fn, fullWidth) {
+        var row = element('button', undefined, 'git-changes-tree__row deps-explorer-row' + (fullWidth ? '' : ' deps-explorer-drill-row'));
+        row.type = 'button'; row.title = text;
+        var chevron = element('i', undefined, 'bi bi-chevron-right text-muted');
+        chevron.setAttribute('aria-hidden', 'true');
+        row.append(element('span', text, fullWidth ? 'git-changes-tree__label' : 'deps-explorer-drill-label'), chevron);
+        row.addEventListener('click', fn);
+        return row;
+    }
+    function group(title, nodes, sectionKey) {
         var section = element('section', undefined, 'deps-explorer-section');
-        var header = element('div', undefined, 'git-changes-tree__row git-changes-tree__row--section');
+        var expanded = !collapsedSections.has(sectionKey);
+        var header = element('button', undefined, 'git-changes-tree__row git-changes-tree__row--section deps-explorer-row');
+        header.type = 'button';
+        header.setAttribute('aria-expanded', String(expanded));
+        header.setAttribute('aria-controls', 'deps-explorer-' + sectionKey);
+        header.setAttribute('aria-label', title + ' (' + nodes.length + ')');
         var label = element('span', undefined, 'git-changes-tree__label');
-        var icon = element('i', undefined, iconClass + ' ' + directionClass);
+        var icon = element('i', undefined, expanded ? 'bi bi-chevron-down text-muted' : 'bi bi-chevron-right text-muted');
         icon.setAttribute('aria-hidden', 'true');
         label.append(icon, document.createTextNode(title), element('span', String(nodes.length), 'git-changes-tree__count-badge'));
         header.append(label); section.append(header);
-        if (!nodes.length) section.append(element('p', 'None in current graph', 'small text-muted mb-1'));
+        var rows = element('div');
+        rows.id = 'deps-explorer-' + sectionKey;
+        rows.hidden = !expanded;
+        if (!nodes.length) rows.append(element('p', 'None in current graph', 'small text-muted mb-1'));
         nodes.toArray().sort(function (a, b) { return a.data('fullName').localeCompare(b.data('fullName')); }).forEach(function (node) {
-            var name = node.data('fullName');
-            var row = element('button', undefined, 'git-changes-tree__row deps-explorer-row');
-            row.type = 'button'; row.title = name;
-            var chevron = element('i', undefined, 'bi bi-chevron-right text-muted');
-            chevron.setAttribute('aria-hidden', 'true');
-            row.append(element('span', name, 'git-changes-tree__label'), chevron);
-            row.addEventListener('click', function () { select(node, true); });
-            section.append(row);
+            rows.append(navigationRow(node.data('fullName'), function () { select(node, true); }, true));
         });
+        header.addEventListener('click', function () {
+            expanded = !expanded;
+            if (expanded) collapsedSections.delete(sectionKey); else collapsedSections.add(sectionKey);
+            header.setAttribute('aria-expanded', String(expanded));
+            icon.className = expanded ? 'bi bi-chevron-down text-muted' : 'bi bi-chevron-right text-muted';
+            rows.hidden = !expanded;
+        });
+        section.append(rows);
         return section;
     }
     function fitScope() {
@@ -665,8 +684,8 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         }
         var top = element('div', undefined, 'git-diff-chrome');
         var tools = element('div', undefined, 'git-diff-chrome__tools');
-        tools.append(iconButton('bi bi-arrow-left', 'Previous ' + kind, function () { navigateHistory(-1); }, cursor <= 0),
-            iconButton('bi bi-arrow-right', 'Next ' + kind, function () { navigateHistory(1); }, cursor >= history.length - 1),
+        tools.append(iconButton('bi bi-chevron-left', 'Previous ' + kind, function () { navigateHistory(-1); }, cursor <= 0),
+            iconButton('bi bi-chevron-right', 'Next ' + kind, function () { navigateHistory(1); }, cursor >= history.length - 1),
             element('span', 'Dependencies', 'small text-muted'));
         var actions = element('div', undefined, 'git-diff-chrome__actions');
         actions.append(iconButton('bi bi-x-lg', 'Close inspector', clear));
@@ -696,31 +715,31 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         body.append(element('p', kind === 'symbol' ? 'Counts reflect the loaded symbol slice only. Arrows point from caller to callee.' : 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'small text-muted mb-1'));
         var incoming = walk(selected, false, 1).nodes.difference(selected);
         var outgoing = walk(selected, true, 1).nodes.difference(selected);
-        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming, 'deps-explorer-incoming', 'bi bi-arrow-down-left');
-        var outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing, 'deps-explorer-outgoing', 'bi bi-arrow-up-right');
+        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming, 'incoming');
+        var outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing, 'outgoing');
         body.append(inGroup, outGroup);
         if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
             var drill = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-            drill.append(element('div', 'Explore repository', 'small text-muted mb-1'));
-            drill.append(button('Open project graph', function () {
+            drill.append(element('div', 'Explore', 'git-changes-tree__row git-changes-tree__row--section'));
+            drill.append(navigationRow('Projects', function () {
                 dotNetRef.invokeMethodAsync('OnExploreRepository', selected.id()).catch(function () {});
-            }));
+            }, false));
             body.append(drill);
         }
         if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
             var code = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-            code.append(element('div', 'CodeGraph', 'small text-muted mb-1'));
-            code.append(button(kind === 'symbol' ? 'Explore callers and callees' : 'Explore indexed code', function () {
+            code.append(element('div', 'CodeGraph', 'git-changes-tree__row git-changes-tree__row--section'));
+            code.append(navigationRow(kind === 'symbol' ? 'Callers and callees' : 'Indexed code', function () {
                 var promise = kind === 'symbol'
                     ? dotNetRef.invokeMethodAsync('OnExploreSymbol', selected.id())
                     : dotNetRef.invokeMethodAsync('OnOpenCodeExplorer', kind, selected.id());
                 promise.catch(function () {});
-            }));
+            }, false));
             if (kind !== 'symbol') code.append(element('p', 'Available when this context has a CodeGraph index.', 'small text-muted mb-1'));
             body.append(code);
         }
         var path = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-        path.append(element('div', 'Dependency path', 'small text-muted mb-1'));
+        path.append(element('div', 'Dependency path', 'git-changes-tree__row git-changes-tree__row--section'));
         path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting ' + kind, function () {
             pathStart = selected; pathResult = null; setFocus(false);
         }));
