@@ -1,116 +1,173 @@
-# Publish the GrayMoon App and Worker on public CI, and let Desktop consume that payload
+# Fast Desktop releases: build the App and Worker once on GrayMoon's CI, in parallel
 
-Status: analysis only, written 2026-12-18 from the workflows, `Publish-GrayMoonBundle.ps1`, GitHub billing docs, and the Desktop `Release` runs of 17 and 18 December 2026. Nothing is built.
+Status: design, nothing built. First written 2026-12-18, revised the same day after a check against the workflows, the scripts and the run logs. Times marked "estimate" are not measured yet; step 0 of the plan measures them.
 
-## Question
+## Goal
 
-GrayMoon is a public repository. GitHub Actions on standard runners is free there, including Windows. GrayMoon.Desktop is private, so its Windows jobs are billed. Desktop currently checks out the GrayMoon commit and publishes `GrayMoon.App` and the Windows Worker itself. Can GrayMoon publish those two outputs once, and can Desktop take them during Build and Release?
+**Make a Desktop release fast.** Today a branch release takes about 18 to 20 minutes from click to finished run. The target is about 10.
 
-## Short answer
+Lower billing is a side effect, not the reason. GrayMoon is public, so its standard runners are free. Desktop is private, so its runners are billed.
 
-Yes. The billed Desktop Windows job spends most of its time publishing GrayMoon.App and the Native AOT Worker. Those two publishes can run on GrayMoon's free `windows-latest` runner. Desktop would still publish `GrayMoon.Desktop.exe`, assemble the bundle, sign on a stable release, pack with Velopack and publish to GrayMoon.Release.
+## Where the time goes
 
-The saving is real on every Desktop run that publishes a bundle: each `Release` run, and each `Build` run on a push to `main` or a manual run. A Desktop pull request already skips the bundle publish, so it would gain little.
+Five successful `Release` runs from branch `mcp`, 17 and 18 December 2026, all unsigned channel builds:
 
-## What GitHub bills
+| Run | Whole run | Wait for Test | Windows job | Publish bundle | App publish | Worker publish |
+|---|---|---|---|---|---|---|
+| [50316327195](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50316327195) | 19.6 min | 3.6 min | 15.6 min | 10.3 min | 8.7 min | 1.6 min |
+| [50179199720](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50179199720) | 13.6 min | 2.6 min | 10.6 min | 6.9 min | 5.8 min | 1.1 min |
+| [50169366471](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50169366471) | 18.8 min | 3.6 min | 15.0 min | 10.8 min | | |
+| [50143929523](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50143929523) | 18.7 min | 3.6 min | 15.0 min | 10.0 min | | |
+| [50133582537](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50133582537) | 17.8 min | 3.6 min | 13.8 min | 9.7 min | | |
 
-Standard GitHub-hosted runners are the default labels, including `windows-latest`, `ubuntu-latest` and `macos-latest`. Larger runners (more cores, GPU, a named runner group) are a separate product and are billed even in a public repository.
+Three things make it slow:
 
-| Repository | Visibility | `windows-latest` | Minutes |
+1. **Everything runs in one line.** Wait for Test, then test Desktop, then publish, then pack. Nothing in the Windows job needs the Test result before the package is made.
+2. **The App publish is the largest step**, and it runs on the small private runner (2 CPU, 8 GB), beside the Desktop publish. The public runner has 4 CPU and 16 GB.
+3. **The same Worker is built again.** GrayMoon's `worker-aot` job has already published and smoke-tested a Worker for that commit, and throws it away.
+
+The rest of the Windows job (everything except "Publish bundle") takes 3.8 to 5.3 minutes.
+
+## Design
+
+```text
+GrayMoon (public, free)                  GrayMoon.Desktop (private, billed)
+
+test.yml, on push / tag / dispatch       release.yml
+  test              (as today)             resolve   pick commit and ref, wait for Test
+  libgit2-aot       (as today)             desktop   test and publish GrayMoon.Desktop.exe
+  worker-aot-linux  (as today)               (both start at once)
+  worker-aot        + upload the Worker
+  app-desktop       new: publish the App   package   needs resolve and desktop:
+                                             download, verify, assemble, sign,
+                                             pack, publish
+```
+
+### GrayMoon: two outputs from `test.yml`
+
+- **`app-desktop`** (new job, `windows-latest`) publishes `GrayMoon.App` with the flags the bundle uses today: Release, `win-x64`, self-contained, single file, ReadyToRun, `IncludeNativeLibrariesForSelfExtract=true`, `SkipWorkerBundle=true`, no debug symbols.
+- **`worker-aot`** (existing job) uploads `graymoon-worker-windows.zip`, made from the exe its smoke test has just passed. The Worker that ships is then the Worker that was tested. Its publish must use the bundle's flags (no debug symbols) and the same clean-up of PDB and Development files.
+- Each output is one zip with a small `payload.json` beside it: commit, ref, version, SHA-256 of the zip.
+- Each output gets a build attestation (`actions/attest-build-provenance`).
+- Neither output is produced for a pull request. `worker-aot` still runs its smoke test there.
+- Retention is 7 days.
+
+These are jobs of `test.yml`, not a workflow of their own, for three reasons: they run beside the tests and not after them; Desktop's existing wait for Test covers them; and a successful Test run means tested code and a complete payload.
+
+The push filter `branches: ["*"]` does not match a branch name with a slash. Change it to `"**"`, so `feature/foo` gets its run at push time and not when a release asks for it.
+
+### Desktop: three jobs in `release.yml`
+
+- **`resolve`** works as today and returns the Test run it accepted, so `package` downloads from exactly that run.
+- **`desktop`** starts at once. It runs the release script checks, tests Desktop and publishes `GrayMoon.Desktop.exe`.
+- **`package`** needs both. It checks out GrayMoon, downloads and verifies the payload, assembles and validates the bundle, then signs (stable), packs and publishes. Only this job enters the `production` environment.
+
+Nothing is signed or published before GrayMoon's tests and Desktop's tests have passed. That gate does not change.
+
+`build.yml` uses the same payload when it publishes a bundle (push to `main`, manual run). A Desktop pull request publishes no bundle, so it needs no payload.
+
+### One publish script
+
+The App and Worker publish commands move to one script in GrayMoon, for example `dev/Publish-DesktopPayload.ps1`. `test.yml` calls it, and so does `Publish-GrayMoonBundle.ps1` for a local build. The flags then exist once and cannot drift apart.
+
+`Publish-GrayMoonBundle.ps1` gets a `-PayloadDir` parameter. Without it, the script builds from source: the developer path, as today. Both CI workflows always pass it.
+
+## Expected result
+
+| | Today | After (estimate) |
+|---|---|---|
+| GrayMoon side | Test, 2.6 to 3.6 min wait | Test and App in parallel, about 5 to 6 min |
+| Desktop tests and publish | inside the Windows job | in parallel with the wait |
+| Assemble, pack, publish | end of the Windows job | about 4 min |
+| **Branch release** | **13.6 to 19.6 min, usually 18 to 20** | **about 9 to 10 min** |
+
+- The release is as fast as its slowest side plus `package`. The App publish time on the 4 CPU runner is the number that decides it, and it is not measured yet.
+- When the GrayMoon commit was pushed earlier, its payload is ready. The release then takes the `desktop` job plus `package`, an estimated 7 to 8 minutes.
+- A stable release gains the same time. Signing comes on top, as today.
+
+## Rules the implementation must keep
+
+### Match the ref, not only the commit
+
+One commit can have several Test runs, for a branch and for a tag. GitVersion can give them different versions: the branch run of a commit finishes before the release tag exists, so its App carries a prerelease version. Today Desktop compiles after the tag exists, so this cannot happen.
+
+Desktop must therefore take the payload from the run for the ref it resolved: the tag for stable, the branch for a branch release. For stable, the payload version must equal the GrayMoon tag. The Test gate looks up runs by commit alone today, so it changes.
+
+### Accept only GrayMoon's own builds
+
+A pull request from a fork also runs inside `Jandini/GrayMoon` and can upload an artifact with any name. "The run is in our repository" proves nothing.
+
+- Accept only a run of `test.yml` with event `push` or `workflow_dispatch`, and `Jandini/GrayMoon` as head repository.
+- Download by run id, never by searching for an artifact name.
+- Verify the attestation before the files are used:
+
+```text
+gh attestation verify <zip> --repo Jandini/GrayMoon
+  --signer-workflow Jandini/GrayMoon/.github/workflows/test.yml
+  --source-digest <sha> --source-ref <ref> --deny-self-hosted-runners
+```
+
+This matters most for stable, where Desktop puts its signature on files that another job built. The `ESIGNER_*` secrets stay in Desktop.
+
+### App and Worker have one version
+
+The App accepts only a Worker of its own version. `app-desktop` and `worker-aot` each calculate the version, so `package` compares both `payload.json` files and stops when version, commit or ref differ.
+
+### No source fallback in CI
+
+When a payload is missing or expired, CI never builds the App from source without saying so. A successful run without a usable payload counts as "no run": the gate starts Test once on that branch or tag and waits. When the ref is no longer at that commit, the release fails and says so. A tag does not move, so an old stable release can always be built again this way.
+
+### Third-party notices need a restore
+
+`Generate-ThirdPartyNotices.ps1` runs `nuget-license` on the App and Worker projects. The tool reads the restore output (`project.assets.json`) and fails without it; this was confirmed with a sample project. Today the publish restores them as a side effect. The script also continues after an error when there was any output, so the error text would be shipped as the notices.
+
+Two changes: `package` restores the two projects before this step (stable only), and the script fails when `nuget-license` reports an error for a project.
+
+### GrayMoon is still checked out
+
+`package` needs the GrayMoon source for every channel, not only for stable: the bundle script copies GrayMoon's licence files and writes its commit and `git describe` into `build-manifest.json`.
+
+## Smaller wins in the same change
+
+- **Diagnostic uploads.** `release-bundle-*` and `release-velopack-*` take 21 to 31 seconds and store about 1 GB for each release in the private repository (183 MB and 804 MB for 0.4.1-mcp.48). GitHub Free includes 500 MB of artifact storage. Upload them only when the job fails.
+- **Docker.** `docker-build.yml` builds the Windows Worker once more. It could take the tag's Worker from the Test run. Separate follow-up.
+
+## Plan
+
+| Step | Where | Work | Done when |
 |---|---|---|---|
-| `Jandini/GrayMoon` | Public | Standard Windows runner, 4 CPU / 16 GB | Free |
-| `Jandini/GrayMoon.Desktop` | Private | Standard Windows runner, 2 CPU / 8 GB | Billed. A Windows minute costs $0.010, about twice a Linux minute. |
+| 0 | both | Measure on a test branch: App publish on the public runner, `GrayMoon.Desktop` publish alone on the private one | Both times are in this note. If the App publish takes more than 7 minutes, look at the publish itself before going on |
+| 1 | GrayMoon | Shared publish script, `app-desktop`, Worker upload, attestations, push filter | A push to a branch and a tag each give a complete, verifiable payload |
+| 2 | Desktop | Gate matches commit and ref, returns the run id, handles a missing payload; `-PayloadDir`; notices fix | A branch release is made from the payload, and its file list and versions match a source build |
+| 3 | Desktop | Split `release.yml` into `resolve`, `desktop`, `package`; `build.yml` uses the payload; diagnostic uploads only on failure | Two branch releases in a row finish within the target |
+| 4 | both | GrayMoon release, then a stable Desktop release | Signed stable release verified, updates from the previous version work |
 
-GrayMoon already uses free Windows runners: `test.yml` jobs `libgit2-aot` and `worker-aot`, and `docker-build.yml` job `worker-windows`. Those jobs publish a Worker for their own check and throw the Desktop-shaped App away, or keep only the Docker Worker zip for one day.
+Order matters: a tag made before step 1, such as `0.4.0`, has no payload and cannot get one. The first stable Desktop release after step 2 needs a newer GrayMoon release.
 
-Artifact storage on a public repository is also outside the paid storage allowance. Downloading an artifact still needs a token with Actions read. The GitHub App Desktop already uses can be given that on GrayMoon; it already has Actions read to look up the Test run.
+Checks and documents that change with it:
 
-Sources: [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [standard runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+- `Test-GrayMoonTestGate.ps1`: new cases for another ref on the same commit, a pull request run, a fork run, and a successful run without a payload.
+- `Test-VelopackReleaseBoundary.ps1`: it counts the publish flags in the bundle script and fixes the job and step layout of `release.yml`. New checks: the payload is verified before it is used, and nothing is published before both gates.
+- `GrayMoon.Desktop/docs/architecture/03-build-bundle-updates-and-distribution.md`, sections 11 to 15, and the header comments of both Desktop workflows.
 
-## What Desktop builds today
+To check in step 1: whether the GitHub App needs the "Attestations: read" permission on GrayMoon.
 
-`GrayMoon.Desktop/.github/workflows/release.yml` and `build.yml` do this:
+## Cost
 
-1. A Linux job resolves the GrayMoon commit and waits for GrayMoon's `Test` workflow. That wait is billed as private Linux time, and it starts no Windows job until Test has passed.
-2. A Windows job checks out Desktop and that GrayMoon commit, tests `GrayMoon.Desktop.Tests`, then runs `Publish-GrayMoonBundle.ps1`.
-3. That script publishes `GrayMoon.Desktop` in the background, publishes `GrayMoon.App` as a self-contained single-file ReadyToRun `win-x64` exe, then publishes the Worker as Native AOT and zips it. Desktop's publish and the App-then-Worker publish run side by side.
-4. On `Release`, the job validates the bundle, signs on channel `stable`, packs with Velopack and uploads to `Jandini/GrayMoon.Release`.
+A Windows minute costs $0.010 and a Linux minute $0.006. Every job is rounded to whole minutes.
 
-Local `Publish-GrayMoonBundle.ps1` stays the developer path. This note is about CI only.
+- The five runs above used 70 Windows minutes, 48 of them in "Publish bundle": about $0.48.
+- October 2026 used about 547 Windows minutes in this repository, about $5.50. GitHub Free includes $12 of usage a month and Pro $18.
+- After the change a release uses an estimated 8 to 9 Windows minutes instead of 11 to 16. The Linux wait gets a few minutes longer.
+- Because `desktop` no longer waits for Test, a failed Test run costs about 4 Windows minutes ($0.04). That is the price of running in parallel.
 
-GrayMoon's own release does not produce the Desktop payload. The GitHub release of GrayMoon has no binary assets. `docker-build.yml` publishes a framework-dependent Linux App and a Windows Worker zip for the image. That App is not the self-contained Desktop `GrayMoon.App.exe`. The Docker Worker zip is close to the bundle zip, but the workflow runs on tags and manual dispatch, not on the sibling branch commit a Desktop branch release needs.
+The GitHub pages below say that standard runners are free for public repositories. They do not say it about artifact storage, so the 7 day retention also keeps that small.
 
-## Measured time on the current Release
+Sources: [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [runner prices](https://docs.github.com/en/billing/reference/actions-runner-pricing), [runner sizes](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
-Five successful `Release` runs from branch `mcp`, 17 and 18 December 2026. All were unsigned channel builds.
+## Considered and not chosen
 
-| Run | Windows job | Publish bundle | App publish | Worker publish |
-|---|---|---|---|---|
-| [50316327195](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50316327195) | 15.6 min | 10.3 min | 8.7 min | 1.6 min |
-| [50179199720](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50179199720) | 10.6 min | 6.9 min | 5.8 min | 1.1 min |
-| [50169366471](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50169366471) | 15.0 min | 10.8 min | | |
-| [50143929523](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50143929523) | 15.0 min | 10.0 min | | |
-| [50133582537](https://github.com/Jandini/GrayMoon.Desktop/actions/runs/50133582537) | 13.8 min | 9.7 min | | |
-
-On both runs whose logs were read, `Publish-GrayMoonBundle.ps1` printed "Waiting for the GrayMoon.Desktop publish" and the Desktop output was already complete. The publish step lasts as long as the App publish plus the Worker publish. Desktop's own publish finishes inside that window, and its log is buffered until the wait, so the exact Desktop publish length is not in the log.
-
-The rest of the Windows job is setup, Desktop tests (about 1 to 2 minutes), validation, Velopack and upload. A stable tag adds signing and third-party notices; those stay on Desktop.
-
-A December Desktop pull request spent 1.1 minutes on the Windows job, because `build.yml` skips "Publish bundle" for a pull request. The push to `main` after the merge publishes the bundle, and that publish is the same App and Worker work.
-
-The five `mcp` Release runs above used about 70 billed Windows minutes in two days. Moving the App and Worker publish off those jobs would have removed most of the 7 to 11 minute publish step from each one. The remaining Windows time would be Desktop publish, tests, pack and upload.
-
-## What can move
-
-GrayMoon can add a Windows workflow that, for one commit:
-
-- checks out that commit
-- publishes `GrayMoon.App` with the same flags `Publish-GrayMoonBundle.ps1` uses today: Release, `win-x64`, self-contained, single file, ReadyToRun, `SkipWorkerBundle=true`
-- publishes the Worker as Native AOT, strips PDB and Development files, and writes `graymoon-worker-windows.zip`
-- uploads one artifact named for the commit, for example `graymoon-desktop-payload-<sha>`
-- records the GrayMoon version and commit beside the files
-
-Desktop's resolve job already waits for Test on that commit, and already starts Test when no run exists. It can do the same for this payload workflow: reuse a successful run, wait for one in progress, or start one. The Windows job then downloads the artifact, publishes Desktop, and assembles the bundle from the downloaded App folder and Worker zip.
-
-The payload has to be built for the exact GrayMoon SHA Desktop resolved. A stable Desktop release bundles the tag of GrayMoon's latest release. A branch release requires the GrayMoon branch of the same name. The payload workflow therefore has to run for tags and for branches, including a manual start, the same way Test does.
-
-Do not reuse the Worker exe from `worker-aot` or the zip from `docker-build.yml` as the Desktop payload without a separate check. Those publishes do not produce the self-contained App, and the Docker zip is kept for one day and only for a tag or a manual run. One payload workflow that writes both files for the SHA Desktop asked for is the smaller contract.
-
-## What stays on Desktop
-
-These steps need the private repository, the signing environment, or Velopack:
-
-- publish `GrayMoon.Desktop.exe`
-- Desktop tests
-- assemble the bundle, write `build-manifest.json`, copy licences
-- generate third-party notices (stable). That script reads the Desktop, App and Worker project files, so CI still needs the GrayMoon source checkout, or the payload must carry the notice inputs
-- Authenticode signing of Desktop, App, Worker and Setup.exe
-- Velopack pack and upload to GrayMoon.Release
-
-Making GrayMoon.Desktop public would make its current Windows minutes free as well. That is a repository decision, not a pipeline change, and it is outside this note.
-
-## Constraints
-
-- **Same publish flags.** The App Desktop ships is a self-contained single-file ReadyToRun `win-x64` exe, with `wwwroot` beside it. A different publish is a different product. The payload workflow should call the same `dotnet publish` arguments as `Publish-GrayMoonBundle.ps1`.
-- **App and Worker versions match.** The App accepts only a Worker of its own version. Both publishes must use the same GrayMoon version.
-- **Pin the commit.** Desktop must download the artifact of the SHA the resolve job chose, from a workflow run in `Jandini/GrayMoon`, and refuse a payload whose recorded commit differs. A fork's pull request must not become a Desktop input.
-- **Fallback.** A local bundle publish, and a CI re-run after the artifact has expired, still need the source publish. Keep `Publish-GrayMoonBundle.ps1` able to build the App and the Worker when no payload is supplied. Artifact retention on a public repository can be 1 to 90 days; a release re-run after expiry should rebuild or fail with a clear message.
-- **Start only the commit Desktop needs.** Publishing the payload on every GrayMoon push is free, and it also spends the account's concurrent-job limit and fills artifact storage. Starting the payload from Desktop, the way Test is started today, builds only the commits a Desktop Build or Release actually bundles.
-- **Public unsigned binaries.** The payload is the same App and Worker source that is already public. It is unsigned. Signing stays on the Desktop stable job, after download. Do not put `ESIGNER_*` secrets in GrayMoon.
-- **Do not publish installers to GrayMoon.** Architecture already says the public installer lives in GrayMoon.Release. The payload is a CI input, not a GitHub release asset and not an updater feed.
-- **Test gate stays.** A payload built before Test passed must not be bundled. Desktop already waits for Test before the Windows job; the download belongs after that gate.
-- **Checks that read the workflow.** `Test-VelopackReleaseBoundary.ps1` and `Test-GrayMoonTestGate.ps1` encode the current release wiring. A payload download changes that wiring, so those checks change with it.
-
-## What this does not save
-
-- GrayMoon Test minutes. Those are already free.
-- Desktop pull request minutes, which no longer publish the bundle.
-- Signing, Velopack download of the previous package, and the upload to GrayMoon.Release.
-- The Linux wait for Test on the private repository. That job is a few minutes and is billed at the Linux rate.
-
-## Open decisions
-
-1. Start the payload workflow only when Desktop asks, or also on every GrayMoon tag and branch push.
-2. Keep a source-publish fallback in Desktop CI, or fail the release when the payload is missing.
-3. How long to keep the artifact. One to seven days covers a release and a re-run the same week. A stable re-run months later needs either a longer retention or the source fallback.
-4. Whether `build.yml` on `main` uses the same payload path as `release.yml`. The saving is the same publish step; using one path avoids two bundle layouts.
+- **A separate payload workflow, started by Desktop.** It needs a second gate, and it starts only when a release already waits.
+- **Stable builds from source.** It avoids the ref and attestation rules, but stable stays slow and ships binaries from a different path than the branch releases that were tried before it.
+- **A larger private runner.** Faster with little work, but billed at a higher rate, and it still builds one thing after the other.
+- **Making GrayMoon.Desktop public.** Frees its minutes, but is a decision about the product, not the pipeline.
