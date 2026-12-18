@@ -122,15 +122,19 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             {
                 selector: 'edge',
                 style: {
-                    'width': 1.75,
+                    'width': 1.25,
                     'line-color': '#52525b',
                     'target-arrow-color': '#71717a',
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     'arrow-scale': 0.9,
-                    'opacity': 0.85
+                    'opacity': 0.42
                 }
-            }
+            },
+            { selector: 'edge.deps-outgoing', style: { 'width': 2.5, 'line-color': '#7dd3fc', 'target-arrow-color': '#7dd3fc', 'opacity': 1 } },
+            { selector: 'edge.deps-incoming', style: { 'width': 2.5, 'line-color': '#fbbf24', 'target-arrow-color': '#fbbf24', 'opacity': 1 } },
+            { selector: 'edge.deps-incoming.deps-outgoing', style: { 'line-color': '#e4e4e7', 'target-arrow-color': '#e4e4e7' } },
+            { selector: 'node.deps-focused', style: { 'border-width': 3, 'border-color': '#e4e4e7' } }
         ],
         minZoom: 0.02,
         maxZoom: 3
@@ -213,6 +217,30 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
 
     var hoveredNodeId = null;
     var legendHideToken = 0;
+    var focusedNode = null;
+    var highlightedEdges = cy.collection();
+    function highlightConnections(node) {
+        cy.batch(function () {
+            highlightedEdges.removeClass('deps-incoming deps-outgoing');
+            highlightedEdges = node ? node.connectedEdges() : cy.collection();
+            if (!node) return;
+            highlightedEdges.filter(function (edge) { return edge.source().id() === node.id(); }).addClass('deps-outgoing');
+            highlightedEdges.filter(function (edge) { return edge.target().id() === node.id(); }).addClass('deps-incoming');
+        });
+    }
+    function setFocus(node) {
+        if (focusedNode) focusedNode.removeClass('deps-focused');
+        focusedNode = node;
+        if (node) node.addClass('deps-focused');
+        highlightConnections(node);
+    }
+    cy.on('tap', 'node', function (event) {
+        var node = event.target;
+        setFocus(focusedNode && focusedNode.id() === node.id() ? null : node);
+    });
+    cy.on('tap', function (event) {
+        if (event.target === cy) setFocus(null);
+    });
     window['__cy_legend_' + containerId] = function () {
         legendHideToken++;
         hoveredNodeId = null;
@@ -226,6 +254,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         if (!node || typeof node.data !== 'function') return;
         legendHideToken++;
         hoveredNodeId = node.id();
+        highlightConnections(node);
         showDependencyTypeLegend(cy, node);
     });
     cy.on('mouseout', 'node', function (event) {
@@ -238,8 +267,9 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         var token = ++legendHideToken;
         var id = node.id();
         requestAnimationFrame(function () {
-            if (token !== legendHideToken || hoveredNodeId !== id) return;
+            if (cy.destroyed() || token !== legendHideToken || hoveredNodeId !== id) return;
             hoveredNodeId = null;
+            highlightConnections(focusedNode);
             hideDependencyTypeLegend();
         });
     });
