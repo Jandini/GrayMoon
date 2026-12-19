@@ -414,9 +414,11 @@
     text-align: center;
 }
 
+/* Empty Recent: the robot is gray, like the Documents empty icon. Beats app.css
+   `.table tbody td *:not(a):not(.btn):not(.badge)`, which forces the primary color. */
 .ai-ops-table.table tbody td.ai-ops-empty > .bi {
     font-size: 2rem;
-    color: var(--info) !important;
+    color: var(--text-muted) !important;
 }
 
 .ai-ops-table.table tbody td .ai-ops-empty__text {
