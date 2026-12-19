@@ -33,7 +33,14 @@
                         {
                             var (nodeCount, edgeCount) = GetFilteredCounts();
                             var searchNote = HasSearchFilter ? " - matching search" : "";
-                            <span>@($"{nodeCount} repositories | {edgeCount} dependencies{searchNote}")</span>
+                            @if (_projectGraph != null)
+                            {
+                                <span>Projects in @_projectRepositoryName | @_projectGraph.Nodes.Count projects | @_projectGraph.Edges.Count references</span>
+                            }
+                            else
+                            {
+                                <span>@($"{nodeCount} repositories | {edgeCount} dependencies{searchNote}")</span>
+                            }
                         }
                         else if (!isLoading && workspace != null && graph != null && graph.Nodes.Count == 0)
                         {
@@ -49,6 +56,13 @@
                         }
                     </p>
                     <span class="workspace-repos-title-spacer"></span>
+                    @if (_projectBusy)
+                    {
+                        <div class="git-changes-header__scan-indicator" role="status">
+                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                            <span>Loading project graph...</span>
+                        </div>
+                    }
                 </div>
                 <div class="d-flex gap-2 align-items-center workspace-repos-header-actions deps-header-actions">
                     <WorkspaceContextBar WorkspaceId="WorkspaceId"
@@ -59,13 +73,19 @@
                                            ValueChanged="OnSearchValueChangedAsync"
                                            InputId="workspace-dependencies-search"
                                            InputAdditionalClass="workspace-grid-search"
-                                           Placeholder="Search repositories (shows each match and its dependency tree)..."
-                                           Disabled="@(isLoading || graph == null)"
+                                           Placeholder="@(_projectGraph != null ? "Project references" : "Search repositories (shows each match and its dependency tree)...")"
+                                           Disabled="@(isLoading || graph == null || _projectGraph != null)"
                                            AutoFocus="true"
                                            OnCommandKeyDown="OnSearchKeyDown"
                                            OnClear="ClearSearchFilter" />
                     </WorkspaceContextBar>
-                    @if (graph != null && graph.Nodes.Count > 0)
+                    @if (_projectGraph != null)
+                    {
+                        <button type="button" class="btn btn-outline-secondary deps-layout-reset" @onclick="BackToRepositories">
+                            <i class="bi bi-chevron-left" aria-hidden="true"></i> Repositories
+                        </button>
+                    }
+                    else if (graph != null && graph.Nodes.Count > 0)
                     {
                         <div class="deps-filter-dropdown @(showFilterMenu ? "show" : "")">
                             <button type="button"
@@ -116,6 +136,12 @@
                     }
                 </div>
             </div>
+            @if (_explorerMessage != null)
+            {
+                <div class="gm-strips">
+                    <Callout Severity="MessageSeverity.Info" Text="@_explorerMessage" Strip="true" />
+                </div>
+            }
             @if (errorMessage != null)
             {
                 <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
@@ -123,8 +149,9 @@
         </div>
         @if (errorMessage == null && graph != null)
         {
-            <div class="grid-page-body">
-                <div id="cytoscape-dependency-graph" class="cytoscape-graph"></div>
+            <div class="grid-page-body deps-graph-stage">
+                <div id="cytoscape-dependency-graph" class="cytoscape-graph" tabindex="0" aria-label="Dependency graph"></div>
+                <aside id="deps-explorer-inspector" class="deps-explorer-inspector" aria-label="Dependency explorer" hidden></aside>
                 <div id="deps-graph-hover-legend" class="deps-graph-legend" hidden>
                     <span class="deps-graph-legend__swatch" aria-hidden="true"></span>
                     <span class="deps-graph-legend__label"></span>
@@ -133,7 +160,7 @@
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No dependencies to display. Sync repositories to discover projects and dependencies.</p>
                 }
-                else if (NoRepositoriesMatchSearch)
+                else if (_projectGraph == null && NoRepositoriesMatchSearch)
                 {
                     <p class="dependencies-empty-message text-muted text-center mb-0">No repositories match your search.</p>
                 }
@@ -163,6 +190,15 @@
     private string _lastRenderedState = "";
     private bool showFilterMenu;
     private string searchTerm = string.Empty;
+    private ProjectDependencyGraph? _projectGraph;
+    private string? _projectRepositoryName;
+    private string? _explorerMessage;
+    private int _explorerRevision;
+    private bool _disposed;
+    private bool _projectBusy;
+
+    /// <summary>The next repository render puts back the selection and zoom the user left for the project graph.</summary>
+    private bool _restoreRepositoryView;
 
     private bool HasSearchFilter => !string.IsNullOrWhiteSpace(searchTerm);
 
@@ -204,6 +240,7 @@
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        ReturnToRepositories();
         _selectedContextId = info.ContextId;
         ApplyLayoutContext(info.IsSpecialWorkspace, info.ContextId);
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
@@ -314,7 +351,7 @@
         if (isLoading || graph == null || graph.Nodes.Count == 0) return;
 
         // Context is part of the key so a feature switch loads that context's saved layout.
-        var stateKey = $"{WorkspaceId}|{LayoutStateToken}|{selectedFilterValue}|{searchTerm}";
+        var stateKey = $"{WorkspaceId}|{LayoutStateToken}|{selectedFilterValue}|{searchTerm}|{_explorerRevision}";
         if (_lastRenderedState != stateKey)
         {
             _lastRenderedState = stateKey;
@@ -324,35 +361,65 @@
             }
             catch { /* ignore */ }
 
-            var (filteredNodes, filteredEdges) = GetFilteredNodesAndEdges();
-            if (filteredNodes.Count > 0)
+            if (_projectGraph is { } projects)
             {
                 try
                 {
-                    var prefixByRepoId = GetLabelsWithGroupPrefixStripped(graph.Nodes.Select(n => (n.RepositoryId, n.RepositoryName)).ToList());
-                    var nodes = filteredNodes.Select(n => new
+                    var nodes = projects.Nodes.Select(n => new
                     {
-                        id = n.RepositoryId.ToString(),
-                        label = prefixByRepoId.TryGetValue(n.RepositoryId, out var label) ? label : n.RepositoryName,
-                        nodeType = n.RepositoryType?.ToString().ToLowerInvariant() ?? "other"
+                        id = n.ProjectId.ToString(),
+                        label = n.ProjectName,
+                        fullName = $"{n.RepositoryName} / {n.ProjectName}",
+                        nodeType = n.ProjectType.ToString().ToLowerInvariant()
                     }).ToList();
-                    var edges = filteredEdges.Select(e => new { source = e.DependentRepositoryId.ToString(), target = e.ReferencedRepositoryId.ToString() }).ToList();
-                    var roots = filteredNodes.Select(n => n.RepositoryId.ToString()).Except(edges.Select(e => e.target)).ToList();
-                    var repositoryIds = graph.Nodes.Select(n => n.RepositoryId.ToString()).ToList();
-                    await JSRuntime.InvokeVoidAsync(
-                        "renderCytoscapeGraph",
-                        GraphContainerId,
-                        nodes,
-                        edges,
-                        roots,
-                        WorkspaceId,
-                        _layoutFeatureContextId,
-                        repositoryIds,
-                        LayoutDotNetRef);
+                    var edges = projects.Edges.Select(e => new { source = e.DependentProjectId.ToString(), target = e.ReferencedProjectId.ToString() }).ToList();
+                    var roots = nodes.Select(n => n.id).Except(edges.Select(e => e.target)).ToList();
+                    // A project layout must never overwrite saved repository coordinates.
+                    await JSRuntime.InvokeVoidAsync("renderCytoscapeGraph", GraphContainerId, nodes, edges,
+                        roots, null, null, null, LayoutDotNetRef, "project");
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning(ex, "Cytoscape render failed for workspace {WorkspaceId}", WorkspaceId);
+                    Logger.LogWarning(ex, "Project graph render failed for workspace {WorkspaceId}", WorkspaceId);
+                }
+            }
+            else
+            {
+                var restoreView = _restoreRepositoryView;
+                _restoreRepositoryView = false;
+                var (filteredNodes, filteredEdges) = GetFilteredNodesAndEdges();
+                if (filteredNodes.Count > 0)
+                {
+                    try
+                    {
+                        var prefixByRepoId = GetLabelsWithGroupPrefixStripped(graph.Nodes.Select(n => (n.RepositoryId, n.RepositoryName)).ToList());
+                        var nodes = filteredNodes.Select(n => new
+                        {
+                            id = n.RepositoryId.ToString(),
+                            fullName = n.RepositoryName,
+                            label = prefixByRepoId.TryGetValue(n.RepositoryId, out var label) ? label : n.RepositoryName,
+                            nodeType = n.RepositoryType?.ToString().ToLowerInvariant() ?? "other"
+                        }).ToList();
+                        var edges = filteredEdges.Select(e => new { source = e.DependentRepositoryId.ToString(), target = e.ReferencedRepositoryId.ToString() }).ToList();
+                        var roots = filteredNodes.Select(n => n.RepositoryId.ToString()).Except(edges.Select(e => e.target)).ToList();
+                        var repositoryIds = graph.Nodes.Select(n => n.RepositoryId.ToString()).ToList();
+                        await JSRuntime.InvokeVoidAsync(
+                            "renderCytoscapeGraph",
+                            GraphContainerId,
+                            nodes,
+                            edges,
+                            roots,
+                            WorkspaceId,
+                            _layoutFeatureContextId,
+                            repositoryIds,
+                            LayoutDotNetRef,
+                            "repository",
+                            restoreView);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogWarning(ex, "Cytoscape render failed for workspace {WorkspaceId}", WorkspaceId);
+                    }
                 }
             }
         }
@@ -370,6 +437,71 @@
         {
             Logger.LogWarning(ex, "Could not read the saved dependency layout for workspace {WorkspaceId}", WorkspaceId);
         }
+    }
+
+    [JSInvokable]
+    public async Task OnExploreRepository(string id)
+    {
+        if (_disposed || isLoading || _projectBusy || _selectedContextId is not { } contextId ||
+            !int.TryParse(id, out var repositoryId) ||
+            graph?.Nodes.FirstOrDefault(n => n.RepositoryId == repositoryId) is not { } repository)
+            return;
+
+        _projectBusy = true;
+        _explorerMessage = null;
+        StateHasChanged();
+        try
+        {
+            // Shares the scoped DbContext with LoadAsync, so both go through the one-at-a-time guard.
+            await _contextBinding.RunLatestAsync(() => LoadProjectGraphAsync(repository, contextId));
+        }
+        finally
+        {
+            _projectBusy = false;
+            if (!_disposed)
+                await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task LoadProjectGraphAsync(RepositoryDependencyNode repository, WorkspaceFeatureContextId contextId)
+    {
+        var generation = _contextBinding.Generation;
+        try
+        {
+            var all = await WorkspaceProjectRepository.GetDependencyGraphAsync(WorkspaceId, contextId);
+            if (!_contextBinding.IsCurrent(generation, _disposed)) return;
+            var projects = all.ForRepository(repository.RepositoryId);
+            if (projects.Nodes.Count == 0)
+            {
+                // No view change: leave the existing graph and selection intact.
+                _explorerMessage = "No discovered .NET projects in " + repository.RepositoryName + ".";
+                return;
+            }
+            _projectGraph = projects;
+            _projectRepositoryName = repository.RepositoryName;
+            _explorerRevision++;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not explore projects for {Repository}", repository.RepositoryName);
+            if (_contextBinding.IsCurrent(generation, _disposed))
+                _explorerMessage = "Could not load the project graph.";
+        }
+    }
+
+    private void BackToRepositories()
+    {
+        ReturnToRepositories();
+        _restoreRepositoryView = true;
+    }
+
+    private void ReturnToRepositories()
+    {
+        _projectGraph = null;
+        _projectRepositoryName = null;
+        _explorerMessage = null;
+        _restoreRepositoryView = false;
+        _explorerRevision++;
     }
 
     [JSInvokable]
@@ -652,6 +784,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         try
         {
             await JSRuntime.InvokeVoidAsync("destroyCytoscapeGraph", GraphContainerId);

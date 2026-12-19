@@ -1059,7 +1059,7 @@ Available only for .NET Dependency Workspaces (section 1).
 
 ### User sees
 
-Repository dependency graph.
+Repository dependency graph, with an inspector for the selected repository (used by, depends on, focus, shortest path) and a project graph for one repository. See `08-dependency-explorer.md`.
 
 ### Sources
 

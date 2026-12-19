@@ -92,6 +92,32 @@ public sealed class PageContextBindingTests
     }
 
     [Fact]
+    public async Task A_different_load_requested_meanwhile_runs_after_the_current_one()
+    {
+        var binding = new PageContextBinding();
+        var gate = new TaskCompletionSource();
+        var ran = new List<string>();
+
+        // The project graph is loading when the user switches context: the context's own load must still run.
+        var projects = binding.RunLatestAsync(async () =>
+        {
+            ran.Add("projects");
+            await gate.Task;
+        });
+        var context = binding.RunLatestAsync(() =>
+        {
+            ran.Add("context");
+            return Task.CompletedTask;
+        });
+        Assert.Equal(["projects"], ran);
+
+        gate.SetResult();
+        await Task.WhenAll(projects, context).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["projects", "context"], ran);
+    }
+
+    [Fact]
     public async Task A_load_that_throws_does_not_block_the_next_one()
     {
         var binding = new PageContextBinding();

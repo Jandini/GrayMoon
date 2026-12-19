@@ -281,6 +281,23 @@ public sealed class WorkspaceProjectRepositoryContextScopingTests
             legacy.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)),
             scoped.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)));
     }
+
+    [Fact]
+    public async Task GetDependencyGraphAsync_nodes_carry_the_repository_id_and_project_type()
+    {
+        await using var ctx = await ContextScopingTestContext.CreateAsync();
+        await using var scope = ctx.CreateScope();
+        var contextId = new WorkspaceFeatureContextId(ctx.SpecialContextId);
+        var project = await ctx.Db(scope).WorkspaceProjects.SingleAsync(p => p.ProjectId == ctx.WorkspaceProjectAId);
+        project.ProjectType = ProjectType.Test;
+        await ctx.Db(scope).SaveChangesAsync();
+
+        var graph = await ctx.Repo(scope).GetDependencyGraphAsync(ctx.WorkspaceId, (WorkspaceFeatureContextId?)contextId);
+
+        var node = Assert.Single(graph.Nodes, n => n.ProjectId == ctx.WorkspaceProjectAId);
+        Assert.Equal(ctx.RepoAId, node.RepositoryId);
+        Assert.Equal(ProjectType.Test, node.ProjectType);
+    }
 }
 
 /// <summary>
