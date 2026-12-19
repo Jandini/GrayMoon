@@ -1,5 +1,4 @@
 using System.Reflection;
-using GrayMoon.Abstractions.Worker;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
@@ -223,7 +222,6 @@ builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, E
         builder.Services.AddSingleton<ICommandHandler<InitCodeGraphRequest, InitCodeGraphResponse>, InitCodeGraphCommand>();
         builder.Services.AddSingleton<ICommandHandler<UninitCodeGraphRequest, UninitCodeGraphResponse>, UninitCodeGraphCommand>();
         builder.Services.AddSingleton<ICommandHandler<WatchCodeGraphInitRequest, WatchCodeGraphInitResponse>, WatchCodeGraphInitCommand>();
-        builder.Services.AddSingleton<ICommandHandler<ExploreCodeGraphRequest, ExploreCodeGraphResponse>, ExploreCodeGraphCommand>();
         builder.Services.AddSingleton<BoundedProcessRunner>();
         builder.Services.AddSingleton<IBoundedProcessRunner>(sp => new RepositoryAccessBoundedProcessRunner(
             sp.GetRequiredService<BoundedProcessRunner>(), sp.GetRequiredService<IRepositoryAccess>()));

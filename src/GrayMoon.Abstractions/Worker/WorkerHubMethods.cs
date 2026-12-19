@@ -116,9 +116,6 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: stream the output of the CodeGraph index build running in a Feature root until it ends or a bounded wait passes; cancelling stops only the watch.</summary>
     public const string WatchCodeGraphInit = "WatchCodeGraphInit";
 
-    /// <summary>Read-only bounded queries of the active context CodeGraph index.</summary>
-    public const string ExploreCodeGraph = "ExploreCodeGraph";
-
     /// <summary>App → Worker: read-only, bounded Git evidence for an AI commit message or pull request text, for every repository of one generation.</summary>
     public const string CollectGitEvidence = "CollectGitEvidence";
 

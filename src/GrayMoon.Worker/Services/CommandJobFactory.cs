@@ -149,8 +149,6 @@ public sealed class CommandJobFactory
                 ?? throw new ArgumentException("Invalid UninitCodeGraph args"),
             WorkerHubMethods.WatchCodeGraphInit => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.WatchCodeGraphInitRequest)
                 ?? throw new ArgumentException("Invalid WatchCodeGraphInit args"),
-            WorkerHubMethods.ExploreCodeGraph => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ExploreCodeGraphRequest)
-                ?? throw new ArgumentException("Invalid ExploreCodeGraph args"),
             WorkerHubMethods.CollectGitEvidence => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.CollectGitEvidenceRequest)
                 ?? throw new ArgumentException("Invalid CollectGitEvidence args"),
             WorkerHubMethods.GetAiProviders => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetAiProvidersRequest)

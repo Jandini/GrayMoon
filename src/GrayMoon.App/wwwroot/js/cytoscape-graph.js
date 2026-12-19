@@ -10,17 +10,22 @@
  * @param {number|string|null} [contextId] - Feature context id. Null or empty keys the layout by workspace only.
  * @param {Array<string|number>} [repositoryIds] - Every repository id in this graph. Saved positions for other ids are dropped on the next drag.
  * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Notified after a drag is stored so the page can enable Reset layout.
+ * @param {string} [explorerKind] - 'repository' (default) or 'project'.
+ * @param {boolean} [restoreView] - Put back the selection and zoom the repository graph had when it was last destroyed.
  */
-window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef, explorerKind) {
+window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef, explorerKind, restoreView) {
     var container = document.getElementById(containerId);
     if (!container || typeof cytoscape === 'undefined') return null;
 
     var persistLayout = workspaceId !== null && workspaceId !== undefined && workspaceId !== '';
     var stored = persistLayout ? readDependencyLayout(workspaceId, contextId) : {};
     var savedById = {};
+    var measure = dependencyTextMeasure();
     var nodeElements = (nodes || []).map(function (n) {
         var id = String(n.id);
-        var element = { data: { id: id, label: n.label || id, fullName: n.fullName || n.label || id, nodeType: n.nodeType || 'other' } };
+        var nodeType = n.nodeType || 'other';
+        var box = dependencyNodeBox(n.label || id, nodeType, measure);
+        var element = { data: { id: id, label: box.label, boxHeight: box.height, fullName: n.fullName || n.label || id, nodeType: nodeType } };
         var pos = savedPosition(stored, id);
         if (pos) {
             element.position = pos;
@@ -52,10 +57,13 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'color': theme.text,
                     'text-valign': 'center',
                     'text-halign': 'center',
-                    'font-size': '11px',
-                    'font-weight': 500,
+                    'font-family': dependencyNodeFont.family,
+                    'font-size': dependencyNodeFont.size + 'px',
+                    'font-weight': dependencyNodeFont.weight,
+                    'line-height': dependencyNodeFont.lineHeight,
+                    // dependencyNodeBox has already broken the label into lines that fit the box.
                     'text-wrap': 'wrap',
-                    'text-max-width': '118px',
+                    'text-max-width': '1000px',
                     'text-outline-color': theme.background,
                     'text-outline-width': 1.5,
                     'text-outline-opacity': 0.55,
@@ -64,7 +72,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'border-color': theme.border,
                     'border-opacity': 0.9,
                     'width': 140,
-                    'height': 42
+                    'height': 'data(boxHeight)'
                 }
             },
             {
@@ -115,14 +123,9 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'background-color': '#2e1f3d',
                     'border-color': '#c084fc',
                     'color': '#e9d5ff',
-                    'width': 130,
-                    'height': 56,
-                    'text-max-width': '90px'
+                    'width': 130
                 }
             },
-            { selector: 'node[nodeType = "interface"]', style: { shape: 'round-rectangle', 'background-color': '#2e1f3d', 'border-color': '#c084fc', color: '#e9d5ff' } },
-            { selector: 'node[nodeType = "class"]', style: { shape: 'rectangle', 'background-color': '#1e293b', 'border-color': '#64748b' } },
-            { selector: 'node[nodeType = "method"]', style: { shape: 'round-rectangle', 'background-color': '#16353f', 'border-color': '#38bdf8' } },
             {
                 selector: 'edge',
                 style: {
@@ -132,7 +135,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     'arrow-scale': 0.9,
-                    'opacity': 0.32
+                    'opacity': 0.5
                 }
             },
             { selector: '.deps-muted', style: { opacity: 0.22 } },
@@ -188,13 +191,18 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             cy.fit(20);
         }
     }
+    function showFirstView() {
+        if (!cy || cy.destroyed()) return;
+        fitToContainer();
+        if (view) explorer.restoreView(view);
+    }
     var layoutFinished = false;
     function finishLayout() {
         if (!cy || cy.destroyed()) return;
         restoreSavedPositions();
         if (layoutFinished) return;
         layoutFinished = true;
-        requestAnimationFrame(fitToContainer);
+        requestAnimationFrame(showFirstView);
     }
     // layoutstop is emitted on the layout, and these layouts finish inside run().
     layout.one('layoutstop', finishLayout);
@@ -265,9 +273,13 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         snapDraggedNodeAlignment(cy, event.target);
     });
 
-    var explorer = createDependencyExplorer(cy, container, dotNetRef, explorerKind || 'repository');
+    var kind = explorerKind || 'repository';
+    var viewKey = '__cy_view_' + containerId;
+    var view = restoreView && kind === 'repository' ? window[viewKey] : null;
+    if (kind === 'repository') window[viewKey] = null;
+    var explorer = createDependencyExplorer(cy, container, dotNetRef, kind, function (v) { window[viewKey] = v; });
     window['__cy_explorer_' + containerId] = explorer;
-    var resizeHandler = function () { requestAnimationFrame(function () { if (!cy.destroyed()) cy.resize(); }); };
+    var resizeHandler = function () { requestAnimationFrame(explorer.resize); };
     window.addEventListener('resize', resizeHandler);
     window['__cy_resize_' + containerId] = resizeHandler;
 
@@ -470,11 +482,62 @@ var dependencyTypeLabels = {
     package: 'Package',
     library: 'Library',
     executable: 'Executable',
-    test: 'Test',
-    interface: 'Interface',
-    class: 'Class / type',
-    method: 'Method / function'
+    test: 'Test'
 };
+
+var dependencyNodeFont = { family: 'Helvetica Neue, Helvetica, Arial, sans-serif', size: 11, weight: 500, lineHeight: 1.15 };
+
+/** Measures with the font the nodes are drawn with. Without a canvas (tests) a wide average is assumed. */
+function dependencyTextMeasure() {
+    var context = typeof document !== 'undefined' && document.createElement
+        ? document.createElement('canvas').getContext('2d') : null;
+    if (!context) return function (text) { return text.length * 7; };
+    context.font = dependencyNodeFont.weight + ' ' + dependencyNodeFont.size + 'px ' + dependencyNodeFont.family;
+    return function (text) { return context.measureText(text).width; };
+}
+
+/**
+ * Breaks a name into at most maxLines lines no wider than maxWidth. .NET names have no spaces, so a line may also
+ * end after a separator or between PascalCase words, and inside a word only when the word alone is too wide.
+ */
+function wrapDependencyLabel(text, maxWidth, maxLines, measure) {
+    var parts = String(text)
+        .replace(/([\s._\-/]+)(?=\S)|([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$&\n')
+        .split('\n');
+    var lines = [], line = '';
+    function fits(value) { return measure(value.trimEnd()) <= maxWidth; }
+    parts.forEach(function (part) {
+        if (fits(line + part)) { line += part; return; }
+        if (line) lines.push(line.trimEnd());
+        line = '';
+        Array.from(part).forEach(function (ch) {
+            if (line && !fits(line + ch)) { lines.push(line); line = ''; }
+            line += ch;
+        });
+    });
+    if (line) lines.push(line.trimEnd());
+    if (lines.length > maxLines) {
+        lines.length = maxLines;
+        var last = lines[maxLines - 1];
+        while (last && !fits(last + '...')) last = last.slice(0, -1);
+        lines[maxLines - 1] = last + '...';
+    }
+    return lines;
+}
+
+/** The label broken into lines, and the node height that holds them. Widths match the node styles (6px padding). */
+function dependencyNodeBox(text, nodeType, measure) {
+    var diamond = nodeType === 'test';
+    var lines = wrapDependencyLabel(text, diamond ? 90 : 128, 3, measure);
+    var textHeight = lines.length * dependencyNodeFont.size * dependencyNodeFont.lineHeight;
+    var height = 42;
+    if (diamond) {
+        // A diamond narrows away from its middle: at the top of the text it must still be as wide as the text.
+        var textWidth = Math.max.apply(null, [0].concat(lines.map(measure)));
+        height = Math.max(56, Math.ceil(textHeight * 142 / (142 - textWidth)) - 12);
+    }
+    return { label: lines.join('\n'), height: height };
+}
 
 function dependencyTypeLegendElement() {
     return document.getElementById('deps-graph-hover-legend');
@@ -542,7 +605,7 @@ function dependencyGraphTheme(container) {
 }
 
 /** Client-only navigation. Focus changes visibility, never the layout or persisted coordinates. */
-function createDependencyExplorer(cy, container, dotNetRef, kind) {
+function createDependencyExplorer(cy, container, dotNetRef, kind, saveView) {
     var panel = document.getElementById('deps-explorer-inspector');
     var selected = null, hovered = null, focused = false, depth = 1, direction = 'both';
     var history = [], cursor = -1, overviewViewport = null, pathStart = null, pathResult = null;
@@ -694,9 +757,9 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         panel.append(top, body);
         body.append(element('div', 'Selected ' + kind, 'small text-muted'),
             element('div', selected.data('fullName'), 'deps-explorer-heading'),
-            element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : kind === 'symbol' ? 'Code symbol' : 'Repository'), 'small text-muted mb-2'));
+            element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : 'Repository'), 'small text-muted mb-2'));
         var mode = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
-        mode.append(button('Overview', function () { setFocus(false); }, false, !focused),
+        mode.append(button('Overview', function () { if (focused) setFocus(false); }, false, !focused),
             button('Focus', function () { setFocus(true); }, false, focused));
         body.append(mode);
         var dirs = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
@@ -712,11 +775,11 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         var allIn = walk(selected, false, Infinity).nodes.difference(selected);
         var allOut = walk(selected, true, Infinity).nodes.difference(selected);
         body.append(element('p', allIn.length + ' reachable dependents | ' + allOut.length + ' reachable dependencies', 'small mb-1'));
-        body.append(element('p', kind === 'symbol' ? 'Counts reflect the loaded symbol slice only. Arrows point from caller to callee.' : 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'small text-muted mb-1'));
+        body.append(element('p', 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'small text-muted mb-1'));
         var incoming = walk(selected, false, 1).nodes.difference(selected);
         var outgoing = walk(selected, true, 1).nodes.difference(selected);
-        var inGroup = group(kind === 'symbol' ? 'Callers' : 'Used by', incoming, 'incoming');
-        var outGroup = group(kind === 'symbol' ? 'Callees' : 'Depends on', outgoing, 'outgoing');
+        var inGroup = group('Used by', incoming, 'incoming');
+        var outGroup = group('Depends on', outgoing, 'outgoing');
         body.append(inGroup, outGroup);
         if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
             var drill = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
@@ -726,22 +789,11 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
             }, false));
             body.append(drill);
         }
-        if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
-            var code = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-            code.append(element('div', 'CodeGraph', 'git-changes-tree__row git-changes-tree__row--section'));
-            code.append(navigationRow(kind === 'symbol' ? 'Callers and callees' : 'Indexed code', function () {
-                var promise = kind === 'symbol'
-                    ? dotNetRef.invokeMethodAsync('OnExploreSymbol', selected.id())
-                    : dotNetRef.invokeMethodAsync('OnOpenCodeExplorer', kind, selected.id());
-                promise.catch(function () {});
-            }, false));
-            if (kind !== 'symbol') code.append(element('p', 'Available when this context has a CodeGraph index.', 'small text-muted mb-1'));
-            body.append(code);
-        }
         var path = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
         path.append(element('div', 'Dependency path', 'git-changes-tree__row git-changes-tree__row--section'));
         path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting ' + kind, function () {
-            pathStart = selected; pathResult = null; setFocus(false);
+            pathStart = selected; pathResult = null;
+            if (focused) setFocus(false); else refresh();
         }));
         if (pathStart) {
             path.append(element('p', 'From: ' + pathStart.data('fullName'), 'small text-muted mb-1'));
@@ -780,13 +832,27 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
     }
     function setFocus(value) {
         if (!selected) return;
-        if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: cy.pan() };
+        if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: Object.assign({}, cy.pan()) };
         var restore = !value && focused ? overviewViewport : null;
         if (restore) overviewViewport = null;
         focused = value; pathResult = null;
         cy.autoungrabify(focused);
         refresh();
         if (restore) cy.viewport(restore);
+        else if (!focused) cy.fit(20);
+    }
+    /** The viewport depends on the container size, so the window's new size gets a new fit. */
+    function resize() {
+        if (cy.destroyed()) return;
+        overviewViewport = null;
+        if (focused) { fitScope(); return; }
+        cy.resize();
+        cy.fit(20);
+    }
+    function restoreView(view) {
+        select(cy.getElementById(view.selectedId), true);
+        if (!selected) return;
+        cy.viewport(view.viewport);
     }
     function clear() {
         if (focused) setFocus(false);
@@ -807,7 +873,10 @@ function createDependencyExplorer(cy, container, dotNetRef, kind) {
         }
     }
     container.parentElement.addEventListener('keydown', onKey);
-    return { dispose: function () {
+    return { resize: resize, restoreView: restoreView, dispose: function () {
+        if (kind === 'repository' && selected) {
+            saveView({ selectedId: selected.id(), viewport: (focused && overviewViewport) || { zoom: cy.zoom(), pan: Object.assign({}, cy.pan()) } });
+        }
         if (container.parentElement) {
             container.parentElement.removeEventListener('keydown', onKey);
             container.parentElement.classList.remove('deps-explorer-open');

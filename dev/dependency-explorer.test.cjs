@@ -55,3 +55,40 @@ test('graph canvas resolves GrayMoon theme tokens instead of an independent pale
     assert.equal(theme.incoming, tokens['--warning']);
     assert.equal(theme.outgoing, tokens['--info']);
 });
+
+const measure = sandbox.dependencyTextMeasure();
+const longNames = ['GrayMoon.App.Services.Versions', 'GrayMoon.Desktop.Tests', 'IWorkspaceUpdateAndPushOperations',
+    'Search_respects_directory_boundaries_and_symbol_identity', 'averyveryverylongnamewithoutanyplacetobreakit',
+    'Company.Product.Platform.Infrastructure.Messaging.RabbitMq.Abstractions.IntegrationTests'];
+
+test('every line of a long name fits inside its box, whatever the shape', () => {
+    for (const name of longNames) {
+        for (const [type, max] of [['library', 128], ['test', 90]]) {
+            const box = sandbox.dependencyNodeBox(name, type, measure);
+            const lines = box.label.split('\n');
+            assert.ok(lines.length <= 3, name);
+            for (const line of lines) assert.ok(measure(line) <= max, type + ': ' + line);
+            const textHeight = lines.length * 11 * 1.15;
+            assert.ok(textHeight <= box.height + 12, name);
+            if (type === 'test') {
+                // Width of the diamond at the top edge of the text.
+                const widest = Math.max(...lines.map(measure));
+                assert.ok(142 * (1 - textHeight / (box.height + 12)) >= widest - 0.01, name);
+            }
+        }
+    }
+});
+
+test('names break at separators and words, and a cut name ends with an ellipsis', () => {
+    const wrap = (text, width, lines) => Array.from(sandbox.wrapDependencyLabel(text, width, lines, measure));
+    assert.deepEqual(wrap('GrayMoon.Desktop.Tests', 128, 3), ['GrayMoon.Desktop.', 'Tests']);
+    assert.deepEqual(wrap('WorkspaceRepositoryWriter', 128, 3), ['Workspace', 'RepositoryWriter']);
+    assert.equal(wrap('GrayMoon.App', 128, 3).join(''), 'GrayMoon.App');
+    assert.equal(wrap('Desktop Tests', 60, 3).join('|'), 'Desktop|Tests');
+    assert.ok(wrap(longNames[5], 90, 3).at(-1).endsWith('...'));
+});
+
+test('the node height comes from the box, so the drawn node holds its label', () => {
+    const source = fs.readFileSync(path.join(dir, 'cytoscape-graph.js'), 'utf8');
+    assert.match(source, /'height': 'data\(boxHeight\)'/);
+});

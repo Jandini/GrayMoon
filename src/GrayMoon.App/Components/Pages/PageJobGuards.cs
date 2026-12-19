@@ -44,7 +44,7 @@ internal sealed class PageContextBinding
     private int? _boundQuery;
     private int _generation;
     private Task? _running;
-    private bool _again;
+    private Func<Task>? _next;
 
     /// <summary>Counts context binds. A load that began under an older one must not assign its result.</summary>
     public int Generation => _generation;
@@ -70,13 +70,14 @@ internal sealed class PageContextBinding
     /// <summary>
     /// Runs <paramref name="load"/> so that loads of one page never overlap (they share the page's scoped services)
     /// and the last one to run began after the latest request. A request that arrives while a load runs asks for
-    /// one more run and completes with it; several such requests share that one run.
+    /// one more run and completes with it; several such requests share that one run, which runs the load of the
+    /// latest request (a page may have more than one kind of load).
     /// </summary>
     public async Task RunLatestAsync(Func<Task> load)
     {
         if (_running is { } running)
         {
-            _again = true;
+            _next = load;
             await running;
             return;
         }
@@ -87,14 +88,15 @@ internal sealed class PageContextBinding
         {
             do
             {
-                _again = false;
+                _next = null;
                 await load();
             }
-            while (_again);
+            while ((load = _next!) is not null);
         }
         finally
         {
             _running = null;
+            _next = null;
             done.TrySetResult();
         }
     }

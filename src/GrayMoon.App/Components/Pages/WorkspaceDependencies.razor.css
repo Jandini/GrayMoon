@@ -322,20 +322,3 @@
     opacity: 0.5;
     cursor: default;
 }
-
-.deps-graph-legend__swatch--interface {
-    border-radius: 0.2rem;
-    background: #2e1f3d;
-    border-color: #c084fc;
-}
-
-.deps-graph-legend__swatch--class {
-    background: #1e293b;
-    border-color: #64748b;
-}
-
-.deps-graph-legend__swatch--method {
-    border-radius: 0.2rem;
-    background: #16353f;
-    border-color: #38bdf8;
-}

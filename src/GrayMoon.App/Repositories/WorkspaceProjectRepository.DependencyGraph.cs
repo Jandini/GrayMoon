@@ -17,7 +17,9 @@ public sealed partial class WorkspaceProjectRepository
             p.PackageId ?? p.ProjectName,
             p.PackageId,
             p.ProjectName,
-            p.Repository?.RepositoryName ?? "")).ToList();
+            p.RepositoryId,
+            p.Repository?.RepositoryName ?? "",
+            p.ProjectType)).ToList();
 
         var edgeList = edges.Select(e => new ProjectDependencyEdge(e.DependentProjectId, e.ReferencedProjectId)).ToList();
 
@@ -35,7 +37,9 @@ public sealed partial class WorkspaceProjectRepository
             p.PackageId ?? p.ProjectName,
             p.PackageId,
             p.ProjectName,
-            p.Repository?.RepositoryName ?? "")).ToList();
+            p.RepositoryId,
+            p.Repository?.RepositoryName ?? "",
+            p.ProjectType)).ToList();
 
         var edgeList = edges.Select(e => new ProjectDependencyEdge(e.DependentProjectId, e.ReferencedProjectId)).ToList();
 

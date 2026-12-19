@@ -148,8 +148,6 @@ namespace GrayMoon.Worker.Services;
 [JsonSerializable(typeof(UninitCodeGraphResponse))]
 [JsonSerializable(typeof(WatchCodeGraphInitRequest))]
 [JsonSerializable(typeof(WatchCodeGraphInitResponse))]
-[JsonSerializable(typeof(ExploreCodeGraphRequest))]
-[JsonSerializable(typeof(ExploreCodeGraphResponse))]
 [JsonSerializable(typeof(CollectGitEvidenceRequest))]
 [JsonSerializable(typeof(CollectGitEvidenceResponse))]
 [JsonSerializable(typeof(GetAiProvidersRequest))]
