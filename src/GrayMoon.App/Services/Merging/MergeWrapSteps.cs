@@ -181,7 +181,7 @@ public sealed class MergeWrapSteps(
             if (!await removals.TryEnqueueAsync(contextId, new RemoveFeatureOptions { AnalyzedPlan = plan, DeleteRemoteBranches = FeatureRemoval.RemoteChoice(plan) }, CancellationToken.None))
                 return new WrapRemoval(false, "The Feature was kept: it is already being removed.", []);
             // Not cancellable once queued, as on the page; only shutdown stops the wait.
-            var report = FeatureRemoveTool.ToReport(await completed.Task.WaitAsync(lifetime.ApplicationStopping), plan, cancelRequested: false);
+            var report = FeatureRemoval.ToReport(await completed.Task.WaitAsync(lifetime.ApplicationStopping), plan);
             return new WrapRemoval(report.Status == OperationOutcomeStatus.Succeeded, report.Message ?? "The removal did not report.", report.Targets ?? []);
         }
         finally

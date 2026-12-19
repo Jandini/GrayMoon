@@ -64,7 +64,7 @@ public static class McpReturnToDefault
         if (!context!.IsWorkspace)
         {
             return (null, McpResult.Refused("NotWorkspace", McpNextAction.FixArguments,
-                "Return to Default runs only in the Workspace's main checkouts. A finished Feature is removed with gm_feature_remove instead."));
+                "Return to Default runs only in the Workspace's main checkouts. A finished Feature is wrapped up with gm_merge wrap: true, or a person removes it in GrayMoon."));
         }
 
         if (call.Arguments.IntListOrNull("repositoryIds") is { Count: 0 })
@@ -282,7 +282,7 @@ public sealed class ReturnToDefaultTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default",
         "Return to default",
-        "Return Workspace repositories to default and delete the old branch, locally and (as the dialog does) on the remote, instead of git checkout and branch -D. Safe ones (no commit can be lost) run at once; for the others it asks a person and names an approvalId: call again with the same selection and that id. A Feature is removed instead.",
+        "Return Workspace repositories to default and delete the old branch, locally and (as the dialog does) on the remote, instead of git checkout and branch -D. Safe ones (no commit can be lost) run at once; for the others it asks a person and names an approvalId: call again with the same selection and that id.",
         McpSchema.Object([.. McpReturnToDefault.SelectionArguments, McpApprovalGate.ApprovalId(required: false), McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs]),
         McpCapabilities.LocalMutation,
         ReadOnly: false,

@@ -32,7 +32,7 @@ public sealed class CommitSyncRepositoryRequest : WorkspaceCommandRequest, IWork
 
     /// <summary>
     /// Pull with a merge as the Pull button does, then stop: local commits are never pushed (an AI agent's pull,
-    /// <c>gm_workspace_pull</c>). Ignored when <see cref="PullOnly"/> is set, which already never pushes.
+    /// <c>gm_workspace_refresh</c> with <c>pull</c>). Ignored when <see cref="PullOnly"/> is set, which already never pushes.
     /// </summary>
     [JsonPropertyName("skipPush")]
     public bool SkipPush { get; set; }

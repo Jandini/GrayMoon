@@ -78,7 +78,7 @@ public sealed class McpMergeToolTests
             var operationId = receipt.GetProperty("operationId").GetString();
             for (var attempt = 0; attempt < 10; attempt++)
             {
-                var status = McpResultReader.Read(await Call(client, "gm_operation_status", new { operationId, waitMs = 15000 })).Payload;
+                var status = McpResultReader.Read(await Call(client, "gm_operation", new { operationId, waitMs = 15000 })).Payload;
                 if (status.GetProperty("state").GetString() == "settled")
                     return status;
             }
@@ -251,7 +251,7 @@ public sealed class McpMergeToolTests
 
         var receipt = await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = f.FeatureId, waitMs = 0 });
         var authorization = await f.PendingAsync();
-        await Call(client, "gm_operation_cancel", new { operationId = receipt.GetProperty("operationId").GetString() });
+        await Call(client, "gm_operation", new { cancel = true, operationId = receipt.GetProperty("operationId").GetString() });
         await f.SettledAsync(client, receipt);
 
         Assert.Empty(await f.Store.ListPendingAsync());
@@ -538,6 +538,11 @@ public sealed class McpMergeToolTests
         await using var db = await f.Server.CreateDbAsync();
         var link = db.WorkspaceRepositories.Single(l => l.WorkspaceId == f.WorkspaceId);
         db.WorkspaceRepositoryPullRequests.Add(new WorkspaceRepositoryPullRequest { WorkspaceRepositoryId = link.WorkspaceRepositoryId, PullRequestNumber = 7, State = "open", LastCheckedAt = DateTime.UtcNow });
+        var contextId = db.WorkspaceFeatureContexts.Single(c => c.WorkspaceId == f.WorkspaceId && c.Kind == WorkspaceFeatureContextKind.Workspace).WorkspaceFeatureContextId;
+        db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+        {
+            WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "topic", HeadCommit = new string('a', 40), BranchHasUpstream = true,
+        });
         await db.SaveChangesAsync();
         return link.RepositoryId;
     }
@@ -549,12 +554,12 @@ public sealed class McpMergeToolTests
         var repositoryId = await AddPullRequestAsync(f);
         await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Everything));
         await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Everything));
-        var approvalId = McpResultReader.Read(await Call(client, "gm_pull_request_merge",
-            new { workspaceId = f.WorkspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = new string('a', 40) })).Payload.GetProperty("approvalId").GetString()!;
+        var approvalId = McpResultReader.Read(await Call(client, "gm_merge",
+            new { workspaceId = f.WorkspaceId, contextId = f.WorkspaceContextId, repositoryId })).Payload.GetProperty("approvalId").GetString()!;
         Assert.True(await f.Server.Services.GetRequiredService<OperationApprovalStore>().ApproveAsync(approvalId));
 
-        var foreign = McpResultReader.Read(await Call(other, "gm_pull_request_merge",
-            new { workspaceId = f.WorkspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = new string('a', 40), approvalId })).Payload;
+        var foreign = McpResultReader.Read(await Call(other, "gm_merge",
+            new { workspaceId = f.WorkspaceId, contextId = f.WorkspaceContextId, repositoryId, approvalId })).Payload;
 
         Assert.Equal("ApprovalNotFound", foreign.GetProperty("reason").GetString());
     }
@@ -568,8 +573,8 @@ public sealed class McpMergeToolTests
         await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = f.FeatureId, waitMs = 0 });
         var authorizationId = (await f.PendingAsync()).AuthorizationId;
 
-        var merge = McpResultReader.Read(await Call(client, "gm_pull_request_merge",
-            new { workspaceId = f.WorkspaceId, repositoryId, pullRequestNumber = 7, expectedHeadSha = new string('a', 40), approvalId = authorizationId })).Payload;
+        var merge = McpResultReader.Read(await Call(client, "gm_merge",
+            new { workspaceId = f.WorkspaceId, contextId = f.WorkspaceContextId, repositoryId, approvalId = authorizationId })).Payload;
 
         Assert.Equal("ApprovalNotFound", merge.GetProperty("reason").GetString());
     }

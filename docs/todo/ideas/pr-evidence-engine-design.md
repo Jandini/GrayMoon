@@ -1,6 +1,6 @@
 # Scalable PR evidence engine - design
 
-Status: implemented on `mcp` (18 December 2026). The current behavior is described in `05-user-capability-reference.md` (AI section) and `02-system-architecture.md` (MCP tools); this note stays as the design record. Reviewed against `mcp` at `435eadc8efe0249bda01607466edeb4e5de58acc` (17 December 2026).
+Status: implemented on `mcp` (18 December 2026). The MCP part (`gm_git_evidence` overview and `evidenceId`) was removed on 20 December 2026; the engine stays behind New Pull Request and the text GrayMoon writes for `gm_pull_request_create`. The current behavior is described in `05-user-capability-reference.md` (AI section) and `02-system-architecture.md` (MCP tools); this note stays as the design record. Reviewed against `mcp` at `435eadc8efe0249bda01607466edeb4e5de58acc` (17 December 2026).
 Companion: [implementation plan](pr-evidence-engine-implementation.md).
 
 ## 1. Outcome and decisions

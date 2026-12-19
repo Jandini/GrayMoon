@@ -24,7 +24,7 @@ public sealed record McpPullRequestPlan(
 
 /// <summary>
 /// The scope and the targets of the pull requests of one context, decided once for <c>gm_pull_request_create</c> and the
-/// pull request overview of <c>gm_git_evidence</c>, so evidence describes exactly what create would open: every
+/// wrap of <c>gm_merge</c>, so the plan a person authorizes names exactly what is opened: every
 /// repository the dialog offers (<see cref="PullRequestEligibility"/>, after the operation policy), or only the named
 /// ones; each target the one the dialog preselects (<see cref="PullRequestBaseResolver"/>). A target that cannot be
 /// resolved refuses the whole call with <c>ask_user</c>.

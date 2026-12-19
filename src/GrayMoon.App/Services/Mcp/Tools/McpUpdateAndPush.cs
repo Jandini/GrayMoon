@@ -3,13 +3,12 @@ using GrayMoon.App.Services.Jobs;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
-using GrayMoon.Application.Workspaces;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// <c>gm_workspace_update_push</c>: the combined Update and Push of a context, through the one application entry point
+/// The default mode of <c>gm_publish</c>: the combined Update and Push of a context, through the one application entry point
 /// the Repositories page uses (<see cref="IWorkspaceUpdateAndPushOperations.ExecuteAsync"/>). The tool chains nothing
 /// itself: GrayMoon updates each dependency level, commits it, pushes it and waits for its packages while it carries on
 /// with the next. It commits and pushes, so it needs both capabilities.
@@ -21,44 +20,14 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// and every repository shows as a target the moment it is pushed, so an interrupted or failed run still names what
 /// reached the remote. A run that did not complete also lists what was committed but not pushed.
 /// </summary>
-public sealed class WorkspaceUpdateAndPushTool(
-    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities,
-    McpContextReads reads) : IMcpTool
+public sealed class McpUpdateAndPush(McpOperations operations, IServiceScopeFactory scopeFactory, McpContextReads reads)
 {
-    public const McpCapabilities Needed = McpCapabilities.Commit | McpCapabilities.RemotePush;
-
     public static OperationDescriptor Intent { get; } = new("workspace.update-push", OperationRisk.Remote, Structural: false, "Updating and pushing...",
         McpMutationStarts.ContextPublishScopeReason);
 
-    public McpToolDefinition Definition { get; } = new(
-        "gm_workspace_update_push",
-        "Update and Push",
-        "GrayMoon's complete Update and Push in one operation: per dependency level it updates versions, commits, pushes and waits for the packages before dependents. Call it once when asked to update and push; never chain update, commit and push yourself. The receipt names each pushed repository. .NET Dependency workspaces only.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpToolArguments.ContextId,
-            McpProperty.Integer("maxLevel", "Only levels up to this one.", minimum: 1, maximum: 1000),
-            McpProperty.String("commitMessage", "Commit message; default: GrayMoon's.", maxLength: 5000),
-            McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed."),
-            McpOperationArguments.IdempotencyKey,
-            McpOperationArguments.WaitMs),
-        Needed,
-        ReadOnly: false,
-        Idempotent: false,
-        OpenWorld: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        var workspaceId = context!.Workspace.WorkspaceId;
-        var profile = await capabilities.GetAsync(workspaceId, cancellationToken);
-        if (!profile.UsesDependencyAwareUpdate || !profile.UsesDependencyAwarePush)
-            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile has no Update and Push. Push with gm_push.");
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
-
+        var workspaceId = context.Workspace.WorkspaceId;
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
         var maxLevel = call.Arguments.IntOrNull("maxLevel");
 
@@ -226,7 +195,7 @@ public sealed class WorkspaceUpdateAndPushTool(
                 targets),
             UpdateAndPushStatus.Rejected => new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Summary + " Nothing was changed.", targets),
             _ => new OperationOutcomeReport(changedSomething ? OperationOutcomeStatus.Partial : OperationOutcomeStatus.Failed,
-                $"{result.Summary} Updated {updated.Count} repositories, pushed {pushedCount}: the pushed ones stay pushed. Do not run this again as it is; read gm_workspace_status, then ask the user.", targets),
+                $"{result.Summary} Updated {updated.Count} repositories, pushed {pushedCount}: the pushed ones stay pushed. Do not run this again as it is; read gm_workspace_status and gm_ci, then ask the user.", targets),
         };
     }
 }

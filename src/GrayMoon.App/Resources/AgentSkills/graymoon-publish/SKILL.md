@@ -1,13 +1,14 @@
 ---
 name: graymoon-publish
-description: Push GrayMoon repositories in dependency order, prepare a new branch across repositories, and open pull requests for many repositories at once. Use only when the user asks to push, publish, prepare a branch or open pull requests, including "push workspace" or "push feature".
+description: Push GrayMoon repositories in dependency order, update package dependencies between them, prepare a new branch, and open pull requests for many repositories at once. Use when the user asks to push, publish, update dependencies, update and push, prepare a branch or open pull requests, including "push workspace" or "push feature".
 metadata:
-  graymoon-bundle: "15"
+  graymoon-bundle: "16"
 ---
-# Push, prepare and pull requests
+# Publish, branches and pull requests
 
-- **Push:** `gm_push` once for the context, in dependency order; pass `repositoryIds` only when the user named repositories. `dryRun` true lists what would be pushed. Never force-push.
-- **New branch:** `gm_workspace_prepare` once: it fetches, branches, updates dependencies and commits. Pass `updateDependencies: false` only when asked. Do not use `git checkout -b`.
-- **Pull requests:** `gm_pull_request_create` once: GrayMoon picks the repositories and each base, and pushes first. `repositoryIds` only for repositories the user named. Leave `title` and `body` out: GrayMoon's pinned AI provider writes them. Only when the user wants your text, or on `NoAiProvider`: `gm_git_evidence` with `detail` overview describes the same pull requests; expand ids with `detail` expanded, follow its writing rules, then pass its `evidenceId` with one `title` and `body`. `EvidenceStale`: get a new overview. A repeat skips open ones. `ParentBranchNotPublished`: ask the user to push that branch.
+- **Push, update and push:** `gm_publish` once, without `mode`. Where repositories use each other's packages it updates versions, commits, pushes and waits for packages per level; elsewhere it pushes in order. Never chain these steps, edit versions by hand or force-push. `repositoryIds` only for repositories the user named; `mode: update` only for dependency commits without a push. Then check `gm_ci`.
+- **New branch:** `gm_workspace_prepare` once: it fetches, branches, updates dependencies and commits. Do not use `git checkout -b`.
+- **Pull requests:** `gm_pull_request_create` once: GrayMoon picks the repositories and each base, and pushes first. Leave `title` and `body` out: GrayMoon's AI provider writes them. Pass your own only when the user wants that, or on `NoAiProvider`. A repeat skips open ones. `ParentBranchNotPublished`: ask the user to push that branch.
+- `DefaultBranchCommits`: ask the user before `allowDefaultBranch: true`. `Blocked` because a person must continue: tell the user.
 
-Push and pull request tools need the push permission. When it is missing, ask the user; never use `git push` or gh instead. GrayMoon has no tool to deploy, start a workflow or undo a push: say so and ask the user.
+A missing permission: ask the user; never use `git push` or gh instead. GrayMoon cannot deploy or undo a push.

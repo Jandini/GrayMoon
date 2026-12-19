@@ -6,20 +6,12 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// <c>gm_workspace_list</c>: the Workspaces open to agents, with the special Workspace context id, the repository
-/// count and the Feature count. Counts are aggregates; no repository row is loaded.
+/// The Workspaces open to agents (<c>gm_workspace_status</c> without a Workspace), with the special Workspace context id,
+/// the repository count and the Feature count. Counts are aggregates; no repository row is loaded.
 /// </summary>
-public sealed class WorkspaceListTool(McpWorkspaceAccess access, IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
+public sealed class McpWorkspaceListView(McpWorkspaceAccess access, IDbContextFactory<AppDbContext> dbContextFactory)
 {
-    public McpToolDefinition Definition { get; } = new(
-        "gm_workspace_list",
-        "List workspaces",
-        "The workspaces open to AI agents (ids, counts, main context id) and what this client may do. Needed only without .graymoon/context.json.",
-        McpSchema.Empty,
-        McpCapabilities.Read,
-        ReadOnly: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    public async Task<CallToolResult> ReadAsync(McpCaller caller, CancellationToken cancellationToken)
     {
         var workspaces = await access.ListAsync(cancellationToken);
         var ids = workspaces.Select(w => w.WorkspaceId).ToList();
@@ -47,7 +39,7 @@ public sealed class WorkspaceListTool(McpWorkspaceAccess access, IDbContextFacto
         return McpResult.Query(
             items.Count == 0 ? McpQueryState.EmptyScope : McpQueryState.Matches,
             McpCoverage.Complete,
-            new Payload(items.Count, items, McpAccessInfo.Of(call.Caller)));
+            new Payload(items.Count, items, McpAccessInfo.Of(caller)));
     }
 
     private sealed record Payload(int Count, IReadOnlyList<Item> Workspaces, McpAccessInfo Access);

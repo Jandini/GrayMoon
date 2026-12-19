@@ -18,6 +18,8 @@ public sealed class GitHubActionsCiProvider(
     IOptions<WorkspaceOptions> workspaceOptions,
     ILogger<GitHubActionsCiProvider> logger) : IWorkspaceCiProvider
 {
+    private readonly GitHubActionsCommitCi _commitCi = new(scopeFactory, logger);
+
     public WorkspaceCiProvider Kind => WorkspaceCiProvider.GitHubActions;
 
     public bool IsEnabled => true;
@@ -39,6 +41,12 @@ public sealed class GitHubActionsCiProvider(
         => featureContextId is { } contextId
             ? actionService.FetchAndPersistContextAsync(contextId.Value, workspaceRepositoryId, repository, branch, cancellationToken)
             : actionService.FetchAndPersistAsync(workspaceRepositoryId, repository, branch, cancellationToken);
+
+    public Task<CiCommitStatus> ReadCommitStatusAsync(CiCommitQuery query, CancellationToken cancellationToken = default)
+        => _commitCi.ReadStatusAsync(query, cancellationToken);
+
+    public Task<IReadOnlyList<CiJobFailure>> ReadFailuresAsync(int repositoryId, string runId, int maxLogs, CancellationToken cancellationToken = default)
+        => _commitCi.ReadFailuresAsync(repositoryId, runId, maxLogs, cancellationToken);
 
     public IPushCiRunWatch CreatePushRunWatch(OverlayCommandTerminalService? overlayTerminal)
         => overlayTerminal == null

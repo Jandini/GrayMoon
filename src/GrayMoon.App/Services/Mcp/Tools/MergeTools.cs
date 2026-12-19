@@ -46,7 +46,7 @@ internal static class McpMerge
     public static string Lifetime => $"The person's authorization lasts {MergeAuthorizationStore.RunLifetime.TotalHours:0} hours and starts one run.";
 
     public const string AuthorizeText =
-        "Tell the user to authorize the run once in GrayMoon, on the Agents page: the operation waits for the decision and then needs no other approval. Follow it with gm_operation_status until it settles.";
+        "Tell the user to authorize the run once in GrayMoon, on the Agents page: the operation waits for the decision and then needs no other approval. Follow it with gm_operation until it settles.";
 
     /// <summary>The method the caller named; null when each repository uses its own default.</summary>
     public static MergeMethod? RequestedMethod(McpArguments arguments) => arguments.StringOrNull("method") switch
@@ -160,7 +160,7 @@ internal static class McpMerge
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
     public static string Effects(bool isWorkspaceContext) => isWorkspaceContext
         ? "Merges one dependency level per wave, lowest first. Each wave: first the repositories at or below the level still on the merged branch with no pull request and no commits of their own (or a merged pull request) return to the default branch, so the level never pins their branch versions; then Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run), then the merged repositories and the level's others still on the merged branch return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too). When nothing is left to merge, every other repository still on the merged branch returns too, lowest level first; with no open pull request at all the run is only that return. A return runs only where no commit can be lost; any other stops the run for a person. With returnToDefault false nothing returns and one level is merged. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
-        : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Remove the Feature when it is done.";
+        : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Afterwards a person removes the Feature, or wrap removes it.";
 }
 
 /// <summary>
@@ -169,6 +169,7 @@ internal static class McpMerge
 /// for the decision itself, so the agent follows one operation. <c>dryRun</c> stops after the plan. The run starts
 /// only while the plan is what the person saw (<see cref="McpMerge.PlanLines(MergePlan, IReadOnlyDictionary{int, MergeMethod}, bool)"/>),
 /// merges stop as soon as the authorization is revoked or expires, and the authorization is closed when the run ends. A
+/// <c>repositoryId</c> merges that repository's one pull request instead (<see cref="McpSinglePullRequestMerge"/>). A
 /// plan that cannot run (uncommitted changes, a repository that needs a pull request, a merge method a repository
 /// forbids) is refused before anything is requested.
 /// </summary>
@@ -179,12 +180,13 @@ public sealed class MergeTool(
     IServiceScopeFactory scopeFactory,
     IWorkerBridge worker,
     McpGrantStore grants,
+    McpSinglePullRequestMerge single,
     ILogger<MergeTool> logger) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_merge",
         "Merge pull requests",
-        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. dryRun only plans. Follow with gm_operation_status.",
+        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. repositoryId merges one pull request only. dryRun only plans. Follow with gm_operation.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -193,6 +195,8 @@ public sealed class MergeTool(
             McpProperty.Boolean("returnToDefault", "Workspace only. Default true; false merges one level."),
             McpProperty.Boolean("wrap", "Wrap up: open missing PRs, merge all, end on default, remove a Feature if safe. Omit maxWaves, returnToDefault."),
             McpProperty.Boolean("dryRun", "Only return the plan; request and change nothing."),
+            McpProperty.Integer("repositoryId", "Only this repository's open pull request."),
+            McpProperty.String("approvalId", "With repositoryId: the id an earlier call returned.", maxLength: 64),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.Destructive,
@@ -200,6 +204,8 @@ public sealed class MergeTool(
         Destructive: true,
         Idempotent: false,
         OpenWorld: true);
+
+    private static readonly string[] NotForOnePullRequest = ["maxWaves", "returnToDefault", "wrap", "dryRun"];
 
     /// <summary>
     /// Checked before every wave: the authorization is still running, the client still has its access with every
@@ -233,6 +239,16 @@ public sealed class MergeTool(
         var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
+        if (call.Arguments.IntOrNull("repositoryId") is { } repositoryId)
+        {
+            var foreign = NotForOnePullRequest.Where(call.Arguments.Has).ToList();
+            return foreign.Count > 0
+                ? McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, $"{string.Join(", ", foreign)} does not go with repositoryId, which merges one pull request. Nothing was requested.")
+                : await single.RunAsync(call, context!, repositoryId, cancellationToken);
+        }
+
+        if (call.Arguments.Has("approvalId"))
+            return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "approvalId belongs to the merge of one pull request: pass its repositoryId too. A merge run waits for its authorization itself. Nothing was requested.");
         if (McpMerge.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
             return noCapability;
 
@@ -458,7 +474,7 @@ public sealed class MergeTool(
         if (wrap.Refusal is not null)
         {
             return (null, McpResult.Refused("WrapUnavailable", McpNextAction.AskUser,
-                wrap.Refusal + " Do not wrap part of it with gm_pull_request_merge."));
+                wrap.Refusal + " Do not wrap part of it with single merges."));
         }
 
         var scope = wrap.Scope;

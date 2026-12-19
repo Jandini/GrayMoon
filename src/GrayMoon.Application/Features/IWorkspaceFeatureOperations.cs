@@ -246,7 +246,7 @@ public sealed class RemoveFeatureRepositoryPlan
 
     /// <summary>
     /// True when the Feature branch was pushed (it has an upstream), so Remove has a remote Feature branch to delete. The
-    /// Remove dialog ticks "Delete remote branches" when any repository has one, and <c>gm_feature_remove</c> does the same.
+    /// Remove dialog ticks "Delete remote branches" when any repository has one, and the wrap of <c>gm_merge</c> does the same.
     /// </summary>
     public bool HasRemoteFeatureBranchToDelete => FeatureBranchName is not null && FeatureBranchHasUpstream == true;
 

@@ -122,8 +122,8 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static async Task FindContextsAsync(Transcript t, McpClient client, Seed seed)
     {
-        await t.CallAsync(client, "gm_workspace_list", new { });
-        await t.CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId, includeContexts = true });
+        await t.CallAsync(client, "gm_workspace_status", new { });
+        await t.CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" });
     }
 
     private static async Task AttentionThenRecheckAsync(Transcript t, McpClient client, Seed seed)
@@ -137,7 +137,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static async Task EditedFilesAsync(Transcript t, McpClient client, Seed seed)
     {
-        await t.CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, refresh = true, detail = "files" });
+        await t.CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, refresh = true, view = "files" });
     }
 
     private static async Task CommitAndFindFailuresAsync(Transcript t, McpClient client, Seed seed)
@@ -148,7 +148,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             repositories = seed.Changed.Select(id => new { repositoryId = id }), waitMs = 15000,
         });
         var operationId = receipt.GetProperty("operationId").GetString();
-        await t.CallAsync(client, "gm_operation_status", new { operationId, targets = "problems" });
+        await t.CallAsync(client, "gm_operation", new { operationId, targets = "problems" });
     }
 
     private static readonly (string Name, Func<Transcript, McpClient, Seed, Task> Run)[] Tasks =
@@ -216,28 +216,19 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         return root;
     }
 
-    private static readonly string[] Absorbed = ["gm_feature_list", "gm_repository_details", "gm_changes_details", "gm_operation_details"];
+    private static readonly string[] Reads = ["gm_workspace_status", "gm_ci", "gm_operation"];
 
-    /// <summary>Tools taken out afterwards: not batch work, or done as well by the agent itself.</summary>
-    private static readonly string[] Removed =
-        ["gm_changes_stage", "gm_changes_unstage", "gm_documents_read", "gm_documents_search", "gm_pull_request_list", "gm_repository_add", "gm_repository_search"];
-
-    /// <summary>Plan and execute pairs that became one tool (2026-12-18): the plan is left out, the execute has the new name.</summary>
-    private static readonly Dictionary<string, string?> Merged = new()
-    {
-        ["gm_push_plan"] = null, ["gm_push_execute"] = "gm_push",
-        ["gm_merge_plan"] = null, ["gm_merge_execute"] = "gm_merge",
-        ["gm_feature_remove_plan"] = null, ["gm_return_to_default_plan"] = null,
-    };
-
-    /// <summary>Tools by grant: before (variants A and B) and after the read consolidations and removals (variant C).</summary>
-    private static readonly (string Label, int Before, int After)[] ExpectedCounts =
+    /// <summary>The whole catalogue by grant (2026-12-20), in its order, next to the number of tools of variants A and B.</summary>
+    private static readonly (string Label, int Before, string[] After)[] Expected =
     [
-        ("Read only", 17, 9),
-        ("Change local files", 28, 16),
-        ("Change and commit", 30, 18),
-        ("Commit and push", 34, 21),
-        ("Commit, push and ask to merge", 39, 24),
+        ("Read only", 17, Reads),
+        ("Change local files", 28, ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
+        ("Change and commit", 30,
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
+        ("Commit and push", 34,
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
+        ("Commit, push and ask to merge", 39,
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
     ];
 
     private static JsonNode Snapshot(string variant) =>
@@ -254,21 +245,15 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
         var a = Snapshot("a");
         var b = Snapshot("b");
-        Assert.Equal(McpCapabilityPresets.All.Select(p => p.Label), ExpectedCounts.Select(e => e.Label));
-        foreach (var (label, before, after) in ExpectedCounts)
+        Assert.Equal(McpCapabilityPresets.All.Select(p => p.Label), Expected.Select(e => e.Label));
+        foreach (var (label, before, after) in Expected)
         {
             var now = measured["catalog"]![label]!;
             Assert.Equal(before, a["catalog"]![label]!["tools"]!.GetValue<int>());
             Assert.Equal(before, b["catalog"]![label]!["tools"]!.GetValue<int>());
-            Assert.Equal(after, now["tools"]!.GetValue<int>());
-            Assert.DoesNotContain(now["names"]!.AsArray().Select(n => n!.GetValue<string>()), Absorbed.Contains);
-            // Every other tool of the grant is still there: nothing but the four absorbed names left the list.
-            Assert.Equal(
-                a["catalog"]![label]!["names"]!.AsArray().Select(n => n!.GetValue<string>()).Except(Absorbed).Except(Removed)
-                    .Select(n => Merged.TryGetValue(n, out var now) ? now : n).OfType<string>(),
-                now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
+            Assert.Equal(after, now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
             Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![label]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
-            output.WriteLine($"{label}: tools {before} -> {after}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");
+            output.WriteLine($"{label}: tools {before} -> {after.Length}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");
         }
 
         foreach (var size in Sizes)

@@ -8,7 +8,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// Regression (2026-12-15): Claude Code opened in the GrayMoon Workspace folder saw only Edx1 in gm_workspace_list
+/// Regression (2026-12-15): Claude Code opened in the GrayMoon Workspace folder saw only Edx1 in the workspace list
 /// (GrayMoon was not on for agents, and there was no .graymoon/context.json) and took Edx1 for the target. An agent
 /// now asks with its working directory, and the folder of a Workspace that is off is answered as such.
 /// </summary>
@@ -43,17 +43,17 @@ public sealed class McpWorkspacePathTests
         server.Folders.Roots[feature] = @"C:\Users\me\.graymoon\Edx1\features\feature-one";
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var main = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"c:/workspace/edx1/src/Core/" })).Payload;
-        var inFeature = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Users\me\.graymoon\Edx1\features\feature-one\Core" })).Payload;
-        var off = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\GrayMoon\GrayMoon.Desktop" })).Payload;
-        var outside = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\GrayMoonOther" })).Payload;
-        var both = McpResultReader.Read(await Call(client, "gm_workspace_get", new { workspaceId = edx, path = @"C:\Workspace\Edx1" })).Payload;
+        var main = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"c:/workspace/edx1/src/Core/" })).Payload;
+        var inFeature = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Users\me\.graymoon\Edx1\features\feature-one\Core" })).Payload;
+        var off = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\GrayMoon\GrayMoon.Desktop" })).Payload;
+        var outside = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\GrayMoonOther" })).Payload;
+        var both = McpResultReader.Read(await Call(client, "gm_workspace_status", new { workspaceId = edx, path = @"C:\Workspace\Edx1" })).Payload;
 
-        Assert.Equal(edx, main.GetProperty("id").GetInt32());
+        Assert.Equal(edx, main.GetProperty("workspaceId").GetInt32());
         Assert.Equal(edxContext, main.GetProperty("contextId").GetInt32());
-        Assert.Equal("workspace", main.GetProperty("contextKind").GetString());
+        Assert.Equal("workspace", main.GetProperty("context").GetString());
         Assert.Equal(feature, inFeature.GetProperty("contextId").GetInt32());
-        Assert.Equal("feature", inFeature.GetProperty("contextKind").GetString());
+        Assert.Equal("feature feature-one", inFeature.GetProperty("context").GetString());
         Assert.Equal("WorkspaceNotOpenToAgents", off.GetProperty("reason").GetString());
         Assert.DoesNotContain("GrayMoon\"", off.GetRawText());
         Assert.DoesNotContain("Edx1", off.GetRawText());
@@ -80,12 +80,12 @@ public sealed class McpWorkspacePathTests
         server.Switches.Values[unread] = null;
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var found = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\GrayMoon\GrayMoon" })).Payload;
-        var notRead = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Unread" })).Payload;
-        var off = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Off" })).Payload;
-        var listed = McpResultReader.Read(await Call(client, "gm_workspace_list", new { })).Payload.GetRawText();
+        var found = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\GrayMoon\GrayMoon" })).Payload;
+        var notRead = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\Unread" })).Payload;
+        var off = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\Off" })).Payload;
+        var listed = McpResultReader.Read(await Call(client, "gm_workspace_status", new { })).Payload.GetRawText();
 
-        Assert.Equal(grayMoon, found.GetProperty("id").GetInt32());
+        Assert.Equal(grayMoon, found.GetProperty("workspaceId").GetInt32());
         Assert.Equal(grayMoonContext, found.GetProperty("contextId").GetInt32());
         Assert.Equal("WorkspaceSwitchNotRead", notRead.GetProperty("reason").GetString());
         Assert.Equal("WorkspaceNotOpenToAgents", off.GetProperty("reason").GetString());
@@ -103,8 +103,8 @@ public sealed class McpWorkspacePathTests
         server.Folders.Roots[context] = @"C:\Workspace\Edx1";
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var unknown = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Other" })).Payload;
-        var found = McpResultReader.Read(await Call(client, "gm_workspace_get", new { path = @"C:\Workspace\Edx1" })).Payload;
+        var unknown = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\Other" })).Payload;
+        var found = McpResultReader.Read(await Call(client, "gm_workspace_status", new { path = @"C:\Workspace\Edx1" })).Payload;
 
         Assert.Equal("PathNotResolved", unknown.GetProperty("reason").GetString());
         Assert.Equal(context, found.GetProperty("contextId").GetInt32());

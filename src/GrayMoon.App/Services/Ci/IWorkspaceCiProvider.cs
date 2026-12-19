@@ -46,6 +46,18 @@ public interface IWorkspaceCiProvider
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What CI says about exactly this commit, live. Provider-neutral: the answer never names the system's own states.
+    /// Safe to call in parallel. A provider that did not answer gives <see cref="CiState.Unknown"/> with the reason.
+    /// </summary>
+    Task<CiCommitStatus> ReadCommitStatusAsync(CiCommitQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The failed jobs of a run from <see cref="ReadCommitStatusAsync"/>, the first <paramref name="maxLogs"/> with their
+    /// log. Throws when the provider cannot be read. Safe to call in parallel.
+    /// </summary>
+    Task<IReadOnlyList<CiJobFailure>> ReadFailuresAsync(int repositoryId, string runId, int maxLogs, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Creates the per-level run watcher used while synchronized push waits for packages. Output goes to
     /// <paramref name="overlayTerminal"/>; without one there is nowhere to stream, so a no-op watcher is returned.
     /// </summary>

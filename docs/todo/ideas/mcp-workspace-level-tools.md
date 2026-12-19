@@ -1,6 +1,8 @@
 # MCP: workspace-level tools
 
-Status: partly built. Built: seven tools are removed (see "Review of the other tools"), and the server instructions and skills state the rule below. `gm_pull_request_create` selects the repositories and, without a title and body, the pinned AI provider writes the text (2026-12-18), so "GrayMoon calls no AI CLI for an MCP client" below no longer holds. Not built: the rest of "Changes needed" 1 to 6 and the other changes proposed in the tool review.
+Status: superseded (2026-12-20) by the 11 tools in `docs/architecture/02-system-architecture.md`; the rule below still holds, the tool names are the old ones.
+
+Earlier status: partly built. Built: seven tools are removed (see "Review of the other tools"), and the server instructions and skills state the rule below. `gm_pull_request_create` selects the repositories and, without a title and body, the pinned AI provider writes the text (2026-12-18), so "GrayMoon calls no AI CLI for an MCP client" below no longer holds. Not built: the rest of "Changes needed" 1 to 6 and the other changes proposed in the tool review.
 
 ## Rule
 

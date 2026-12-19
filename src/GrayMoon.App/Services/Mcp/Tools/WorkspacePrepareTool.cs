@@ -14,7 +14,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// fresh remote base in every selected repository, and updates and commits the dependencies, all in one call. Its
 /// defaults are those of the Prepare Workspace dialog: the update is on where the profile has one, and repositories on
 /// a tag are left out unless the call names them. Unlike the dialog it never pushes: a push goes through
-/// <c>gm_push</c>. An update commits, so it needs the commit capability; without it the
+/// <c>gm_publish</c>. An update commits, so it needs the commit capability; without it the
 /// call is refused instead of leaving the dependencies out of date. Structural, as the update writes rows every context reads.
 /// </summary>
 public sealed class WorkspacePrepareTool(
@@ -26,7 +26,7 @@ public sealed class WorkspacePrepareTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_prepare",
         "Prepare workspace",
-        "Prepare a context for new work in one call, never git checkout -b each: fetch, create the branch from the fresh remote base, then GrayMoon resolves versions, updates dependencies per level and commits. Do not add gm_workspace_update. Isolated worktrees are gm_feature_create. Never pushes.",
+        "Prepare a context for new work in one call, never git checkout -b each: fetch, create the branch from the fresh remote base, then GrayMoon resolves versions, updates dependencies per level and commits. Isolated worktrees are gm_feature_create. Never pushes.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,

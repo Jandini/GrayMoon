@@ -9,7 +9,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 internal static class McpOperationArguments
 {
     public static McpProperty OperationId { get; } =
-        McpProperty.String("operationId", "Operation id from the receipt of a mutation tool.", required: true, maxLength: 64);
+        McpProperty.String("operationId", "Id from a receipt. Omit to list this client's operations.", maxLength: 64);
 
     public static McpProperty WaitMs { get; } =
         McpProperty.Integer("waitMs", "Milliseconds to wait for it to settle or change (default 5000).", minimum: 0, maximum: 15000);
@@ -22,34 +22,59 @@ internal static class McpOperationArguments
 }
 
 /// <summary>
-/// <c>gm_operation_status</c>: the receipt of an operation this client started, from the live operation or, once it
-/// settled long ago or GrayMoon restarted, from the journal. Waits up to <c>waitMs</c> for it to settle, or with
-/// <c>afterSequence</c> for any change; an unchanged result says so. The receipt always carries the counts by status
-/// and the first targets. <c>targets</c> asks for the per-target results themselves, all of them or only the ones
-/// that are not a success, paged with <c>limit</c> and <c>cursor</c>, in the same answer as the receipt.
+/// <c>gm_operation</c>: the operations this client started, and only those.
+/// With <c>operationId</c>, the receipt of one, from the live operation or, once it settled long ago or GrayMoon
+/// restarted, from the journal. It waits up to <c>waitMs</c> for it to settle, or with <c>afterSequence</c> for any
+/// change; an unchanged result says so. <c>targets</c> asks for the per-target results themselves, all of them or only
+/// the ones that are not a success, paged in the same answer. <c>cancel</c> asks to cancel it: the work stops at its next
+/// safe point and the receipt says what was done. Another grant's or a person's operation looks like an unknown one.
+/// Without <c>operationId</c> it lists the operations newest first, which is how one is found after a lost reply.
 /// </summary>
-public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAccess access) : IMcpTool
+public sealed class OperationTool(OperationCoordinator coordinator, McpOperations operations, OperationJournal journal, McpWorkspaceAccess access) : IMcpTool
 {
-    private const int DefaultLimit = 50;
+    private const int DefaultTargets = 50;
+    private const int DefaultList = 20;
     private const int MaxLimit = 200;
 
+    private static readonly string[] OnlyWithId = ["cancel", "waitMs", "afterSequence", "targets"];
+    private static readonly string[] OnlyForList = ["workspaceId", "unresolvedOnly"];
+
     public McpToolDefinition Definition { get; } = new(
-        "gm_operation_status",
-        "Operation status",
-        "Follow an operation this client started: state, outcome, progress (a one-line message plus its stage, wait and per-repository CI rows), per-target counts and first results, nextAction. Waits up to waitMs for it to settle, or for a change after afterSequence. targets returns every per-repository result, or only the problems, paged.",
+        "gm_operation",
+        "Operation",
+        "Follow an operation this client started: state, outcome, progress, per-target counts and first results, nextAction. Waits up to waitMs for it to settle. cancel: true asks to stop it at its next safe point. Without operationId: lists this client's operations, newest first, to find one after a lost reply, timeout or restart.",
         McpSchema.Object(
             McpOperationArguments.OperationId,
             McpOperationArguments.WaitMs,
-            McpProperty.Integer("afterSequence", "Sequence from the previous receipt; return as soon as anything changed after it.", minimum: 0, maximum: long.MaxValue),
-            McpProperty.Enum("targets", "Return per-target results (target, status, message), paged: all, or problems (failed, blocked, partial, unknown, cancelled).", ["all", "problems"]),
-            McpProperty.Integer("limit", $"With targets: most results to return (default {DefaultLimit}, at most {MaxLimit}).", minimum: 1, maximum: MaxLimit),
-            McpProperty.String("cursor", "With targets: cursor from the previous page. Never waits.", maxLength: 200)),
+            McpProperty.Integer("afterSequence", "Sequence of the previous receipt; return as soon as anything changed after it.", minimum: 0, maximum: long.MaxValue),
+            McpProperty.Enum("targets", "Every per-repository result, paged: all, or problems.", ["all", "problems"]),
+            McpProperty.Boolean("cancel", "Only when the user wants it stopped."),
+            McpProperty.Integer("workspaceId", "List: only this workspace."),
+            McpProperty.Boolean("unresolvedOnly", "List: only those running or needing review."),
+            McpProperty.Integer("limit", "Most targets or operations.", minimum: 1, maximum: MaxLimit),
+            McpToolArguments.Cursor),
         McpCapabilities.Read,
-        ReadOnly: true);
+        ReadOnly: false);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
-        var id = call.Arguments.StringOrNull("operationId")!;
+        var id = call.Arguments.StringOrNull("operationId");
+        var wrong = (id is null ? OnlyWithId : OnlyForList).Where(call.Arguments.Has).ToList();
+        if (wrong.Count > 0)
+        {
+            return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments,
+                id is null ? $"{string.Join(", ", wrong)} needs operationId." : $"{string.Join(", ", wrong)} filters the list. Leave it out with operationId.");
+        }
+
+        if (id is null)
+            return await ListAsync(call, cancellationToken);
+        return call.Arguments.BoolOrNull("cancel") == true
+            ? await CancelAsync(call, id, cancellationToken)
+            : await StatusAsync(call, id, cancellationToken);
+    }
+
+    private async Task<CallToolResult> StatusAsync(McpToolCall call, string id, CancellationToken cancellationToken)
+    {
         var selection = call.Arguments.StringOrNull("targets");
         var cursor = call.Arguments.StringOrNull("cursor");
         if (selection is null && (cursor is not null || call.Arguments.Has("limit")))
@@ -81,7 +106,7 @@ public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAc
         if (McpToolArguments.DecodeCursor(cursor, scope) is not int offset)
             return McpToolArguments.StaleCursor();
 
-        var page = selected.Skip(offset).Take(call.Arguments.IntOrNull("limit") ?? DefaultLimit).Select(McpReceiptTarget.From).ToList();
+        var page = selected.Skip(offset).Take(call.Arguments.IntOrNull("limit") ?? DefaultTargets).Select(McpReceiptTarget.From).ToList();
         return McpOperations.ToResult(receipt with
         {
             Targets = page,
@@ -94,26 +119,8 @@ public sealed class OperationStatusTool(McpOperations operations, McpWorkspaceAc
     /// <summary>Everything that is not a success, a no-op or a deliberate skip: what a person or the agent has to look at.</summary>
     private static bool IsProblem(OperationTargetResult target) =>
         target.Status is not (OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp or OperationOutcomeStatus.Skipped);
-}
 
-/// <summary><c>gm_operation_list</c>: the operations this client started, newest first, from the journal.</summary>
-public sealed class OperationListTool(OperationJournal journal, McpWorkspaceAccess access) : IMcpTool
-{
-    private const int DefaultLimit = 20;
-
-    public McpToolDefinition Definition { get; } = new(
-        "gm_operation_list",
-        "Operation list",
-        "Find an operation after a lost reply, timeout or restart: the operations this client started, newest first, with id, intent, state and outcome. Optionally one workspace, or only those not settled.",
-        McpSchema.Object(
-            McpProperty.Integer("workspaceId", "Only this workspace."),
-            McpProperty.Boolean("unresolvedOnly", "Only operations still running or needing review."),
-            McpToolArguments.Limit(DefaultLimit, 100),
-            McpToolArguments.Cursor),
-        McpCapabilities.Read,
-        ReadOnly: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    private async Task<CallToolResult> ListAsync(McpToolCall call, CancellationToken cancellationToken)
     {
         var workspaceId = call.Arguments.IntOrNull("workspaceId");
         if (workspaceId is { } w && await access.GetAsync(w, cancellationToken) is null)
@@ -131,7 +138,7 @@ public sealed class OperationListTool(OperationJournal journal, McpWorkspaceAcce
         var visible = (await access.ListAsync(cancellationToken)).Select(v => v.WorkspaceId).ToHashSet();
         var (items, next) = await journal.ListAsync(
             workspaceId, call.Caller.GrantId, call.Arguments.BoolOrNull("unresolvedOnly") == true,
-            call.Arguments.IntOrNull("limit") ?? DefaultLimit, before, cancellationToken);
+            call.Arguments.IntOrNull("limit") ?? DefaultList, before, cancellationToken);
         var shown = items.Where(i => visible.Contains(i.Scope.WorkspaceId)).ToList();
         return McpResult.Query(
             shown.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
@@ -151,30 +158,12 @@ public sealed class OperationListTool(OperationJournal journal, McpWorkspaceAcce
                 nextCursor = next is { } n ? McpToolArguments.EncodeCursor(scope, n) : null,
             });
     }
-}
 
-/// <summary>
-/// <c>gm_operation_cancel</c>: asks to cancel one operation this client's grant started (design: an agent cancels only
-/// with this tool, and only its own operations). A cancel is a request: the work stops at its next safe point and the
-/// receipt says what was done. Another grant's or a person's operation looks like an unknown one.
-/// </summary>
-public sealed class OperationCancelTool(OperationCoordinator coordinator, McpOperations operations, McpWorkspaceAccess access) : IMcpTool
-{
-    public McpToolDefinition Definition { get; } = new(
-        "gm_operation_cancel",
-        "Cancel operation",
-        "Ask GrayMoon to cancel one operation this client started. The work stops at its next safe point; the receipt reports what was done. It places no hold.",
-        McpSchema.Object(
-            McpOperationArguments.OperationId,
-            McpProperty.String("reason", "Why, in a few words, for the record of the operation.", maxLength: 200),
-            McpOperationArguments.WaitMs),
-        McpCapabilities.Read,
-        ReadOnly: false,
-        Idempotent: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    private async Task<CallToolResult> CancelAsync(McpToolCall call, string id, CancellationToken cancellationToken)
     {
-        var id = call.Arguments.StringOrNull("operationId")!;
+        if (call.Arguments.Has("targets") || call.Arguments.Has("afterSequence"))
+            return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "cancel goes with operationId and waitMs only. Nothing was cancelled.");
+
         var operationId = new OperationId(id);
         var snapshot = coordinator.Get(operationId);
         if (snapshot is null || OperationJournal.GrantIdOf(snapshot.Actor) != call.Caller.GrantId
@@ -185,7 +174,7 @@ public sealed class OperationCancelTool(OperationCoordinator coordinator, McpOpe
                    ?? McpOperationArguments.NotFound(id);
         }
 
-        var result = coordinator.RequestCancel(operationId, McpOperations.Actor(call.Caller), call.Arguments.StringOrNull("reason"));
+        var result = coordinator.RequestCancel(operationId, McpOperations.Actor(call.Caller), reason: null);
         if (result is CancelResult.NotFound or CancelResult.NotAllowed)
             return McpOperationArguments.NotFound(id);
 

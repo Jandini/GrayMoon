@@ -27,12 +27,10 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// </summary>
 public sealed class PullRequestCreateTool(
     McpWorkspaceAccess access,
-    McpContextReads reads,
     McpOperations operations,
     IServiceScopeFactory scopeFactory,
     IWorkerBridge worker,
     McpPullRequestPlans plans,
-    McpEvidenceSnapshots snapshots,
     McpPullRequestOpener opener) : IMcpTool
 {
     public const int MaxPullRequests = 50;
@@ -51,7 +49,6 @@ public sealed class PullRequestCreateTool(
             McpProperty.String("title", "One title for all. With body only: made from the branch name.", maxLength: 256),
             McpProperty.String("body", "One description (Markdown) for all.", maxLength: 20000),
             McpProperty.Boolean("draft", "Open as drafts."),
-            McpProperty.String("evidenceId", "Overview the text is from.", maxLength: 40),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs)
             .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
@@ -88,22 +85,6 @@ public sealed class PullRequestCreateTool(
                 $"{scopePlan.Planned.Count} repositories need a pull request; at most {MaxPullRequests} per call. Name them in repositoryIds.");
         }
 
-        // Bound to evidence: the pull requests are exactly the ones the evidence describes, and their commits have not
-        // moved since. Checked here and again under the lock, before anything is pushed or sent.
-        var evidenceId = call.Arguments.StringOrNull("evidenceId")?.Trim();
-        McpEvidenceSnapshot? evidence = null;
-        if (!string.IsNullOrEmpty(evidenceId))
-        {
-            var (snapshot, lookup) = snapshots.Get(evidenceId, context!.Workspace.WorkspaceId, context.ContextId);
-            if (lookup == McpEvidenceLookup.Expired)
-                return McpResult.Refused("EvidenceExpired", McpNextAction.FixArguments, "This evidence is no longer kept. Ask gm_git_evidence for a new overview, or omit evidenceId. Nothing was sent.");
-            if (lookup == McpEvidenceLookup.ScopeMismatch || !SameComparison(snapshot!, scopePlan.Planned))
-                return McpResult.Refused("EvidenceScopeMismatch", McpNextAction.FixArguments, "The evidence describes other pull requests than this call would open. Ask for a new overview with the same repositories. Nothing was sent.");
-            if (await StaleEvidenceAsync(snapshot!, context, cancellationToken) is { } stale)
-                return stale;
-            evidence = snapshot;
-        }
-
         var givenTitle = call.Arguments.StringOrNull("title")?.Trim() is { Length: > 0 } given ? given : null;
         var givenBody = call.Arguments.StringOrNull("body") is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
         var draft = call.Arguments.BoolOrNull("draft") == true;
@@ -122,7 +103,7 @@ public sealed class PullRequestCreateTool(
             if (providerId is null)
             {
                 return McpResult.Refused("NoAiProvider", McpNextAction.FixArguments,
-                    $"{noProvider} Pass a title and body (from gm_git_evidence detail overview), or ask the user to pin a provider. Nothing was sent.");
+                    $"{noProvider} Pass a title and body, or ask the user to pin a provider. Nothing was sent.");
             }
         }
         else
@@ -138,15 +119,6 @@ public sealed class PullRequestCreateTool(
         var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context!, Intent));
         return await operations.StartAsync(start, async (op, ct) =>
         {
-            // The evidence the text was written from is checked once more under the lock, before any push: when a branch
-            // moved in between, nothing is pushed or sent.
-            if (evidence is not null && await StaleEvidenceAsync(evidence, context!, ct) is not null)
-            {
-                return new OperationOutcomeReport(OperationOutcomeStatus.Failed,
-                    "EvidenceStale: a branch moved since the evidence was read, so the text may not describe it. Nothing was pushed or sent.",
-                    scopePlan.Planned.Select(p => new OperationTargetResult(p.Repository.Name, OperationOutcomeStatus.Failed, "EvidenceStale: nothing was pushed or sent.")).ToList());
-            }
-
             var (useTitle, useBody) = (title, givenBody);
             if (providerId is not null)
             {
@@ -174,33 +146,5 @@ public sealed class PullRequestCreateTool(
             targets.AddRange(skipped.Select(s => new OperationTargetResult(s.Repository.Name, OperationOutcomeStatus.Skipped, $"{s.Reason}: {s.Message}")));
             return new OperationOutcomeReport(status, summary, targets);
         }, cancellationToken);
-    }
-
-    /// <summary>The evidence describes exactly these pull requests: the same repositories, sources and targets.</summary>
-    internal static bool SameComparison(McpEvidenceSnapshot evidence, IReadOnlyList<McpPlannedPullRequest> planned) =>
-        evidence.Commits.Count == planned.Count
-        && planned.All(p => evidence.Commits.Any(c => c.RepositoryId == p.Repository.RepositoryId
-                                                       && string.Equals(c.HeadBranch, p.HeadBranch, StringComparison.Ordinal)
-                                                       && string.Equals(c.BaseBranch, p.BaseBranch, StringComparison.Ordinal)));
-
-    /// <summary>
-    /// Reads the commits of the evidence's comparison again (discovery only when nothing moved) and refuses when any
-    /// source or target commit differs from the ones the evidence was read between.
-    /// </summary>
-    private async Task<CallToolResult?> StaleEvidenceAsync(McpEvidenceSnapshot evidence, McpContextRef context, CancellationToken cancellationToken)
-    {
-        var scope = new AiPullRequestScope(
-            context.Workspace.WorkspaceId,
-            new WorkspaceFeatureContextId(context.ContextId),
-            evidence.Commits.Select(c => new AiPullRequestRepository(c.RepositoryId, c.HeadBranch, c.BaseBranch)).ToList());
-        await using var services = scopeFactory.CreateAsyncScope();
-        var now = await services.ServiceProvider.GetRequiredService<IWorkspaceAiGenerationOperations>()
-            .PreparePullRequestEvidenceAsync(scope, progress: null, cancellationToken);
-        if (now.Failure is { Kind: AiGenerationErrorKind.WorkerUnavailable } unavailable)
-            return McpResult.Refused("WorkerUnavailable", McpNextAction.StartWorker, unavailable.Message + " The evidence could not be checked. Nothing was sent.");
-        if (now.Failure is not null || !string.Equals(now.Fingerprint, evidence.Fingerprint, StringComparison.Ordinal))
-            return McpResult.Refused("EvidenceStale", McpNextAction.FixArguments,
-                "A branch moved since the evidence was read, so the text may not describe it. Ask gm_git_evidence for a new overview and write the text again. Nothing was sent.");
-        return null;
     }
 }

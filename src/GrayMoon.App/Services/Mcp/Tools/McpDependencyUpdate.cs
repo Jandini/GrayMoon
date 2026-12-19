@@ -3,54 +3,24 @@ using GrayMoon.App.Services.Jobs;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
-using GrayMoon.Application.Workspaces;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// <c>gm_workspace_update</c>: the existing Update dependencies of a context, level by level. It rewrites package
+/// The update mode of <c>gm_publish</c>: the existing Update dependencies of a context, level by level. It rewrites package
 /// references and version files and commits each level, as the page does; it never pushes and never restores.
 /// Structural, like the REST update: it writes the dependency rows every context reads. As on the page, commits onto a
 /// default branch are refused with ask_user until the caller passes <c>allowDefaultBranch</c> after asking the user.
 /// </summary>
-public sealed class WorkspaceUpdateTool(
-    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities) : IMcpTool
+public sealed class McpDependencyUpdate(McpOperations operations, IServiceScopeFactory scopeFactory)
 {
     public static OperationDescriptor Intent { get; } = new("workspace.update", OperationRisk.Local, Structural: true, "Updating dependencies...");
 
-    public McpToolDefinition Definition { get; } = new(
-        "gm_workspace_update",
-        "Update dependencies",
-        "Update dependencies of a context in one operation: GrayMoon walks the dependency levels, rewrites package references and version files and commits each level; asks before a default branch. Never edit versions or order repositories yourself. Never pushes; to publish too, call gm_workspace_update_push instead. .NET Dependency workspaces only.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpToolArguments.ContextId,
-            McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for every repository that needs an update.", maxItems: 200),
-            McpProperty.String("commitMessage", "Commit message. Omit for GrayMoon's default.", maxLength: 5000),
-            McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed."),
-            McpOperationArguments.IdempotencyKey,
-            McpOperationArguments.WaitMs),
-        McpCapabilities.Commit,
-        ReadOnly: false,
-        Idempotent: false,
-        OpenWorld: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, IReadOnlyList<int>? repositoryIds, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        if (!(await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesDependencyAwareUpdate)
-            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile does not update dependencies.");
-        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
-        if (repositoryIds is { Count: 0 })
-            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it to update every repository.");
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
-
         // The page warns a person before dependency commits land on a default branch (the repositories on their default
-        // branch that have an update); here the agent has to ask them, as gm_workspace_update_push does.
+        // branch that have an update); here the agent has to ask them, as Update and Push does.
         IReadOnlyList<UpdateAndPushDefaultBranchTarget> onDefault;
         await using (var reviewScope = scopeFactory.CreateAsyncScope())
         {

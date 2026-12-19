@@ -23,7 +23,7 @@ public sealed record McpOperationStart(
 /// retry with the same key and arguments gets the original operation's receipt (even when a person has since stopped AI
 /// work there), then the coordinator admits the work (hold, lock), and the call waits a bounded time for it to settle.
 /// The request never owns the work: a dropped request or a timed-out wait changes nothing about the operation, and
-/// only <c>gm_operation_cancel</c> or a person cancels it. A wait needs no progress token, so it works for a client
+/// only <c>gm_operation</c> with <c>cancel</c> or a person cancels it. A wait needs no progress token, so it works for a client
 /// that sends none.
 /// </summary>
 public sealed class McpOperations
@@ -274,7 +274,7 @@ public sealed record McpReceipt(
     DateTimeOffset? SettledAt,
     string NextAction)
 {
-    /// <summary>The targets a receipt carries; <c>gm_operation_status</c> with <c>targets</c> pages all of them.</summary>
+    /// <summary>The targets a receipt carries; <c>gm_operation</c> with <c>targets</c> pages all of them.</summary>
     public const int TargetsShown = 20;
 
     /// <summary>How many targets the asked selection has, when <c>targets</c> was asked for.</summary>

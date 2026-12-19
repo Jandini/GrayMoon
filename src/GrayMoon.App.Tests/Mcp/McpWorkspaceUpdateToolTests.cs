@@ -12,7 +12,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// gm_workspace_update: needs the commit capability and a .NET Dependency profile, never pushes, and asks the user
+/// The update mode of gm_publish: needs the commit capability and a .NET Dependency profile, never pushes, and asks the user
 /// before committing on a default branch, as the Repositories page warns.
 /// </summary>
 public sealed class McpWorkspaceUpdateToolTests
@@ -58,10 +58,10 @@ public sealed class McpWorkspaceUpdateToolTests
         var (workspaceId, contextId) = await DotNetWorkspaceAsync(server);
 
         await using var basic = await server.ConnectAsync(await server.GrantAsync("claude"));
-        Assert.DoesNotContain(await basic.ListToolsAsync(), t => t.Name == "gm_workspace_update");
+        Assert.DoesNotContain(await basic.ListToolsAsync(), t => t.Name == "gm_publish");
 
         await using var client = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
-        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_update", new { workspaceId, repositoryIds = new[] { 1, 2 }, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_publish", new { mode = "update", workspaceId, repositoryIds = new[] { 1, 2 }, waitMs = 15000 })).Payload;
 
         Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
         Assert.Equal(["UpdateAsync"], fake.Calls);
@@ -70,7 +70,7 @@ public sealed class McpWorkspaceUpdateToolTests
         Assert.Contains("nothing was pushed", receipt.GetProperty("summary").GetString());
     }
 
-    // MCP parity (2026-12-17): the page warns before Update commits on a default branch; gm_workspace_update committed silently.
+    // MCP parity (2026-12-17): the page warns before Update commits on a default branch; the tool committed silently.
     [Fact]
     public async Task An_update_that_would_commit_on_a_default_branch_asks_the_user_first()
     {
@@ -86,7 +86,7 @@ public sealed class McpWorkspaceUpdateToolTests
         var (workspaceId, _) = await DotNetWorkspaceAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
 
-        var refused = await Call(client, "gm_workspace_update", new { workspaceId });
+        var refused = await Call(client, "gm_publish", new { mode = "update", workspaceId });
         Assert.True(refused.IsError);
         var payload = McpResultReader.Read(refused).Payload;
         Assert.Equal("DefaultBranchCommits", payload.GetProperty("reason").GetString());
@@ -95,10 +95,10 @@ public sealed class McpWorkspaceUpdateToolTests
         Assert.Empty(fake.Calls);
 
         // A subset that leaves the repository out is not asked about.
-        var other = McpResultReader.Read(await Call(client, "gm_workspace_update", new { workspaceId, repositoryIds = new[] { 2 }, waitMs = 15000 })).Payload;
+        var other = McpResultReader.Read(await Call(client, "gm_publish", new { mode = "update", workspaceId, repositoryIds = new[] { 2 }, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", other.GetProperty("outcome").GetString());
 
-        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_update", new { workspaceId, allowDefaultBranch = true, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_publish", new { mode = "update", workspaceId, allowDefaultBranch = true, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         Assert.Equal(["UpdateAsync", "UpdateAsync"], fake.Calls);
     }
@@ -111,7 +111,7 @@ public sealed class McpWorkspaceUpdateToolTests
         var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var client = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
 
-        Assert.Equal("NotSupportedByProfile", McpResultReader.Read(await Call(client, "gm_workspace_update", new { workspaceId }))
+        Assert.Equal("NotSupportedByProfile", McpResultReader.Read(await Call(client, "gm_publish", new { mode = "update", workspaceId }))
             .Payload.GetProperty("reason").GetString());
         Assert.Empty(fake.Calls);
     }
@@ -147,7 +147,7 @@ public sealed class McpWorkspaceUpdateToolTests
         }
 
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
-        await Call(client, "gm_workspace_update_push", new { workspaceId, contextId = featureId, waitMs = 0 });
+        await Call(client, "gm_publish", new { workspaceId, contextId = featureId, waitMs = 0 });
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal(featureId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);

@@ -6,10 +6,13 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 internal static class McpToolArguments
 {
     public static McpProperty WorkspaceId { get; } =
-        McpProperty.Integer("workspaceId", "Workspace id from gm_workspace_list.", required: true);
+        McpProperty.Integer("workspaceId", "Workspace id from gm_workspace_status.", required: true);
 
     public static McpProperty ContextId { get; } =
-        McpProperty.Integer("contextId", "Context id (.graymoon/context.json, or gm_workspace_get includeContexts). Omit only for the main checkouts.");
+        McpProperty.Integer("contextId", "Context id from gm_workspace_status. Omit only for the main checkouts.");
+
+    public static McpProperty AllowDefaultBranch { get; } =
+        McpProperty.Boolean("allowDefaultBranch", "True only after the user agreed to the default-branch commits a refusal listed.");
 
     /// <summary>
     /// The context a mutation names. Like <see cref="ResolveContextAsync"/>, but a call without <c>contextId</c> is
@@ -24,7 +27,7 @@ internal static class McpToolArguments
             return (context, refusal);
 
         return (null, McpResult.Refused("ContextRequired", McpNextAction.ListContexts,
-            $"This workspace has Features, so a change needs contextId. Pass {context.ContextId} for the main checkouts, or the Feature's id from .graymoon/context.json or gm_workspace_get with includeContexts.",
+            $"This workspace has Features, so a change needs contextId. Pass {context.ContextId} for the main checkouts, or the Feature's id from gm_workspace_status with path, or its view contexts.",
             new { workspaceContextId = context.ContextId }));
     }
 
@@ -46,7 +49,7 @@ internal static class McpToolArguments
         if (contextId is not null && await access.GetAsync(workspaceId, cancellationToken) is not null)
         {
             return (null, McpResult.Refused("ContextNotFound", McpNextAction.ListContexts,
-                $"Context {contextId} is not a context of workspace {workspaceId}. gm_workspace_get with includeContexts lists them."));
+                $"Context {contextId} is not a context of workspace {workspaceId}. gm_workspace_status with view contexts lists them."));
         }
 
         return (null, McpResult.WorkspaceNotFound(workspaceId));

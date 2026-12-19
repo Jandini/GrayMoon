@@ -142,11 +142,11 @@ public sealed class McpFirstOrchestrationTests
         await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: McpCapabilities.Read));
 
         Assert.Equal(McpServerInstructions.Text, client.ServerInstructions);
-        Assert.Contains("gm_operation_status", client.ServerInstructions);
-        Assert.Contains(".graymoon/context.json", client.ServerInstructions);
-        // "workspace" and "feature" in the user's words mean GrayMoon's, and commit text comes from GrayMoon's evidence.
+        Assert.Contains("gm_operation", client.ServerInstructions);
+        Assert.Contains("keep notes in .graymoon/", client.ServerInstructions);
+        // "workspace" and "feature" in the user's words mean GrayMoon's, and the one place to start is named.
         Assert.Contains("\"workspace\" or \"feature\"", client.ServerInstructions);
-        Assert.Contains("Write commit text from gm_git_evidence", client.ServerInstructions);
+        Assert.Contains("Start with gm_workspace_status, path=your working directory", client.ServerInstructions);
         Assert.All(McpServerInstructions.Text, c => Assert.True(c < 128));
     }
 
@@ -210,6 +210,53 @@ public sealed class McpFirstOrchestrationTests
             repositories = new object[] { new { repositoryId = seed.RepositoryIds[0], message = "Own" }, new { repositoryId = seed.RepositoryIds[1] } },
         })));
         Assert.Empty(changes.Seen);
+    }
+
+    /// <summary>
+    /// Commit and push is one call: it pushes exactly what committed, at once, and a failed push keeps the commit in the
+    /// receipt. Without the push permission nothing is committed either.
+    /// </summary>
+    [Fact]
+    public async Task Commit_with_push_pushes_only_what_committed_and_says_which_push_failed()
+    {
+        var changes = new RecordingGitChanges();
+        var pushes = new List<(IReadOnlySet<int> Ids, bool Synchronized)>();
+        OperationResult? answer = null;
+        var (push, _) = McpFake<IWorkspacePushOperations>.Create(new()
+        {
+            ["PushAsync"] = args =>
+            {
+                pushes.Add(((IReadOnlySet<int>)args[2]!, (bool)args[3]!));
+                return Task.FromResult(answer ?? OperationResult.Ok());
+            },
+        });
+        await using var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddSingleton<IWorkspaceGitChangesOperations>(changes);
+            s.AddSingleton(push);
+        });
+        var seed = await SeedAsync(server);
+
+        await using var committer = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
+        Assert.Equal("CapabilityRequired", Reason(await Call(committer, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", push = true })));
+        Assert.Empty(changes.Seen);
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
+        changes.Failing.Add(seed.RepositoryIds[1]);
+        var one = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", push = true, waitMs = 15000 }));
+        Assert.Equal("Partial", one.GetProperty("outcome").GetString());
+        var (ids, synchronized) = Assert.Single(pushes);
+        Assert.Equal([seed.RepositoryIds[0]], ids);
+        Assert.False(synchronized);
+        Assert.EndsWith("Pushed.", one.GetProperty("targets")[0].GetProperty("message").GetString());
+
+        changes.Failing.Clear();
+        answer = OperationResult.Fail("Push failed.", new Dictionary<int, string> { [seed.RepositoryIds[1]] = "rejected (fetch first)" });
+        var two = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", push = true, idempotencyKey = "two", waitMs = 15000 }));
+        Assert.Equal("Partial", two.GetProperty("outcome").GetString());
+        Assert.EndsWith("Pushed.", two.GetProperty("targets")[0].GetProperty("message").GetString());
+        Assert.Contains("Not pushed: rejected (fetch first)", two.GetProperty("targets")[1].GetProperty("message").GetString());
+        Assert.StartsWith("Committed", two.GetProperty("targets")[1].GetProperty("message").GetString());
     }
 
     [Fact]
@@ -411,17 +458,18 @@ public sealed class McpFirstOrchestrationTests
         var (workspaceId, contextId) = await DotNetWorkspaceAsync(server);
 
         await using var committer = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
-        Assert.DoesNotContain(await committer.ListToolsAsync(), t => t.Name == "gm_workspace_update_push");
-        var refused = await Call(committer, "gm_workspace_update_push", new { workspaceId });
+        var refused = await Call(committer, "gm_publish", new { workspaceId });
         Assert.Equal("CapabilityRequired", Reason(refused));
         Assert.Equal(["push"], Payload(refused).GetProperty("details").GetProperty("missing").EnumerateArray().Select(m => m.GetString()!));
         Assert.DoesNotContain("git", Payload(refused).GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.Empty(fake.Calls);
 
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
-        var receipt = Payload(await Call(client, "gm_workspace_update_push", new { workspaceId, maxLevel = 2, waitMs = 15000 }));
+        var receipt = Payload(await Call(client, "gm_publish", new { workspaceId, maxLevel = 2, waitMs = 15000 }));
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        // The Agents page names the operation as the Repositories page does, not by its intent.
+        Assert.Equal("Update and Push", Components.Pages.AiOperations.IntentName(Services.Mcp.Tools.McpUpdateAndPush.Intent.Intent));
         Assert.Equal(["GetDefaultBranchReviewAsync", "ExecuteAsync"], fake.Calls);
         var start = Assert.IsType<StartUpdateAndPush>(command);
         Assert.Equal((contextId, 2, "mcp"), (start.ContextId.Value, start.MaxLevel, start.Origin));
@@ -447,7 +495,7 @@ public sealed class McpFirstOrchestrationTests
         var (workspaceId, _) = await DotNetWorkspaceAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var receipt = Payload(await Call(client, "gm_workspace_update_push", new { workspaceId, waitMs = 15000 }));
+        var receipt = Payload(await Call(client, "gm_publish", new { workspaceId, waitMs = 15000 }));
 
         Assert.Equal("Blocked", receipt.GetProperty("outcome").GetString());
         Assert.Equal("ask_user", receipt.GetProperty("nextAction").GetString());
@@ -475,12 +523,12 @@ public sealed class McpFirstOrchestrationTests
         var (workspaceId, _) = await DotNetWorkspaceAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var refused = await Call(client, "gm_workspace_update_push", new { workspaceId });
+        var refused = await Call(client, "gm_publish", new { workspaceId });
         Assert.Equal("DefaultBranchCommits", Reason(refused));
         Assert.Equal("ask_user", Payload(refused).GetProperty("nextAction").GetString());
         Assert.DoesNotContain("ExecuteAsync", fake.Calls);
 
-        var receipt = Payload(await Call(client, "gm_workspace_update_push", new { workspaceId, allowDefaultBranch = true, waitMs = 15000 }));
+        var receipt = Payload(await Call(client, "gm_publish", new { workspaceId, allowDefaultBranch = true, waitMs = 15000 }));
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
     }
 
@@ -519,7 +567,7 @@ public sealed class McpFirstOrchestrationTests
         Assert.Equal("workspace", status.GetProperty("context").GetString());
         Assert.Equal(["read", "local_changes"], status.GetProperty("access").EnumerateArray().Select(a => a.GetString()!));
 
-        var list = Payload(await client.CallToolAsync("gm_workspace_list"));
+        var list = Payload(await client.CallToolAsync("gm_workspace_status"));
         var access = list.GetProperty("access");
         Assert.Equal(["commit", "push", "ask_to_merge_or_remove"], access.GetProperty("notGranted").EnumerateArray().Select(a => a.GetString()!));
         Assert.Contains("Settings, AI agents", access.GetProperty("change").GetString());
@@ -550,7 +598,7 @@ public sealed class McpFirstOrchestrationTests
 
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", repositories = one })));
         Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_pull_request_create", new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[0] }, title = "t" })));
-        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId })));
+        Assert.Equal("ApprovalDenied", Reason(await Call(client, "gm_publish", new { workspaceId = seed.WorkspaceId })));
 
         Assert.Empty(changes.Seen);
         Assert.Empty(pullRequests.Batches);

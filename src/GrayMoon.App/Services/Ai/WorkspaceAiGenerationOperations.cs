@@ -190,7 +190,7 @@ public sealed partial class WorkspaceAiGenerationOperations(
 
     /// <summary>
     /// The Worker's bounded evidence for the scope, with no provider check and nothing written: the half of a generation
-    /// that <c>gm_git_evidence</c> shares. Repository names come from this Workspace's links, never from the caller. All
+    /// before the prompt. Repository names come from this Workspace's links, never from the caller. All
     /// or nothing: a failed comparison, a merge conflict or no change at all is a failure that names the reason.
     /// </summary>
     public async Task<GitEvidenceCollection> CollectEvidenceAsync(

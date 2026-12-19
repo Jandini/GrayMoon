@@ -220,7 +220,7 @@ public interface IWorkspaceSyncOperations
 
     /// <summary>
     /// Pulls one repository with a merge as <see cref="PullAsync"/> does, and never pushes: local commits stay local
-    /// (the AI agent's <c>gm_workspace_pull</c>). A merge conflict is reported as the Pull button reports it.
+    /// (the AI agent's <c>gm_workspace_refresh</c> with <c>pull</c>). A merge conflict is reported as the Pull button reports it.
     /// </summary>
     Task<OperationResult> PullWithoutPushAsync(
         int workspaceId,

@@ -280,7 +280,7 @@ public sealed class MergeSteps(
 
     public async Task<UpdateAndPushExecutionResult> UpdateAndPushAsync(int workspaceId, WorkspaceFeatureContextId contextId, int maxLevel, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
-        // The same rule as gm_workspace_update_push: dependency commits on a default branch are a person's decision.
+        // The same rule as gm_publish: dependency commits on a default branch are a person's decision.
         var review = await updateAndPush.GetDefaultBranchReviewAsync(workspaceId, contextId, maxLevel, cancellationToken);
         if (review.Targets.Count > 0)
         {

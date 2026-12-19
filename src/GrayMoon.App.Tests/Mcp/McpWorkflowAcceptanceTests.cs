@@ -66,9 +66,9 @@ public sealed class McpWorkflowAcceptanceTests
         Assert.Equal(0, status.GetProperty("unknownCount").GetInt32());
         Assert.Empty(status.GetProperty("repositories").EnumerateArray());
 
-        var (changesLine, changes) = McpResultReader.Read(await Call(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
+        var (changesLine, changes) = McpResultReader.Read(await Call(client, "gm_workspace_status", new { view = "files", workspaceId = seed.WorkspaceId }));
         Assert.Equal("result=no_match coverage=complete", changesLine);
-        Assert.Equal(41, changes.GetProperty("scopeCount").GetInt32());
+        Assert.Equal(0, changes.GetProperty("total").GetInt32());
         Assert.Empty(changes.GetProperty("repositories").EnumerateArray());
         Assert.False(changes.TryGetProperty("clean", out _));
 
@@ -131,7 +131,7 @@ public sealed class McpWorkflowAcceptanceTests
         string? cursor = null;
         do
         {
-            var page = Payload(await Call(client, "gm_operation_status", cursor is null
+            var page = Payload(await Call(client, "gm_operation", cursor is null
                 ? new { operationId, targets, limit = 20, cursor = (string?)null }
                 : new { operationId, targets, limit = 20, cursor }));
             all.AddRange(page.GetProperty("targets").EnumerateArray().Select(t => t.Clone()));
@@ -160,7 +160,7 @@ public sealed class McpWorkflowAcceptanceTests
         ids = seed.RepositoryIds;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var receipt = Payload(await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId, maxLevel = 8, waitMs = 15000 }));
+        var receipt = Payload(await Call(client, "gm_publish", new { workspaceId = seed.WorkspaceId, maxLevel = 8, waitMs = 15000 }));
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         Assert.Contains("Updated 17 repositories, pushed 22", receipt.GetProperty("summary").GetString());
@@ -187,7 +187,7 @@ public sealed class McpWorkflowAcceptanceTests
         var seed = await SeedCleanAsync(server, dotNet: false);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var refused = await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId });
+        var refused = await Call(client, "gm_publish", new { workspaceId = seed.WorkspaceId, mode = "update_and_push" });
 
         Assert.True(refused.IsError);
         Assert.Equal("NotSupportedByProfile", Payload(refused).GetProperty("reason").GetString());
@@ -214,7 +214,7 @@ public sealed class McpWorkflowAcceptanceTests
         ids = seed.RepositoryIds;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", Full));
 
-        var receipt = Payload(await Call(client, "gm_workspace_update_push", new { workspaceId = seed.WorkspaceId, waitMs = 15000 }));
+        var receipt = Payload(await Call(client, "gm_publish", new { workspaceId = seed.WorkspaceId, waitMs = 15000 }));
 
         Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
         var summary = receipt.GetProperty("summary").GetString()!;
@@ -236,7 +236,7 @@ public sealed class McpWorkflowAcceptanceTests
         Assert.Empty(committedOnly.Select(t => t.GetProperty("target").GetString()).Intersect(pushedTargets));
 
         // Reading the outcome again starts nothing: no rollback, resume or replay.
-        await Call(client, "gm_operation_status", new { operationId });
+        await Call(client, "gm_operation", new { operationId });
         Assert.Single(fake.Calls, c => c == "ExecuteAsync");
     }
 

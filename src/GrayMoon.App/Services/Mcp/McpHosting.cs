@@ -20,6 +20,7 @@ public static class McpHosting
         services.AddSingleton<McpAccessState>();
         services.AddSingleton<McpGrantStore>();
         services.AddSingleton(new McpApprovalWait());
+        services.AddSingleton(new McpCiWait());
         // GrayMoon's own agent skills in the Workspace repository (plan 6.2).
         services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
 
@@ -30,40 +31,35 @@ public static class McpHosting
         services.AddScoped<McpPathContexts>();
         services.AddScoped<IMcpSwitchFile, McpSwitchFile>();
 
-        // The catalog order is the registration order, and it is fixed.
         services.AddScoped<McpContextReads>();
         services.AddScoped<McpPullRequestPlans>();
         services.AddScoped<McpPullRequestOpener>();
         // The wrap of a merge run opens pull requests as gm_pull_request_create does; it is reached only from MCP.
         services.AddScoped<GrayMoon.App.Services.Merging.IMergeWrapSteps, GrayMoon.App.Services.Merging.MergeWrapSteps>();
-        services.AddSingleton<McpEvidenceSnapshots>();
         services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();
         services.AddScoped<DesktopMcpTokenClient>();
-        services.AddScoped<IMcpTool, WorkspaceListTool>();
-        services.AddScoped<IMcpTool, WorkspaceGetTool>();
+        // What the tools are made of: the views of gm_workspace_status, the modes of gm_publish, the single merge of gm_merge.
+        services.AddScoped<McpWorkspaceListView>();
+        services.AddScoped<McpFilesView>();
+        services.AddScoped<McpEvidenceView>();
+        services.AddScoped<McpDependenciesView>();
+        services.AddScoped<McpUpdateAndPush>();
+        services.AddScoped<McpDependencyUpdate>();
+        services.AddScoped<McpPush>();
+        services.AddScoped<McpSinglePullRequestMerge>();
+        // The catalog order is the registration order, and it is fixed: the order of the work.
         services.AddScoped<IMcpTool, WorkspaceStatusTool>();
-        services.AddScoped<IMcpTool, WorkspaceDependenciesTool>();
-        services.AddScoped<IMcpTool, ChangesSummaryTool>();
-        services.AddScoped<IMcpTool, OperationStatusTool>();
-        services.AddScoped<IMcpTool, OperationListTool>();
-        services.AddScoped<IMcpTool, OperationCancelTool>();
-        services.AddScoped<IMcpTool, ChangesCommitTool>();
         services.AddScoped<IMcpTool, WorkspaceRefreshTool>();
-        services.AddScoped<IMcpTool, WorkspacePullTool>();
-        services.AddScoped<IMcpTool, WorkspaceRestoreTool>();
-        services.AddScoped<IMcpTool, PushTool>();
-        services.AddScoped<IMcpTool, PullRequestCreateTool>();
-        services.AddScoped<IMcpTool, WorkspaceUpdateTool>();
-        services.AddScoped<IMcpTool, WorkspaceUpdateAndPushTool>();
-        services.AddScoped<IMcpTool, GitEvidenceTool>();
         services.AddScoped<IMcpTool, WorkspacePrepareTool>();
-        services.AddScoped<IMcpTool, FeatureRemoveTool>();
-        services.AddScoped<IMcpTool, ReturnToDefaultTool>();
-        services.AddScoped<IMcpTool, PullRequestMergeTool>();
+        services.AddScoped<IMcpTool, ChangesCommitTool>();
+        services.AddScoped<IMcpTool, PublishTool>();
+        services.AddScoped<IMcpTool, PullRequestCreateTool>();
+        services.AddScoped<IMcpTool, CiTool>();
         services.AddScoped<IMcpTool, MergeTool>();
+        services.AddScoped<IMcpTool, ReturnToDefaultTool>();
         services.AddScoped<IMcpTool, FeatureCreateTool>();
-        services.AddScoped<IMcpTool, FeatureRepairTool>();
+        services.AddScoped<IMcpTool, OperationTool>();
         services.AddSingleton<McpOperations>();
         return services;
     }

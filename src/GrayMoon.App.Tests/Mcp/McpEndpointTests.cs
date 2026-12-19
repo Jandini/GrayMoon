@@ -22,7 +22,7 @@ public sealed class McpEndpointTests
         await server.AddWorkspaceAsync("hidden", mcpEnabled: false, repositories: 1);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var result = await client.CallToolAsync("gm_workspace_list");
+        var result = await client.CallToolAsync("gm_workspace_status");
 
         Assert.NotEqual(true, result.IsError);
         var (status, payload) = McpResultReader.Read(result);
@@ -44,7 +44,7 @@ public sealed class McpEndpointTests
         await server.AddWorkspaceAsync("hidden", mcpEnabled: false);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var (status, payload) = McpResultReader.Read(await client.CallToolAsync("gm_workspace_list"));
+        var (status, payload) = McpResultReader.Read(await client.CallToolAsync("gm_workspace_status"));
 
         Assert.Equal("result=empty_scope coverage=complete", status);
         Assert.Equal(0, payload.GetProperty("count").GetInt32());
@@ -90,7 +90,7 @@ public sealed class McpEndpointTests
 
         var unknownTool = await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("gm_no_such_tool").AsTask());
         var unknownArgument = await Assert.ThrowsAsync<McpProtocolException>(() =>
-            client.CallToolAsync("gm_workspace_list", new Dictionary<string, object?> { ["everything"] = true }).AsTask());
+            client.CallToolAsync("gm_workspace_status", new Dictionary<string, object?> { ["everything"] = true }).AsTask());
 
         Assert.Equal(McpErrorCode.InvalidParams, unknownTool.ErrorCode);
         Assert.Equal(McpErrorCode.InvalidParams, unknownArgument.ErrorCode);
@@ -104,7 +104,7 @@ public sealed class McpEndpointTests
         await server.AddWorkspaceAsync("alpha");
         await using var client = await server.ConnectAsync(await server.GrantAsync("codex"), "codex-like", "2025-06-18");
 
-        var (status, _) = McpResultReader.Read(await client.CallToolAsync("gm_workspace_list"));
+        var (status, _) = McpResultReader.Read(await client.CallToolAsync("gm_workspace_status"));
 
         Assert.Equal("2025-06-18", client.NegotiatedProtocolVersion);
         Assert.Equal("result=matches coverage=complete", status);
@@ -265,11 +265,11 @@ public sealed class McpEndpointTests
         await using var server = await McpTestServer.StartAsync();
         var (grant, token) = await server.Grants.CreateAsync("claude", McpCapabilities.Default);
         await using var client = await server.ConnectAsync(token);
-        await client.CallToolAsync("gm_workspace_list");
+        await client.CallToolAsync("gm_workspace_status");
 
         Assert.True(await server.Grants.RevokeAsync(grant.GrantId));
 
-        await Assert.ThrowsAnyAsync<Exception>(() => client.CallToolAsync("gm_workspace_list").AsTask());
+        await Assert.ThrowsAnyAsync<Exception>(() => client.CallToolAsync("gm_workspace_status").AsTask());
     }
 
     [Fact]
@@ -354,7 +354,7 @@ public sealed class McpEndpointTests
         var token = await server.GrantAsync("codex");
         await using var client = await server.ConnectAsync(token, "codex-like");
 
-        await client.CallToolAsync("gm_workspace_list");
+        await client.CallToolAsync("gm_workspace_status");
 
         var grant = Assert.Single(await server.Grants.ListActiveAsync());
         Assert.Equal(server.Clock.GetUtcNow().UtcDateTime, grant.LastSeenAt);

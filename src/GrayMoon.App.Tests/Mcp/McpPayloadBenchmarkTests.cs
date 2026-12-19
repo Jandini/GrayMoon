@@ -47,6 +47,9 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// its total while one tool is larger on average: measured median 267, p95 434, full catalog 10,287 (35 tools).
     /// Collapsing the plan and execute pairs (2026-12-18) took out four tools that were small by themselves: total 7,867
     /// (24 tools), and the median rose to 363 because only the larger tools are left. The total is what a session pays.
+    /// Reducing the set to the work GrayMoon does across repositories (2026-12-20) left 11 tools and 4,435 in
+    /// total, 44% less. The median is 410 and p95 515, because each tool that is left has the arguments of several that are
+    /// gone: the limit for one tool went up, and the limit for the total, which is what a session pays, came down to 4,500.
     /// McpCatalogExperimentTests compares the same catalogs in bytes against the stored earlier variants.
     /// </summary>
     [Theory]
@@ -68,15 +71,15 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         foreach (var tool in tools.OrderByDescending(t => JsonSerializer.Serialize(t.ProtocolTool, McpJsonUtilities.DefaultOptions).Length))
         {
             var json = JsonSerializer.Serialize(tool.ProtocolTool, McpJsonUtilities.DefaultOptions);
-            if (tool.Name is "gm_operation_status" or "gm_changes_commit")
+            if (tool.Name is "gm_operation" or "gm_changes_commit")
                 output.WriteLine(json);
             output.WriteLine($"  {tool.Name}: est. {Tokens(json)} (description {Tokens(tool.Description ?? string.Empty)}, input schema {Tokens(tool.ProtocolTool.InputSchema.GetRawText())})");
         }
 
         Assert.True((client.ServerInstructions?.Length ?? 0) <= 800, "instructions over 200 est. tokens");
-        Assert.True(median <= 370, $"median {median}");
-        Assert.True(p95 <= 450, $"p95 {p95}");
-        Assert.True(total <= 8000, $"catalog {total}");
+        Assert.True(median <= 420, $"median {median}");
+        Assert.True(p95 <= 520, $"p95 {p95}");
+        Assert.True(total <= 4500, $"catalog {total}");
     }
 
     [Fact]

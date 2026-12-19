@@ -21,7 +21,7 @@ public sealed record AgentSkillFile(string Path, string Template, string Project
 public static class AgentSkillBundle
 {
     /// <summary>Raised when any template changes; an installed bundle that is newer is never downgraded.</summary>
-    public const int Version = 15;
+    public const int Version = 16;
 
     /// <summary>
     /// One folder per client, never two for the same client. Codex reads both <c>.agents/skills</c> and
@@ -38,7 +38,7 @@ public static class AgentSkillBundle
     /// Templates an earlier bundle shipped and this one does not (renamed or retired). Their files are GrayMoon's to
     /// delete on an update, under the same rule as turning the skills off: only while they still have the recorded bytes.
     /// </summary>
-    public static IReadOnlyList<string> RetiredTemplates { get; } = ["graymoon-integration"];
+    public static IReadOnlyList<string> RetiredTemplates { get; } = ["graymoon-integration", "graymoon-dependencies"];
 
     /// <summary>Every path a retired template was installed at, by projection.</summary>
     public static IReadOnlyList<AgentSkillFile> RetiredFiles() =>

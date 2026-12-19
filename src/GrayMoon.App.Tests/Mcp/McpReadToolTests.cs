@@ -202,32 +202,31 @@ public sealed class McpReadToolTests
     }
 
     [Fact]
-    public async Task Workspace_get_reports_the_profile_the_contexts_and_an_unavailable_worker()
+    public async Task The_contexts_view_reports_the_profile_the_contexts_and_an_unavailable_worker()
     {
         await using var server = await McpTestServer.StartAsync();
         var seed = await SeedAsync(server);
         server.Worker.IsWorkerConnected = false;
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId }));
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" }));
 
         Assert.Equal("result=matches coverage=complete", status);
         Assert.Equal("alpha", payload.GetProperty("name").GetString());
         Assert.Equal(3, payload.GetProperty("repositoryCount").GetInt32());
-        Assert.Equal(seed.ContextId, payload.GetProperty("workspaceContextId").GetInt32());
-        Assert.Equal(1, payload.GetProperty("featureCount").GetInt32());
+        Assert.Equal(2, payload.GetProperty("contexts").GetArrayLength());
         Assert.Equal("unavailable", payload.GetProperty("worker").GetString());
         Assert.True(payload.TryGetProperty("profile", out _));
     }
 
     /// <summary>Regression (session report 2026-12-18, section 3): an agent took the Workspace repository for the Workspace.</summary>
     [Fact]
-    public async Task Workspace_get_names_the_Workspace_repository_by_its_role()
+    public async Task The_contexts_view_names_the_Workspace_repository_by_its_role()
     {
         await using var server = await McpTestServer.StartAsync();
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
-        Assert.False(McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId })).Payload.TryGetProperty("workspaceRepository", out _));
+        Assert.False(McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" })).Payload.TryGetProperty("workspaceRepository", out _));
         int repositoryId;
         await using (var db = await server.CreateDbAsync())
         {
@@ -237,23 +236,23 @@ public sealed class McpReadToolTests
             await db.SaveChangesAsync();
         }
 
-        var repository = McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId })).Payload.GetProperty("workspaceRepository");
+        var repository = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" })).Payload.GetProperty("workspaceRepository");
 
         Assert.Equal(repositoryId, repository.GetProperty("repositoryId").GetInt32());
         Assert.Equal("workspace", repository.GetProperty("role").GetString());
     }
 
     [Fact]
-    public async Task Workspace_get_lists_contexts_only_on_request_with_the_workspace_first_and_counts_only_repositories_not_removed()
+    public async Task Contexts_are_listed_only_on_request_with_the_workspace_first_and_counts_only_repositories_not_removed()
     {
         await using var server = await McpTestServer.StartAsync();
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var (_, plain) = McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId }));
+        var (_, plain) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId }));
         Assert.False(plain.TryGetProperty("contexts", out _));
 
-        var (_, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_get", new { workspaceId = seed.WorkspaceId, includeContexts = true }));
+        var (_, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" }));
 
         var contexts = payload.GetProperty("contexts").EnumerateArray().ToList();
         Assert.Equal(2, contexts.Count);
@@ -343,20 +342,6 @@ public sealed class McpReadToolTests
     private static string Text(CallToolResult result) => string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
 
     [Fact]
-    public async Task Changes_summary_is_partial_while_a_repository_was_never_scanned()
-    {
-        await using var server = await McpTestServer.StartAsync();
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
-
-        Assert.Equal("result=matches coverage=partial", status);
-        Assert.Equal([seed.RepositoryIds[1]], Ids(payload, "repositories"));
-        Assert.Equal([seed.RepositoryIds[2]], Ids(payload, "unknown"));
-    }
-
-    [Fact]
     public async Task Changes_files_page_paths_in_order_and_report_not_ready_for_a_repository_no_scan_could_read()
     {
         await using var server = await McpTestServer.StartAsync();
@@ -364,7 +349,7 @@ public sealed class McpReadToolTests
         await using var client = await server.ConnectAsync(await server.GrantAsync());
         var one = new[] { seed.RepositoryIds[1] };
 
-        var (_, page1) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, detail = "files", repositoryIds = one, limit = 1 }));
+        var (_, page1) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = one, limit = 1 }));
         Assert.Equal(2, page1.GetProperty("total").GetInt32());
         var repository = Assert.Single(page1.GetProperty("repositories").EnumerateArray());
         Assert.Equal(seed.RepositoryIds[1], repository.GetProperty("repositoryId").GetInt32());
@@ -372,23 +357,22 @@ public sealed class McpReadToolTests
         Assert.Equal("src/a.cs", first.GetProperty("path").GetString());
         Assert.Equal("added", first.GetProperty("staged").GetString());
         var cursor = page1.GetProperty("nextCursor").GetString();
-        var (_, page2) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary",
-            new { workspaceId = seed.WorkspaceId, detail = "files", repositoryIds = one, limit = 1, cursor }));
+        var (_, page2) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = one, limit = 1, cursor }));
         var last = Assert.Single(page2.GetProperty("repositories")[0].GetProperty("files").EnumerateArray());
         Assert.Equal("src/b.cs", last.GetProperty("path").GetString());
         Assert.Equal("modified", last.GetProperty("worktree").GetString());
 
-        // A cursor is for one selection, and paging belongs to the file view.
-        Assert.True((await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, detail = "files", limit = 1, cursor })).IsError);
-        Assert.Contains("DetailRequired", Text(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, repositoryIds = one, cursor })));
-        Assert.Contains("RefreshWithCursor", Text(await CallAsync(client, "gm_changes_summary",
-            new { workspaceId = seed.WorkspaceId, detail = "files", repositoryIds = one, refresh = true, cursor })));
-        Assert.Contains("RepositoryNotInContext", Text(await CallAsync(client, "gm_changes_summary",
-            new { workspaceId = seed.WorkspaceId, detail = "files", repositoryIds = new[] { seed.RepositoryIds[1], 999 } })));
+        // A cursor is for one selection.
+        Assert.True((await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", limit = 1, cursor })).IsError);
+        Assert.Contains("RefreshWithCursor", Text(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = one, refresh = true, cursor })));
+        Assert.Contains("RepositoryNotInContext", Text(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[1], 999 } })));
 
         // Never scanned: GrayMoon asks for a local scan itself. This one stores nothing, so the answer stays "not ready".
-        var (status, notReady) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary",
-            new { workspaceId = seed.WorkspaceId, detail = "files", repositoryIds = new[] { seed.RepositoryIds[2] } }));
+        var (status, notReady) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[2] } }));
         Assert.Equal("result=not_ready coverage=unknown", status);
         Assert.Equal("NotScanned", notReady.GetProperty("reason").GetString());
         Assert.Contains(server.Scanner.Scans, scan => scan.RepositoryIds is not null && scan.RepositoryIds.SequenceEqual([seed.RepositoryIds[2]]));
@@ -401,7 +385,7 @@ public sealed class McpReadToolTests
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, detail = "files" }));
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files" }));
 
         Assert.Equal("result=matches coverage=partial", status);
         Assert.Equal(2, payload.GetProperty("total").GetInt32());
@@ -411,26 +395,7 @@ public sealed class McpReadToolTests
     }
 
     [Fact]
-    public async Task Changes_counts_account_for_every_named_repository_as_changed_clean_unknown_or_not_found()
-    {
-        await using var server = await McpTestServer.StartAsync();
-        var seed = await SeedAsync(server);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary",
-            new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[0], seed.RepositoryIds[1], seed.RepositoryIds[2], 999 } }));
-
-        Assert.Equal("result=matches coverage=partial", status);
-        Assert.Equal([seed.RepositoryIds[1]], Ids(payload, "repositories"));
-        Assert.Equal(1, payload.GetProperty("repositories")[0].GetProperty("staged").GetInt32());
-        Assert.False(payload.GetProperty("repositories")[0].TryGetProperty("files", out _));
-        Assert.Equal([seed.RepositoryIds[0]], Ids(payload, "clean"));
-        Assert.Equal([seed.RepositoryIds[2]], Ids(payload, "unknown"));
-        Assert.Equal([999], payload.GetProperty("notFound").EnumerateArray().Select(e => e.GetInt32()));
-    }
-
-    [Fact]
-    public async Task Changes_summary_scans_a_never_scanned_repository_itself_and_refresh_reads_local_git_without_a_sync()
+    public async Task The_files_view_scans_a_never_scanned_repository_itself_and_refresh_reads_local_git_without_a_sync()
     {
         await using var server = await McpTestServer.StartAsync();
         var seed = await SeedAsync(server);
@@ -451,19 +416,19 @@ public sealed class McpReadToolTests
         };
         await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: McpCapabilities.Read));
 
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files" }));
 
         Assert.Equal("result=matches coverage=complete", status);
-        Assert.Equal([seed.RepositoryIds[1], seed.RepositoryIds[2]], Ids(payload, "repositories").Order());
+        Assert.False(payload.TryGetProperty("unknown", out _));
         Assert.Equal("local_git", payload.GetProperty("source").GetString());
         var only = Assert.Single(server.Scanner.Scans);
         Assert.Equal([seed.RepositoryIds[2]], only.RepositoryIds!);
 
         // Nothing is unknown now, so a plain read touches no Worker; refresh asks for the named repositories only.
-        var (_, stored) = McpResultReader.Read(await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId }));
+        var (_, stored) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files" }));
         Assert.Equal("stored", stored.GetProperty("source").GetString());
         Assert.Single(server.Scanner.Scans);
-        await CallAsync(client, "gm_changes_summary", new { workspaceId = seed.WorkspaceId, refresh = true, repositoryIds = new[] { seed.RepositoryIds[0] } });
+        await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, refresh = true, repositoryIds = new[] { seed.RepositoryIds[0] } });
         Assert.Equal([seed.RepositoryIds[0]], server.Scanner.Scans[1].RepositoryIds!);
     }
 
@@ -474,18 +439,49 @@ public sealed class McpReadToolTests
         var seed = await SeedAsync(server);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_dependencies",
-            new { workspaceId = seed.WorkspaceId, repositoryId = seed.RepositoryIds[0], includeEdges = true }));
+        var (status, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "dependencies", repositoryIds = new[] { seed.RepositoryIds[0] } }));
 
         Assert.Equal("result=matches coverage=complete", status);
         Assert.Equal(2, payload.GetProperty("edgeCount").GetInt32());
-        var impact = payload.GetProperty("impact");
+        var impact = Assert.Single(payload.GetProperty("impact").EnumerateArray());
         Assert.Equal([seed.RepositoryIds[1], seed.RepositoryIds[2]], Ids(impact, "affected"));
         Assert.Equal(0, impact.GetProperty("dependsOn").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("levels")[0].GetProperty("level").GetInt32());
 
-        var outside = await CallAsync(client, "gm_workspace_dependencies", new { workspaceId = seed.WorkspaceId, repositoryId = 999 });
+        var outside = await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "dependencies", repositoryIds = new[] { 999 } });
         Assert.True(outside.IsError);
+    }
+
+    /// <summary>One read tool with views: an argument of another view, or a scope that is missing, is refused and never ignored.</summary>
+    [Fact]
+    public async Task An_argument_that_does_not_belong_to_the_view_is_refused_and_no_argument_lists_the_workspaces()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        Assert.Contains("NotForThisView", Text(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", select = "all" })));
+        Assert.Contains("NotForThisView", Text(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "dependencies", refresh = true })));
+        Assert.Contains("ScopeRequired", Text(await CallAsync(client, "gm_workspace_status", new { view = "contexts" })));
+        Assert.Contains("ScopeRequired", Text(await CallAsync(client, "gm_workspace_status", new { contextId = seed.ContextId })));
+        Assert.Equal("alpha", Assert.Single(McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { })).Payload.GetProperty("workspaces").EnumerateArray()).GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Status_with_refresh_reads_local_Git_first_and_says_when_it_could_not()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var (_, fresh) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, refresh = true, repositoryIds = new[] { seed.RepositoryIds[1] } }));
+        Assert.False(fresh.TryGetProperty("refresh", out _));
+        Assert.Equal([seed.RepositoryIds[1]], Assert.Single(server.Scanner.Scans).RepositoryIds!);
+
+        server.Worker.IsWorkerConnected = false;
+        var (_, stored) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, refresh = true }));
+        Assert.Contains("stored state", stored.GetProperty("refresh").GetString());
     }
 
     [Fact]
@@ -493,6 +489,6 @@ public sealed class McpReadToolTests
     {
         var edges = new[] { new RepositoryDependencyEdge(2, 1), new RepositoryDependencyEdge(3, 2), new RepositoryDependencyEdge(1, 3) };
 
-        Assert.Equal([2, 3], WorkspaceDependenciesTool.Downstream(edges, 1));
+        Assert.Equal([2, 3], McpDependenciesView.Downstream(edges, 1));
     }
 }

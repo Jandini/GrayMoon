@@ -1,10 +1,11 @@
 using System.Collections.Concurrent;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Policy;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
-using GrayMoon.Application.Workspaces;
+using GrayMoon.Application.Repositories.Policy;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
@@ -18,15 +19,8 @@ public static class McpWorkspaceIntents
     /// <summary>Pull with a merge, never push. Structural like the page's Pull: it refreshes rows every context reads.</summary>
     public static OperationDescriptor Pull { get; } = new("workspace.pull", OperationRisk.Local, Structural: true, "Pulling...");
 
-    /// <summary>dotnet restore of the context's repositories. Writes only that context's checkouts.</summary>
-    public static OperationDescriptor Restore { get; } = new("workspace.restore", OperationRisk.Local, Structural: false, "Restoring packages...",
-        "Runs dotnet restore in the checkouts of the context and writes nothing other contexts read.");
-
     /// <summary>Create Feature: new worktrees and rows; the facade locks the whole Workspace and the MCP start joins it.</summary>
     public static OperationDescriptor FeatureCreate { get; } = new("feature.create", OperationRisk.Local, Structural: true, "Creating feature...");
-
-    /// <summary>Repair Feature: recreates missing worktrees; structural like Create.</summary>
-    public static OperationDescriptor FeatureRepair { get; } = new("feature.repair", OperationRisk.Local, Structural: true, "Repairing feature...");
 }
 
 internal static class McpMutationStarts
@@ -62,18 +56,23 @@ internal static class McpMutationStarts
 
 /// <summary>
 /// <c>gm_workspace_refresh</c>: the existing Sync of a context. It clones a repository that is missing and fetches;
-/// it never pulls, merges or pushes. Locks the whole Workspace, as the page's Sync does.
+/// without <c>pull</c> it never merges. With <c>pull</c> it then pulls as the Pull button does and never pushes (owner
+/// decision): every repository that is behind its remote branch after the fetch and that the policy lets pull, or only
+/// the named ones; a read-only repository is pulled fast-forward only. One after another, each with its own result.
+/// Locks the whole Workspace, as the page's Sync and Pull do.
 /// </summary>
-public sealed class WorkspaceRefreshTool(McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
+public sealed class WorkspaceRefreshTool(
+    McpWorkspaceAccess access, McpContextReads reads, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_refresh",
         "Refresh workspace",
-        "Fetch all or some repositories of a context in one operation, instead of git fetch each: clones what is missing and re-reads branch, version, ahead/behind and dependency levels. Never pulls or pushes. For local file changes use gm_changes_summary refresh.",
+        "Fetch a context in one operation, instead of git fetch each: clones what is missing and re-reads branch, version, ahead/behind and dependency levels. pull: true then also merges what is behind, instead of git pull each; a conflict is aborted and reported. Never pushes. Not needed after a GrayMoon commit or push; for edited files use gm_workspace_status refresh.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.IntegerArray("repositoryIds", "Only these repositories. Omit for all of the context.", maxItems: 200),
+            McpProperty.Boolean("pull", "Also pull the repositories that are behind."),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
@@ -92,124 +91,80 @@ public sealed class WorkspaceRefreshTool(McpWorkspaceAccess access, McpOperation
         if (repositoryIds is { Count: 0 })
             return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it to refresh every repository.");
 
-        var descriptor = McpWorkspaceIntents.Refresh;
+        var pull = call.Arguments.BoolOrNull("pull") == true;
+        var descriptor = pull ? McpWorkspaceIntents.Pull : McpWorkspaceIntents.Refresh;
         return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor)), async (op, ct) =>
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var sync = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
-            var statuses = new ConcurrentDictionary<int, RepoSyncStatus>();
-            var progress = op.ToOperationProgress();
-            var versions = await sync.SyncAsync(
-                context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), repositoryIds,
-                skipDependencyLevelPersistence: false, ct, progress, (_, _) => { }, (id, status) => statuses[id] = status);
-            var targets = statuses.OrderBy(s => s.Key).Select(s => new OperationTargetResult(
-                $"repository {s.Key}",
-                s.Value == RepoSyncStatus.Error ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Succeeded,
-                s.Value.ToString())).ToList();
-            var failed = targets.Count(t => t.Status == OperationOutcomeStatus.Failed);
-            var status = failed == 0 ? OperationOutcomeStatus.Succeeded : failed == targets.Count ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Partial;
-            return new OperationOutcomeReport(status, $"Refreshed {versions.Count} repositories; {failed} failed.", targets);
+            var (targets, refreshed) = await RefreshAsync(op, context!, repositoryIds, ct);
+            var failed = targets.Count(t => t.Value.Status == OperationOutcomeStatus.Failed);
+            var summary = $"Refreshed {refreshed} repositories; {failed} failed.";
+            if (pull)
+                summary += await PullAsync(op, context!, repositoryIds, targets, ct);
+
+            var results = targets.OrderBy(t => t.Key).Select(t => t.Value).ToList();
+            var problems = results.Count(t => t.Status is OperationOutcomeStatus.Failed or OperationOutcomeStatus.Cancelled);
+            var status = problems == 0 ? OperationOutcomeStatus.Succeeded
+                : problems < results.Count ? OperationOutcomeStatus.Partial
+                : results.All(t => t.Status == OperationOutcomeStatus.Cancelled) ? OperationOutcomeStatus.Cancelled
+                : OperationOutcomeStatus.Failed;
+            return new OperationOutcomeReport(status, summary, results);
         }, cancellationToken);
     }
-}
 
-/// <summary>
-/// <c>gm_workspace_pull</c>: pulls named repositories with a merge as the Pull button does and never pushes (owner
-/// decision); a read-only repository is pulled fast-forward only, as on the page. One repository after another; each
-/// has its own result.
-/// </summary>
-public sealed class WorkspacePullTool(McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
-{
-    public const int MaxRepositories = 50;
-
-    public McpToolDefinition Definition { get; } = new(
-        "gm_workspace_pull",
-        "Pull repositories",
-        "Pull many repositories of a context in one operation, instead of git pull each: fetch and merge; read only repositories fast-forward only. A conflict is aborted and reported. Never pushes.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpToolArguments.ContextId,
-            McpProperty.IntegerArray("repositoryIds", "Repositories to pull.", maxItems: MaxRepositories, required: true),
-            McpOperationArguments.IdempotencyKey,
-            McpOperationArguments.WaitMs),
-        McpCapabilities.LocalMutation,
-        ReadOnly: false,
-        OpenWorld: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
+    private async Task<(Dictionary<int, OperationTargetResult> Targets, int Refreshed)> RefreshAsync(
+        IOperationContext op, McpContextRef context, IReadOnlyList<int>? repositoryIds, CancellationToken cancellationToken)
     {
-        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds")!;
-        if (repositoryIds.Count == 0)
-            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "Name at least one repository.");
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var sync = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
+        var statuses = new ConcurrentDictionary<int, RepoSyncStatus>();
+        var versions = await sync.SyncAsync(
+            context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), repositoryIds,
+            skipDependencyLevelPersistence: false, cancellationToken, op.ToOperationProgress(), (_, _) => { }, (id, status) => statuses[id] = status);
+        return (statuses.ToDictionary(s => s.Key, s => new OperationTargetResult(
+            $"repository {s.Key}",
+            s.Value == RepoSyncStatus.Error ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Succeeded,
+            s.Value.ToString())), versions.Count);
+    }
 
-        var descriptor = McpWorkspaceIntents.Pull;
-        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor)), async (op, ct) =>
+    /// <summary>
+    /// Pulls after the fetch, from the state it stored, and puts each result in <paramref name="targets"/>. A repository
+    /// whose fetch failed is not pulled: how far it is behind is not known, and its failure is already reported.
+    /// </summary>
+    private async Task<string> PullAsync(
+        IOperationContext op, McpContextRef context, IReadOnlyList<int>? repositoryIds, Dictionary<int, OperationTargetResult> targets, CancellationToken cancellationToken)
+    {
+        var behind = (await reads.LoadAsync(context, repositoryIds?.ToList(), cancellationToken))
+            .Where(r => r.State?.IncomingCommits > 0 && targets.GetValueOrDefault(r.RepositoryId)?.Status != OperationOutcomeStatus.Failed)
+            .ToList();
+        var isFeature = !context.IsWorkspace;
+        var pulled = 0;
+        for (var i = 0; i < behind.Count; i++)
         {
-            var targets = new List<OperationTargetResult>();
-            foreach (var repositoryId in repositoryIds)
+            var row = behind[i];
+            var decision = RepositoryOperationPolicy.Evaluate(RepositoryOperation.Pull, RepositoryOperationScope.Bulk, row.ToPolicySubject(isFeature));
+            if (!decision.IsAllowed)
             {
-                if (ct.IsCancellationRequested)
-                {
-                    targets.Add(new OperationTargetResult($"repository {repositoryId}", OperationOutcomeStatus.Cancelled, "Not started: the operation was cancelled."));
-                    continue;
-                }
-
-                op.ReportProgress($"Pulling repository {repositoryId} ({targets.Count + 1} of {repositoryIds.Count})...");
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var sync = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
-                var result = await sync.PullWithoutPushAsync(context!.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), repositoryId, null, ct);
-                var error = result.RepoErrors?.Values.FirstOrDefault() ?? result.Error;
-                targets.Add(new OperationTargetResult($"repository {repositoryId}",
-                    result.Success ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Failed, result.Success ? null : error));
+                targets[row.RepositoryId] = new OperationTargetResult(row.Name, OperationOutcomeStatus.Skipped, $"Not pulled: {decision.Message}");
+                continue;
             }
 
-            var succeeded = targets.Count(t => t.Status == OperationOutcomeStatus.Succeeded);
-            var status = succeeded == targets.Count ? OperationOutcomeStatus.Succeeded
-                : targets.All(t => t.Status == OperationOutcomeStatus.Cancelled) ? OperationOutcomeStatus.Cancelled
-                : succeeded == 0 && targets.All(t => t.Status == OperationOutcomeStatus.Failed) ? OperationOutcomeStatus.Failed
-                : OperationOutcomeStatus.Partial;
-            return new OperationOutcomeReport(status, $"Pulled {succeeded} of {targets.Count} repositories; nothing was pushed.", targets);
-        }, cancellationToken);
-    }
-}
+            if (cancellationToken.IsCancellationRequested)
+            {
+                targets[row.RepositoryId] = new OperationTargetResult(row.Name, OperationOutcomeStatus.Cancelled, "Not pulled: the operation was cancelled.");
+                continue;
+            }
 
-/// <summary><c>gm_workspace_restore</c>: dotnet restore of a context's repositories (.NET Dependency workspaces only).</summary>
-public sealed class WorkspaceRestoreTool(
-    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities) : IMcpTool
-{
-    public McpToolDefinition Definition { get; } = new(
-        "gm_workspace_restore",
-        "Restore packages",
-        "Run dotnet restore in every repository of a context; fetches and changes no branch. .NET Dependency workspaces only.",
-        McpSchema.Object(McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs),
-        McpCapabilities.LocalMutation,
-        ReadOnly: false,
-        OpenWorld: true);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
-    {
-        var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        if (!(await capabilities.GetAsync(context!.Workspace.WorkspaceId, cancellationToken)).UsesPackageRestore)
-            return McpResult.Refused("NotSupportedByProfile", McpNextAction.None, "This workspace's profile does not restore packages.");
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
-
-        var descriptor = McpWorkspaceIntents.Restore;
-        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context, descriptor)), async (op, ct) =>
-        {
+            op.ReportProgress($"Pulling {row.Name} ({i + 1} of {behind.Count})...");
             await using var scope = scopeFactory.CreateAsyncScope();
-            var update = scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateOperations>();
-            var progress = op.ToOperationProgress();
-            var count = await update.RestorePackagesAsync(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), progress, ct);
-            return OperationOutcomeReport.Succeeded($"Restored {count} repositories.");
-        }, cancellationToken);
+            var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>()
+                .PullWithoutPushAsync(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), row.RepositoryId, null, cancellationToken);
+            pulled += result.Success ? 1 : 0;
+            targets[row.RepositoryId] = result.Success
+                ? new OperationTargetResult(row.Name, OperationOutcomeStatus.Succeeded, $"Pulled {row.State!.IncomingCommits} commits.")
+                : new OperationTargetResult(row.Name, OperationOutcomeStatus.Failed, result.RepoErrors?.Values.FirstOrDefault() ?? result.Error ?? "The pull failed.");
+        }
+
+        return behind.Count == 0 ? " Nothing was behind." : $" Pulled {pulled} of {behind.Count} that were behind; nothing was pushed.";
     }
 }
 
@@ -267,57 +222,10 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
         return result.Condition switch
         {
             CreateFeatureResult.CancelledCondition => new OperationOutcomeReport(OperationOutcomeStatus.Cancelled, result.Error ?? "Cancelled before anything was saved."),
-            "NeedsRepair" => new OperationOutcomeReport(OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created; repair the feature.") + context),
+            "NeedsRepair" => new OperationOutcomeReport(OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created; a person repairs the Feature in GrayMoon.") + context),
             "BranchExists" => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                 "The branch already exists in: " + string.Join(", ", (result.BranchCollisions ?? []).Take(20).Select(c => c.RepositoryName)) + ". Ask the user."),
             _ => OperationOutcomeReport.Failed(result.Error ?? result.Condition ?? "Feature creation failed."),
         };
-    }
-}
-
-/// <summary><c>gm_feature_repair</c>: recreates a Feature's missing worktrees, as Repair does.</summary>
-public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
-{
-    public McpToolDefinition Definition { get; } = new(
-        "gm_feature_repair",
-        "Repair feature",
-        "Recreate only the missing worktrees of a Feature whose state is needs_repair (gm_workspace_get includeContexts). Removes nothing; not a substitute for gm_workspace_prepare.",
-        McpSchema.Object(
-            McpToolArguments.WorkspaceId,
-            McpProperty.Integer("contextId", "Feature context id.", required: true),
-            McpOperationArguments.IdempotencyKey,
-            McpOperationArguments.WaitMs),
-        McpCapabilities.LocalMutation,
-        ReadOnly: false);
-
-    public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
-    {
-        var (context, refusal) = await McpToolArguments.ResolveContextAsync(access, call.Arguments, cancellationToken);
-        if (refusal is not null)
-            return refusal;
-        if (context!.IsWorkspace)
-            return McpResult.Refused("NotAFeature", McpNextAction.ListContexts, "Repair works on a Feature context, not the workspace's own checkouts.");
-        if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
-            return noWorker;
-
-        return await operations.StartAsync(
-            McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureRepair, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
-                var progress = op.ToOperationProgress();
-                var result = await features.RepairFeatureAsync(new WorkspaceFeatureContextId(context.ContextId), progress, ct);
-                var targets = result.Repositories.Select(r => new OperationTargetResult(r.RepositoryName, r.Outcome switch
-                {
-                    FeatureRepositoryOperationOutcome.Succeeded => OperationOutcomeStatus.Succeeded,
-                    FeatureRepositoryOperationOutcome.Skipped => OperationOutcomeStatus.Skipped,
-                    _ => OperationOutcomeStatus.Failed,
-                }, r.Message)).ToList();
-                var failed = targets.Count(t => t.Status == OperationOutcomeStatus.Failed);
-                var status = result.Success && failed == 0 ? OperationOutcomeStatus.Succeeded
-                    : failed > 0 && failed < targets.Count ? OperationOutcomeStatus.Partial
-                    : OperationOutcomeStatus.Failed;
-                return new OperationOutcomeReport(status, result.Error ?? $"{targets.Count - failed} of {targets.Count} repositories ready.", targets);
-            }, cancellationToken);
     }
 }

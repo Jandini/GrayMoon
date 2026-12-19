@@ -121,7 +121,7 @@ public sealed class McpOperationToolTests
         await f.Changes.Entered.Task;
 
         f.Changes.Release.SetResult();
-        var settled = McpResultReader.Read(await Call(client, "gm_operation_status", new { operationId = OperationId(accepted), waitMs = 15000 })).Payload;
+        var settled = McpResultReader.Read(await Call(client, "gm_operation", new { operationId = OperationId(accepted), waitMs = 15000 })).Payload;
         Assert.Equal("settled", settled.GetProperty("state").GetString());
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
         Assert.Equal("none", settled.GetProperty("nextAction").GetString());
@@ -148,7 +148,7 @@ public sealed class McpOperationToolTests
         Assert.Equal("IdempotencyKeyReused", Reason(other));
 
         f.Changes.Release.SetResult();
-        await Call(client, "gm_operation_status", new { operationId = OperationId(results[0]), waitMs = 15000 });
+        await Call(client, "gm_operation", new { operationId = OperationId(results[0]), waitMs = 15000 });
         // After it settled the key is answered from the journal: still the same operation, still one run.
         Assert.Equal(OperationId(results[0]), OperationId(await Call(client, "gm_changes_commit", Commit(f))));
         Assert.Equal(1, f.Changes.Calls);
@@ -169,7 +169,7 @@ public sealed class McpOperationToolTests
         var operation = Assert.Single(f.Coordinator.ListActive(f.WorkspaceId));
         Assert.Null(operation.CancelRequest);
         f.Changes.Release.SetResult();
-        var settled = McpResultReader.Read(await Call(client, "gm_operation_status", new { operationId = operation.Id.Value, waitMs = 15000 })).Payload;
+        var settled = McpResultReader.Read(await Call(client, "gm_operation", new { operationId = operation.Id.Value, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
         Assert.False(settled.TryGetProperty("cancel", out _));
         Assert.Equal(1, f.Changes.Calls);
@@ -217,15 +217,15 @@ public sealed class McpOperationToolTests
         var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f)));
         await f.Changes.Entered.Task;
 
-        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_cancel", new { operationId = id })));
-        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_status", new { operationId = id, waitMs = 0 })));
+        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation", new { cancel = true, operationId = id })));
+        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation", new { operationId = id, waitMs = 0 })));
         Assert.Null(f.Coordinator.Get(new OperationId(id))!.CancelRequest);
 
-        var cancelling = McpResultReader.Read(await Call(owner, "gm_operation_cancel", new { operationId = id, reason = "wrong file", waitMs = 0 })).Payload;
+        var cancelling = McpResultReader.Read(await Call(owner, "gm_operation", new { cancel = true, operationId = id, waitMs = 0 })).Payload;
         Assert.Equal("cancelling", cancelling.GetProperty("state").GetString());
         Assert.Equal("agent_client", cancelling.GetProperty("cancel").GetProperty("requestedBy").GetString());
         f.Changes.Release.SetResult();
-        await Call(owner, "gm_operation_status", new { operationId = id, waitMs = 15000 });
+        await Call(owner, "gm_operation", new { operationId = id, waitMs = 15000 });
 
         Assert.Empty(f.Server.Services.GetRequiredService<OperationHoldStore>().ListActive());
         Assert.NotEqual(true, (await Call(owner, "gm_changes_commit", Commit(f, key: "k2"))).IsError);
@@ -292,18 +292,20 @@ public sealed class McpOperationToolTests
         f.Changes.Release.SetResult();
         var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000)));
 
-        var list = McpResultReader.Read(await Call(owner, "gm_operation_list", new { workspaceId = f.WorkspaceId })).Payload;
+        var list = McpResultReader.Read(await Call(owner, "gm_operation", new { workspaceId = f.WorkspaceId })).Payload;
         Assert.Equal(id, Assert.Single(list.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());
-        Assert.Empty(McpResultReader.Read(await Call(other, "gm_operation_list", new { })).Payload.GetProperty("operations").EnumerateArray());
+        Assert.Empty(McpResultReader.Read(await Call(other, "gm_operation", new { })).Payload.GetProperty("operations").EnumerateArray());
 
-        var details = McpResultReader.Read(await Call(owner, "gm_operation_status", new { operationId = id, targets = "all" })).Payload;
+        var details = McpResultReader.Read(await Call(owner, "gm_operation", new { operationId = id, targets = "all" })).Payload;
         Assert.Equal("Succeeded", Assert.Single(details.GetProperty("targets").EnumerateArray()).GetProperty("status").GetString());
         Assert.Equal(1, details.GetProperty("targetsTotal").GetInt32());
         Assert.Equal("settled", details.GetProperty("state").GetString());
-        var problems = McpResultReader.Read(await Call(owner, "gm_operation_status", new { operationId = id, targets = "problems" })).Payload;
+        var problems = McpResultReader.Read(await Call(owner, "gm_operation", new { operationId = id, targets = "problems" })).Payload;
         Assert.Equal(0, problems.GetProperty("targetsTotal").GetInt32());
-        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation_status", new { operationId = id, targets = "all" })));
-        Assert.Equal("TargetsRequired", Reason(await Call(owner, "gm_operation_status", new { operationId = id, limit = 5 })));
+        Assert.Equal("OperationNotFound", Reason(await Call(other, "gm_operation", new { operationId = id, targets = "all" })));
+        Assert.Equal("InvalidArgument", Reason(await Call(owner, "gm_operation", new { cancel = true })));
+        Assert.Equal("InvalidArgument", Reason(await Call(owner, "gm_operation", new { operationId = id, unresolvedOnly = true })));
+        Assert.Equal("TargetsRequired", Reason(await Call(owner, "gm_operation", new { operationId = id, limit = 5 })));
     }
 
     [Fact]

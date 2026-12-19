@@ -25,14 +25,17 @@ public sealed class McpWorkspaceMutationToolTests
     {
         public List<IReadOnlyList<int>?> Calls { get; } = [];
 
+        /// <summary>The repository whose fetch fails.</summary>
+        public int? FetchFailure { get; init; } = 2;
+
         public Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<int>? repositoryIds, bool skipDependencyLevelPersistence,
             CancellationToken cancellationToken, IProgress<OperationProgress>? progress,
             Action<int, RepoGitVersionInfo> updateRepoGitInfo, Action<int, RepoSyncStatus> setRepoSyncStatus)
         {
             Calls.Add(repositoryIds);
-            setRepoSyncStatus(1, RepoSyncStatus.InSync);
-            setRepoSyncStatus(2, RepoSyncStatus.Error);
+            setRepoSyncStatus(1, FetchFailure == 1 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
+            setRepoSyncStatus(2, FetchFailure == 2 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
             return Task.FromResult<IReadOnlyDictionary<int, RepoGitVersionInfo>>(new Dictionary<int, RepoGitVersionInfo>());
         }
 
@@ -171,21 +174,58 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Null(view!.Scope.ContextId);
     }
 
+    /// <summary>Refresh with pull fetches once, then pulls only what is behind; a failed pull is named and nothing is pushed.</summary>
     [Fact]
-    public async Task Pull_never_pushes_and_reports_each_repository()
+    public async Task Refresh_with_pull_pulls_only_what_is_behind_never_pushes_and_reports_each_repository()
     {
-        var sync = new RecordingSync();
+        var sync = new RecordingSync { FetchFailure = null };
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
-        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 2);
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 3);
+        await using (var db = await server.CreateDbAsync())
+        {
+            var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).OrderBy(l => l.WorkspaceRepositoryId).ToListAsync();
+            for (var i = 0; i < links.Count; i++)
+            {
+                db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+                {
+                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId, BranchName = "main", BranchHasUpstream = true, IncomingCommits = i == 2 ? 0 : 3,
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
-        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_pull", new { workspaceId, repositoryIds = new[] { 1, 2 }, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, pull = true, waitMs = 15000 })).Payload;
 
+        Assert.Null(Assert.Single(sync.Calls));
         Assert.Equal([1, 2], sync.PulledWithoutPush);
         Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
-        var targets = receipt.GetProperty("targets").EnumerateArray().ToList();
-        Assert.Equal("Merge conflict detected. Merge aborted.", targets[1].GetProperty("message").GetString());
-        Assert.Contains("nothing was pushed", receipt.GetProperty("summary").GetString());
+        Assert.Contains("Merge conflict detected. Merge aborted.", receipt.GetProperty("targets").GetRawText());
+        Assert.Contains("Pulled 1 of 2 that were behind; nothing was pushed.", receipt.GetProperty("summary").GetString());
+    }
+
+    /// <summary>A repository whose fetch failed is not pulled: how far it is behind is not known.</summary>
+    [Fact]
+    public async Task A_repository_that_could_not_be_fetched_is_not_pulled()
+    {
+        var sync = new RecordingSync { FetchFailure = 1 };
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using (var db = await server.CreateDbAsync())
+        {
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "main", BranchHasUpstream = true, IncomingCommits = 3 });
+            await db.SaveChangesAsync();
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, pull = true, waitMs = 15000 })).Payload;
+
+        Assert.Empty(sync.PulledWithoutPush);
+        Assert.NotEqual("Succeeded", receipt.GetProperty("outcome").GetString());
     }
 
     [Fact]
@@ -201,28 +241,6 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.True(refused.IsError);
         Assert.Equal("WorkerUnavailable", McpResultReader.Read(refused).Payload.GetProperty("reason").GetString());
         Assert.Empty(sync.Calls);
-    }
-
-    [Fact]
-    public async Task Restore_is_refused_for_a_profile_without_packages()
-    {
-        await using var server = await McpTestServer.StartAsync();
-        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        Assert.Equal("NotSupportedByProfile", McpResultReader.Read(await Call(client, "gm_workspace_restore", new { workspaceId }))
-            .Payload.GetProperty("reason").GetString());
-    }
-
-    [Fact]
-    public async Task Repair_is_refused_for_the_workspace_s_own_context()
-    {
-        await using var server = await McpTestServer.StartAsync();
-        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
-        await using var client = await server.ConnectAsync(await server.GrantAsync());
-
-        Assert.Equal("NotAFeature", McpResultReader.Read(await Call(client, "gm_feature_repair", new { workspaceId, contextId }))
-            .Payload.GetProperty("reason").GetString());
     }
 
     [Fact]

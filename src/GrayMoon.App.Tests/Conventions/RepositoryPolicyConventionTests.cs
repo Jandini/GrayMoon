@@ -43,6 +43,8 @@ public sealed class RepositoryPolicyConventionTests
         ["GrayMoon.App.Services.Application.WorkspaceBranchOperations"] =
             "Reports the current tag to the branch dialog, keeps the Workspace definition's tag pin in step when a checkout "
             + "leaves a tag, and leaves tag checkouts out of the common-branch list (they have no branch to share).",
+        ["GrayMoon.App.Services.Mcp.Tools.CiTool"] =
+            "Reports that a checkout on a tag has no branch CI could run for, and names the tag; it changes nothing.",
         ["GrayMoon.App.Components.Features.WorkspaceContextBar"] =
             "Shows the branch the repositories share; a tag checkout has no branch to show.",
         ["GrayMoon.App.Components.Pages.WorkspaceRepositoriesRow"] =

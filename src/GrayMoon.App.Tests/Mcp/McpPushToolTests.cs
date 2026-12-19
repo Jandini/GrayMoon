@@ -11,8 +11,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// gm_push: one call pushes what the context has to push when it runs, or only the named repositories; a dry run lists
-/// it from stored state and changes nothing.
+/// The push mode of gm_publish: one call pushes what the context has to push when it runs, or only the named repositories.
 /// </summary>
 public sealed class McpPushToolTests
 {
@@ -68,26 +67,24 @@ public sealed class McpPushToolTests
     [Fact]
     public async Task Push_tools_need_the_push_capability()
     {
-        var (server, _, _, _, _) = await StartAsync();
+        var (server, push, workspaceId, _, _) = await StartAsync();
         await using var _ = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
 
-        var tools = await client.ListToolsAsync();
-        Assert.DoesNotContain(tools, t => t.Name == "gm_push");
+        var refused = McpResultReader.Read(await Call(client, "gm_publish", new { workspaceId })).Payload;
+        Assert.Equal("CapabilityRequired", refused.GetProperty("reason").GetString());
+        Assert.Equal(["push"], refused.GetProperty("details").GetProperty("missing").EnumerateArray().Select(m => m.GetString()!));
+        Assert.Empty(push.Pushes);
     }
 
     [Fact]
-    public async Task A_dry_run_lists_what_would_be_pushed_and_one_call_pushes_it()
+    public async Task One_call_without_a_mode_pushes_what_a_basic_workspace_has_to_push()
     {
         var (server, push, workspaceId, _, ids) = await StartAsync();
         await using var _ = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
 
-        var plan = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, dryRun = true })).Payload;
-        Assert.Equal([ids[0], ids[1]], plan.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
-        Assert.Empty(push.Pushes);
-
-        var receipt = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_publish", new { workspaceId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         var (pushed, synchronized) = Assert.Single(push.Pushes);
@@ -108,7 +105,7 @@ public sealed class McpPushToolTests
         push.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
 
-        await Call(client, "gm_push", new { workspaceId, contextId, waitMs = 0 });
+        await Call(client, "gm_publish", new { workspaceId, contextId, waitMs = 0 });
         await push.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal(contextId, AgentContextLockProbe.Running(server, workspaceId).Scope.ContextId?.Value);
@@ -141,25 +138,69 @@ public sealed class McpPushToolTests
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
         var selection = new[] { ids[0], ids[2] };
 
-        var plan = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, repositoryIds = selection, dryRun = true })).Payload;
-
         // repo1 also has something to push, but nobody asked for it; repo2 was asked for and has nothing.
-        Assert.Equal([ids[0]], plan.GetProperty("repositories").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
-        Assert.Equal([ids[1]], plan.GetProperty("notSelected").EnumerateArray().Select(r => r.GetProperty("repositoryId").GetInt32()));
-        Assert.Equal([ids[2]], plan.GetProperty("nothingToPush").EnumerateArray().Select(r => r.GetInt32()));
-        Assert.Empty(push.Pushes);
-
-        var receipt = McpResultReader.Read(await Call(client, "gm_push", new { workspaceId, repositoryIds = selection, waitMs = 15000 })).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_publish", new { workspaceId, repositoryIds = selection, waitMs = 15000 })).Payload;
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         Assert.Equal(new HashSet<int> { ids[0] }, Assert.Single(push.Pushes).Ids);
+
+        // What else has commits to push is named, so the agent can say so.
+        Assert.Contains("Not selected, with commits to push: alpha-repo1", receipt.GetProperty("summary").GetString());
 
         // The named repository that had nothing to push is in the receipt too.
         var nothing = receipt.GetProperty("targets").EnumerateArray().Single(t => t.GetProperty("status").GetString() == "Skipped");
         Assert.Equal($"repository {ids[2]}", nothing.GetProperty("target").GetString());
         Assert.Equal("Nothing to push.", nothing.GetProperty("message").GetString());
 
-        var empty = await Call(client, "gm_push", new { workspaceId, repositoryIds = Array.Empty<int>() });
+        var empty = await Call(client, "gm_publish", new { workspaceId, repositoryIds = Array.Empty<int>() });
         Assert.True(empty.IsError);
         Assert.Equal("EmptySelection", McpResultReader.Read(empty).Payload.GetProperty("reason").GetString());
+    }
+
+    /// <summary>
+    /// From the logs (2026-12-20): agents ran a refresh between a commit and the push, because a push right after a commit
+    /// answered "Nothing to push": the commit's Git event was not applied yet. The push now waits for it.
+    /// </summary>
+    [Fact]
+    public async Task A_push_right_after_a_commit_sees_the_commit_without_a_refresh()
+    {
+        var push = new RecordingPush();
+        var barrier = new FakeSyncBarrier();
+        await using var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddSingleton<IWorkspacePushOperations>(push);
+            s.AddSingleton<Services.Worker.IWorkerSyncNotificationBarrier>(barrier);
+        });
+        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using (var db = await server.CreateDbAsync())
+        {
+            var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "topic", HeadCommit = "aaaaaaaaaaaaaaaa", OutgoingCommits = 0, BranchHasUpstream = true });
+            await db.SaveChangesAsync();
+        }
+
+        barrier.Apply = async () =>
+        {
+            await using var db = await server.CreateDbAsync();
+            await db.WorkspaceRepositoryContextStates.ExecuteUpdateAsync(s => s.SetProperty(x => x.OutgoingCommits, 1));
+        };
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
+
+        await Call(client, "gm_publish", new { workspaceId, waitMs = 15000 });
+
+        Assert.Single(Assert.Single(push.Pushes).Ids);
+    }
+
+    [Fact]
+    public async Task An_argument_of_another_mode_is_refused_and_pushes_nothing()
+    {
+        var (server, push, workspaceId, _, ids) = await StartAsync();
+        await using var _ = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush));
+        async Task<string?> ReasonAsync(object arguments) => McpResultReader.Read(await Call(client, "gm_publish", arguments)).Payload.GetProperty("reason").GetString();
+
+        Assert.Equal("NotForThisMode", await ReasonAsync(new { workspaceId, mode = "push", maxLevel = 2 }));
+        Assert.Equal("NotForThisMode", await ReasonAsync(new { workspaceId, repositoryIds = ids, commitMessage = "m" }));
+        Assert.Equal("NotSupportedByProfile", await ReasonAsync(new { workspaceId, mode = "update_and_push" }));
+        Assert.Empty(push.Pushes);
     }
 }

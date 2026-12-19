@@ -1,6 +1,6 @@
 # GrayMoon agent plugin and skills (issues #11, #12, #13)
 
-Status: proposal, not built. Raised in `../2026-12-17-issue-triage-report.md`. The tool surface it depends on is in `mcp-tool-surface-and-parameters.md`.
+Status: proposal, not built. Since 2026-12-20 (bundle 16) the seven skills are changes, ci, feature, merge, operation-recovery, publish and workspace; graymoon-dependencies is retired, and the tools named below have changed. Raised in `../2026-12-17-issue-triage-report.md`. The tool surface it depends on is in `mcp-tool-surface-and-parameters.md`.
 
 ## Today
 

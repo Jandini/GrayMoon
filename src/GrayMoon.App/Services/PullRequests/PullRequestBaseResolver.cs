@@ -31,7 +31,7 @@ public sealed record PullRequestBaseChoice(string? BaseBranch, string? ParentBra
 
 /// <summary>
 /// The one rule for the base (target) branch of a pull request, used by the New Pull Request dialog and by
-/// <c>gm_pull_request_create</c> and <c>gm_git_evidence</c>. The base is the branch the head was created from: in a
+/// <c>gm_pull_request_create</c>. The base is the branch the head was created from: in a
 /// Feature its parent branch (<see cref="WorkspaceFeatureRepository.ParentBranchName"/>), in the Workspace context the
 /// <see cref="WorkspaceRepositoryBranchBaseline"/> of the checked-out branch. When that parent is on the remote it is the
 /// base; when it is not (never pushed) there is no base, never the default branch in its place: the user pushes the

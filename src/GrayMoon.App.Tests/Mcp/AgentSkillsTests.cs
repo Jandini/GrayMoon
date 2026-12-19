@@ -28,7 +28,7 @@ public sealed partial class AgentSkillsTests
     private static partial Regex Frontmatter();
 
     /// <summary>Output fields and words a skill may quote that are not tool arguments.</summary>
-    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state", "readOnly", "workspaceRepository"];
+    private static readonly HashSet<string> NotArguments = ["nextAction", "coverage", "state", "readOnly", "workspaceRepository", "passed", "unknown", "none"];
 
     [Fact]
     public async Task Every_template_has_standard_frontmatter_and_names_only_real_tools_and_arguments()
@@ -40,7 +40,7 @@ public sealed partial class AgentSkillsTests
         var arguments = tools.SelectMany(t => t.Input.Properties.Select(p => p.Name)).ToHashSet(StringComparer.Ordinal);
 
         Assert.Equal(
-            ["graymoon-changes", "graymoon-dependencies", "graymoon-feature", "graymoon-merge", "graymoon-operation-recovery", "graymoon-publish", "graymoon-workspace"],
+            ["graymoon-changes", "graymoon-ci", "graymoon-feature", "graymoon-merge", "graymoon-operation-recovery", "graymoon-publish", "graymoon-workspace"],
             AgentSkillBundle.Templates.Select(t => t.Name));
         foreach (var template in AgentSkillBundle.Templates)
         {
@@ -66,7 +66,7 @@ public sealed partial class AgentSkillsTests
     }
 
     [Fact]
-    public void Workspace_and_feature_wording_triggers_the_skills_and_commits_use_GrayMoon_evidence()
+    public void Workspace_and_feature_wording_triggers_the_skills_and_one_call_commits_and_pushes()
     {
         string Content(string name) => AgentSkillBundle.Templates.Single(t => t.Name == name).Content;
         string Description(string name) => Frontmatter().Match(Content(name)).Groups["description"].Value;
@@ -75,9 +75,10 @@ public sealed partial class AgentSkillsTests
         Assert.Contains("\"feature\"", Description("graymoon-feature"));
         Assert.Contains("\"commit workspace\"", Description("graymoon-changes"));
         Assert.Contains("\"push workspace\"", Description("graymoon-publish"));
-        // One evidence call for every changed repository, summary first, instead of git diff per repository.
-        Assert.Contains("one `gm_git_evidence` call with `purpose: commit`", Content("graymoon-changes"), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("never loop over them with git status or git diff", Content("graymoon-changes"));
+        Assert.Contains("never loop over them with git status", Content("graymoon-changes"));
+        // From the logs: agents refreshed and pushed again after every commit.
+        Assert.Contains("no refresh, no second push", Content("graymoon-changes"));
+        Assert.Contains("why a build failed", Description("graymoon-ci"));
     }
 
     /// <summary>"Wrap the workspace up" is one gm_merge call with wrap: the agent hands the whole job to GrayMoon.</summary>
@@ -93,7 +94,7 @@ public sealed partial class AgentSkillsTests
         Assert.Contains("Pass nothing else.", content);
         // Session report 2026-12-18, section 3: after a refused wrap the agent merged the Workspace repository alone.
         Assert.Contains("never only the Workspace repository", content);
-        Assert.Contains("never wrap part of it with `gm_pull_request_merge`", content);
+        Assert.Contains("never wrap part of it with single merges", content);
     }
 
     [Fact]
