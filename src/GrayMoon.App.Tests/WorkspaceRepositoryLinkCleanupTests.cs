@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Tests;
 
 /// <summary>
-/// Review 2026-11-10 finding 16: unlinking a repository must also remove its Files page rows
+/// Review 2026-11-10 finding 16: unlinking a repository must also remove its Versions page rows
 /// (WorkspaceFiles, WorkspaceFileVersionConfigs, WorkspaceFileLineStatuses, WorkspaceFileContextStates)
 /// in every context of that workspace, and nothing of another repository or another workspace.
 /// </summary>

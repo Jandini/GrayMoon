@@ -562,7 +562,7 @@ select:disabled,
 /* The actions row never wraps: when the page is narrow the search box (flex 1 1 0, min-width 0) gives
    up the space and the buttons keep their size and stay on the row. Do not add Bootstrap's flex-wrap
    class to this row - it is !important and wins over this rule. A wrapping row also changed the header
-   height, which made the Files page flicker between the wrapped and unwrapped layouts. */
+   height, which made the Versions page flicker between the wrapped and unwrapped layouts. */
 .workspace-repos-header .workspace-repos-header-actions {
     flex-wrap: nowrap;
     margin-top: 0.5rem;

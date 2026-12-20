@@ -1,3 +1,5 @@
+@page "/workspaces/{WorkspaceId:int}/versions"
+@* The Files page was renamed; old links keep working. *@
 @page "/workspaces/{WorkspaceId:int}/files"
 @rendermode InteractiveServer
 @implements IDisposable
@@ -27,17 +29,17 @@
 @inject WorkspaceContextNavigationService ContextNavigation
 @inject IToastService ToastService
 @inject WorkerNoticeService WorkerNotice
-@inject ILogger<WorkspaceFiles> Logger
+@inject ILogger<WorkspaceVersions> Logger
 @using WorkspaceModel = GrayMoon.App.Models.Workspace
 
-<PageTitle>Files - GrayMoon</PageTitle>
+<PageTitle>Versions - GrayMoon</PageTitle>
 
 <div class="container-fluid page-container grid-page">
     <div class="grid-page-header">
-        <div class="workspace-repos-header workspace-files-header">
+        <div class="workspace-repos-header workspace-versions-header">
             <div class="workspace-repos-title-row">
-                <h2 class="workspace-repos-title">Files</h2>
-                <p class="text-muted mb-0 workspace-repos-subtitle workspace-files__subtitle">
+                <h2 class="workspace-repos-title">Versions</h2>
+                <p class="text-muted mb-0 workspace-repos-subtitle workspace-versions__subtitle">
                     <WorkspaceSubtitleName Name="@(workspace?.Name)" />
                     @if (!isLoading && files.Count > 0)
                     {
@@ -62,7 +64,7 @@
                                      SelectedContextId="_selectedContextId"
                                      SelectedContextIdChanged="OnSelectedContextChangedAsync">
                     <FilterSearchInput @bind-Value="searchTerm"
-                                       InputId="workspace-files-search"
+                                       InputId="workspace-versions-search"
                                        InputAdditionalClass="workspace-grid-search"
                                        Placeholder="Search file name, path, or repository..."
                                        Disabled="@isLoading"
