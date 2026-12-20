@@ -28,6 +28,7 @@ public sealed class MergeEngineTests
     private sealed class FakeSteps : IMergeSteps
     {
         public bool IsFeature { get; init; } = true;
+        public bool UsesDependencyLevels { get; init; } = true;
         public Dictionary<int, MergeRepositoryFacts> Repos { get; } = new()
         {
             [1] = new(1, "example-core", 1, false, Sha('a'), true, 0, 11, "open", false, Branch, "main", 1),
@@ -73,7 +74,7 @@ public sealed class MergeEngineTests
         }
 
         public Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
-            Task.FromResult<MergeContextFacts?>(new(IsFeature, Repos.Values.ToList()));
+            Task.FromResult<MergeContextFacts?>(new(IsFeature, Repos.Values.ToList(), UsesDependencyLevels));
 
         /// <summary>GitHub's mergeable state per repository (default clean).</summary>
         public Dictionary<int, string> MergeableStates { get; } = [];
@@ -233,6 +234,68 @@ public sealed class MergeEngineTests
         Assert.Equal(MergeChecksState.NoChecks, MergeSteps.WithoutCheckRun([Run("none", null), Run("success", "schedule")], "meta-text").State);
         Assert.Equal(MergeChecksState.NotStarted, MergeSteps.WithoutCheckRun([Run("success", "workflow_dispatch"), Run("success", "push")], "meta-text").State);
         Assert.Equal(MergeChecksState.NotStarted, MergeSteps.WithoutCheckRun([Run("failed", "pull_request")], "meta-text").State);
+    }
+
+    /// <summary>
+    /// Regression (GrayMoon Workspace, 2026-12-21): in a Workspace without a dependency graph no level is stored, and the
+    /// run stopped at its first wave ("dependency level unknown") without merging anything. Every pull request now merges
+    /// in one wave, with no Update and Push before it.
+    /// </summary>
+    [Fact]
+    public async Task Without_dependency_levels_every_pull_request_merges_in_one_wave_without_update_and_push()
+    {
+        var steps = new FakeSteps { UsesDependencyLevels = false };
+        foreach (var id in steps.Repos.Keys.ToList())
+            steps.Repos[id] = steps.Repos[id] with { Level = null };
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Null(plan.Refusal);
+        Assert.All(plan.Targets, t => Assert.Equal(MergeTargetState.Pending, t.State));
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal(1, result.Waves);
+        Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo).Order());
+        // Merged at the reviewed heads: nothing was updated or pushed.
+        Assert.Equal([FakeSteps.Sha('a'), FakeSteps.Sha('b'), FakeSteps.Sha('c')], steps.Merges.OrderBy(m => m.Repo).Select(m => m.Head));
+        // No level orders them, so the plan's name order does: example-api, example-core, example-web. One refresh after the wave.
+        Assert.Equal(["merge 2", "merge 1", "merge 3", "refresh"], steps.Log.Where(l => !l.StartsWith("checks", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// Without dependency levels, the one wave is still merged whole or not at all: one pull request that is not ready
+    /// keeps the others unmerged.
+    /// </summary>
+    [Fact]
+    public async Task Without_dependency_levels_one_pull_request_that_cannot_merge_keeps_the_whole_wave_unmerged()
+    {
+        var steps = new FakeSteps { UsesDependencyLevels = false };
+        foreach (var id in steps.Repos.Keys.ToList())
+            steps.Repos[id] = steps.Repos[id] with { Level = null };
+        steps.MergeableStates[3] = "dirty";
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.StartsWith("Wave 1: example-web pull request 13 cannot be merged", result.Summary);
+        Assert.Contains("Nothing of the wave was merged", result.Summary);
+    }
+
+    /// <summary>
+    /// A Workspace with dependency levels where one repository's level was never computed: the plan is refused, so no
+    /// person is asked to authorize a run that would stop at its first wave.
+    /// </summary>
+    [Fact]
+    public async Task With_dependency_levels_a_pull_request_without_a_level_refuses_the_plan()
+    {
+        var steps = new FakeSteps();
+        steps.Repos[2] = steps.Repos[2] with { Level = null };
+
+        var plan = await Engine(steps).PlanAsync(WorkspaceId, Feature, CancellationToken.None);
+
+        Assert.Equal("example-api has no dependency level yet, so the order of the merge is not known. Nothing was planned; ask the user to refresh the context in GrayMoon, then plan again.", plan.Refusal);
+        Assert.False(plan.CanRun);
     }
 
     [Fact]

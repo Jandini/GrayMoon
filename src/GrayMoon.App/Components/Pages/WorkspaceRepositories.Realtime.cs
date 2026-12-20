@@ -37,6 +37,13 @@ public sealed partial class WorkspaceRepositories
                 if (workspaceId != WorkspaceId || !_isFeatureContext || _selectedContextId?.Value != contextId) return;
                 await RefreshFromSyncDebouncedAsync();
             });
+            // A pull request of the shown context was opened, merged, closed or changed state, by this page, another
+            // tab, a merge run or an MCP tool: the visible rows are read again now instead of at the next poll.
+            _hubConnection.On<int, int>(WorkspacePullRequestService.PullRequestsChangedEvent, (workspaceId, contextId) =>
+            {
+                if (workspaceId != WorkspaceId || _selectedContextId?.Value != contextId) return Task.CompletedTask;
+                return RefreshPullRequestBadgesAsync(contextId);
+            });
             _hubConnection.On<int, int, string>("RepositoryError", (workspaceId, repositoryId, msg) =>
             {
                 if (workspaceId != WorkspaceId || string.IsNullOrWhiteSpace(msg)) return;
@@ -76,6 +83,36 @@ public sealed partial class WorkspaceRepositories
                 }
             });
             _ = WorkspaceSyncHubConnectionHelper.TryStartAsync(_hubConnection, Logger);
+        }
+    }
+
+    /// <summary>
+    /// Reads the visible rows again after <see cref="WorkspacePullRequestService.PullRequestsChangedEvent"/>, so a badge
+    /// changes as soon as its pull request row was stored. Not deferred to the end of a running job: the rows are only
+    /// re-read, as the page poll does every tick, and applied on the dispatcher for the context the event named.
+    /// </summary>
+    private async Task RefreshPullRequestBadgesAsync(int contextId)
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                if (_disposed || _selectedContextId?.Value != contextId)
+                    return;
+                await RefreshVisibleRowsAsync();
+                if (!_disposed && _selectedContextId?.Value == contextId)
+                    StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            // The page went away while the rows were read; the next page reads them itself.
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "Pull request badge refresh failed for workspace {WorkspaceId} context {ContextId}; the next poll shows it", WorkspaceId, contextId);
         }
     }
 

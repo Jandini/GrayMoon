@@ -8,6 +8,7 @@ using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
@@ -295,7 +296,8 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>());
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
+            NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var created = await operations.CreateAsync(
             ctx.WorkspaceId,
@@ -336,7 +338,8 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>());
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
+            NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var created = await operations.CreateAsync(
             ctx.WorkspaceId,
@@ -375,7 +378,8 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             null!,
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>());
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
+            NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var merged = await operations.MergeAsync(ctx.WorkspaceId, graph.ConsumerId, 7, MergeMethod.Squash, new string('a', 40), CancellationToken.None, feature);
 

@@ -32,7 +32,11 @@ public sealed record MergeRepositoryFacts(
     public IReadOnlyList<string> UncommittedPaths { get; init; } = [];
 }
 
-public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories);
+/// <param name="UsesDependencyLevels">
+/// The Workspace has a dependency graph (<see cref="WorkspaceCapabilities.UsesDependencyGraph"/>), so every repository
+/// gets a level. False for the Basic profile: no level is ever stored, and the merge run merges in one wave.
+/// </param>
+public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories, bool UsesDependencyLevels = true);
 
 /// <summary>The provider's current view of one pull request, read just before its merge.</summary>
 public sealed record MergePullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
@@ -169,6 +173,7 @@ public sealed class MergeSteps(
                 .Where(p => memberIds.Contains(p.WorkspaceRepositoryId))
                 .ToDictionaryAsync(p => p.WorkspaceRepositoryId, p => (p.PullRequestNumber, p.State, p.MergedAt != null), cancellationToken);
 
+        var usesDependencyLevels = (await capabilities.GetAsync(workspaceId, cancellationToken)).UsesDependencyGraph;
         return new MergeContextFacts(isFeature, links.Select(l =>
         {
             var state = states.GetValueOrDefault(l.WorkspaceRepositoryId);
@@ -182,7 +187,7 @@ public sealed class MergeSteps(
             {
                 UncommittedPaths = paths.GetValueOrDefault(l.WorkspaceRepositoryId) ?? [],
             };
-        }).ToList());
+        }).ToList(), usesDependencyLevels);
     }
 
     public async Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)

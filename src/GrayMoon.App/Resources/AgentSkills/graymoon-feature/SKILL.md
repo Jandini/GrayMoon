@@ -2,7 +2,7 @@
 name: graymoon-feature
 description: Create a GrayMoon Feature (a set of worktrees on one branch) and work in it. Use when the user wants a new Feature, or asks to repair or remove one; in a GrayMoon Workspace "feature" or "workspace feature" means this.
 metadata:
-  graymoon-bundle: "16"
+  graymoon-bundle: "17"
 ---
 # Features
 

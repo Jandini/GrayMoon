@@ -28,6 +28,12 @@ public sealed record MergeTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 /// when the authorization is no longer active. When nothing is left to merge in the Workspace context, every other
 /// repository still on the merged branch returns to the default branch, lowest level first. With no pull request at
 /// all, the run is only that return: the branches are then the ones the repositories are on (<see cref="MergePlan.Branches"/>).
+/// <para>
+/// A Workspace without a dependency graph (the Basic profile, <see cref="MergePlan.UsesDependencyLevels"/> false) has no
+/// levels: every pull request merges in one wave, with no return before it and no Update and Push, under the same
+/// rule as a level (all ready, or none merged). A Workspace with levels where a pull request's repository has none yet
+/// is refused at the plan, before a person is asked to authorize anything.
+/// </para>
 /// </summary>
 public sealed class WorkspaceMergeOperations(
     IMergeSteps steps,
@@ -70,6 +76,9 @@ public sealed class WorkspaceMergeOperations(
         var merge = await PlanAsync(workspaceId, contextId, mergedBranches: null, cancellationToken, wrap: true);
         if (merge.Refusal is not null)
             return Refuse(merge.Refusal, merge);
+        // The pull requests it opens merge in their level's wave too: without a level their order is not known.
+        if (merge.UsesDependencyLevels && LevelsUnknownRefusal(toOpen.Select(p => (p.RepositoryId, p.RepositoryName, p.Level))) is { } levelsUnknown)
+            return Refuse(levelsUnknown, merge);
         var opening = toOpen.Select(p => p.RepositoryId).ToHashSet();
         var uncovered = merge.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest && !opening.Contains(t.RepositoryId)).ToList();
         if (uncovered.Count > 0)
@@ -117,7 +126,14 @@ public sealed class WorkspaceMergeOperations(
                 + $"{string.Join("; ", problems)}. Nothing was planned; ask the user.", merge);
         }
 
-        return planned with { BaseCheckouts = checkouts, UpdatesWorkspace = checkouts.Any(c => !c.IsDefaultBranch), RemovesFeature = true };
+        // Without dependency levels no repository uses another's package, so a base other than the default branch has
+        // nothing to update after the merge.
+        return planned with
+        {
+            BaseCheckouts = checkouts,
+            UpdatesWorkspace = merge.UsesDependencyLevels && checkouts.Any(c => !c.IsDefaultBranch),
+            RemovesFeature = true,
+        };
     }
 
     /// <summary>Null when a main checkout can be pulled to the merged base: on it, nothing uncommitted, nothing unpushed.</summary>
@@ -146,7 +162,7 @@ public sealed class WorkspaceMergeOperations(
         if (facts is null)
             return new MergePlan("The context was not found.", []);
 
-        var targets = facts.Repositories.Select(Classify).ToList();
+        var targets = facts.Repositories.Select(r => Classify(r, facts.UsesDependencyLevels)).ToList();
         IReadOnlySet<string> branches = mergedBranches ?? MergedBranches(targets);
         // The main checkouts with no pull request at all: the branches the repositories work on are the ones to
         // return (and a repository with commits on one of them still needs its pull request first).
@@ -161,8 +177,25 @@ public sealed class WorkspaceMergeOperations(
                 : t)
             .Select(t => !facts.IsFeature && IsSafeToReturn(t, byId[t.RepositoryId], branches) ? t with { ReturnsToDefault = true } : t)
             .OrderBy(t => t.Level ?? int.MaxValue).ThenBy(t => t.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList();
-        return new MergePlan(null, targets, IsWorkspaceContext: !facts.IsFeature) { Branches = branches };
+        var refusal = facts.UsesDependencyLevels ? LevelsUnknownRefusal(targets.Where(t => t.State is MergeTargetState.Pending or MergeTargetState.Blocked && t.Level is null)) : null;
+        return new MergePlan(refusal, targets, IsWorkspaceContext: !facts.IsFeature) { Branches = branches, UsesDependencyLevels = facts.UsesDependencyLevels };
     }
+
+    /// <summary>
+    /// A Workspace with dependency levels where a pull request's repository has none yet (its state was never computed):
+    /// the order of the merge is not known, so nothing is planned. Null when every one has a level.
+    /// </summary>
+    internal static string? LevelsUnknownRefusal(IEnumerable<(int RepositoryId, string Name, int? Level)> pullRequests)
+    {
+        var unknown = pullRequests.Where(p => p.Level is null).Select(p => p.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return unknown.Count == 0
+            ? null
+            : $"{string.Join(", ", unknown)} {(unknown.Count == 1 ? "has" : "have")} no dependency level yet, so the order of the merge is not known. "
+                + "Nothing was planned; ask the user to refresh the context in GrayMoon, then plan again.";
+    }
+
+    private static string? LevelsUnknownRefusal(IEnumerable<MergeTarget> pullRequests) =>
+        LevelsUnknownRefusal(pullRequests.Select(t => (t.RepositoryId, t.RepositoryName, t.Level)));
 
     public async Task<MergeMethodPlan> PlanMethodsAsync(
         int workspaceId, IReadOnlyList<MergeMethodTarget> targets, MergeMethod? requested, CancellationToken cancellationToken)
@@ -208,7 +241,8 @@ public sealed class WorkspaceMergeOperations(
         !r.IsReadOnly && IsOffDefault(t) && branches.Contains(t.Branch!) && t.UncommittedChanges == 0
         && (t.State == MergeTargetState.Merged || t.State == MergeTargetState.NoWork && r.AheadOfDefault == 0);
 
-    internal static MergeTarget Classify(MergeRepositoryFacts r)
+    /// <param name="usesDependencyLevels">False without a dependency graph: no level is expected, and none is missing.</param>
+    internal static MergeTarget Classify(MergeRepositoryFacts r, bool usesDependencyLevels = true)
     {
         MergeTarget Target(MergeTargetState state, string? reason = null) =>
             new(r.RepositoryId, r.Name, r.Level, r.PullRequestNumber, r.HeadCommit, state, reason, r.BranchName, r.DefaultBranchName);
@@ -219,7 +253,7 @@ public sealed class WorkspaceMergeOperations(
             return Target(MergeTargetState.Merged);
         if (r.PullRequestNumber is null || !string.Equals(r.PullRequestState, "open", StringComparison.OrdinalIgnoreCase))
             return Target(MergeTargetState.NoWork, "no open pull request");
-        if (r.Level is null)
+        if (usesDependencyLevels && r.Level is null)
             return Target(MergeTargetState.Blocked, "dependency level unknown");
         if (string.IsNullOrWhiteSpace(r.HeadCommit) || r.HasUpstream != true || r.OutgoingCommits != 0)
             return Target(MergeTargetState.Blocked, "the branch is not pushed (or its state is unknown)");
@@ -294,7 +328,7 @@ public sealed class WorkspaceMergeOperations(
                 return Stop(OperationOutcomeStatus.Blocked, plan.Refusal, wave - 1);
             // Without Return to Default the merged producers stay on the branch, and the next level's Update and Push
             // would pin their branch versions: such a run merges one level only.
-            if (wave == 1 && plan.IsWorkspaceContext && !run.ReturnToDefault && run.MaxWaves > 1)
+            if (wave == 1 && plan.IsWorkspaceContext && plan.UsesDependencyLevels && !run.ReturnToDefault && run.MaxWaves > 1)
                 return Stop(OperationOutcomeStatus.Blocked, "Without Return to Default only one level can be merged in a run; nothing was merged.", 0);
             // Fixed once: in the Workspace context the merged repositories leave the branch as the run goes on. A run
             // with no pull request in scope (a return to the default branch) keeps the plan's branches.
@@ -333,7 +367,7 @@ public sealed class WorkspaceMergeOperations(
             if (wave > run.MaxWaves)
                 return Stop(OperationOutcomeStatus.Blocked, $"Stopped at the wave limit ({run.MaxWaves}); {open.Count} pull requests are still open.", wave - 1);
 
-            var level = open.Min(t => t.Level ?? int.MaxValue);
+            var level = open.Min(t => plan.WaveOf(t) ?? int.MaxValue);
             if (level == int.MaxValue)
             {
                 foreach (var t in open)
@@ -341,27 +375,35 @@ public sealed class WorkspaceMergeOperations(
                 return Stop(OperationOutcomeStatus.Blocked, "The dependency level of the remaining pull requests is unknown; nothing more is merged.", wave - 1);
             }
 
-            // The Workspace context: a repository at or below the level still on the branch with nothing to merge would
-            // give the level its branch version. It returns to the default branch first (safe returns only).
-            if (plan.IsWorkspaceContext && run.ReturnToDefault)
-            {
-                var below = plan.Targets.Where(t => t.ReturnsToDefault && t.Level <= level && mergedBranches.Contains(t.Branch!)).ToList();
-                if (below.Count > 0 && await ReturnBeforeWaveAsync(below, level, wave) is { } stopped)
-                    return stopped;
-            }
+            // What the messages call the wave: its level, or (without dependency levels) the one wave of every pull request.
+            var waveName = plan.UsesDependencyLevels ? $"Level {level}" : $"Wave {wave}";
 
-            // Before its merge a level gets the dependencies its producers now have on the default branch, and only that
-            // level: Update and Push up to it commits and pushes the new pins after their packages exist, so its pull
-            // requests merge with default-branch dependencies only and the levels above are not pushed again and again.
-            progress.Report($"Wave {wave}: updating and pushing level {level}");
-            var update = await steps.UpdateAndPushAsync(run.WorkspaceId, run.ContextId, level, progress, cancellationToken);
-            if (update.Status is not (UpdateAndPushStatus.Completed or UpdateAndPushStatus.NothingToPush))
+            if (plan.UsesDependencyLevels)
             {
-                var why = update.Status == UpdateAndPushStatus.ApprovalRequired
-                    ? "The push needs a person's approval for a normal push; a person decides in GrayMoon."
-                    : update.Summary;
-                return Stop(OperationOutcomeStatus.Blocked, $"Update and Push of level {level} before wave {wave} did not complete, so it was not merged: {why}", wave - 1);
+                // The Workspace context: a repository at or below the level still on the branch with nothing to merge would
+                // give the level its branch version. It returns to the default branch first (safe returns only).
+                if (plan.IsWorkspaceContext && run.ReturnToDefault)
+                {
+                    var below = plan.Targets.Where(t => t.ReturnsToDefault && t.Level <= level && mergedBranches.Contains(t.Branch!)).ToList();
+                    if (below.Count > 0 && await ReturnBeforeWaveAsync(below, level, wave) is { } stopped)
+                        return stopped;
+                }
+
+                // Before its merge a level gets the dependencies its producers now have on the default branch, and only that
+                // level: Update and Push up to it commits and pushes the new pins after their packages exist, so its pull
+                // requests merge with default-branch dependencies only and the levels above are not pushed again and again.
+                progress.Report($"Wave {wave}: updating and pushing level {level}");
+                var update = await steps.UpdateAndPushAsync(run.WorkspaceId, run.ContextId, level, progress, cancellationToken);
+                if (update.Status is not (UpdateAndPushStatus.Completed or UpdateAndPushStatus.NothingToPush))
+                {
+                    var why = update.Status == UpdateAndPushStatus.ApprovalRequired
+                        ? "The push needs a person's approval for a normal push; a person decides in GrayMoon."
+                        : update.Summary;
+                    return Stop(OperationOutcomeStatus.Blocked, $"Update and Push of level {level} before wave {wave} did not complete, so it was not merged: {why}", wave - 1);
+                }
             }
+            // Without dependency levels no repository uses another's package: there is nothing to update, and every pull
+            // request merges in this one wave at the head its branch was pushed with.
 
             // The push moved heads: the wave merges at what is pushed now, read again.
             plan = await PlanAsync(run.WorkspaceId, run.ContextId, mergedBranches, cancellationToken);
@@ -378,8 +420,8 @@ public sealed class WorkspaceMergeOperations(
             }
 
             var current = plan.Targets.Where(t => run.RepositoryIds.Contains(t.RepositoryId)
-                && t.State is MergeTargetState.Pending or MergeTargetState.Blocked && t.Level == level).ToList();
-            progress.Report($"Wave {wave}: level {level}, {current.Count} pull requests");
+                && t.State is MergeTargetState.Pending or MergeTargetState.Blocked && plan.WaveOf(t) == level).ToList();
+            progress.Report(plan.UsesDependencyLevels ? $"Wave {wave}: level {level}, {current.Count} pull requests" : $"Wave {wave}: {current.Count} pull requests together (no dependency levels)");
             // A level is merged whole or not at all as far as GrayMoon can tell: nothing of it merges while one of its
             // pull requests cannot be merged, and every one of them must pass its CI first.
             var blocked = current.Where(t => t.State == MergeTargetState.Blocked).ToList();
@@ -388,13 +430,13 @@ public sealed class WorkspaceMergeOperations(
                 foreach (var t in blocked)
                     results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Blocked, t.Reason);
                 return Stop(OperationOutcomeStatus.Blocked,
-                    $"Level {level}: {string.Join(", ", blocked.Select(t => t.RepositoryName))} cannot be merged; nothing of the level was merged and the merge run stopped.", wave - 1);
+                    $"{waveName}: {string.Join(", ", blocked.Select(t => t.RepositoryName))} cannot be merged; nothing of the {(plan.UsesDependencyLevels ? "level" : "wave")} was merged and the merge run stopped.", wave - 1);
             }
 
             // One structured CI report for the whole level: a row per pull request, updated in place, so a wait on the
             // second pull request never hides the first one's state (issue 4). All pull requests of the level are
             // waited for together against one deadline, so the report carries it and a reader shows the time left.
-            var highestLevel = plan.Targets.Where(t => t.Level is not null).Select(t => t.Level!.Value).DefaultIfEmpty(level).Max();
+            var highestLevel = plan.Targets.Select(plan.WaveOf).Where(w => w is not null).Select(w => w!.Value).DefaultIfEmpty(level).Max();
             var waitStart = clock.GetUtcNow();
             var deadline = waitStart + _timing.ReadinessTimeout;
             var checksProgress = new ChecksWaitProgress(progress, OperationStage.Level(level, highestLevel), waitStart, deadline);
@@ -408,7 +450,7 @@ public sealed class WorkspaceMergeOperations(
                     ? $"{notReady[0].Target.RepositoryName} pull request {notReady[0].Target.PullRequestNumber} cannot be merged: {notReady[0].Reason}"
                     : $"{string.Join(", ", notReady.Select(n => $"{n.Target.RepositoryName} pull request {n.Target.PullRequestNumber}"))} were not ready after {_timing.ReadinessTimeout.TotalMinutes:0} minutes.";
                 return Stop(OperationOutcomeStatus.Blocked,
-                    $"Level {level}: {summary} Nothing of the level was merged and the merge run stopped.", wave - 1);
+                    $"{waveName}: {summary} Nothing of the {(plan.UsesDependencyLevels ? "level" : "wave")} was merged and the merge run stopped.", wave - 1);
             }
 
             // The methods are read again right before the level's first merge: a repository whose settings or rulesets changed
@@ -433,7 +475,7 @@ public sealed class WorkspaceMergeOperations(
             if (forbidden.Count > 0)
             {
                 return Stop(OperationOutcomeStatus.Blocked,
-                    $"Level {level}: {string.Join(" ", forbidden.Select(t => $"{t.RepositoryName}: {results[t.RepositoryId].Message}"))} Nothing of the level was merged; plan again.", wave - 1);
+                    $"{waveName}: {string.Join(" ", forbidden.Select(t => $"{t.RepositoryName}: {results[t.RepositoryId].Message}"))} Nothing of the {(plan.UsesDependencyLevels ? "level" : "wave")} was merged; plan again.", wave - 1);
             }
 
             var mergedNow = new List<int>();
@@ -481,12 +523,12 @@ public sealed class WorkspaceMergeOperations(
             // the merged ones and the level's others still on the merged branch without an open pull request.
             if (plan.IsWorkspaceContext && run.ReturnToDefault && mergedNow.Count > 0)
             {
-                var levelRest = plan.Targets.Where(t => t.Level == level && !mergedNow.Contains(t.RepositoryId) && IsOffDefault(t)
+                var levelRest = plan.Targets.Where(t => plan.WaveOf(t) == level && !mergedNow.Contains(t.RepositoryId) && IsOffDefault(t)
                     && mergedBranches.Contains(t.Branch!) && t.State is MergeTargetState.NoWork or MergeTargetState.Merged).ToList();
                 foreach (var t in levelRest)
                     results[t.RepositoryId] = new(t.RepositoryName, OperationOutcomeStatus.Succeeded, "No open pull request.");
                 List<int> returning = [.. mergedNow, .. levelRest.Select(t => t.RepositoryId)];
-                progress.Report($"Wave {wave}: returning {returning.Count} repositories of level {level} to the default branch");
+                progress.Report(plan.UsesDependencyLevels ? $"Wave {wave}: returning {returning.Count} repositories of level {level} to the default branch" : $"Wave {wave}: returning {returning.Count} repositories to the default branch");
                 var back = await steps.ReturnToDefaultAsync(run.WorkspaceId, run.ContextId, returning, progress, cancellationToken);
                 if (back.Error is not null)
                 {

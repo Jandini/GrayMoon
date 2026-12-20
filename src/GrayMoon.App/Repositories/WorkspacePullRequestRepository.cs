@@ -68,13 +68,27 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
     /// on a new context per attempt, so a caller that lost the race reads what the other one stored and still
     /// stores what it was asked to store.
     /// </remarks>
-    public async Task UpsertAsync(int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken = default)
+    /// <returns>True when a field a badge shows changed (<see cref="HasBadgeChanges"/>); every Upsert method answers the same.</returns>
+    public async Task<bool> UpsertAsync(int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken = default)
     {
-        await DbWriteConflict.RetryAsync(() => UpsertOnceAsync(workspaceRepositoryId, pr, cancellationToken), cancellationToken);
+        var changed = false;
+        await DbWriteConflict.RetryAsync(async () => changed = await UpsertOnceAsync(workspaceRepositoryId, pr, cancellationToken), cancellationToken);
         logger.LogTrace("Upserted PR for WorkspaceRepositoryId={WorkspaceRepositoryId}, PR#={Number}", workspaceRepositoryId, pr?.Number);
+        return changed;
     }
 
-    private async Task UpsertOnceAsync(int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken)
+    /// <summary>
+    /// True when the pending save adds or removes a pull request row or changes one of its fields other than
+    /// <c>LastCheckedAt</c>: what a reader shows changed, so it is told (a poll that found the same answer is not news).
+    /// </summary>
+    private static bool HasBadgeChanges(AppDbContext dbContext)
+    {
+        dbContext.ChangeTracker.DetectChanges();
+        return dbContext.ChangeTracker.Entries().Any(e => e.State is EntityState.Added or EntityState.Deleted
+            || e.State == EntityState.Modified && e.Properties.Any(p => p.IsModified && p.Metadata.Name != nameof(WorkspaceRepositoryPullRequest.LastCheckedAt)));
+    }
+
+    private async Task<bool> UpsertOnceAsync(int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken)
     {
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -109,20 +123,23 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
             });
         }
 
+        var changed = HasBadgeChanges(dbContext);
         await dbContext.SaveChangesAsync(cancellationToken);
+        return changed;
     }
 
     /// <summary>
     /// Inserts or updates every PR row on one factory context and one save. Null <see cref="PullRequestInfo"/>
     /// clears the scalar fields and keeps the row, matching <see cref="UpsertAsync"/>.
     /// </summary>
-    public async Task UpsertManyAsync(
+    public async Task<bool> UpsertManyAsync(
         IReadOnlyList<(int WorkspaceRepositoryId, PullRequestInfo? Pr)> items,
         CancellationToken cancellationToken = default)
     {
         if (items.Count == 0)
-            return;
+            return false;
 
+        var changed = false;
         await DbWriteConflict.RetryAsync(
             async () =>
             {
@@ -145,9 +162,11 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     ApplyLegacy(row, pr, now);
                 }
 
+                changed = HasBadgeChanges(dbContext);
                 await dbContext.SaveChangesAsync(cancellationToken);
             },
             cancellationToken);
+        return changed;
     }
 
     /// <summary>
@@ -155,18 +174,20 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
     /// keyed by (ContextId, WorkspaceRepositoryId) rather than the legacy WorkspaceRepositoryId-only row - see design
     /// doc §17. Pass null to remove the row (no PR / no branch to have one).
     /// </summary>
-    public async Task UpsertContextAsync(int contextId, int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken = default)
+    public async Task<bool> UpsertContextAsync(int contextId, int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken = default)
     {
-        await DbWriteConflict.RetryAsync(() => UpsertContextOnceAsync(contextId, workspaceRepositoryId, pr, cancellationToken), cancellationToken);
+        var changed = false;
+        await DbWriteConflict.RetryAsync(async () => changed = await UpsertContextOnceAsync(contextId, workspaceRepositoryId, pr, cancellationToken), cancellationToken);
         if (pr != null)
         {
             logger.LogTrace(
                 "Upserted context PR for ContextId={ContextId}, WorkspaceRepositoryId={WorkspaceRepositoryId}, PR#={Number}",
                 contextId, workspaceRepositoryId, pr.Number);
         }
+        return changed;
     }
 
-    private async Task UpsertContextOnceAsync(int contextId, int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken)
+    private async Task<bool> UpsertContextOnceAsync(int contextId, int workspaceRepositoryId, PullRequestInfo? pr, CancellationToken cancellationToken)
     {
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -181,8 +202,9 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
             {
                 dbContext.WorkspaceRepositoryContextPullRequests.Remove(existing);
                 await dbContext.SaveChangesAsync(cancellationToken);
+                return true;
             }
-            return;
+            return false;
         }
 
         var now = DateTime.UtcNow;
@@ -214,21 +236,24 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
             });
         }
 
+        var changed = HasBadgeChanges(dbContext);
         await dbContext.SaveChangesAsync(cancellationToken);
+        return changed;
     }
 
     /// <summary>
     /// Inserts, updates, or removes every context PR row on one factory context and one save.
     /// Null <see cref="PullRequestInfo"/> deletes the row, matching <see cref="UpsertContextAsync"/>.
     /// </summary>
-    public async Task UpsertContextManyAsync(
+    public async Task<bool> UpsertContextManyAsync(
         int contextId,
         IReadOnlyList<(int WorkspaceRepositoryId, PullRequestInfo? Pr)> items,
         CancellationToken cancellationToken = default)
     {
         if (items.Count == 0)
-            return;
+            return false;
 
+        var changed = false;
         await DbWriteConflict.RetryAsync(
             async () =>
             {
@@ -267,22 +292,25 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     ApplyContext(row, pr, now);
                 }
 
+                changed = HasBadgeChanges(dbContext);
                 await dbContext.SaveChangesAsync(cancellationToken);
             },
             cancellationToken);
+        return changed;
     }
 
     /// <summary>
     /// Fork-aware counterpart of <see cref="UpsertManyAsync"/>: writes both the pull request in the cloned repository and the one in its
     /// upstream repository on one factory context and one save. <see cref="BranchPullRequests.None"/> clears both slots and keeps the row.
     /// </summary>
-    public async Task UpsertBranchPullRequestsManyAsync(
+    public async Task<bool> UpsertBranchPullRequestsManyAsync(
         IReadOnlyList<(int WorkspaceRepositoryId, BranchPullRequests Prs)> items,
         CancellationToken cancellationToken = default)
     {
         if (items.Count == 0)
-            return;
+            return false;
 
+        var changed = false;
         await DbWriteConflict.RetryAsync(
             async () =>
             {
@@ -306,20 +334,23 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     ApplyParent(row, prs.Parent);
                 }
 
+                changed = HasBadgeChanges(dbContext);
                 await dbContext.SaveChangesAsync(cancellationToken);
             },
             cancellationToken);
+        return changed;
     }
 
     /// <summary>Fork-aware counterpart of <see cref="UpsertContextManyAsync"/>. A <see cref="BranchPullRequests"/> with neither slot deletes the row.</summary>
-    public async Task UpsertContextBranchPullRequestsManyAsync(
+    public async Task<bool> UpsertContextBranchPullRequestsManyAsync(
         int contextId,
         IReadOnlyList<(int WorkspaceRepositoryId, BranchPullRequests Prs)> items,
         CancellationToken cancellationToken = default)
     {
         if (items.Count == 0)
-            return;
+            return false;
 
+        var changed = false;
         await DbWriteConflict.RetryAsync(
             async () =>
             {
@@ -359,9 +390,11 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     ApplyParent(row, prs.Parent);
                 }
 
+                changed = HasBadgeChanges(dbContext);
                 await dbContext.SaveChangesAsync(cancellationToken);
             },
             cancellationToken);
+        return changed;
     }
 
     private static void ApplyParent(WorkspaceRepositoryPullRequest row, PullRequestInfo? pr)
