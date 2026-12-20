@@ -81,7 +81,7 @@ public sealed class WorkspaceSettingsDialogGuardTests
 
         Assert.False(service.HasRunningJobs);
 
-        service.StartJob("/workspaces/4/files", "Updating...", async (_, _) =>
+        service.StartJob("/workspaces/4/versions", "Updating...", async (_, _) =>
         {
             entered.SetResult();
             await release.Task;

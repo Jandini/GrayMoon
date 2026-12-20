@@ -32,7 +32,7 @@ public sealed class WorkspacePageAccessTests
 
         Assert.True(WorkspacePageAccess.IsAvailable(WorkspacePage.Repositories, capabilities));
         Assert.True(WorkspacePageAccess.IsAvailable(WorkspacePage.Changes, capabilities));
-        Assert.True(WorkspacePageAccess.IsAvailable(WorkspacePage.Files, capabilities));
+        Assert.True(WorkspacePageAccess.IsAvailable(WorkspacePage.Versions, capabilities));
     }
 
     [Theory]
@@ -73,17 +73,17 @@ public sealed class WorkspacePageAccessTests
     public void Navigation_item_set_for_each_type_and_ci_combination()
     {
         Assert.Equal(
-            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Files],
+            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Versions],
             WorkspacePageAccess.GetAvailablePages(Caps(WorkspaceType.Basic, WorkspaceCiProvider.None)));
 
         Assert.Equal(
-            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Files, WorkspacePage.Actions],
+            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Versions, WorkspacePage.Actions],
             WorkspacePageAccess.GetAvailablePages(Caps(WorkspaceType.Basic, WorkspaceCiProvider.GitHubActions)));
 
         Assert.Equal(
             [
                 WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Projects, WorkspacePage.Packages,
-                WorkspacePage.Files, WorkspacePage.Dependencies
+                WorkspacePage.Versions, WorkspacePage.Dependencies
             ],
             WorkspacePageAccess.GetAvailablePages(Caps(WorkspaceType.DotNetDependency, WorkspaceCiProvider.None)));
 
@@ -96,7 +96,7 @@ public sealed class WorkspacePageAccessTests
     public void Missing_workspace_shows_only_always_available_items_and_gated_pages_report_not_found()
     {
         Assert.Equal(
-            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Files],
+            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Versions],
             WorkspacePageAccess.GetAvailablePages(null));
 
         foreach (var page in WorkspacePageAccess.NavigationOrder)
@@ -180,7 +180,7 @@ public sealed class WorkspacePageAccessTests
 
         Assert.Equal(WorkspacePageAccessOutcome.WorkspaceNotFound, outcome);
         Assert.Equal(0, loaderCalls);
-        Assert.Equal([WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Files], navPages);
+        Assert.Equal([WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Versions], navPages);
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public sealed class WorkspacePageAccessTests
         var dotnetNoCi = await context.AddWorkspaceAsync(WorkspaceType.DotNetDependency, WorkspaceCiProvider.None);
 
         Assert.Equal(
-            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Files, WorkspacePage.Actions],
+            [WorkspacePage.Repositories, WorkspacePage.Changes, WorkspacePage.Documents, WorkspacePage.Versions, WorkspacePage.Actions],
             await context.Resolver.GetAvailablePagesAsync(basicWithCi));
         Assert.DoesNotContain(WorkspacePage.Actions, await context.Resolver.GetAvailablePagesAsync(dotnetNoCi));
         Assert.Contains(WorkspacePage.Packages, await context.Resolver.GetAvailablePagesAsync(dotnetNoCi));

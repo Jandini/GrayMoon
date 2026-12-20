@@ -1101,7 +1101,7 @@ custom edges editable
 
 ---
 
-## 19. Files page
+## 19. Versions page
 
 Available in every profile.
 
@@ -1126,7 +1126,7 @@ Version file configurations are stored in `graymoon.json` as `versionFiles`. Aft
 a Sync includes the Workspace repository in the special context (ImportVersionFilesFromDefinitionAsync)
 a folder with a definition is imported with Import from disk (MergeVersionFilesIntoDatabaseAsync)
 a Workspace is restored (MergeVersionFilesIntoDatabaseAsync)
-the user clicks Reload from disk on the Files page (ReloadVersionFilesFromDefinitionAsync; the only one that also removes)
+the user clicks Reload from disk on the Versions page (ReloadVersionFilesFromDefinitionAsync; the only one that also removes)
 ```
 
 The page compares the `graymoon.json` of the main Workspace checkout with the database (`CheckVersionFilesAsync`, also while a Feature is selected) when it opens, when the window gets the focus back (`AppActivityStateService.WindowFocused` / `BecameActive`), when the Worker comes back, and before a configuration save, a configured file's removal and Update. When they differ, a warning strip names the files that changed, are only on disk or are only in GrayMoon, with two buttons:

@@ -113,7 +113,7 @@ public sealed class BackgroundJobServiceWorkspaceLockTests
         });
 
         await firstEntered.Task;
-        service.StartJob("/workspaces/4/files", "Updating...", (_, _) =>
+        service.StartJob("/workspaces/4/versions", "Updating...", (_, _) =>
         {
             secondWorkRan = true;
             return Task.CompletedTask;
@@ -121,14 +121,14 @@ public sealed class BackgroundJobServiceWorkspaceLockTests
 
         Assert.False(secondWorkRan);
         Assert.True(service.IsRunning("/workspaces/4"));
-        Assert.True(service.IsRunning("/workspaces/4/files"));
+        Assert.True(service.IsRunning("/workspaces/4/versions"));
         Assert.True(runner.IsBusy(4));
 
         var attached = service.GetJob("/workspaces/4");
         Assert.NotNull(attached);
         Assert.Equal(BackgroundJobState.Running, attached.State);
 
-        AssertNoRunningOverlay(service, "/workspaces/4/files");
+        AssertNoRunningOverlay(service, "/workspaces/4/versions");
         AssertNoRunningOverlay(service, "/workspaces/4/actions");
         AssertNoRunningOverlay(service, "/workspaces/4/packages");
         AssertNoRunningOverlay(service, "/workspaces/4/projects");
@@ -159,7 +159,7 @@ public sealed class BackgroundJobServiceWorkspaceLockTests
         Assert.NotNull(origin);
         Assert.Equal(BackgroundJobState.Running, origin.State);
 
-        AssertNoRunningOverlay(service, "/workspaces/5/files");
+        AssertNoRunningOverlay(service, "/workspaces/5/versions");
         AssertNoRunningOverlay(service, "/workspaces/5/actions");
         AssertNoRunningOverlay(service, "/workspaces/5/packages");
         AssertNoRunningOverlay(service, "/workspaces/5/projects");

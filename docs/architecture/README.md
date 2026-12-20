@@ -135,13 +135,13 @@ flowchart LR
   Changes["Changes"]
   Projects["Projects"]
   Packages["Packages"]
-  Files["Files"]
+  Versions["Versions"]
   Deps["Deps"]
   Actions["Actions"]
   Repos --- Changes
   Repos --- Projects
   Repos --- Packages
-  Repos --- Files
+  Repos --- Versions
   Repos --- Deps
   Repos --- Actions
 ```

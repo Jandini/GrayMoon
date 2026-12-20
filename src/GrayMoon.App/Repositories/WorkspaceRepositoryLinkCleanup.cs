@@ -83,7 +83,7 @@ internal static class WorkspaceRepositoryLinkCleanup
     }
 
     /// <summary>
-    /// Deletes the Files page rows of the unlinked repositories, in every context of the workspace: the pinned
+    /// Deletes the Versions page rows of the unlinked repositories, in every context of the workspace: the pinned
     /// files, their version configurations and per-context states, and the out-of-date line statuses. The rows
     /// are keyed by (WorkspaceId, RepositoryId), not by the link, so no cascade from the link reaches them.
     /// Children go first and explicitly, so the result does not depend on SQLite foreign-key enforcement.
