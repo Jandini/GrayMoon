@@ -165,6 +165,19 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
     public IReadOnlySet<string> Branches { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
+    /// False in a Workspace without a dependency graph (the Basic profile): no repository has a level, no package of one
+    /// is used by another, so the order of the merges cannot matter. Every pull request is then in one wave
+    /// (<see cref="SingleWave"/>), and no Update and Push runs before it.
+    /// </summary>
+    public bool UsesDependencyLevels { get; init; } = true;
+
+    /// <summary>The wave of a Workspace without dependency levels.</summary>
+    public const int SingleWave = 1;
+
+    /// <summary>The wave <paramref name="target"/> merges in: its dependency level, or <see cref="SingleWave"/> without levels.</summary>
+    public int? WaveOf(MergeTarget target) => UsesDependencyLevels ? target.Level : SingleWave;
+
+    /// <summary>
     /// Repositories on a merged branch with uncommitted changes (staged, changed or in conflict). The run commits,
     /// pushes and switches their branch, so a person decides what happens to the changes before it starts.
     /// </summary>

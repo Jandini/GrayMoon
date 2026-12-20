@@ -158,9 +158,18 @@ internal static class McpMerge
                 new { missing = McpCapabilityPresets.MissingFor(caller, Needed) });
 
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
-    public static string Effects(bool isWorkspaceContext) => isWorkspaceContext
+    public static string Effects(bool isWorkspaceContext, bool usesDependencyLevels = true) => !usesDependencyLevels
+        ? SingleWaveEffects(isWorkspaceContext)
+        : isWorkspaceContext
         ? "Merges one dependency level per wave, lowest first. Each wave: first the repositories at or below the level still on the merged branch with no pull request and no commits of their own (or a merged pull request) return to the default branch, so the level never pins their branch versions; then Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run), then the merged repositories and the level's others still on the merged branch return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too). When nothing is left to merge, every other repository still on the merged branch returns too, lowest level first; with no open pull request at all the run is only that return. A return runs only where no commit can be lost; any other stops the run for a person. With returnToDefault false nothing returns and one level is merged. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
         : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Afterwards a person removes the Feature, or wrap removes it.";
+
+    /// <summary>The words of a Workspace without dependency levels (Basic profile): one wave, nothing updated.</summary>
+    public const string NoLevelsNote = "This Workspace has no dependency levels (Basic profile), so the order of the merges does not matter: every pull request merges in one wave, and nothing is updated or pushed before it.";
+
+    private static string SingleWaveEffects(bool isWorkspaceContext) => isWorkspaceContext
+        ? $"{NoLevelsNote} The wave waits until the CI of every pull request is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run); nothing merges while one of them cannot. Then the merged repositories and the others still on the merged branch with no pull request return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too), where no commit can be lost; with no open pull request at all the run is only that return. With returnToDefault false nothing returns."
+        : $"{NoLevelsNote} The wave waits until the CI of every pull request is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run); nothing merges while one of them cannot. Then it refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Afterwards a person removes the Feature, or wrap removes it.";
 }
 
 /// <summary>
@@ -346,14 +355,16 @@ public sealed class MergeTool(
         if (returnToDefaultArgument is not null && !context.IsWorkspace)
             return (null, McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "returnToDefault applies to the Workspace's main checkouts only; a Feature is never returned. Leave it out. Nothing was requested."));
         var returnToDefault = context.IsWorkspace && returnToDefaultArgument != false;
-        if (context.IsWorkspace && !returnToDefault && maxWaves > 1)
-            return (null, McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "Without returnToDefault the merged producers stay on the branch and the next level would pin their branch versions: pass maxWaves 1. Nothing was requested."));
 
         await using var services = scopeFactory.CreateAsyncScope();
         var merging = services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>();
         var plan = await merging.PlanAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+        // A plan with repositories was refused for them (a level not computed yet): a person looks; else the context is gone.
         if (plan.Refusal is not null)
-            return (null, McpResult.Refused("PlanUnavailable", McpNextAction.ListContexts, plan.Refusal));
+            return (null, McpResult.Refused("PlanUnavailable", plan.Targets.Count > 0 ? McpNextAction.AskUser : McpNextAction.ListContexts, plan.Refusal));
+        // Without levels there is one wave, so nothing is left on a branch for a next level to pin.
+        if (context.IsWorkspace && plan.UsesDependencyLevels && !returnToDefault && maxWaves > 1)
+            return (null, McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "Without returnToDefault the merged producers stay on the branch and the next level would pin their branch versions: pass maxWaves 1. Nothing was requested."));
 
         List<object> Targets(IReadOnlyDictionary<int, MergeMethod>? methods = null) => [.. plan.Targets.Select(t => (object)new
         {
@@ -406,19 +417,29 @@ public sealed class MergeTool(
         if (McpMerge.RefuseMethods(methods, requested) is { } noMethod)
             return (null, noMethod);
 
-        var byLevel = merged.GroupBy(t => t.Level).OrderBy(g => g.Key ?? int.MaxValue).ToList();
-        // A wave is one dependency level: the run does the first maxWaves of them and leaves the rest open.
+        var byLevel = merged.GroupBy(plan.WaveOf).OrderBy(g => g.Key ?? int.MaxValue).ToList();
+        // A wave is one dependency level: the run does the first maxWaves of them and leaves the rest open. Without
+        // levels every pull request is in the one wave.
         var waves = byLevel.Take(maxWaves).Select((g, i) => new
         {
             Wave = i + 1,
-            g.Key,
+            Key = plan.UsesDependencyLevels ? g.Key : null,
             Repositories = g.Select(t => t.RepositoryName).ToList(),
         }).ToList();
         var later = byLevel.Skip(maxWaves).Sum(g => g.Count());
-        var levels = waves.Count == 1 ? $"level {waves[0].Key}" : $"levels {waves[0].Key} to {waves[^1].Key}";
         var methodText = McpMerge.MethodText(merged.ToDictionary(t => t.RepositoryId, t => t.RepositoryName), methods.Methods);
-        var summary = $"Merge {where} of {context.Workspace.Name}, {levels} ({waves.Count} waves, {waves.Sum(w => w.Repositories.Count)} pull requests, {methodText}).";
-        summary += " Each wave updates and pushes the dependencies of its level, waits for the packages and checks, then merges.";
+        string summary;
+        if (plan.UsesDependencyLevels)
+        {
+            var levels = waves.Count == 1 ? $"level {waves[0].Key}" : $"levels {waves[0].Key} to {waves[^1].Key}";
+            summary = $"Merge {where} of {context.Workspace.Name}, {levels} ({waves.Count} waves, {waves.Sum(w => w.Repositories.Count)} pull requests, {methodText}).";
+            summary += " Each wave updates and pushes the dependencies of its level, waits for the packages and checks, then merges.";
+        }
+        else
+        {
+            summary = $"Merge {where} of {context.Workspace.Name}: {merged.Count} pull requests ({methodText}) together in one wave. {McpMerge.NoLevelsNote} The wave waits for the checks of all of them, then merges.";
+        }
+
         if (later > 0)
             summary += $" {later} pull requests of higher levels stay open for a later plan.";
         if (plan.IsWorkspaceContext && !returnToDefault)
@@ -426,11 +447,18 @@ public sealed class MergeTool(
         else if (plan.IsWorkspaceContext)
         {
             var branches = WorkspaceMergeOperations.MergedBranches(merged);
-            summary += " Before each level's Update and Push, the repositories up to that level still on the branch with no pull request and no commits of their own return to the default branch.";
-            summary += " Each merged level returns to the default branch like the merge dialog's Return To Default: local branches are deleted, and remote branches of merged pull requests too";
-            summary += later > 0
-                ? "."
-                : $"; at the end every other repository still on {string.Join(", ", branches)} returns too, where no commit can be lost.";
+            if (plan.UsesDependencyLevels)
+            {
+                summary += " Before each level's Update and Push, the repositories up to that level still on the branch with no pull request and no commits of their own return to the default branch.";
+                summary += " Each merged level returns to the default branch like the merge dialog's Return To Default: local branches are deleted, and remote branches of merged pull requests too";
+                summary += later > 0
+                    ? "."
+                    : $"; at the end every other repository still on {string.Join(", ", branches)} returns too, where no commit can be lost.";
+            }
+            else
+            {
+                summary += $" Then every repository still on {string.Join(", ", branches)} returns to the default branch like the merge dialog's Return To Default (local branches deleted, and remote branches of merged pull requests too), where no commit can be lost.";
+            }
         }
 
         var note = McpMerge.RulesNote(methods);
@@ -445,14 +473,14 @@ public sealed class MergeTool(
                 {
                     w.Wave,
                     Level = w.Key,
-                    Steps = returnToDefault
-                        ? "update and push this level (waits for the packages of the merged levels), wait for checks, merge, return to default"
-                        : "update and push this level (waits for the packages of the merged levels), wait for checks, merge",
+                    Steps = (plan.UsesDependencyLevels ? "update and push this level (waits for the packages of the merged levels), wait for checks, merge" : "wait for checks, merge")
+                        + (returnToDefault ? ", return to default" : ""),
                     w.Repositories,
                 }).ToList(),
                 LaterPullRequests = later,
+                DependencyLevels = plan.UsesDependencyLevels ? (bool?)null : false,
                 Targets = Targets(methods.Methods),
-                Effects = McpMerge.Effects(plan.IsWorkspaceContext),
+                Effects = McpMerge.Effects(plan.IsWorkspaceContext, plan.UsesDependencyLevels),
                 Lifetime = McpMerge.Lifetime,
                 Message = $"Show the waves to the user. {McpMerge.AuthorizeText}",
             }), null);
@@ -498,21 +526,32 @@ public sealed class MergeTool(
                 + "GrayMoon's pinned AI provider writes the title and description, and branches not pushed are pushed first.");
         }
 
-        if (scope.Count > 0)
+        var usesLevels = wrap.Merge.UsesDependencyLevels;
+        if (scope.Count > 0 && usesLevels)
         {
-            steps.Add($"Merge {scope.Count} pull requests ({methodText}) one dependency level per wave, lowest first ({string.Join(", ", levels.Select(l => l is null ? "level unknown" : $"level {l}"))}): "
+            // Every level is known here: a plan with a pull request without one is refused (PlanWrapAsync).
+            steps.Add($"Merge {scope.Count} pull requests ({methodText}) one dependency level per wave, lowest first ({string.Join(", ", levels.Select(l => $"level {l}"))}): "
                 + "each wave updates and pushes its level, waits for the packages and checks, then merges.");
+        }
+        else if (scope.Count > 0)
+        {
+            steps.Add($"Merge {scope.Count} pull requests ({methodText}) together in one wave: this Workspace has no dependency levels (Basic profile), so their order does not matter and nothing is updated or pushed before it. "
+                + "The wave waits for the checks of all of them, then merges; nothing merges while one of them cannot.");
         }
 
         var where = context.IsWorkspace ? "the main checkouts" : $"Feature {context.FeatureName}";
         if (wrap.Merge.IsWorkspaceContext)
         {
-            steps.Add("Each merged level returns to the default branch like the merge dialog's Return To Default (local branches deleted, and remote branches of merged pull requests); "
+            steps.Add((usesLevels ? "Each merged level returns" : "The merged repositories return")
+                + " to the default branch like the merge dialog's Return To Default (local branches deleted, and remote branches of merged pull requests); "
                 + "at the end every other repository still on the branch returns too, where no commit can be lost.");
         }
         else
         {
-            steps.Add($"After each wave the main checkouts are pulled on the branch it merged into ({string.Join(", ", wrap.BaseCheckouts.Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))}), so the next level uses the merged versions.");
+            var bases = string.Join(", ", wrap.BaseCheckouts.Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal));
+            steps.Add(usesLevels
+                ? $"After each wave the main checkouts are pulled on the branch it merged into ({bases}), so the next level uses the merged versions."
+                : $"After the wave the main checkouts are pulled on the branch it merged into ({bases}), so they have the merged work.");
             if (wrap.UpdatesWorkspace)
                 steps.Add($"At the end Update and Push of the main checkouts, so {string.Join(", ", wrap.BaseCheckouts.Where(b => !b.IsDefaultBranch).Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))} use the merged packages.");
             steps.Add($"Last, {where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named.");
@@ -528,6 +567,7 @@ public sealed class MergeTool(
             Method = methodText,
             MethodNote = note,
             Steps = steps,
+            DependencyLevels = usesLevels ? (bool?)null : false,
             PullRequestsToOpen = wrap.PullRequestsToOpen.Select(p => new { p.RepositoryId, Repository = p.RepositoryName, p.Level, Head = p.HeadBranch, Base = p.BaseBranch, Method = MethodOf(p.RepositoryId) }).ToList(),
             Merges = wrap.Merge.Targets.Where(t => scope.Contains(t.RepositoryId))
                 .Select(t => new { t.RepositoryId, Repository = t.RepositoryName, t.Level, PullRequest = t.PullRequestNumber, Method = MethodOf(t.RepositoryId), State = McpResult.Name(t.State), t.Reason }).ToList(),
@@ -554,7 +594,7 @@ public sealed class MergeTool(
             Waves = Array.Empty<object>(),
             Returns = levels,
             Targets = targets,
-            Effects = McpMerge.Effects(isWorkspaceContext: true),
+            Effects = McpMerge.Effects(isWorkspaceContext: true, plan.UsesDependencyLevels),
             Lifetime = McpMerge.Lifetime,
             Message = $"No pull request is open: the run only returns these repositories to the default branch, lowest level first. Show them to the user. {McpMerge.AuthorizeText}",
         });
