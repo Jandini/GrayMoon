@@ -1,5 +1,5 @@
 /* Header: match workspace search toolbar (Repositories / Projects / Packages) */
-.workspace-files-header .workspace-repos-subtitle.workspace-files__subtitle {
+.workspace-versions-header .workspace-repos-subtitle.workspace-versions__subtitle {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;

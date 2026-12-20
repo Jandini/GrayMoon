@@ -1,0 +1,62 @@
+/* The type colors come from css/dependency-types.css. */
+.deps-tile {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 2.6rem;
+    padding: 0.3rem 0.5rem;
+    border: 1.5px solid var(--dep-type-border);
+    border-radius: 0.375rem;
+    background: var(--dep-type-background);
+    color: var(--dep-type-text);
+    font-size: 0.8rem;
+    line-height: 1.2;
+    text-align: center;
+}
+
+.deps-tile__label {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.deps-tile:hover,
+.deps-tile--match {
+    border-color: var(--text-primary);
+}
+
+.deps-tile:focus-visible {
+    outline: 2px solid var(--focus-ring-outer);
+    outline-offset: 1px;
+}
+
+.deps-tile[data-relation="muted"] {
+    opacity: 0.25;
+}
+
+.deps-tile[data-relation="uses"],
+.deps-tile[data-relation="both"] {
+    box-shadow: 0 0 0 2px var(--info);
+}
+
+.deps-tile[data-relation="used-by"] {
+    box-shadow: 0 0 0 2px var(--warning);
+}
+
+.deps-tile[data-relation="uses-indirect"] {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--info) 45%, transparent);
+}
+
+.deps-tile[data-relation="used-by-indirect"] {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent);
+}
+
+/* The selected tile keeps its own outline whatever is under the pointer. */
+.deps-tile.deps-tile--selected {
+    box-shadow: 0 0 0 2px var(--text-primary);
+}

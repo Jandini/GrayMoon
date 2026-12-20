@@ -423,6 +423,15 @@ public sealed class GitHubRepositoryRepository(
         // A removed connector whose last repository just moved to another connector (Phase B) is purged here.
         await RemovedConnectorCleanup.PurgeUnusedAsync(_dbContext);
 
+        // Catalog freshness record: every connector that answered with its whole list is now complete as of this merge.
+        if (answeredConnectorIds.Count > 0)
+        {
+            var completeAt = DateTime.UtcNow;
+            await _dbContext.Connectors
+                .Where(c => answeredConnectorIds.Contains(c.ConnectorId))
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.CatalogCompleteAtUtc, (DateTime?)completeAt));
+        }
+
         await transaction.CommitAsync();
 
         _logger.LogInformation(

@@ -267,6 +267,44 @@ public sealed partial class GitHubService
         }
     }
 
+    /// <summary>
+    /// The active ruleset rules of a branch via GET /repos/{owner}/{repo}/rules/branches/{branch}, ETag-conditional. A 404 is
+    /// an empty list (no rulesets). Null when they cannot be read (for example 403 for a private repository on a plan
+    /// without rulesets); the caller says so instead of reading it as "no rules".
+    /// </summary>
+    public async Task<IReadOnlyList<GitHubBranchRuleDto>?> GetBranchRulesAsync(
+        Connector connector,
+        string owner,
+        string repo,
+        string branch,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(owner))
+            throw new ArgumentException("Owner is required.", nameof(owner));
+        if (string.IsNullOrWhiteSpace(repo))
+            throw new ArgumentException("Repository is required.", nameof(repo));
+        if (string.IsNullOrWhiteSpace(branch))
+            throw new ArgumentException("Branch is required.", nameof(branch));
+
+        EnsureConnectorConfigured(connector);
+
+        var requestUri = $"repos/{owner}/{repo}/rules/branches/{Uri.EscapeDataString(branch)}?per_page=100";
+
+        try
+        {
+            return await GetETaggedAsync<List<GitHubBranchRuleDto>>(connector, requestUri, cancellationToken, skipRateLimitRetry: true) ?? [];
+        }
+        catch (GitHubHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return [];
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "GitHub API get branch rules failed. Owner={Owner}, Repo={Repo}, Branch={Branch}", owner, repo, branch);
+            return null;
+        }
+    }
+
     /// <summary>Lists reviews via GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews, ETag-conditional so repeat calls (dialog re-open, in-dialog poll refresh) come back as a cheap 304 when reviews haven't changed. Returns empty list on API error.</summary>
     public async Task<List<GitHubPullRequestReviewDto>> GetPullRequestReviewsAsync(
         Connector connector,

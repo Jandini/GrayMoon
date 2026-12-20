@@ -91,7 +91,35 @@ public sealed record ReturnToDefaultRepositoryPlan(
     bool RequiresExplicitDiscardConfirmation,
     string? BlockingReason,
     // Left out because the repository is read-only (IsOnTag is then true as well: "left out of Return to Default").
-    bool IsReference = false);
+    bool IsReference = false)
+{
+    /// <summary>Commits on the branch that its upstream does not have (unpushed). Null when unknown or without an upstream.</summary>
+    public int? OutgoingCommits { get; init; }
+
+    /// <summary>Commits on the upstream branch that the local branch does not have. Null when unknown or without an upstream.</summary>
+    public int? IncomingCommits { get; init; }
+
+    /// <summary>Files with uncommitted changes in the checkout, from the stored Git Changes projection.</summary>
+    public int UncommittedChangedFileCount { get; init; }
+
+    /// <summary>HEAD commit of the checkout, from the stored state.</summary>
+    public string? HeadCommit { get; init; }
+
+    /// <summary>
+    /// The stored commits beyond the default branch, null when never computed. <see cref="CommitsAheadOfDefault"/>
+    /// reads null as 0; a caller that must not lose commits reads this instead.
+    /// </summary>
+    public int? AheadOfDefaultIfKnown { get; init; }
+
+    /// <summary>Whether the branch has an upstream, null when not known. <see cref="HasUpstream"/> reads null as false.</summary>
+    public bool? HasUpstreamIfKnown { get; init; }
+
+    /// <summary>
+    /// For a merged pull request: the commit it merged (the branch tip GitHub merged, also after a squash or rebase),
+    /// from the refresh of this analysis. Null when there is none or it is not known.
+    /// </summary>
+    public string? MergedPullRequestHeadSha { get; init; }
+}
 
 /// <summary>Workspace-level Return-to-Default analysis produced by <see cref="IWorkspaceSyncOperations.AnalyzeReturnToDefaultAsync"/>.</summary>
 public sealed record ReturnToDefaultPlan(
@@ -184,6 +212,17 @@ public interface IWorkspaceSyncOperations
         CancellationToken cancellationToken);
 
     Task<OperationResult> PullAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int repositoryId,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Pulls one repository with a merge as <see cref="PullAsync"/> does, and never pushes: local commits stay local
+    /// (the AI agent's <c>gm_workspace_refresh</c> with <c>pull</c>). A merge conflict is reported as the Pull button reports it.
+    /// </summary>
+    Task<OperationResult> PullWithoutPushAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,

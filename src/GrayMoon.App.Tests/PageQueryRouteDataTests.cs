@@ -85,7 +85,7 @@ public sealed class PageQueryRouteDataTests
         Assert.Contains(typeof(WorkspaceProjects), bound);
         Assert.Contains(typeof(WorkspaceDependencies), bound);
         Assert.Contains(typeof(WorkspacePackages), bound);
-        Assert.Contains(typeof(WorkspaceFiles), bound);
+        Assert.Contains(typeof(WorkspaceVersions), bound);
 
         // Throws for a [PageQuery] property without [Parameter] or of an unsupported type.
         foreach (var page in bound)

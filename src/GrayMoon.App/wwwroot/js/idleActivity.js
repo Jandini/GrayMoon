@@ -36,6 +36,11 @@
     checkTier();
   }
 
+  function onWindowFocus() {
+    if (!s) return;
+    s.dotNetRef.invokeMethodAsync("OnWindowFocused").catch(() => { /* circuit gone - ignore */ });
+  }
+
   function onNativeMessage(event) {
     const data = event.data;
     if (data && data.type === "windowVisibility" && typeof data.hidden === "boolean") {
@@ -57,6 +62,7 @@
 
     ACTIVITY_EVENTS.forEach((evt) => document.addEventListener(evt, onActivity, { passive: true }));
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onWindowFocus);
     s.intervalId = window.setInterval(checkTier, TIER_CHECK_INTERVAL_MS);
 
     // Feature-detected: window.chrome.webview only exists inside GrayMoon Desktop's WebView2 host,
@@ -70,6 +76,7 @@
     if (!s) return;
     ACTIVITY_EVENTS.forEach((evt) => document.removeEventListener(evt, onActivity));
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onWindowFocus);
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.removeEventListener === "function") {
       window.chrome.webview.removeEventListener("message", onNativeMessage);
     }

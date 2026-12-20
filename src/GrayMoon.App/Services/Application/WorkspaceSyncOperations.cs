@@ -171,10 +171,27 @@ public sealed class WorkspaceSyncOperations(
         CancellationToken cancellationToken)
         => syncHandler.ReturnToDefaultUnattendedBatchAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
 
-    public async Task<OperationResult> PullAsync(
+    public Task<OperationResult> PullAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken)
+        => PullCoreAsync(workspaceId, contextId, repositoryId, skipPush: false, progress, cancellationToken);
+
+    public Task<OperationResult> PullWithoutPushAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int repositoryId,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken)
+        => PullCoreAsync(workspaceId, contextId, repositoryId, skipPush: true, progress, cancellationToken);
+
+    private async Task<OperationResult> PullCoreAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int repositoryId,
+        bool skipPush,
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -191,7 +208,8 @@ public sealed class WorkspaceSyncOperations(
                 if (!string.IsNullOrWhiteSpace(msg))
                     repoErrors[id] = msg;
             },
-            err => pageError = err);
+            err => pageError = err,
+            skipPush);
 
         if (repoErrors.Count > 0)
             return OperationResult.Fail("Pull failed.", repoErrors);

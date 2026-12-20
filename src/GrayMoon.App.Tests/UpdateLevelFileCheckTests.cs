@@ -142,6 +142,41 @@ public sealed class UpdateLevelFileCheckTests
         Assert.Equal(4, calls.Count(c => c.Command == "CheckFileVersions"));
     }
 
+    [Fact]
+    public async Task A_run_limited_to_some_repositories_commits_no_version_file_in_the_others()
+    {
+        await using var s = await EffectiveVersionScenario.CreateAsync(configureServices: PolicyHarness.AddFacades);
+        await s.ResolveAsync();
+        // Both repositories have an out-of-date version file; only the producer is selected.
+        await AddVersionFileAsync(s, s.ProducerId, "self.props", $"BRANCH={{{VersionToken}:branch}}");
+        await s.MutateStateAsync(s.ProducerLinkId, state => state.OutOfDateFileRepos = 1);
+        await AddVersionFileAsync(s, s.ConsumerId, "api.props", $"API={{{VersionToken}}}");
+        await s.MutateStateAsync(s.ConsumerLinkId, state => state.OutOfDateFileRepos = 1);
+
+        var bridge = s.Ctx.WorkerBridge;
+        bridge.Respond("RefreshRepositoryProjects", data: null);
+        bridge.Respond("UpdateFileVersions", _ => new WorkerCommandResponse(true, new { updatedCount = 1 }, null));
+        bridge.Respond("StageAndCommit", _ => new WorkerCommandResponse(true, new { success = true, committed = true }, null));
+        bridge.Respond("RefreshRepositoryVersion", _ => new WorkerCommandResponse(true, new
+        {
+            version = NewProducerVersion, branch = "feature/x", commit = EffectiveVersionScenario.MovedSha, outgoingCommits = 1, incomingCommits = 0,
+        }, null));
+        bridge.Calls.Clear();
+
+        await using var scope = s.Ctx.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<DependencyUpdateOrchestrator>().RunAsync(
+            s.Ctx.WorkspaceId,
+            s.Special,
+            CancellationToken.None,
+            progress: null,
+            onRepoError: (_, _) => { },
+            onLevelError: (_, _) => { },
+            onlyRepositoryIds: new HashSet<int> { s.ProducerId });
+
+        Assert.Equal([EffectiveVersionScenario.ProducerName], PolicyHarness.RepositoryNames(s.Ctx, "StageAndCommit"));
+        Assert.Equal([EffectiveVersionScenario.ProducerName], PolicyHarness.RepositoryNames(s.Ctx, "UpdateFileVersions"));
+    }
+
     private static async Task<int> AddVersionFileAsync(EffectiveVersionScenario s, int repositoryId, string path, string pattern)
     {
         var fileId = 0;

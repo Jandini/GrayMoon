@@ -350,14 +350,14 @@ public sealed class WorkspaceManifestReferenceTests
         await using var db = new AppDbContext(fixture.Options);
         var link = await db.WorkspaceRepositories.SingleAsync(l =>
             l.WorkspaceId == workspace.WorkspaceId && l.Repository!.RepositoryName == repositoryName);
-        link.IsReference = isReference;
+        WorkspaceReferenceProjection.SetShared(link, isReference);
         await db.SaveChangesAsync();
     }
 
     internal static async Task SetReferenceDefaultAsync(ManifestTestFixture fixture, Workspace workspace, bool referenceDefault)
     {
         await using var db = new AppDbContext(fixture.Options);
-        (await db.Workspaces.SingleAsync(w => w.WorkspaceId == workspace.WorkspaceId)).ReferenceDefault = referenceDefault;
+        WorkspaceReferenceProjection.SetSharedDefault(await db.Workspaces.SingleAsync(w => w.WorkspaceId == workspace.WorkspaceId), referenceDefault);
         await db.SaveChangesAsync();
     }
 }

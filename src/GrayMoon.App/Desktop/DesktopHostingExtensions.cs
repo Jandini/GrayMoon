@@ -31,7 +31,8 @@ public static class DesktopHostingExtensions
     /// </summary>
     public static IWebHostBuilder UseDesktopMode(
         this IWebHostBuilder builder,
-        string pipeName)
+        string pipeName,
+        int? developmentPort = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrEmpty(pipeName);
@@ -39,7 +40,8 @@ public static class DesktopHostingExtensions
         // Bind only to loopback, on a fixed port so an installed Worker service's baked-in
         // hub URL stays valid across restarts. Single-instance is enforced by GrayMoon.Desktop's
         // SingleInstanceService, so only one GrayMoon.App process should ever bind this port.
-        builder.UseUrls($"http://127.0.0.1:{DesktopPort}");
+        // developmentPort is passed only in the Development environment (Program.cs).
+        builder.UseUrls($"http://127.0.0.1:{developmentPort ?? DesktopPort}");
 
         // Store the pipe name in configuration so DesktopStartupService can read it
         builder.UseSetting("Desktop:PipeName", pipeName);

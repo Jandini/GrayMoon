@@ -38,6 +38,12 @@ public sealed class NoCiProvider : IWorkspaceCiProvider
         CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<ActionStatusInfo>?>(null);
 
+    public Task<CiCommitStatus> ReadCommitStatusAsync(CiCommitQuery query, CancellationToken cancellationToken = default)
+        => Task.FromResult(new CiCommitStatus(CiState.None, [], "The Workspace has no CI provider."));
+
+    public Task<IReadOnlyList<CiJobFailure>> ReadFailuresAsync(int repositoryId, string runId, int maxLogs, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<CiJobFailure>>([]);
+
     public IPushCiRunWatch CreatePushRunWatch(OverlayCommandTerminalService? overlayTerminal) => NoOpPushCiRunWatch.Instance;
 }
 

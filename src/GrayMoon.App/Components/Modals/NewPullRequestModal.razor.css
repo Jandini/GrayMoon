@@ -315,6 +315,7 @@
     color: goldenrod;
 }
 
+
 /* Hover/open on the whole target segment so right-side radius is never squared off by the button fill. */
 .new-pr-branch-target:hover,
 .new-pr-branch-target--open,

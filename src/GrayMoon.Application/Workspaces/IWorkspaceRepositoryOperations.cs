@@ -27,6 +27,17 @@ public interface IWorkspaceRepositoryOperations
     Task<IReadOnlyList<string>> GetFeatureNamesAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Adds Source repositories to a Workspace under the structural lock, and only adds: no link is removed or
+    /// changed, the Workspace repository is never added as a Source, and a repository already linked is reported,
+    /// not added again. Refused while Features exist and for a repository id GrayMoon does not know. The new links
+    /// need a sync to be cloned; the caller keeps the Workspace definition in step.
+    /// </summary>
+    Task<AddRepositoriesResult> AddRepositoriesAsync(
+        int workspaceId,
+        IReadOnlyCollection<int> repositoryIds,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Saves name, root, profile and the Source repository list of a Workspace. When the save removes a Source
     /// repository, its folder is detached first (Worker required, structural lock) exactly as in
     /// <see cref="RemoveWorkspaceAsync"/>, and a folder that cannot be cleaned stops the save. A save that removes

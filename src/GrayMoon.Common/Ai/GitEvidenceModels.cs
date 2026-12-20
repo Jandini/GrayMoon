@@ -13,6 +13,34 @@ public enum GitEvidenceKind
     PullRequest,
 }
 
+/// <summary>
+/// Which part of a pull request collection one request runs. <see cref="Full"/> is the single-request collection (files,
+/// history and patches) that commit evidence and the legacy agent detail levels use. The pull request evidence engine
+/// splits it: <see cref="Discovery"/> resolves the refs and reads the cheap inventory and history only, and
+/// <see cref="Enrichment"/> reads selected patches between the immutable commits a discovery returned.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<GitEvidencePhase>))]
+public enum GitEvidencePhase
+{
+    Full,
+    Discovery,
+    Enrichment,
+}
+
+/// <summary>Whether a read covered everything it describes. A failed read is never reported as an empty one.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<GitEvidenceReadStatus>))]
+public enum GitEvidenceReadStatus
+{
+    /// <summary>Everything was read; its counts are exact.</summary>
+    Complete,
+
+    /// <summary>The read stopped at a cap; the listed part is correct, counts taken from it are a lower bound.</summary>
+    Truncated,
+
+    /// <summary>The read failed; nothing is known from it, which is not the same as nothing being there.</summary>
+    Failed,
+}
+
 /// <summary>Which changes a workspace commit takes, mirroring Commit Staged / Commit All.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<GitCommitEvidenceMode>))]
 public enum GitCommitEvidenceMode
@@ -76,8 +104,9 @@ public sealed class GitEvidenceLimits
     public int MaxUntrackedReadBytes { get; set; } = 8_192;
 
     /// <summary>
-    /// Pull request: commits read per repository for the history. A longer branch keeps its oldest and newest halves and
-    /// counts the rest in <see cref="RepositoryGitEvidence.CommitsOmitted"/>.
+    /// Pull request: commits listed per repository in the history, with their size. A longer branch lists the
+    /// candidates <see cref="CommitCandidateSelector"/> picks across its whole length and counts the rest in
+    /// <see cref="RepositoryGitEvidence.CommitsOmitted"/>.
     /// </summary>
     [JsonPropertyName("maxHistoryCommits")]
     public int MaxHistoryCommits { get; set; } = 200;
@@ -85,6 +114,21 @@ public sealed class GitEvidenceLimits
     /// <summary>Commit: recent HEAD subjects per repository, as a style reference.</summary>
     [JsonPropertyName("maxRecentSubjects")]
     public int MaxRecentSubjects { get; set; } = 5;
+
+    /// <summary>
+    /// Pull request: bytes of the one metadata scan of the branch's commits (oid, time, parents, subject; no stats). A
+    /// longer history is cut at a record boundary, marked <see cref="GitEvidenceReadStatus.Truncated"/>, and counted.
+    /// </summary>
+    [JsonPropertyName("maxHistoryMetadataBytes")]
+    public int MaxHistoryMetadataBytes { get; set; } = 2_097_152;
+
+    /// <summary>Pull request: dependency update commits kept as examples; the rest are only counted.</summary>
+    [JsonPropertyName("maxDependencySamples")]
+    public int MaxDependencySamples { get; set; } = 5;
+
+    /// <summary>Enrichment: patch bytes kept in all repositories of one request together.</summary>
+    [JsonPropertyName("maxTotalPatchBytes")]
+    public int MaxTotalPatchBytes { get; set; } = 262_144;
 }
 
 /// <summary>One repository the App asks evidence for. Branches are set for <see cref="GitEvidenceKind.PullRequest"/> only.</summary>
@@ -103,6 +147,51 @@ public sealed class GitEvidenceRepositoryScope
     /// <summary>Selected target branch (short name on <c>origin</c>) the pull request is created against.</summary>
     [JsonPropertyName("baseBranch")]
     public string? BaseBranch { get; set; }
+
+    /// <summary>
+    /// Discovery: the source commit the App already holds evidence for. When both resolved commits equal the expected
+    /// ones the Worker answers <see cref="RepositoryGitEvidence.Unchanged"/> and reads nothing else.
+    /// </summary>
+    [JsonPropertyName("expectedHeadOid")]
+    public string? ExpectedHeadOid { get; set; }
+
+    [JsonPropertyName("expectedBaseOid")]
+    public string? ExpectedBaseOid { get; set; }
+
+    /// <summary>Enrichment: the immutable comparison, from a discovery. Branch names are not read again.</summary>
+    [JsonPropertyName("headOid")]
+    public string? HeadOid { get; set; }
+
+    [JsonPropertyName("mergeBaseOid")]
+    public string? MergeBaseOid { get; set; }
+
+    /// <summary>Enrichment: the files to read, each as the discovery inventory listed it.</summary>
+    [JsonPropertyName("files")]
+    public List<GitEvidenceFileRequest>? Files { get; set; }
+}
+
+/// <summary>
+/// One file an enrichment reads between the immutable commits of its repository. The counts come from the discovery
+/// inventory: a patch section with exactly those counts was read completely, so its <see cref="GitEvidenceFile.PatchHash"/>
+/// can be trusted even when the output of the whole read was cut.
+/// </summary>
+public sealed class GitEvidenceFileRequest
+{
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("oldPath")]
+    public string? OldPath { get; set; }
+
+    [JsonPropertyName("added")]
+    public int? Added { get; set; }
+
+    [JsonPropertyName("deleted")]
+    public int? Deleted { get; set; }
+
+    /// <summary>Only the patch identity is wanted, not its text.</summary>
+    [JsonPropertyName("hashOnly")]
+    public bool HashOnly { get; set; }
 }
 
 /// <summary>Error codes of <see cref="RepositoryGitEvidence.ErrorCode"/>.</summary>
@@ -115,6 +204,7 @@ public static class GitEvidenceErrorCodes
     public const string NoMergeBase = "NoMergeBase";
     public const string NoCommitsAhead = "NoCommitsAhead";
     public const string GitFailed = "GitFailed";
+    public const string InvalidComparison = "InvalidComparison";
 }
 
 /// <summary>
@@ -137,6 +227,28 @@ public sealed class RepositoryGitEvidence
 
     [JsonPropertyName("errorMessage")]
     public string? ErrorMessage { get; set; }
+
+    /// <summary>
+    /// Discovery: the resolved source and target commits equal the expected ones, so the evidence the App holds for them
+    /// still describes the branch; nothing but the refs was read.
+    /// </summary>
+    [JsonPropertyName("unchanged")]
+    public bool Unchanged { get; set; }
+
+    /// <summary>Pull request: whether the history scan read every commit, stopped at its cap, or failed.</summary>
+    [JsonPropertyName("historyStatus")]
+    public GitEvidenceReadStatus HistoryStatus { get; set; }
+
+    /// <summary>Pull request: merge commits on the branch. Counted only; their net changes are in the diff.</summary>
+    [JsonPropertyName("mergeCommitCount")]
+    public int MergeCommitCount { get; set; }
+
+    /// <summary>
+    /// Whether the file inventory is complete. When it is <see cref="GitEvidenceReadStatus.Truncated"/>,
+    /// <see cref="TotalFiles"/> and the line totals are lower bounds. Separate from <see cref="PatchReadTruncated"/>.
+    /// </summary>
+    [JsonPropertyName("inventoryStatus")]
+    public GitEvidenceReadStatus InventoryStatus { get; set; }
 
     /// <summary>Commit: the checked-out branch; pull request: the source branch.</summary>
     [JsonPropertyName("headRef")]
@@ -162,13 +274,34 @@ public sealed class RepositoryGitEvidence
     [JsonPropertyName("commitCount")]
     public int CommitCount { get; set; }
 
-    /// <summary>Pull request: those commits (merges left out), oldest first, capped at <see cref="GitEvidenceLimits.MaxHistoryCommits"/>.</summary>
+    /// <summary>
+    /// Pull request: those commits (merges and dependency updates left out), oldest first, capped at
+    /// <see cref="GitEvidenceLimits.MaxHistoryCommits"/>. After <see cref="DependencyUpdateCommits.Apply"/> it holds the
+    /// dependency updates instead when the evidence has no other commit.
+    /// </summary>
     [JsonPropertyName("commits")]
     public List<GitEvidenceCommit> Commits { get; set; } = [];
 
-    /// <summary>Pull request: commits (merges left out) between the oldest and newest halves of a branch longer than the cap.</summary>
+    /// <summary>
+    /// Pull request: commits of <see cref="Commits"/>'s kind that are not listed. Exact when <see cref="HistoryStatus"/> is
+    /// complete or the total could be counted; otherwise a lower bound.
+    /// </summary>
     [JsonPropertyName("commitsOmitted")]
     public int CommitsOmitted { get; set; }
+
+    /// <summary>
+    /// Pull request, from the Worker: the dependency update commits (<see cref="DependencyUpdateCommits"/>), read and capped
+    /// apart from <see cref="Commits"/> so they never take its room. <see cref="DependencyUpdateCommits.Apply"/> empties it.
+    /// </summary>
+    [JsonPropertyName("dependencyCommits")]
+    public List<GitEvidenceCommit> DependencyCommits { get; set; } = [];
+
+    [JsonPropertyName("dependencyCommitsOmitted")]
+    public int DependencyCommitsOmitted { get; set; }
+
+    /// <summary>Set by <see cref="DependencyUpdateCommits.Apply"/>: dependency update commits left out of the history.</summary>
+    [JsonIgnore]
+    public int DependencyCommitsLeftOut { get; set; }
 
     /// <summary>Commit: recent subjects on HEAD, only as a style reference.</summary>
     [JsonPropertyName("recentSubjects")]
@@ -245,6 +378,14 @@ public sealed class GitEvidenceFile
     [JsonPropertyName("patchTruncated")]
     public bool PatchTruncated { get; set; }
 
+    /// <summary>
+    /// Identity of the file's whole patch before trimming and redaction (<see cref="EvidenceFingerprint"/>), so equal
+    /// changes in several repositories are recognized without comparing redacted text. Null when the patch was not read
+    /// completely. Internal: never shown to a provider or an agent.
+    /// </summary>
+    [JsonPropertyName("patchHash")]
+    public string? PatchHash { get; set; }
+
     [JsonIgnore]
     public int Churn => (Added ?? 0) + (Deleted ?? 0);
 }
@@ -273,6 +414,10 @@ public sealed class GitEvidenceCommit
 
     [JsonPropertyName("deleted")]
     public int Deleted { get; set; }
+
+    /// <summary>The size could not be read; the counts are not zero, they are unknown.</summary>
+    [JsonPropertyName("statsUnknown")]
+    public bool StatsUnknown { get; set; }
 
     [JsonIgnore]
     public int Churn => Added + Deleted;

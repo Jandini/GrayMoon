@@ -1,6 +1,7 @@
 @using GrayMoon.App.Models
 @using GrayMoon.Abstractions.Workspaces
 @using GrayMoon.App.Services.Workspaces
+@inject IServiceProvider Services
 
 @if (IsVisible)
 {
@@ -42,6 +43,13 @@
                             <button class="nav-link @(_tab == LockTab ? "active" : "")" type="button" role="tab"
                                     aria-selected="@(_tab == LockTab)" @onclick="() => SetTab(LockTab)">Lock</button>
                         </li>
+                        @if (ShowAiAgentsTab)
+                        {
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link @(_tab == AiAgentsTab ? "active" : "")" type="button" role="tab"
+                                        aria-selected="@(_tab == AiAgentsTab)" @onclick="() => SetTab(AiAgentsTab)">AI agents</button>
+                            </li>
+                        }
                     </ul>
 
                     @* Every panel stays mounted in one grid cell, so the dialog is as tall as the tallest tab and does not change height when the tab changes. *@
@@ -123,7 +131,21 @@
                                                disabled="@IsCodeGraphChecking"
                                                @onchange="OnCodeGraphChanged" />
                                         <label class="form-check-label text-nowrap" for="workspaceUseCodeGraph">Use CodeGraph</label>
+                                        @if (!string.IsNullOrEmpty(CodeGraphSource))
+                                        {
+                                            <span class="form-text ms-2 text-nowrap">@CodeGraphSource</span>
+                                        }
                                     </div>
+                                    @if (ShowCodeGraphForTeam)
+                                    {
+                                        <div class="form-check ms-4" title="Writes graymoon.json, .gitignore and codegraph.json, which you commit. Otherwise only this computer's setting changes.">
+                                            <input class="form-check-input form-check-input-gray" type="checkbox" id="workspaceCodeGraphForTeam"
+                                                   checked="@CodeGraphForTeam"
+                                                   disabled="@IsCodeGraphChecking"
+                                                   @onchange="OnCodeGraphForTeamChanged" />
+                                            <label class="form-check-label text-nowrap" for="workspaceCodeGraphForTeam">Save for the team</label>
+                                        </div>
+                                    }
                                 }
                             </div>
                         </div>
@@ -172,6 +194,15 @@
                                                             ConfirmationChanged="OnRepositoryLockConfirmationChanged" />
                             }
                         </div>
+
+                        @* Applied at once like the Lock tab, so Enter here never saves the dialog. *@
+                        @if (ShowAiAgentsTab && WorkspaceId is { } aiWorkspaceId)
+                        {
+                            <div class="workspace-settings-panel @PanelClass(AiAgentsTab)" @attributes="PanelAttributes(AiAgentsTab)"
+                                 @onkeydown="HandleButtonAreaKeyDown" @onkeydown:stopPropagation="true">
+                                <WorkspaceAiAgentsSection WorkspaceId="@aiWorkspaceId" Active="@(_tab == AiAgentsTab)" />
+                            </div>
+                        }
                     </div>
                 </div>
                 @* Enter on Cancel cancels, and Enter on Save saves once, through the button's own click. *@
@@ -190,6 +221,7 @@
     private const string OptionsTab = "options";
     private const string ReposTab = "repos";
     private const string LockTab = "lock";
+    private const string AiAgentsTab = "ai-agents";
     private static readonly Dictionary<string, object> InactivePanelAttributes = new() { ["inert"] = true };
 
     private ElementReference firstInputElement;
@@ -226,6 +258,12 @@
     [Parameter] public bool IsCodeGraphChecking { get; set; }
     [Parameter] public bool UseCodeGraph { get; set; }
     [Parameter] public EventCallback<bool> UseCodeGraphChanged { get; set; }
+    /// <summary>Where Use CodeGraph's value comes from ("Set on this computer", "The team's setting"), or null.</summary>
+    [Parameter] public string? CodeGraphSource { get; set; }
+    /// <summary>Offers "Save for the team": an edited Workspace saves Use CodeGraph for this computer unless it is ticked.</summary>
+    [Parameter] public bool ShowCodeGraphForTeam { get; set; }
+    [Parameter] public bool CodeGraphForTeam { get; set; }
+    [Parameter] public EventCallback<bool> CodeGraphForTeamChanged { get; set; }
     [Parameter] public bool IsTypeDisabled { get; set; }
     [Parameter] public string? TypeDisabledHint { get; set; }
     [Parameter] public int? WorkspaceRepositoryId { get; set; }
@@ -319,6 +357,13 @@
         }
     }
 
+    /// <summary>
+    /// AI agents reach GrayMoon only in Desktop mode, where the endpoint and the skills updater are registered, and the
+    /// switch lives in an existing Workspace's graymoon.json.
+    /// </summary>
+    private bool ShowAiAgentsTab => WorkspaceId is not null
+        && Services.GetService<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>() is not null;
+
     private void SetTab(string tab) => _tab = tab;
 
     private string PanelClass(string tab) => _tab == tab ? "is-active" : string.Empty;
@@ -383,4 +428,7 @@
 
     private Task OnCodeGraphChanged(ChangeEventArgs e) =>
         UseCodeGraphChanged.InvokeAsync(e.Value is true or "true" or "on");
+
+    private Task OnCodeGraphForTeamChanged(ChangeEventArgs e) =>
+        CodeGraphForTeamChanged.InvokeAsync(e.Value is true or "true" or "on");
 }

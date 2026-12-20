@@ -80,7 +80,17 @@ public sealed class RequestSecurityMiddleware
             return;
         }
 
-        if (IsHubPath(path, out var isWorkerHub))
+        if (IsMcpPath(path))
+        {
+            // No browser page ever talks to the MCP endpoint: agent clients send no Origin. Any Origin, even
+            // this App's own, means a page is trying to reach it (DNS rebinding, a local page), so it is refused.
+            if (context.Request.Headers.ContainsKey("Origin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+        }
+        else if (IsHubPath(path, out var isWorkerHub))
         {
             if (!string.IsNullOrEmpty(origin) &&
                 !IsHubOriginAllowed(origin, isWorkerHub, _allowedHosts))
@@ -173,6 +183,11 @@ public sealed class RequestSecurityMiddleware
 
         return IsAllowedHost(originHost, allowedHosts);
     }
+
+    /// <summary>The MCP endpoint (<c>/mcp</c> and anything below it).</summary>
+    internal static bool IsMcpPath(string path) =>
+        path.Equals("/mcp", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith("/mcp/", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsRestPath(string path) =>
         path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||

@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using WorkspaceRepositoryTagPinChange = GrayMoon.Application.WorkspaceManifest.WorkspaceRepositoryTagPinChange;
+using WorkspaceVersionFilesStatus = GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesStatus;
 
 namespace GrayMoon.App.Tests;
 
@@ -386,10 +387,11 @@ public sealed class WorkspaceManifestServiceTests
                 new WorkspaceManifestRepository("Extra", "https://github.com/acme/Extra.git", "https://github.com")],
             VersionFiles = [new WorkspaceManifestVersionFile("Web", "old.props", ["OLD={api}"])],
         };
-        fixture.Bridge.RespondWithFile(new WorkspaceManifestFile().Serialize(fileManifest));
+        var onDisk = new WorkspaceManifestFile().Serialize(fileManifest);
+        fixture.Bridge.RespondWithFile(onDisk);
         await fixture.AddVersionFileAsync(workspace, "Api", "src/a.props", "A={web}");
 
-        var result = await service.WriteVersionFilesAsync(workspace.WorkspaceId);
+        var result = await service.WriteVersionFilesAsync(workspace.WorkspaceId, WorkspaceLocalSettings.Hash(onDisk));
 
         Assert.True(result.Success, result.Error);
         var content = ManifestTestFixture.ToJson(
@@ -402,7 +404,7 @@ public sealed class WorkspaceManifestServiceTests
 
         fixture.Bridge.Sent.Clear();
         fixture.Bridge.RespondWithFile(content);
-        var repeat = await service.WriteVersionFilesAsync(workspace.WorkspaceId);
+        var repeat = await service.WriteVersionFilesAsync(workspace.WorkspaceId, WorkspaceLocalSettings.Hash(content));
 
         Assert.True(repeat.Success, repeat.Error);
         Assert.DoesNotContain(fixture.Bridge.Sent, sent => sent.Command == "WriteRepositoryFile");
@@ -414,7 +416,7 @@ public sealed class WorkspaceManifestServiceTests
         await using var fixture = await ManifestTestFixture.CreateAsync();
         var bare = await fixture.AddWorkspaceAsync("bare");
 
-        var noRepository = await fixture.CreateService().WriteVersionFilesAsync(bare.WorkspaceId);
+        var noRepository = await fixture.CreateService().WriteVersionFilesAsync(bare.WorkspaceId, expectedSha256: null);
 
         Assert.True(noRepository.Success);
         Assert.Empty(fixture.Bridge.Sent);
@@ -424,7 +426,7 @@ public sealed class WorkspaceManifestServiceTests
             ? new WorkerCommandResponse(true, new { errorMessage = "File not found: graymoon.json" }, null)
             : new WorkerCommandResponse(true, new { success = true }, null);
 
-        var missing = await fixture.CreateService().WriteVersionFilesAsync(workspace.WorkspaceId);
+        var missing = await fixture.CreateService().WriteVersionFilesAsync(workspace.WorkspaceId, expectedSha256: null);
 
         Assert.False(missing.Success);
         Assert.DoesNotContain(fixture.Bridge.Sent, sent => sent.Command == "WriteRepositoryFile");
@@ -509,7 +511,7 @@ public sealed class WorkspaceManifestServiceTests
     }
 
     [Fact]
-    public async Task Write_manifest_keeps_version_files_of_unlinked_repositories_but_not_removed_linked_ones()
+    public async Task Write_manifest_keeps_the_version_files_of_an_existing_definition_as_they_are_on_disk()
     {
         await using var fixture = await ManifestTestFixture.CreateAsync();
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
@@ -519,9 +521,11 @@ public sealed class WorkspaceManifestServiceTests
             VersionFiles =
             [
                 new WorkspaceManifestVersionFile("Missing", "x.props", ["X={api}"]),
-                new WorkspaceManifestVersionFile("Api", "removed.props", ["R={web}"]),
+                new WorkspaceManifestVersionFile("Api", "src/a.props", ["EDITED={web}"]),
             ],
         };
+        // GrayMoon still has the old pattern; a repository or profile change must not put it back over the edit.
+        await fixture.AddVersionFileAsync(workspace, "Api", "src/a.props", "A={web}");
         fixture.Bridge.RespondWithFile(new WorkspaceManifestFile().Serialize(fileManifest));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
@@ -531,8 +535,168 @@ public sealed class WorkspaceManifestServiceTests
             Assert.Single(fixture.Bridge.Sent, sent => sent.Command == "WriteRepositoryFile").Args)
             .GetProperty("content").GetString()!;
         Assert.True(new WorkspaceManifestFile().TryParse(content, out var written, out _));
-        var kept = Assert.Single(written!.VersionFiles!);
-        Assert.Equal("Missing", kept.Repository);
+        Assert.Equal(["Api:EDITED={web}", "Missing:X={api}"], written!.VersionFiles!.Select(f => $"{f.Repository}:{f.PatternText()}").ToArray());
+    }
+
+    [Fact]
+    public async Task Check_version_files_names_what_differs_and_ignores_unlinked_repositories_order_and_line_endings()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        await fixture.AddVersionFileAsync(workspace, "Api", "src\\same.props", "S={web}\r\nT={web}");
+        await fixture.AddVersionFileAsync(workspace, "Api", "changed.props", "A={web}");
+        await fixture.AddVersionFileAsync(workspace, "Web", "gone.props", "G={api}");
+        var onDisk = await fixture.SerializeWithVersionFilesAsync(
+            service, workspace,
+            new WorkspaceManifestVersionFile("Web", "new.props", ["N={api}"]),
+            new WorkspaceManifestVersionFile("Missing", "x.props", ["X={api}"]),
+            new WorkspaceManifestVersionFile("Api", "changed.props", ["B={web}"]),
+            new WorkspaceManifestVersionFile("Api", "src/same.props", ["S={web}", "T={web}"]));
+        fixture.Bridge.RespondWithFile(onDisk);
+
+        var state = await service.CheckVersionFilesAsync(workspace.WorkspaceId);
+
+        Assert.Equal(WorkspaceVersionFilesStatus.Differs, state.Status);
+        Assert.False(state.AllowsChanges);
+        Assert.Equal(["Api/changed.props"], state.Changed.ToArray());
+        Assert.Equal(["Web/new.props"], state.OnlyOnDisk.ToArray());
+        Assert.Equal(["Web/gone.props"], state.OnlyInGrayMoon.ToArray());
+        Assert.Equal(WorkspaceLocalSettings.Hash(onDisk), state.Sha256);
+        Assert.Equal(
+            "Changed: Api/changed.props. Only on disk: Web/new.props. Only in GrayMoon: Web/gone.props.",
+            state.DescribeDifferences());
+    }
+
+    [Fact]
+    public async Task Check_version_files_reports_no_repository_a_missing_and_an_invalid_definition()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var bare = await fixture.AddWorkspaceAsync("bare");
+        Assert.True((await fixture.CreateService().CheckVersionFilesAsync(bare.WorkspaceId)).AllowsChanges);
+
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        fixture.Bridge.Handler = (_, _) => new WorkerCommandResponse(true, new { errorMessage = "File not found: graymoon.json" }, null);
+        var missing = await fixture.CreateService().CheckVersionFilesAsync(workspace.WorkspaceId);
+        Assert.Equal(WorkspaceVersionFilesStatus.Missing, missing.Status);
+
+        fixture.Bridge.RespondWithFile("{ not json");
+        var invalid = await fixture.CreateService().CheckVersionFilesAsync(workspace.WorkspaceId);
+        Assert.Equal(WorkspaceVersionFilesStatus.Unreadable, invalid.Status);
+        Assert.False(string.IsNullOrWhiteSpace(invalid.Error));
+        Assert.False(invalid.AllowsChanges);
+    }
+
+    [Fact]
+    public async Task Reload_version_files_applies_additions_changes_and_removals_and_keeps_the_files()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        await fixture.AddVersionFileAsync(workspace, "Api", "changed.props", "A={web}");
+        await fixture.AddVersionFileAsync(workspace, "Web", "gone.props", "G={api}");
+        fixture.Bridge.RespondWithFile(await fixture.SerializeWithVersionFilesAsync(
+            service, workspace,
+            new WorkspaceManifestVersionFile("Api", "changed.props", ["B={web}"]),
+            new WorkspaceManifestVersionFile("Web", "new.props", ["N={api}"])));
+
+        var result = await service.ReloadVersionFilesFromDefinitionAsync(workspace.WorkspaceId);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(WorkspaceVersionFilesStatus.InSync, (await service.CheckVersionFilesAsync(workspace.WorkspaceId)).Status);
+        await using var db = new AppDbContext(fixture.Options);
+        Assert.Equal(
+            ["B={web}", "N={api}"],
+            await db.WorkspaceFileVersionConfigs.Select(c => c.VersionPattern).OrderBy(p => p).ToArrayAsync());
+        Assert.Contains(await db.WorkspaceFiles.ToListAsync(), f => f.FilePath == "gone.props");
+    }
+
+    [Fact]
+    public async Task Reload_version_files_removes_every_configuration_when_the_definition_lists_none()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        fixture.Bridge.RespondWithFile(await fixture.SerializeWithVersionFilesAsync(service, workspace));
+        await fixture.AddVersionFileAsync(workspace, "Api", "a.props", "A={web}");
+
+        var result = await service.ReloadVersionFilesFromDefinitionAsync(workspace.WorkspaceId);
+
+        Assert.True(result.Success, result.Error);
+        await using var db = new AppDbContext(fixture.Options);
+        Assert.Empty(await db.WorkspaceFileVersionConfigs.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{ not json")]
+    public async Task Reload_version_files_removes_nothing_when_the_definition_cannot_be_read(string? content)
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        await fixture.AddVersionFileAsync(workspace, "Api", "a.props", "A={web}");
+        fixture.Bridge.Handler = (_, _) => content is null
+            ? new WorkerCommandResponse(true, new { errorMessage = "File not found: graymoon.json" }, null)
+            : new WorkerCommandResponse(true, new { content }, null);
+
+        var result = await fixture.CreateService().ReloadVersionFilesFromDefinitionAsync(workspace.WorkspaceId);
+
+        Assert.False(result.Success);
+        await using var db = new AppDbContext(fixture.Options);
+        Assert.Equal("A={web}", Assert.Single(await db.WorkspaceFileVersionConfigs.ToListAsync()).VersionPattern);
+    }
+
+    [Fact]
+    public async Task Write_version_files_does_not_overwrite_an_edit_made_after_the_check()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        fixture.Bridge.RespondWithFile(await fixture.SerializeWithVersionFilesAsync(service, workspace));
+        var check = await service.CheckVersionFilesAsync(workspace.WorkspaceId);
+        await fixture.AddVersionFileAsync(workspace, "Api", "a.props", "A={web}");
+
+        // Edited before the write reads the file.
+        var edited = await fixture.SerializeWithVersionFilesAsync(
+            service, workspace, new WorkspaceManifestVersionFile("Web", "outside.props", ["O={api}"]));
+        fixture.Bridge.RespondWithFile(edited);
+        var beforeRead = await service.WriteVersionFilesAsync(workspace.WorkspaceId, check.Sha256);
+
+        Assert.False(beforeRead.Success);
+        Assert.DoesNotContain(fixture.Bridge.Sent, sent => sent.Command == "WriteRepositoryFile");
+
+        // Edited between the read and the write: the Worker compares the hash it is sent and refuses.
+        fixture.Bridge.Handler = (command, _) => command == "GetFileContents"
+            ? new WorkerCommandResponse(true, new { content = edited }, null)
+            : new WorkerCommandResponse(false, new { success = false, conflict = true, currentSha256 = "other" }, "conflict");
+        var afterRead = await service.WriteVersionFilesAsync(workspace.WorkspaceId, WorkspaceLocalSettings.Hash(edited));
+
+        Assert.False(afterRead.Success);
+        Assert.Equal(WorkspaceManifestService.DefinitionChangedOnDiskMessage, afterRead.Error);
+        var write = Assert.Single(fixture.Bridge.Sent, sent => sent.Command == "WriteRepositoryFile");
+        Assert.Equal(WorkspaceLocalSettings.Hash(edited), ManifestTestFixture.ToJson(write.Args).GetProperty("expectedSha256").GetString());
+    }
+
+    [Fact]
+    public async Task Write_version_files_accepts_a_definition_with_a_byte_order_mark()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var service = fixture.CreateService();
+        var onDisk = await fixture.SerializeWithVersionFilesAsync(service, workspace);
+        await fixture.AddVersionFileAsync(workspace, "Api", "a.props", "A={web}");
+        // The Worker hashes the bytes with the mark, and returns the text without it.
+        var bytesSha = WorkspaceLocalSettings.Hash("\uFEFF" + onDisk);
+        fixture.Bridge.Handler = (command, args) =>
+            command == "GetFileContents"
+                ? new WorkerCommandResponse(true, new { content = onDisk }, null)
+                : ManifestTestFixture.ToJson(args).GetProperty("expectedSha256").GetString() == bytesSha
+                    ? new WorkerCommandResponse(true, new { success = true, written = true }, null)
+                    : new WorkerCommandResponse(false, new { success = false, conflict = true, currentSha256 = bytesSha }, "conflict");
+
+        var result = await service.WriteVersionFilesAsync(workspace.WorkspaceId, WorkspaceLocalSettings.Hash(onDisk));
+
+        Assert.True(result.Success, result.Error);
     }
 
     [Fact]
@@ -660,6 +824,22 @@ internal sealed class ManifestTestFixture : IAsyncDisposable
         new FakeWorkspacePathResolver(Factory),
         new FakeFeatureContextResolver(_contextIsSpecialWorkspace),
         NullLogger<WorkspaceManifestService>.Instance);
+
+    /// <summary>The service with this computer's settings (graymoon.local.json) wired to <paramref name="localSettings"/>.</summary>
+    public WorkspaceManifestService CreateService(WorkspaceLocalSettings localSettings) => new(
+        Factory,
+        new WorkspaceManifestFile(),
+        Bridge,
+        new FakeWorkspacePathResolver(Factory),
+        new FakeFeatureContextResolver(_contextIsSpecialWorkspace),
+        NullLogger<WorkspaceManifestService>.Instance,
+        localSettings);
+
+    /// <summary>The definition of the Workspace with exactly these version files, as it would be on disk.</summary>
+    public async Task<string> SerializeWithVersionFilesAsync(
+        WorkspaceManifestService service, Workspace workspace, params WorkspaceManifestVersionFile[] versionFiles) =>
+        new WorkspaceManifestFile().Serialize(
+            (await service.BuildFromDatabaseAsync(workspace.WorkspaceId)) with { VersionFiles = versionFiles.Length > 0 ? versionFiles : null });
 
     public static JsonElement ToJson(object value) => JsonSerializer.SerializeToElement(value);
 

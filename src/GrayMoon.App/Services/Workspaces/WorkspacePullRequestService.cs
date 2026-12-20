@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
 using GrayMoon.App.Data;
+using GrayMoon.App.Hubs;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.GitProviders;
 using GrayMoon.Application.Features;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -52,8 +54,17 @@ public sealed class WorkspacePullRequestService(
     IWorkspaceFeatureContextResolver featureContextResolver,
     IOptions<WorkspaceOptions> workspaceOptions,
     IGitHubRateLimitTracker rateLimitTracker,
+    IHubContext<WorkspaceSyncHub> hubContext,
     ILogger<WorkspacePullRequestService> logger)
 {
+    /// <summary>
+    /// Sent to the browsers with (workspaceId, contextId) after a write changed what a pull request badge of that context
+    /// shows (a pull request opened, merged, closed or cleared, a new mergeable state), whoever wrote it: a dialog, a
+    /// merge run, an MCP tool, a sync or the page poll. The Repositories page reloads its rows at once instead of at its
+    /// next poll. A write that stored the same answer again sends nothing.
+    /// </summary>
+    public const string PullRequestsChangedEvent = "ContextPullRequestsChanged";
+
     // Absorbs near-simultaneous duplicate calls (a sync racing a forced action) within a short window. The
     // background poll of the Repositories page does not use this window: it asks GitHub again only when the
     // row's PullRequestPollSchedule interval has passed (IsFresh).
@@ -96,7 +107,8 @@ public sealed class WorkspacePullRequestService(
         IReadOnlyList<int> repositoryIds,
         bool force = false,
         CancellationToken cancellationToken = default,
-        bool backgroundPoll = false)
+        bool backgroundPoll = false,
+        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (repositoryIds.Count == 0) return outcomes;
@@ -120,7 +132,8 @@ public sealed class WorkspacePullRequestService(
         var mutations = toClear.Select(wr => (wr.WorkspaceRepositoryId, BranchPullRequests.None)).ToList();
         if (toRefresh.Count == 0)
         {
-            await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken);
+            if (await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken))
+                await NotifyWorkspaceContextAsync(workspaceId, cancellationToken);
             return outcomes;
         }
 
@@ -172,10 +185,18 @@ public sealed class WorkspacePullRequestService(
         {
             outcomes[result.Wr.RepositoryId] = result.Outcome;
             if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
+            {
                 mutations.Add((result.Wr.WorkspaceRepositoryId, result.Prs));
+                // As for a Feature context: the commit the cloned repository's own merged pull request merged.
+                if (mergedHeadShaByRepositoryId != null
+                    && result.Prs.Own?.IsMerged == true
+                    && !string.IsNullOrWhiteSpace(result.Prs.Own.HeadSha))
+                    mergedHeadShaByRepositoryId[result.Wr.RepositoryId] = result.Prs.Own.HeadSha;
+            }
         }
 
-        await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken);
+        if (await pullRequestRepository.UpsertBranchPullRequestsManyAsync(mutations, cancellationToken))
+            await NotifyWorkspaceContextAsync(workspaceId, cancellationToken);
 
         logger.LogTrace("Refreshed PR for {Count} repo(s) in workspace {WorkspaceId}", toRefresh.Count, workspaceId);
         return outcomes;
@@ -193,15 +214,19 @@ public sealed class WorkspacePullRequestService(
         if (workspaceRepositoryId == 0)
             return;
 
-        await pullRequestRepository.UpsertBranchPullRequestsManyAsync([(workspaceRepositoryId, BranchPullRequests.None)], cancellationToken);
+        if (await pullRequestRepository.UpsertBranchPullRequestsManyAsync([(workspaceRepositoryId, BranchPullRequests.None)], cancellationToken))
+            await NotifyWorkspaceContextAsync(workspaceId, cancellationToken);
     }
 
     /// <summary>
     /// Clears a Feature context's own PR projection (<see cref="WorkspaceRepositoryContextPullRequest"/>) without
     /// contacting GitHub. Counterpart to <see cref="ClearPullRequestAsync"/> for non-special contexts - see §17.
     /// </summary>
-    public Task ClearContextPullRequestAsync(int contextId, int workspaceRepositoryId, CancellationToken cancellationToken = default) =>
-        pullRequestRepository.UpsertContextAsync(contextId, workspaceRepositoryId, null, cancellationToken);
+    public async Task ClearContextPullRequestAsync(int workspaceId, int contextId, int workspaceRepositoryId, CancellationToken cancellationToken = default)
+    {
+        if (await pullRequestRepository.UpsertContextAsync(contextId, workspaceRepositoryId, null, cancellationToken))
+            await NotifyAsync(workspaceId, contextId);
+    }
 
     /// <summary>
     /// Fetches PR state from the API for the given repos' checked-out branch <paramref name="branchByRepositoryId"/>
@@ -244,7 +269,8 @@ public sealed class WorkspacePullRequestService(
         var mutations = toClear.Select(wr => (wr.WorkspaceRepositoryId, BranchPullRequests.None)).ToList();
         if (toRefresh.Count == 0)
         {
-            await pullRequestRepository.UpsertContextBranchPullRequestsManyAsync(contextId, mutations, cancellationToken);
+            if (await pullRequestRepository.UpsertContextBranchPullRequestsManyAsync(contextId, mutations, cancellationToken))
+                await NotifyAsync(workspaceId, contextId);
             return outcomes;
         }
 
@@ -299,7 +325,8 @@ public sealed class WorkspacePullRequestService(
             }
         }
 
-        await pullRequestRepository.UpsertContextBranchPullRequestsManyAsync(contextId, mutations, cancellationToken);
+        if (await pullRequestRepository.UpsertContextBranchPullRequestsManyAsync(contextId, mutations, cancellationToken))
+            await NotifyAsync(workspaceId, contextId);
 
         return outcomes;
     }
@@ -515,21 +542,127 @@ public sealed class WorkspacePullRequestService(
             cancellationToken);
     }
 
-    /// <summary>Merges the pull request via GitHub and, on success, forces an immediate PR refresh so the grid badge flips to "merged" without waiting for the next poll.</summary>
-    public async Task<MergeResult> MergePullRequestAsync(int workspaceId, int repositoryId, int prNumber, MergeMethod method, string? expectedHeadSha, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Merges the pull request via GitHub and, on success, forces an immediate PR refresh so the grid badge flips to
+    /// "merged" without waiting for the next poll. The merge is stored in the pull request rows of
+    /// <paramref name="contextId"/>: a Feature's own projection for a Feature, never the Workspace's row of the main
+    /// checkouts (which shows the main checkout's branch). Null or the special Workspace context: the Workspace's row.
+    /// </summary>
+    public async Task<MergeResult> MergePullRequestAsync(
+        int workspaceId, int repositoryId, int prNumber, MergeMethod method, string? expectedHeadSha, CancellationToken cancellationToken = default,
+        WorkspaceFeatureContextId? contextId = null)
     {
         var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
         if (link?.Repository == null)
             return new MergeResult(false, "Repository not found in this workspace.");
+        var feature = await FeatureContextOrNullAsync(workspaceId, contextId, cancellationToken);
 
         var result = await gitHubPullRequestMergeService.MergePullRequestAsync(link.Repository, link.Repository.Connector, prNumber, method, expectedHeadSha, cancellationToken);
-        if (result.Success)
+        if (!result.Success)
+            return result;
+
+        if (feature is { } featureId)
         {
-            await PersistMergedAsync(link.WorkspaceRepositoryId, prNumber, cancellationToken);
-            _cache.TryRemove((repositoryId, link.BranchName ?? string.Empty), out _);
-            await RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken: cancellationToken);
+            if (await pullRequestRepository.UpsertContextAsync(featureId.Value, link.WorkspaceRepositoryId, MergedNow(prNumber), cancellationToken))
+                await NotifyAsync(workspaceId, featureId.Value);
+            await RefreshForContextAsync(workspaceId, featureId, [repositoryId], force: true, cancellationToken);
+            return result;
         }
+
+        await PersistMergedAsync(workspaceId, link.WorkspaceRepositoryId, prNumber, cancellationToken);
+        _cache.TryRemove((repositoryId, link.BranchName ?? string.Empty), out _);
+        await RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken: cancellationToken);
         return result;
+    }
+
+    /// <summary>
+    /// Asks GitHub again (with <paramref name="force"/>, past the short cache) for the pull requests of
+    /// <paramref name="repositoryIds"/> in <paramref name="contextId"/> and stores them in that context's rows: the
+    /// Workspace's rows for null or the special Workspace context, else the Feature's own, for the branch the Feature has
+    /// checked out. Used after a pull request was opened or merged, so its badge changes at once (dialog and MCP alike).
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, PullRequestRefreshOutcome>> RefreshForContextAsync(
+        int workspaceId, WorkspaceFeatureContextId? contextId, IReadOnlyList<int> repositoryIds, bool force, CancellationToken cancellationToken = default)
+    {
+        if (repositoryIds.Count == 0)
+            return new Dictionary<int, PullRequestRefreshOutcome>();
+        if (await FeatureContextOrNullAsync(workspaceId, contextId, cancellationToken) is not { } feature)
+            return await RefreshPullRequestsAsync(workspaceId, repositoryIds, force, cancellationToken);
+
+        Dictionary<int, string?> branches;
+        await using (var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            branches = await dbContext.WorkspaceRepositoryContextStates.AsNoTracking()
+                .Where(s => s.WorkspaceFeatureContextId == feature.Value && repositoryIds.Contains(s.WorkspaceRepository!.RepositoryId))
+                .Select(s => new { s.WorkspaceRepository!.RepositoryId, s.BranchName })
+                .ToDictionaryAsync(s => s.RepositoryId, s => s.BranchName, cancellationToken);
+        }
+
+        return await RefreshContextPullRequestsAsync(workspaceId, feature.Value, branches, force, cancellationToken);
+    }
+
+    /// <summary><paramref name="contextId"/> when it is a Feature of the Workspace; null for none or the special Workspace context.</summary>
+    private async Task<WorkspaceFeatureContextId?> FeatureContextOrNullAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken) =>
+        contextId is { } id && !(await featureContextResolver.GetRequiredAsync(id, workspaceId, cancellationToken)).IsSpecialWorkspace ? id : null;
+
+    private async Task NotifyWorkspaceContextAsync(int workspaceId, CancellationToken cancellationToken) =>
+        await NotifyAsync(workspaceId, (await featureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken)).Value);
+
+    /// <summary>
+    /// Tells the browsers that the badges of a context changed (<see cref="PullRequestsChangedEvent"/>). The rows are
+    /// stored before; a send that fails is logged, and the page then shows the change at its next poll.
+    /// </summary>
+    private async Task NotifyAsync(int workspaceId, int contextId)
+    {
+        try
+        {
+            await hubContext.Clients.All.SendAsync(PullRequestsChangedEvent, workspaceId, contextId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The pull request change could not be sent to the browsers; the Repositories page shows it at its next poll. WorkspaceId={WorkspaceId} ContextId={ContextId}", workspaceId, contextId);
+        }
+    }
+
+    /// <summary>
+    /// The merge methods GitHub permits for each pull request (open, or not opened yet with its base branch). A repository
+    /// GitHub did not answer for is left out of the result; it is never read as "everything is allowed".
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(
+        int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken = default)
+    {
+        if (requests.Count == 0)
+            return new Dictionary<int, MergeMethodOptions>();
+
+        var repositoryIds = requests.Select(r => r.RepositoryId).Distinct().ToList();
+        Dictionary<int, WorkspaceRepositoryLink> links;
+        await using (var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            links = await dbContext.WorkspaceRepositories
+                .AsNoTracking()
+                .Include(wr => wr.Repository)
+                .ThenInclude(r => r!.Connector)
+                .Where(wr => wr.WorkspaceId == workspaceId && repositoryIds.Contains(wr.RepositoryId))
+                .ToDictionaryAsync(wr => wr.RepositoryId, cancellationToken);
+        }
+
+        using var semaphore = new SemaphoreSlim(MaxConcurrency, MaxConcurrency);
+        var answers = await Task.WhenAll(requests.DistinctBy(r => r.RepositoryId).Select(async request =>
+        {
+            if (!links.TryGetValue(request.RepositoryId, out var link) || link.Repository is null)
+                return (request.RepositoryId, Options: (MergeMethodOptions?)null);
+            await semaphore.WaitAsync(cancellationToken);
+            try
+            {
+                return (request.RepositoryId, Options: await gitHubPullRequestMergeService.GetMergeMethodsAsync(
+                    link.Repository, link.Repository.Connector, request.PullRequestNumber, request.BaseBranch, cancellationToken));
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        }));
+        return answers.Where(a => a.Options is not null).ToDictionary(a => a.RepositoryId, a => a.Options!);
     }
 
     private async Task<WorkspaceRepositoryLink?> GetLinkWithConnectorAsync(int workspaceId, int repositoryId, CancellationToken cancellationToken)
@@ -635,7 +768,7 @@ public sealed class WorkspacePullRequestService(
             link.Repository, link.Repository.Connector, request.PrNumber, method, request.ExpectedHeadSha, cancellationToken);
 
         if (result.Success)
-            await PersistMergedAsync(link.WorkspaceRepositoryId, request.PrNumber, cancellationToken);
+            await PersistMergedAsync(link.WorkspaceId, link.WorkspaceRepositoryId, request.PrNumber, cancellationToken);
 
         return new MergePullRequestResult
         {
@@ -669,11 +802,16 @@ public sealed class WorkspacePullRequestService(
     /// Writes merged/closed locally before the post-merge GitHub refresh so a list-by-head miss (GitHub already
     /// deleted the branch) still has a PR number to fall back on.
     /// </summary>
-    private Task PersistMergedAsync(int workspaceRepositoryId, int prNumber, CancellationToken cancellationToken) =>
-        pullRequestRepository.UpsertAsync(workspaceRepositoryId, new PullRequestInfo
-        {
-            Number = prNumber,
-            State = "closed",
-            MergedAt = DateTimeOffset.UtcNow
-        }, cancellationToken);
+    private async Task PersistMergedAsync(int workspaceId, int workspaceRepositoryId, int prNumber, CancellationToken cancellationToken)
+    {
+        if (await pullRequestRepository.UpsertAsync(workspaceRepositoryId, MergedNow(prNumber), cancellationToken))
+            await NotifyWorkspaceContextAsync(workspaceId, cancellationToken);
+    }
+
+    private static PullRequestInfo MergedNow(int prNumber) => new()
+    {
+        Number = prNumber,
+        State = "closed",
+        MergedAt = DateTimeOffset.UtcNow
+    };
 }

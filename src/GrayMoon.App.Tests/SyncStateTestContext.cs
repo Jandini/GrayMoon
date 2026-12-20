@@ -111,8 +111,10 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddSingleton<WorkerConnectionTracker>();
         services.AddSingleton<FeatureFinalizationCoordinator>();
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
-        services.AddSingleton<IWorkspaceOperationRunner, WorkspaceOperationRunner>();
-        services.AddSingleton<IWorkspaceOperationLock>(sp => (IWorkspaceOperationLock)sp.GetRequiredService<IWorkspaceOperationRunner>());
+        services.AddSingleton<WorkspaceOperationRunner>();
+        services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());
+        services.AddSingleton<OperationCoordinator>();
+        services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());
         services.AddSingleton<IWorkspaceRemoteRefresh, WorkspaceRemoteRefresh>();
         services.AddScoped<GitHubService>();
         services.AddScoped<GitHubPullRequestService>();

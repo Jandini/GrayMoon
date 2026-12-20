@@ -9,7 +9,7 @@
  * @param {number|string} [workspaceId] - Workspace id. Positions are not stored when this is missing.
  * @param {number|string|null} [contextId] - Feature context id. Null or empty keys the layout by workspace only.
  * @param {Array<string|number>} [repositoryIds] - Every repository id in this graph. Saved positions for other ids are dropped on the next drag.
- * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Notified after a drag is stored so the page can enable Reset layout.
+ * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Told when a drag is stored (enables Reset) and when a node or the background is clicked.
  */
 window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef) {
     var container = document.getElementById(containerId);
@@ -18,9 +18,12 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
     var persistLayout = workspaceId !== null && workspaceId !== undefined && workspaceId !== '';
     var stored = persistLayout ? readDependencyLayout(workspaceId, contextId) : {};
     var savedById = {};
+    var measure = dependencyTextMeasure();
     var nodeElements = (nodes || []).map(function (n) {
         var id = String(n.id);
-        var element = { data: { id: id, label: n.label || id, nodeType: n.nodeType || 'other' } };
+        var nodeType = n.nodeType || 'other';
+        var box = dependencyNodeBox(n.label || id, nodeType, measure);
+        var element = { data: { id: id, label: box.label, boxHeight: box.height, fullName: n.fullName || n.label || id, nodeType: nodeType } };
         var pos = savedPosition(stored, id);
         if (pos) {
             element.position = pos;
@@ -32,7 +35,8 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         return { data: { id: 'e' + i, source: String(e.source), target: String(e.target) } };
     });
 
-    container.style.backgroundColor = '#141416';
+    // Canvas styles need concrete values; use the same theme tokens as the Blazor chrome.
+    var theme = dependencyGraphTheme(container);
 
     if (typeof cytoscapeDagre !== 'undefined') cytoscape.use(cytoscapeDagre);
 
@@ -45,25 +49,28 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                 selector: 'node',
                 style: {
                     'shape': 'round-rectangle',
-                    'background-color': '#2a2a2e',
+                    'background-color': theme.card,
                     'background-opacity': 1,
                     'label': 'data(label)',
-                    'color': '#e4e4e7',
+                    'color': theme.text,
                     'text-valign': 'center',
                     'text-halign': 'center',
-                    'font-size': '11px',
-                    'font-weight': 500,
+                    'font-family': dependencyNodeFont.family,
+                    'font-size': dependencyNodeFont.size + 'px',
+                    'font-weight': dependencyNodeFont.weight,
+                    'line-height': dependencyNodeFont.lineHeight,
+                    // dependencyNodeBox has already broken the label into lines that fit the box.
                     'text-wrap': 'wrap',
-                    'text-max-width': '118px',
-                    'text-outline-color': '#18181b',
+                    'text-max-width': '1000px',
+                    'text-outline-color': theme.background,
                     'text-outline-width': 1.5,
                     'text-outline-opacity': 0.55,
                     'padding': '6px',
                     'border-width': 1.5,
-                    'border-color': '#52525b',
+                    'border-color': theme.border,
                     'border-opacity': 0.9,
                     'width': 140,
-                    'height': 42
+                    'height': 'data(boxHeight)'
                 }
             },
             {
@@ -114,24 +121,29 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
                     'background-color': '#2e1f3d',
                     'border-color': '#c084fc',
                     'color': '#e9d5ff',
-                    'width': 130,
-                    'height': 56,
-                    'text-max-width': '90px'
+                    'width': 130
                 }
             },
             {
                 selector: 'edge',
                 style: {
-                    'width': 1.75,
-                    'line-color': '#52525b',
-                    'target-arrow-color': '#71717a',
+                    'width': 1.1,
+                    'line-color': theme.muted,
+                    'target-arrow-color': theme.muted,
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     'arrow-scale': 0.9,
-                    'opacity': 0.85
+                    'opacity': 0.5
                 }
-            }
+            },
+            { selector: '.deps-muted', style: { opacity: 0.22 } },
+            { selector: 'edge.deps-muted', style: { opacity: 0.09 } },
+            { selector: 'edge.deps-incoming', style: { 'line-color': theme.incoming, 'target-arrow-color': theme.incoming, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-outgoing', style: { 'line-color': theme.outgoing, 'target-arrow-color': theme.outgoing, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
+            { selector: 'edge.deps-both', style: { 'line-color': theme.text, 'target-arrow-color': theme.text } },
+            { selector: 'node.deps-selected', style: { 'border-color': theme.text, 'border-width': 3, 'z-index': 5 } }
         ],
+        autounselectify: true,
         minZoom: 0.02,
         maxZoom: 3
     });
@@ -253,7 +265,9 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         snapDraggedNodeAlignment(cy, event.target);
     });
 
-    var resizeHandler = function () { requestAnimationFrame(fitToContainer); };
+    var explorer = createDependencyExplorer(cy, container, dotNetRef);
+    window['__cy_explorer_' + containerId] = explorer;
+    var resizeHandler = function () { requestAnimationFrame(explorer.resize); };
     window.addEventListener('resize', resizeHandler);
     window['__cy_resize_' + containerId] = resizeHandler;
 
@@ -459,6 +473,60 @@ var dependencyTypeLabels = {
     test: 'Test'
 };
 
+var dependencyNodeFont = { family: 'Helvetica Neue, Helvetica, Arial, sans-serif', size: 11, weight: 500, lineHeight: 1.15 };
+
+/** Measures with the font the nodes are drawn with. Without a canvas (tests) a wide average is assumed. */
+function dependencyTextMeasure() {
+    var context = typeof document !== 'undefined' && document.createElement
+        ? document.createElement('canvas').getContext('2d') : null;
+    if (!context) return function (text) { return text.length * 7; };
+    context.font = dependencyNodeFont.weight + ' ' + dependencyNodeFont.size + 'px ' + dependencyNodeFont.family;
+    return function (text) { return context.measureText(text).width; };
+}
+
+/**
+ * Breaks a name into at most maxLines lines no wider than maxWidth. .NET names have no spaces, so a line may also
+ * end after a separator or between PascalCase words, and inside a word only when the word alone is too wide.
+ */
+function wrapDependencyLabel(text, maxWidth, maxLines, measure) {
+    var parts = String(text)
+        .replace(/([\s._\-/]+)(?=\S)|([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$&\n')
+        .split('\n');
+    var lines = [], line = '';
+    function fits(value) { return measure(value.trimEnd()) <= maxWidth; }
+    parts.forEach(function (part) {
+        if (fits(line + part)) { line += part; return; }
+        if (line) lines.push(line.trimEnd());
+        line = '';
+        Array.from(part).forEach(function (ch) {
+            if (line && !fits(line + ch)) { lines.push(line); line = ''; }
+            line += ch;
+        });
+    });
+    if (line) lines.push(line.trimEnd());
+    if (lines.length > maxLines) {
+        lines.length = maxLines;
+        var last = lines[maxLines - 1];
+        while (last && !fits(last + '...')) last = last.slice(0, -1);
+        lines[maxLines - 1] = last + '...';
+    }
+    return lines;
+}
+
+/** The label broken into lines, and the node height that holds them. Widths match the node styles (6px padding). */
+function dependencyNodeBox(text, nodeType, measure) {
+    var diamond = nodeType === 'test';
+    var lines = wrapDependencyLabel(text, diamond ? 90 : 128, 3, measure);
+    var textHeight = lines.length * dependencyNodeFont.size * dependencyNodeFont.lineHeight;
+    var height = 42;
+    if (diamond) {
+        // A diamond narrows away from its middle: at the top of the text it must still be as wide as the text.
+        var textWidth = Math.max.apply(null, [0].concat(lines.map(measure)));
+        height = Math.max(56, Math.ceil(textHeight * 142 / (142 - textWidth)) - 12);
+    }
+    return { label: lines.join('\n'), height: height };
+}
+
 function dependencyTypeLegendElement() {
     return document.getElementById('deps-graph-hover-legend');
 }
@@ -481,7 +549,7 @@ function showDependencyTypeLegend(cy, node) {
     var swatch = legend.querySelector('.deps-graph-legend__swatch');
     var text = legend.querySelector('.deps-graph-legend__label');
     if (swatch)
-        swatch.className = 'deps-graph-legend__swatch deps-graph-legend__swatch--' + type;
+        swatch.className = 'deps-graph-legend__swatch deps-graph-legend__swatch--' + type + ' dep-type--' + type;
     if (text) text.textContent = label;
     legend.hidden = false;
 }
@@ -491,6 +559,7 @@ function showDependencyTypeLegend(cy, node) {
  * @param {string} containerId - Id used when calling renderCytoscapeGraph
  */
 window.destroyCytoscapeGraph = function (containerId) {
+    window['__cy_explorer_' + containerId] = null;
     var cancelLegend = window['__cy_legend_' + containerId];
     window['__cy_legend_' + containerId] = null;
     if (typeof cancelLegend === 'function') cancelLegend();
@@ -503,4 +572,116 @@ window.destroyCytoscapeGraph = function (containerId) {
         cy.destroy();
         window[key] = null;
     }
+};
+
+
+/** Cytoscape paints to canvas and cannot resolve CSS var() itself. */
+function dependencyGraphTheme(container) {
+    var style = getComputedStyle(container);
+    function token(name) { return style.getPropertyValue(name).trim(); }
+    return {
+        background: token('--bg-primary'),
+        card: token('--bg-card'),
+        text: token('--text-primary'),
+        border: token('--border-color'),
+        muted: token('--text-secondary'),
+        incoming: token('--warning'),
+        outgoing: token('--info')
+    };
+}
+
+/**
+ * Highlighting of the Graph view. The page owns the selection and the search; this script paints them, shows the
+ * direct neighbours of the node under the pointer, and reports clicks.
+ */
+function createDependencyExplorer(cy, container, dotNetRef) {
+    var selected = null, hovered = null, matches = null;
+    var classes = 'deps-muted deps-incoming deps-outgoing deps-both deps-selected';
+
+    function walk(root, outgoing, maxDepth) {
+        var seen = new Set([root.id()]), queue = [{ node: root, level: 0 }];
+        var nodes = cy.collection(root), edges = cy.collection();
+        for (var i = 0; i < queue.length; i++) {
+            var item = queue[i];
+            if (item.level >= maxDepth) continue;
+            item.node.connectedEdges().forEach(function (edge) {
+                if ((outgoing ? edge.source() : edge.target()).id() !== item.node.id()) return;
+                var next = outgoing ? edge.target() : edge.source();
+                edges = edges.union(edge);
+                if (seen.has(next.id())) return;
+                seen.add(next.id());
+                nodes = nodes.union(next);
+                queue.push({ node: next, level: item.level + 1 });
+            });
+        }
+        return { nodes: nodes, edges: edges };
+    }
+
+    function paint() {
+        if (cy.destroyed()) return;
+        var root = hovered || (matches ? null : selected);
+        cy.batch(function () {
+            cy.elements().removeClass(classes);
+            if (root) {
+                // The selection keeps everything it reaches visible; only its direct edges are colored.
+                var depth = hovered ? 1 : Infinity;
+                var usedBy = walk(root, false, depth), uses = walk(root, true, depth);
+                cy.elements().difference(usedBy.nodes.union(usedBy.edges).union(uses.nodes).union(uses.edges)).addClass('deps-muted');
+                var incoming = walk(root, false, 1).edges, outgoing = walk(root, true, 1).edges;
+                incoming.addClass('deps-incoming');
+                outgoing.addClass('deps-outgoing');
+                incoming.intersection(outgoing).addClass('deps-both');
+                root.addClass('deps-selected');
+            } else if (matches) {
+                cy.elements().filter(function (element) { return !element.isNode() || !matches.has(element.id()); }).addClass('deps-muted');
+            }
+            if (selected) selected.removeClass('deps-muted').addClass('deps-selected');
+        });
+    }
+
+    /** Brings a node picked in the panel or the search into view without changing the zoom. */
+    function reveal(node) {
+        var box = node.renderedBoundingBox();
+        if (box.x1 < 0 || box.y1 < 0 || box.x2 > cy.width() || box.y2 > cy.height()) cy.center(node);
+    }
+
+    /** selectedId: a node id or null. matchIds: what the search found, or null without a search. */
+    function setState(selectedId, matchIds) {
+        if (cy.destroyed()) return;
+        // The panel opening or closing has changed the room for the graph.
+        cy.resize();
+        var node = selectedId === null ? null : cy.getElementById(selectedId);
+        var next = node && node.length ? node : null;
+        var moved = next && (!selected || selected.id() !== next.id());
+        selected = next;
+        matches = matchIds ? new Set(matchIds) : null;
+        paint();
+        if (moved) reveal(selected);
+    }
+
+    /** The viewport depends on the container size, so the window's new size gets a new fit. */
+    function resize() {
+        if (cy.destroyed()) return;
+        cy.resize();
+        cy.fit(20);
+    }
+
+    function report(id) {
+        if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function')
+            dotNetRef.invokeMethodAsync('OnGraphNodeSelected', id).catch(function () { /* the page is gone */ });
+    }
+
+    cy.on('mouseover', 'node', function (event) { hovered = event.target; paint(); });
+    cy.on('mouseout', 'node', function (event) {
+        if (hovered && hovered.id() === event.target.id()) { hovered = null; paint(); }
+    });
+    cy.on('tap', 'node', function (event) { report(event.target.id()); });
+    cy.on('tap', function (event) { if (event.target === cy && selected) report(null); });
+    return { resize: resize, setState: setState };
+}
+
+/** Shows the page's selection and search matches in a rendered graph. Ids are strings; null means none. */
+window.setDependencyGraphState = function (containerId, selectedId, matchIds) {
+    var explorer = window['__cy_explorer_' + containerId];
+    if (explorer) explorer.setState(selectedId, matchIds);
 };

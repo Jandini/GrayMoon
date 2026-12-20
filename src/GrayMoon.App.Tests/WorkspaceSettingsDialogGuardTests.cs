@@ -1,4 +1,4 @@
-using GrayMoon.App.Services.Jobs;
+﻿using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Ui;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -75,13 +75,13 @@ public sealed class WorkspaceSettingsDialogGuardTests
     public async Task HasRunningJobs_is_true_for_a_job_started_on_any_page_and_false_when_it_ends()
     {
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
-        using var service = new BackgroundJobService(runner, new ToastService(), NullLogger<BackgroundJobService>.Instance);
+        using var service = new BackgroundJobService(TestCoordinator.Over(runner), new ToastService(), NullLogger<BackgroundJobService>.Instance);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Assert.False(service.HasRunningJobs);
 
-        service.StartJob("/workspaces/4/files", "Updating...", async (_, _) =>
+        service.StartJob("/workspaces/4/versions", "Updating...", async (_, _) =>
         {
             entered.SetResult();
             await release.Task;

@@ -87,6 +87,7 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         WorkerQueueStateService.OnQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.OnStateChanged(OnQueueStateChanged);
         JobService.Changed += OnJobServiceChanged;
+        Operations.Changed += OnOperationChanged;
     }
 
     private async Task ResolveSelectedContextAsync()
@@ -412,6 +413,8 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
             _loadedWorkspaceId = WorkspaceId;
             // Silent background cleanup of folders left by earlier Remove Feature runs (throttled per Workspace).
             FeatureFolderCleanup.RequestSweep(WorkspaceId);
+            // graymoon.local.json may have been edited or pulled while the page was closed.
+            GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestHooks.ReconcileLocalSettingsInBackground(ServiceScopeFactory, Logger, WorkspaceId);
             errorMessage = null;
             hasLoadedOnce = false;
             // Drop the previous workspace name so the selector shows a placeholder until the new
@@ -498,6 +501,7 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         WorkerQueueStateService.RemoveQueueStateChanged(OnQueueStateChanged);
         AppBackgroundWork.RemoveStateChanged(OnQueueStateChanged);
         JobService.Changed -= OnJobServiceChanged;
+        Operations.Changed -= OnOperationChanged;
         lock (_refreshDebounceLock)
         {
             _refreshDebounceCts?.Cancel();

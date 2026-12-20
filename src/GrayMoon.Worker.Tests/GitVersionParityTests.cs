@@ -81,6 +81,50 @@ public sealed class GitVersionParityTests : IDisposable
         Assert.Contains("does not contain it", response.ErrorMessage);
     }
 
+    // A Feature made from a non-default branch merges into that branch: the version is the one at its remote tip,
+    // the same GitVersion reports in a fresh checkout of that branch.
+    [FactIfGitVersion]
+    public async Task A_named_branch_tip_version_matches_a_fresh_checkout_of_that_branch()
+    {
+        var (origin, seed) = await CreateOriginWithHistoryAsync();
+        await RunGitAsync(seed, "checkout -b release/2.0");
+        await CommitAsync(seed, "release-1.txt", "release work 1");
+        await RunGitAsync(seed, "push -u origin release/2.0");
+        var repoPath = await CloneIntoWorkspaceAsync(origin);
+        await RunGitAsync(repoPath, "branch release/2.0 origin/release/2.0");
+        await RunGitAsync(repoPath, "checkout -b feat-x release/2.0");
+
+        var expected = await RunGitVersionInFreshCheckoutAsync(origin, "release/2.0");
+        var response = await _command.ExecuteAsync(new GetGitVersionAtDefaultTipRequest
+        {
+            WorkspaceRoot = _root,
+            WorkspaceName = "ws",
+            RepositoryName = "repo",
+            Branch = "release/2.0",
+        });
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Assert.Equal("release/2.0", response.DefaultBranch);
+        Assert.Equal(expected, response.Version);
+    }
+
+    [Fact]
+    public async Task A_branch_name_that_is_not_a_plain_branch_is_refused_before_git_runs()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "ws", "repo"));
+
+        var response = await _command.ExecuteAsync(new GetGitVersionAtDefaultTipRequest
+        {
+            WorkspaceRoot = _root,
+            WorkspaceName = "ws",
+            RepositoryName = "repo",
+            Branch = "--upload-pack=x",
+        });
+
+        Assert.False(response.Success);
+        Assert.Contains("is not a valid branch name", response.ErrorMessage);
+    }
+
     private async Task<string> MoveOriginOnWhileOnAFeatureBranchAsync(string origin, string seed)
     {
         var repoPath = await CloneIntoWorkspaceAsync(origin);
@@ -155,12 +199,14 @@ public sealed class GitVersionParityTests : IDisposable
         return repoPath;
     }
 
-    private async Task<string> RunGitVersionInFreshCheckoutAsync(string origin)
+    private async Task<string> RunGitVersionInFreshCheckoutAsync(string origin, string? branch = null)
     {
         var fresh = Path.Combine(_root, "fresh");
         Directory.CreateDirectory(fresh);
         await RunGitAsync(fresh, $"clone \"{origin}\" checkout");
         var checkout = Path.Combine(fresh, "checkout");
+        if (branch is not null)
+            await RunGitAsync(checkout, $"checkout {branch}");
 
         var (exit, stdout, stderr) = await RunProcessAsync("dotnet-gitversion", "/output json /nofetch /verbosity quiet /nonormalize", checkout);
         Assert.True(exit == 0, $"dotnet-gitversion failed in the fresh checkout: {stderr}{stdout}");

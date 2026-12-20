@@ -28,19 +28,20 @@ public sealed class UpdateAndPushOrchestrator(
     /// reachable). A package created by a repository this run pushes is matched after that level is pushed. The caller
     /// then runs the sequential update-then-push, whose own checks and confirm dialog handle the refused case.
     /// </summary>
-    /// <param name="reportOverlay">Receives the combined two-lane overlay message every time either lane reports.</param>
+    /// <param name="reportOverlay">Receives the combined two-lane overlay report (message, level, wait) every time either lane reports.</param>
     public async Task<UpdateAndPushResult> RunAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
-        Action<string> reportOverlay,
+        Action<OperationProgress> reportOverlay,
         Action<int, string> setRepositoryError,
         Action<int, string> setLevelError,
         string? commitMessage = null,
         bool includeDepsInCommitMessage = true,
         int? maxLevel = null,
         bool restorePackages = true,
-        string? runId = null)
+        string? runId = null,
+        Action<UpdateAndPushLevelProgress>? onLevel = null)
     {
         runId = GrayMoon.Abstractions.Logging.GrayMoonOperationContext.EnsureId(runId);
         if (!await workspacePushService.CanRunPushLaneAsync(workspaceId, contextId, maxLevel, cancellationToken))
@@ -72,7 +73,7 @@ public sealed class UpdateAndPushOrchestrator(
                     workspaceId,
                     contextId,
                     laneReader,
-                    progress.Push,
+                    progress.PushLane,
                     (repoId, message) =>
                     {
                         pushRepoErrors[repoId] = message;
@@ -86,7 +87,8 @@ public sealed class UpdateAndPushOrchestrator(
                     restorePackages,
                     runId,
                     cancellationToken,
-                    onSkipped: skipped => Volatile.Write(ref pushSkipped, skipped));
+                    onSkipped: skipped => Volatile.Write(ref pushSkipped, skipped),
+                    onLevelPushed: (level, repositoryIds) => onLevel?.Invoke(new UpdateAndPushLevelProgress(true, level, repositoryIds)));
             }
             finally
             {
@@ -104,7 +106,7 @@ public sealed class UpdateAndPushOrchestrator(
                 workspaceId,
                 contextId,
                 cancellationToken,
-                new SynchronousProgress(progress.Update),
+                progress.UpdateLane,
                 setRepositoryError,
                 setLevelError,
                 onAppSideComplete: null,
@@ -126,6 +128,7 @@ public sealed class UpdateAndPushOrchestrator(
 
                     handedLevels.Add(completion.Level);
                     channel.Writer.TryWrite(completion);
+                    onLevel?.Invoke(new UpdateAndPushLevelProgress(false, completion.Level, completion.CommittedRepoIds.Order().ToList()));
                     return Task.CompletedTask;
                 });
         }

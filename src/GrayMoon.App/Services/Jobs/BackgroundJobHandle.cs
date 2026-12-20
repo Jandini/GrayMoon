@@ -21,11 +21,15 @@ public sealed class BackgroundJobHandle
     private readonly WorkspaceOperation? _operation;
     private readonly JobTerminalBuffer? _ownedTerminal;
     private string _displayMessage;
+    private OperationProgress? _progress;
     private BackgroundJobState _state = BackgroundJobState.Running;
     private Exception? _fault;
 
     public string JobKey { get; }
     public string DisplayMessage => _view?.DisplayMessage ?? _operation?.DisplayMessage ?? _displayMessage;
+
+    /// <summary>The whole latest progress report (stage, wait, repositories); null before the first report or when it was a plain message.</summary>
+    public OperationProgress? Progress => _view != null ? _view.Progress : _operation != null ? _operation.Progress : _progress;
     public BackgroundJobState State => _view?.State ?? _operation?.State ?? _state;
     public Exception? Fault => _view != null ? _view.Fault : _operation?.Fault ?? _fault;
     public JobTerminalBuffer Terminal => _view?.Terminal ?? _operation?.Terminal ?? _ownedTerminal!;
@@ -62,6 +66,9 @@ public sealed class BackgroundJobHandle
     internal bool IsBoundTo(WorkspaceOperation operation)
         => _view == null && ReferenceEquals(_operation, operation);
 
+    /// <summary>True when this handle shows an operation that locks the whole Workspace.</summary>
+    public bool IsStructural => _view?.IsStructural ?? _operation?.IsStructural == true;
+
     internal BackgroundJobHandle(string jobKey, string displayMessage)
     {
         JobKey = jobKey;
@@ -89,7 +96,10 @@ public sealed class BackgroundJobHandle
     /// <summary>Returns a handle that shows this running job with <see cref="WasStarted"/> false.</summary>
     internal BackgroundJobHandle AsNotStarted() => new(_view ?? this);
 
-    public void ReportProgress(string message)
+    public void ReportProgress(string message) => ReportProgress(new OperationProgress(message));
+
+    /// <summary>Replaces the progress with the whole record; the message is what <see cref="DisplayMessage"/> shows.</summary>
+    public void ReportProgress(OperationProgress progress)
     {
         // A refused start has no work of its own; it must not overwrite the running job's message.
         if (_view != null)
@@ -97,36 +107,41 @@ public sealed class BackgroundJobHandle
 
         if (_operation != null)
         {
-            _operation.ReportProgress(message);
+            _operation.ReportProgress(progress);
             return;
         }
 
-        _displayMessage = message;
+        _displayMessage = progress.Message;
+        _progress = progress;
         _changed?.Invoke();
     }
 
     public IProgress<OperationProgress> ToOperationProgress()
-        => new SynchronousOperationProgress(p => ReportProgress(p.Message));
+        => new SynchronousOperationProgress(ReportProgress);
+
+    /// <summary>True while the bound operation has been asked to stop and has not settled yet.</summary>
+    public bool IsCancelling => _view is null && _operation?.IsCancelling == true;
 
     /// <summary>True while the bound operation runs a phase the user may send to the background.</summary>
-    public bool CanRunInBackground => _view?.CanRunInBackground ?? _operation?.CanRunInBackground ?? false;
+    public bool CanRunInBackground => _view is null && (_operation?.CanRunInBackground ?? false);
 
     /// <summary>Stops watching the bound operation's background-able phase; the operation then completes.</summary>
     public void RunInBackground()
     {
-        if (_view != null)
-            _view.RunInBackground();
-        else
+        // A refused start controls nothing of the operation it shows.
+        if (_view == null)
             _operation?.RunInBackground();
     }
 
+    /// <summary>
+    /// Asks the bound operation (or this circuit job) to stop. A handle returned for a refused start only shows the
+    /// running operation and cannot cancel it. Any other viewer of a Workspace operation is a human who can see it,
+    /// and may cancel it.
+    /// </summary>
     public void Abort()
     {
         if (_view != null)
-        {
-            _view.Abort();
             return;
-        }
 
         if (_operation != null)
         {
@@ -141,14 +156,8 @@ public sealed class BackgroundJobHandle
 
     internal void MarkCompleted()
     {
-        if (_view != null)
+        if (_view != null || _operation != null)
             return;
-
-        if (_operation != null)
-        {
-            _operation.MarkCompleted();
-            return;
-        }
 
         _state = BackgroundJobState.Completed;
         _changed?.Invoke();
@@ -156,14 +165,8 @@ public sealed class BackgroundJobHandle
 
     internal void MarkFaulted(Exception ex)
     {
-        if (_view != null)
+        if (_view != null || _operation != null)
             return;
-
-        if (_operation != null)
-        {
-            _operation.MarkFaulted(ex);
-            return;
-        }
 
         _fault = ex;
         _state = BackgroundJobState.Faulted;
@@ -172,14 +175,8 @@ public sealed class BackgroundJobHandle
 
     internal void MarkAborted()
     {
-        if (_view != null)
+        if (_view != null || _operation != null)
             return;
-
-        if (_operation != null)
-        {
-            _operation.MarkAborted();
-            return;
-        }
 
         _state = BackgroundJobState.Aborted;
         _changed?.Invoke();

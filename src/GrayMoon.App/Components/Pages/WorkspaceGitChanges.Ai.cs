@@ -13,9 +13,9 @@ namespace GrayMoon.App.Components.Pages;
 /// The AI segment of the Commit control: writes the one shared commit message for the commit the Commit button
 /// currently offers. Clicking the provider segment only fills the message box. That write keeps going if the page
 /// changes or the Feature context changes, and a Feature and the Workspace can be written at the same time.
-/// With the menu's "Generate commit message" ticked, Commit with an empty box also writes the message first, as the
-/// opening step of the commit job (see <see cref="GenerateCommitMessageInJobAsync"/>); a message the user typed is
-/// always committed as typed.
+/// With the menu's "Generate commit message" ticked, Commit with an empty box also writes the message first, with no
+/// lock, and starts the commit job when it is ready (see <see cref="WriteCommitMessageAsync"/>); a message the user
+/// typed is always committed as typed.
 /// </summary>
 public sealed partial class WorkspaceGitChanges
 {
@@ -94,50 +94,38 @@ public sealed partial class WorkspaceGitChanges
             targets.Select(r => new AiCommitRepository(r.RepositoryId, r.BranchName)).ToList());
 
     /// <summary>
-    /// The opening step of a commit job started with an empty message box: writes the message for exactly the commit's
-    /// mode and repositories, echoing each step into the job's terminal (the Worker adds the provider CLI call and its
-    /// outcome). The message lands in that context's box and memory before anything is committed, so if the commit then
-    /// fails it is still there to review or retry. Returns null when nothing was written; the caller then commits nothing.
+    /// The first step of Commit with an empty message box: writes the message for exactly the commit's mode and
+    /// repositories, as a <see cref="CommitGeneration"/> run that takes no lock (see <see cref="WorkspaceCommitMessageFirst"/>).
+    /// It uses its own scope, not this circuit's, so it keeps going if the page or the context changes. A failure is
+    /// kept under the commit box for that context, and nothing is committed. <paramref name="progress"/> feeds the overlay.
     /// </summary>
-    private async Task<string?> GenerateCommitMessageInJobAsync(
-        BackgroundJobHandle job,
+    private async Task<WorkspaceGitChangesCommitGeneration.Outcome> WriteCommitMessageAsync(
         CommitMessageGeneration generation,
+        IProgress<OperationProgress> progress,
         CancellationToken cancellationToken)
     {
         var (provider, scope) = generation;
-        var terminal = job.Terminal;
-        var progress = new SynchronousProgress(message =>
+        try
         {
-            job.ReportProgress(message);
-            terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stdout, message);
-        });
+            var result = await ScopedExecutor.ExecuteAsync<IWorkspaceAiGenerationOperations, AiGenerationResult<GeneratedCommitMessage>>(
+                ops => ops.GenerateCommitMessageAsync(scope, provider.Id, progress, cancellationToken),
+                cancellationToken);
+            if (result.Success)
+                return WorkspaceGitChangesCommitGeneration.Outcome.Succeeded(result.Value!.Message, provider.Label, textAtClick: "", result.Warning);
 
-        var result = await AiOperations.GenerateCommitMessageAsync(scope, provider.Id, progress, cancellationToken);
-        var key = new WorkspaceGitChangesCommitGeneration.Key(scope.WorkspaceId, scope.ContextId.Value);
-        if (!result.Success)
-        {
-            var reason = result.Failure!.Message;
-            terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stderr, $"Nothing was committed: {reason}");
-            CommitGeneration.RememberError(key, reason);
             SafeInvoke(() => ToastService.ShowError($"{provider.Label} could not write the commit message, so nothing was committed."));
-            return null;
+            return WorkspaceGitChangesCommitGeneration.Outcome.Failed(result.Failure!.Message, provider.Label, textAtClick: "");
         }
-
-        var message = result.Value!.Message;
-        terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stdout, $"Commit message by {provider.Label}:");
-        foreach (var line in message.Split('\n'))
-            terminal.Append(AiTerminalLabel, WorkerCommandStreamKind.Stdout, $"  {line.TrimEnd('\r')}");
-
-        // Memory first: SafeInvoke no-ops once the page is gone, and the message must survive navigating away mid-job.
-        CommitMessageMemory.Set(scope.WorkspaceId, scope.ContextId.Value, message);
-        if (result.Warning is { } warning)
-            CommitGeneration.RememberWarning(key, warning);
-        SafeInvoke(() =>
+        catch (OperationCanceledException)
         {
-            if (IsSameAiScope(scope))
-                ApplyCommitMessage(message);
-        });
-        return message;
+            return WorkspaceGitChangesCommitGeneration.Outcome.CancelledResult;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "AI commit message for a commit failed. WorkspaceId={WorkspaceId} ContextId={ContextId}", scope.WorkspaceId, scope.ContextId.Value);
+            SafeInvoke(() => ToastService.ShowError($"{provider.Label} could not write the commit message, so nothing was committed."));
+            return WorkspaceGitChangesCommitGeneration.Outcome.Failed("Writing the commit message failed - see logs.", provider.Label, textAtClick: "");
+        }
     }
 
     /// <summary>The Workspace the provider menu was last requested for; null until the first request.</summary>

@@ -27,18 +27,31 @@
 
     /// <summary>
     /// The tooltip of the dot, or null for no dot: the Workspace's running operation shows its overlay on the
-    /// Repositories page (the same match <see cref="BackgroundJobService"/> uses to attach the overlay there).
+    /// Repositories page, in any context (<see cref="WorkspaceJobKeys.IsRepositoriesOverlay"/>: the bare path, or the
+    /// path plus <c>?context=</c> of a Feature's per-context job such as Fetch).
     /// </summary>
     internal static string? DetermineTitle(WorkspaceOperation? running, int workspaceId)
     {
         if (running is null
+            || running.WorkspaceId != workspaceId
             || running.State != BackgroundJobState.Running
-            || !WorkspaceJobKeys.OverlayMatches(WorkspaceJobKeys.RepositoriesOverlayKey(workspaceId), running))
+            || !WorkspaceJobKeys.IsRepositoriesOverlay(running.OverlayKey, workspaceId))
             return null;
 
-        var message = running.DisplayMessage;
+        // One line: the message, then the level and the counts of a structured report (the clocks are left out, a
+        // tooltip would show them stale). A plain multi-line message is joined the same way.
+        var message = running.Progress is { HasDetail: true } progress
+            ? OperationProgressView.OneLine(progress)
+            : OperationProgressView.OneLine(new OperationProgress(running.DisplayMessage ?? string.Empty));
         return string.IsNullOrWhiteSpace(message) ? FallbackTitle : message;
     }
+
+    /// <summary>
+    /// The tooltip for every operation of the Workspace that runs now: two contexts can each run one, so the first that
+    /// shows its overlay on Repositories wins, not only the one <see cref="IWorkspaceOperationRunner.GetRunning"/> picks.
+    /// </summary>
+    internal static string? DetermineTitle(IEnumerable<WorkspaceOperation> active, int workspaceId)
+        => active.Select(operation => DetermineTitle(operation, workspaceId)).FirstOrDefault(title => title is not null);
 
     protected override void OnInitialized()
     {
@@ -49,7 +62,7 @@
         }
     }
 
-    protected override void OnParametersSet() => _title = DetermineTitle(Runner.GetRunning(WorkspaceId), WorkspaceId);
+    protected override void OnParametersSet() => _title = DetermineTitle(Runner.ListActive(WorkspaceId), WorkspaceId);
 
     // Raised on a background thread for every start, progress report and end of any Workspace's operation.
     private void OnRunnerChanged()
@@ -64,7 +77,7 @@
                 if (_disposed)
                     return;
 
-                var title = DetermineTitle(Runner.GetRunning(WorkspaceId), WorkspaceId);
+                var title = DetermineTitle(Runner.ListActive(WorkspaceId), WorkspaceId);
                 if (title == _title)
                     return;
 

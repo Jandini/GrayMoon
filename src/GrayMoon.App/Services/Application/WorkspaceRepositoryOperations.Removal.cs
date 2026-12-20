@@ -184,8 +184,24 @@ public sealed partial class WorkspaceRepositoryOperations
         {
             try
             {
+                HashSet<int> before;
+                await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+                {
+                    before = [.. await db.WorkspaceRepositories.AsNoTracking()
+                        .Where(link => link.WorkspaceId == workspaceId)
+                        .Select(link => link.RepositoryId)
+                        .ToListAsync(cancellationToken)];
+                }
+
                 await workspaceRepository.UpdateAsync(workspaceId, name, repositoryIds, rootPath, type, versioningMode, ciProvider);
-                return OperationResult.Ok();
+
+                // New Sources start with the shared default; this computer's default (graymoon.local.json) then applies.
+                var added = repositoryIds.Where(id => !before.Contains(id)).Distinct().ToList();
+                if (localSettings is null || added.Count == 0)
+                    return OperationResult.Ok();
+
+                var problem = await localSettings.AdoptNewSourcesAsync(workspaceId, added, cancellationToken);
+                return problem is null ? OperationResult.Ok() : OperationResult.Ok() with { Warnings = [problem], WarningSummary = problem };
             }
             catch (InvalidOperationException ex)
             {

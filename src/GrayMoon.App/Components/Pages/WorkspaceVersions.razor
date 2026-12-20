@@ -1,5 +1,8 @@
+@page "/workspaces/{WorkspaceId:int}/versions"
+@* The Files page was renamed; old links keep working. *@
 @page "/workspaces/{WorkspaceId:int}/files"
 @rendermode InteractiveServer
+@implements IDisposable
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Components.Features
 @using GrayMoon.Application.Features
@@ -18,7 +21,7 @@
 @inject WorkspaceFileVersionConfigRepository VersionConfigRepository
 @inject WorkspaceFileVersionService FileVersionService
 @inject IWorkspaceFileOperations FileOperations
-@inject IWorkspaceManifestService ManifestService
+@inject AppActivityStateService ActivityStateService
 @inject IServiceScopeFactory ServiceScopeFactory
 @inject WorkspaceService WorkspaceService
 @inject IWorkspaceContextPathResolver PathResolver
@@ -26,17 +29,17 @@
 @inject WorkspaceContextNavigationService ContextNavigation
 @inject IToastService ToastService
 @inject WorkerNoticeService WorkerNotice
-@inject ILogger<WorkspaceFiles> Logger
+@inject ILogger<WorkspaceVersions> Logger
 @using WorkspaceModel = GrayMoon.App.Models.Workspace
 
-<PageTitle>Files - GrayMoon</PageTitle>
+<PageTitle>Versions - GrayMoon</PageTitle>
 
 <div class="container-fluid page-container grid-page">
     <div class="grid-page-header">
-        <div class="workspace-repos-header workspace-files-header">
+        <div class="workspace-repos-header workspace-versions-header">
             <div class="workspace-repos-title-row">
-                <h2 class="workspace-repos-title">Files</h2>
-                <p class="text-muted mb-0 workspace-repos-subtitle workspace-files__subtitle">
+                <h2 class="workspace-repos-title">Versions</h2>
+                <p class="text-muted mb-0 workspace-repos-subtitle workspace-versions__subtitle">
                     <WorkspaceSubtitleName Name="@(workspace?.Name)" />
                     @if (!isLoading && files.Count > 0)
                     {
@@ -61,7 +64,7 @@
                                      SelectedContextId="_selectedContextId"
                                      SelectedContextIdChanged="OnSelectedContextChangedAsync">
                     <FilterSearchInput @bind-Value="searchTerm"
-                                       InputId="workspace-files-search"
+                                       InputId="workspace-versions-search"
                                        InputAdditionalClass="workspace-grid-search"
                                        Placeholder="Search file name, path, or repository..."
                                        Disabled="@isLoading"
@@ -70,7 +73,7 @@
                                        OnClear="ClearSearchFilter" />
                 </WorkspaceContextBar>
                 <button class="btn btn-outline-primary" @onclick="UpdateVersionsAsync"
-                        disabled="@(fileVersionConfigs.Count == 0)" title="Update versions in all configured files">
+                        disabled="@(fileVersionConfigs.Count == 0 || _definitionBusy)" title="Update versions in all configured files">
                     Update
                 </button>
                 <button class="btn btn-primary" @onclick="OpenAddFilesModal">
@@ -81,6 +84,12 @@
         @if (errorMessage != null)
         {
             <Callout Severity="MessageSeverity.Error" Text="@errorMessage" />
+        }
+        @if (ShowDefinitionBanner)
+        {
+            <div class="gm-strips">
+                @DefinitionBanner(true)
+            </div>
         }
     </div>
     @if (errorMessage == null)
@@ -147,6 +156,7 @@
                                                     Configure
                                                 </button>
                                                 <button class="btn btn-sm btn-outline-danger"
+                                                        disabled="@_definitionBusy"
                                                         @onclick="() => RemoveFileAsync(f)"
                                                         title="Remove file">
                                                     Remove
@@ -178,6 +188,8 @@
                     WorkspaceRepos="@workspaceRepos"
                     CurrentPattern="@currentConfigPattern"
                     UsesRepositoryVersioning="@usesRepositoryVersioning"
+                    Notice="@(ShowDefinitionBanner ? DefinitionBanner(false) : null)"
+                    IsBusy="@_definitionBusy"
                     OnSaved="OnVersionPatternSaved"
                     OnCancel="CloseVersionConfigModal" />
 
@@ -257,10 +269,184 @@
     /// <summary>Which <c>?context=</c> value the page shows, and the guard for loads that finish late.</summary>
     private readonly PageContextBinding _contextBinding = new();
 
+    // graymoon.json on disk against the version configurations. The file belongs to the Workspace, not to a context.
+    private WorkspaceVersionFilesState? _definitionState;
+    private bool _definitionBusy;
+    private int _definitionCheck;
+    private bool _disposed;
+
+    private bool ShowDefinitionBanner => _definitionState is { AllowsChanges: false };
+
+    /// <summary>The same message as a strip above the grid and inside the Configure dialog, which covers the strip.</summary>
+    private RenderFragment DefinitionBanner(bool strip) =>
+        @<Callout Severity="MessageSeverity.Warning" Strip="@strip" ActionsBelow="@(!strip)" Class="@(strip ? null : "mb-3")"
+                  Title="@DefinitionBannerTitle" Text="@DefinitionBannerText"
+                  Actions="@(_definitionState?.Status == WorkspaceVersionFilesStatus.Differs ? DefinitionBannerActions : null)" />;
+
+    private RenderFragment DefinitionBannerActions =>
+        @<text>
+            <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@_definitionBusy" @onclick="ReloadDefinitionFromDiskAsync">Reload from disk</button>
+            <button type="button" class="gm-callout__btn" disabled="@_definitionBusy" @onclick="KeepGrayMoonVersionAsync">Keep GrayMoon's version</button>
+        </text>;
+
+    private string DefinitionBannerTitle => _definitionState?.Status switch
+    {
+        WorkspaceVersionFilesStatus.Missing => "graymoon.json was not found in the Workspace repository.",
+        WorkspaceVersionFilesStatus.Unreadable => "graymoon.json could not be read.",
+        _ => "Version files in graymoon.json on disk differ from this Workspace.",
+    };
+
+    private string? DefinitionBannerText => _definitionState?.Status switch
+    {
+        WorkspaceVersionFilesStatus.Missing => "Restore the file, or write the Workspace definition from the Repositories page.",
+        WorkspaceVersionFilesStatus.Unreadable => $"{_definitionState.Error} Fix the file to change version files here.".TrimStart(),
+        _ => _definitionState?.DescribeDifferences(),
+    };
+
     protected override async Task OnInitializedAsync()
     {
+        ActivityStateService.BecameActive += OnReturnedToPage;
+        ActivityStateService.WindowFocused += OnReturnedToPage;
+        WorkerNotice.Changed += OnWorkerNoticeChanged;
+
         var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
         await SelectContextAsync(info);
+    }
+
+    /// <summary>Not part of the load: the list shows without waiting for the Worker.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await RefreshDefinitionStateAsync();
+    }
+
+    private void OnReturnedToPage() => _ = InvokeAsync(RefreshDefinitionStateAsync);
+
+    /// <summary>The Worker came back after the page could not compare the file.</summary>
+    private void OnWorkerNoticeChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_definitionState is null && WorkerNotice.UnavailableReason is null)
+            await RefreshDefinitionStateAsync();
+    });
+
+    /// <summary>Compares in the background. An action of the user that started meanwhile wins over the result.</summary>
+    private async Task RefreshDefinitionStateAsync()
+    {
+        if (_disposed || _definitionBusy)
+            return;
+
+        var check = ++_definitionCheck;
+        try
+        {
+            var state = await CheckDefinitionAsync();
+            if (_disposed || check != _definitionCheck)
+                return;
+            _definitionState = state;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Checking the Workspace definition failed for workspace {WorkspaceId}", WorkspaceId);
+        }
+    }
+
+    /// <summary>Null while the Worker is away: nothing is known about the file, and the Worker card says why.</summary>
+    private async Task<WorkspaceVersionFilesState?> CheckDefinitionAsync()
+    {
+        var state = await WithManifestServiceAsync(service => service.CheckVersionFilesAsync(WorkspaceId));
+        return state.Status == WorkspaceVersionFilesStatus.Unreadable && WorkerNotice.UnavailableReason is not null ? null : state;
+    }
+
+    /// <summary>Own scope: a check can overlap a page load, and both would use the circuit's DbContext.</summary>
+    private async Task<T> WithManifestServiceAsync<T>(Func<IWorkspaceManifestService, Task<T>> action)
+    {
+        await using var scope = ServiceScopeFactory.CreateAsyncScope();
+        return await action(scope.ServiceProvider.GetRequiredService<IWorkspaceManifestService>());
+    }
+
+    /// <summary>
+    /// Call first in an action that changes or uses the version configurations. False when graymoon.json holds
+    /// something GrayMoon does not have: the action must not run, and the banner lets the user choose.
+    /// </summary>
+    private async Task<bool> DefinitionAllowsChangesAsync()
+    {
+        var state = await CheckDefinitionAsync();
+        if (state is null)
+        {
+            WorkerNotice.RefuseIfUnavailable();
+            return false;
+        }
+
+        _definitionState = state;
+        return state.AllowsChanges;
+    }
+
+    /// <summary>Runs one action on the version configurations at a time, and drops a background check that is under way.</summary>
+    private async Task RunDefinitionActionAsync(Func<Task> action)
+    {
+        if (_definitionBusy)
+            return;
+
+        _definitionBusy = true;
+        _definitionCheck++;
+        StateHasChanged();
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            _definitionBusy = false;
+        }
+    }
+
+    private Task ReloadDefinitionFromDiskAsync() => RunDefinitionActionAsync(async () =>
+    {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+        try
+        {
+            var result = await WithManifestServiceAsync(service => service.ReloadVersionFilesFromDefinitionAsync(WorkspaceId));
+            _definitionState = await CheckDefinitionAsync();
+            if (!result.Success)
+            {
+                ToastService.ShowError($"Could not reload version files: {result.Error}");
+                return;
+            }
+
+            await RefreshFileDependencyStateAsync();
+            ToastService.Show("Version files reloaded from graymoon.json.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Reloading version files failed for workspace {WorkspaceId}", WorkspaceId);
+            ToastService.ShowError($"Could not reload version files: {ex.Message}");
+        }
+    });
+
+    private Task KeepGrayMoonVersionAsync() => RunDefinitionActionAsync(async () =>
+    {
+        if (WorkerNotice.RefuseIfUnavailable())
+            return;
+        try
+        {
+            // Only the content the banner described is replaced; a newer edit fails the write and is shown instead.
+            if (await WriteVersionFilesToDefinitionAsync())
+                ToastService.Show("Version files written to graymoon.json.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Writing version files failed for workspace {WorkspaceId}", WorkspaceId);
+            ToastService.ShowError($"Could not write version files: {ex.Message}");
+        }
+    });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        ActivityStateService.BecameActive -= OnReturnedToPage;
+        ActivityStateService.WindowFocused -= OnReturnedToPage;
+        WorkerNotice.Changed -= OnWorkerNoticeChanged;
     }
 
     /// <summary>Browser back and forward change <c>?context=</c> while the page stays open; the selector is not involved.</summary>
@@ -412,11 +598,17 @@
         currentConfigPattern = null;
     }
 
-    private async Task OnVersionPatternSaved(string pattern)
+    private Task OnVersionPatternSaved(string pattern) => RunDefinitionActionAsync(() => SaveVersionPatternAsync(pattern));
+
+    private async Task SaveVersionPatternAsync(string pattern)
     {
         if (configuringFile == null) return;
         try
         {
+            // Refused: the dialog stays open with what was typed and shows the banner.
+            if (!await DefinitionAllowsChangesAsync() || configuringFile == null)
+                return;
+
             if (string.IsNullOrWhiteSpace(pattern))
             {
                 await VersionConfigRepository.DeleteByFileIdAsync(configuringFile.FileId);
@@ -440,7 +632,7 @@
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error saving version config for FileId={FileId}", configuringFile.FileId);
+            Logger.LogError(ex, "Error saving version config for FileId={FileId}", configuringFile?.FileId);
             errorMessage = "Failed to save version configuration.";
         }
     }
@@ -455,10 +647,26 @@
         await LoadAsync();
     }
 
-    private async Task UpdateVersionsAsync()
+    private Task UpdateVersionsAsync() => RunDefinitionActionAsync(async () =>
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return;
+
+        // An update with patterns that are no longer the ones in the file would write the wrong lines.
+        try
+        {
+            if (!await DefinitionAllowsChangesAsync())
+            {
+                WarnDefinitionBlocks();
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Checking the Workspace definition failed for workspace {WorkspaceId}", WorkspaceId);
+            errorMessage = "Failed to update versions. Please try again.";
+            return;
+        }
 
         _updateCts?.Cancel();
         _updateCts?.Dispose();
@@ -470,8 +678,6 @@
         try
         {
             var result = await FileOperations.UpdateVersionsAsync(WorkspaceId, _selectedContextId!.Value, _updateCts.Token, checkAfter: true);
-            // Also brings a Workspace definition written before version files were stored in it up to date.
-            await WriteVersionFilesToDefinitionAsync();
             if (result.Error == null)
                 await LoadAsync();
             if (result.Error != null)
@@ -492,26 +698,42 @@
             isUpdating = false;
             StateHasChanged();
         }
+    });
+
+    private void WarnDefinitionBlocks()
+    {
+        if (ShowDefinitionBanner)
+            ToastService.ShowWarning("Nothing was changed. Resolve the graymoon.json message above the grid first.");
     }
 
     private void AbortUpdate() => _updateCts?.Cancel();
 
     /// <summary>
     /// Writes the version configurations to <c>versionFiles</c> of the Workspace definition (always the special
-    /// Workspace's <c>graymoon.json</c>, like every other definition write). A failure is shown, never thrown.
+    /// Workspace's <c>graymoon.json</c>, like every other definition write), only while the file is still the one the
+    /// last check read. A failure is shown; the file is compared again, so the banner appears when it changed.
     /// </summary>
-    private async Task WriteVersionFilesToDefinitionAsync()
+    private async Task<bool> WriteVersionFilesToDefinitionAsync()
     {
-        var result = await ManifestService.WriteVersionFilesAsync(WorkspaceId);
+        var expectedSha256 = _definitionState?.Sha256;
+        var result = await WithManifestServiceAsync(service => service.WriteVersionFilesAsync(WorkspaceId, expectedSha256));
         if (!result.Success)
             ToastService.ShowError($"Could not store version files in the Workspace definition: {result.Error}");
+        _definitionState = await CheckDefinitionAsync();
+        return result.Success;
     }
 
-    private async Task RemoveFileAsync(WorkspaceFileDto f)
+    private Task RemoveFileAsync(WorkspaceFileDto f) => RunDefinitionActionAsync(async () =>
     {
         try
         {
             errorMessage = null;
+            if (fileVersionConfigs.ContainsKey(f.FileId) && !await DefinitionAllowsChangesAsync())
+            {
+                WarnDefinitionBlocks();
+                return;
+            }
+
             await WorkspaceFileRepository.RemoveAsync(f.FileId);
             files.Remove(f);
             if (fileVersionConfigs.Remove(f.FileId))
@@ -523,7 +745,7 @@
             Logger.LogError(ex, "Error removing workspace file {FileId}", f.FileId);
             errorMessage = "Failed to remove file. Please try again.";
         }
-    }
+    });
 
     private async Task OnFilesAdded(List<WorkspaceFileAddItem> items)
     {

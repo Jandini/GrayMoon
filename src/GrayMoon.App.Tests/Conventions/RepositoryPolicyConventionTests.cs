@@ -43,13 +43,19 @@ public sealed class RepositoryPolicyConventionTests
         ["GrayMoon.App.Services.Application.WorkspaceBranchOperations"] =
             "Reports the current tag to the branch dialog, keeps the Workspace definition's tag pin in step when a checkout "
             + "leaves a tag, and leaves tag checkouts out of the common-branch list (they have no branch to share).",
+        ["GrayMoon.App.Services.Mcp.Tools.CiTool"] =
+            "Reports that a checkout on a tag has no branch CI could run for, and names the tag; it changes nothing.",
         ["GrayMoon.App.Components.Features.WorkspaceContextBar"] =
             "Shows the branch the repositories share; a tag checkout has no branch to show.",
         ["GrayMoon.App.Components.Pages.WorkspaceRepositoriesRow"] =
             "Shows the tag and passes it to badges; whether a badge is active is asked of the policy.",
+        ["GrayMoon.App.Services.Mcp.McpContextReads"] =
+            "Reports the stored tag to an AI agent in the read tools; it decides no operation.",
         ["GrayMoon.App.Components.Pages.WorkspaceRepositories"] =
             "Shows tag state and passes it to badges; 'Skip repos on tags' in the Workspace-wide dialogs is a user option, "
             + "not a rule.",
+        ["GrayMoon.App.Services.Mcp.Tools.WorkspacePrepareTool"] =
+            "The dialog's 'Skip repos on tags' default for an AI agent: a selection the call can override, not a rule.",
     };
 
     [Fact]

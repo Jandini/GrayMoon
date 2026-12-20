@@ -19,6 +19,10 @@ public sealed class CollectGitEvidenceRequest : WorkspaceCommandRequest, IWorksp
     [JsonPropertyName("commitMode")]
     public GitCommitEvidenceMode CommitMode { get; set; }
 
+    /// <summary>Pull request only: the whole collection (default), the discovery, or an enrichment.</summary>
+    [JsonPropertyName("phase")]
+    public GitEvidencePhase Phase { get; set; }
+
     [JsonPropertyName("repositories")]
     public List<GitEvidenceRepositoryScope>? Repositories { get; set; }
 

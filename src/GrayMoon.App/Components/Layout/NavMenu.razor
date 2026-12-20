@@ -3,6 +3,7 @@
 @inject NavbarCollapseService NavbarCollapse
 @inject IWorkspacePageAccessResolver PageAccess
 @inject ILogger<NavMenu> Logger
+@inject GrayMoon.App.Services.Mcp.McpAccessState McpAccess
 @using GrayMoon.App.Services
 
 @* Always rendered - hidden purely via CSS (.page--topbar-hidden .sidebar .top-row in
@@ -49,6 +50,19 @@
                     </NavLink>
                 </div>
 
+                @if (McpAccess.Enabled)
+                {
+                    <div class="nav-item px-3" data-nav-label="Agents">
+                        <NavLink class="nav-link" href="@WorkspaceHref("ai-operations")" Match="NavLinkMatch.All" aria-label="Agents">
+                            <span class="nav-link-icon">
+                                <i class="bi bi-robot" aria-hidden="true"></i>
+                                <AiOperationsNotificationDot WorkspaceId="workspaceId.Value" />
+                            </span>
+                            <span class="nav-link-text">Agents</span>
+                        </NavLink>
+                    </div>
+                }
+
                 <div class="nav-item px-3" data-nav-label="Changes">
                     <NavLink class="nav-link" href="@WorkspaceHref("changes")" Match="NavLinkMatch.All" aria-label="Changes">
                         <span class="nav-link-icon">
@@ -86,10 +100,10 @@
                     </div>
                 }
 
-                <div class="nav-item px-3" data-nav-label="Files">
-                    <NavLink class="nav-link" href="@WorkspaceHref("files")" Match="NavLinkMatch.All" aria-label="Files">
-                        <i class="bi bi-file-earmark" aria-hidden="true"></i>
-                        <span class="nav-link-text">Files</span>
+                <div class="nav-item px-3" data-nav-label="Versions">
+                    <NavLink class="nav-link" href="@WorkspaceHref("versions")" Match="NavLinkMatch.All" aria-label="Versions">
+                        <i class="bi bi-file-earmark-diff" aria-hidden="true"></i>
+                        <span class="nav-link-text">Versions</span>
                     </NavLink>
                 </div>
 
@@ -138,6 +152,19 @@
                         <span class="nav-link-text">Repositories</span>
                     </NavLink>
                 </div>
+
+                @if (McpAccess.Enabled)
+                {
+                    <div class="nav-item px-3" data-nav-label="Agents">
+                        <NavLink class="nav-link" href="ai-operations" aria-label="Agents">
+                            <span class="nav-link-icon">
+                                <i class="bi bi-robot" aria-hidden="true"></i>
+                                <AiOperationsNotificationDot />
+                            </span>
+                            <span class="nav-link-text">Agents</span>
+                        </NavLink>
+                    </div>
+                }
 
                 <div class="nav-item px-3" data-nav-label="Connectors">
                     <NavLink class="nav-link" href="connectors" aria-label="Connectors">

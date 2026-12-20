@@ -40,6 +40,9 @@ Read these documents in order:
 7. [07 - Git Changes Projection and File Tree](07-git-changes-projection-and-tree.md)  
    End-to-end Changes inventory: Worker status scan, SignalR snapshot push, SQLite projection, circuit load, tree builder and render path, and current scale behavior and limits. Unbuilt scale follow-ups live in `docs/todo/ideas/git-changes-large-changeset-scale.md`.
 
+8. [08 - Dependency Explorer](08-dependency-explorer.md)  
+   The Dependencies page: repository and project graphs, selection, focus and paths, how labels fit their nodes, and what the page leaves to the IDE.
+
 The companion Desktop shell is documented in `GrayMoon.Desktop/docs/architecture/` in the sibling repository.
 
 ## GrayMoon in one paragraph
@@ -132,13 +135,13 @@ flowchart LR
   Changes["Changes"]
   Projects["Projects"]
   Packages["Packages"]
-  Files["Files"]
+  Versions["Versions"]
   Deps["Deps"]
   Actions["Actions"]
   Repos --- Changes
   Repos --- Projects
   Repos --- Packages
-  Repos --- Files
+  Repos --- Versions
   Repos --- Deps
   Repos --- Actions
 ```

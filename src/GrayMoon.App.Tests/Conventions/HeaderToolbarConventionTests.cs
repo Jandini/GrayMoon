@@ -6,7 +6,7 @@ namespace GrayMoon.App.Tests.Conventions;
 /// The page toolbar (<c>workspace-repos-header-actions</c>: context selector, search and buttons) stays on one line
 /// on every page; the search box gives up the space when the page is narrow (app.css). Bootstrap's
 /// <c>flex-wrap</c> class is <c>!important</c>, so on that row it moved the buttons to a second line, and on the
-/// Files page the changing header height made the layout flicker between one and two lines.
+/// Versions page the changing header height made the layout flicker between one and two lines.
 /// </summary>
 public sealed class HeaderToolbarConventionTests
 {

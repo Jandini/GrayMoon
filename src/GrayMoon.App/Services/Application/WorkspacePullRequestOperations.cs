@@ -8,23 +8,25 @@ public sealed class WorkspacePullRequestOperations(
     IPullRequestService pullRequestService,
     WorkspacePullRequestService workspacePullRequestService,
     IWorkspaceRepositoryOperationPolicy operationPolicy,
-    IWorkspaceFeatureContextResolver contextResolver) : IWorkspacePullRequestOperations
+    IWorkspaceFeatureContextResolver contextResolver,
+    ILogger<WorkspacePullRequestOperations> logger) : IWorkspacePullRequestOperations
 {
     public async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(
         int workspaceId,
         IReadOnlyList<CreatePullRequestRequest> requests,
         IProgress<CreatePullRequestProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? contextId = null)
     {
         var refusals = await GetReferenceRefusalsAsync(
-            workspaceId, RepositoryOperation.CreatePullRequest, requests.Select(request => request.RepositoryId), cancellationToken);
+            workspaceId, RepositoryOperation.CreatePullRequest, requests.Select(request => request.RepositoryId), cancellationToken, contextId);
         if (refusals.Count == 0)
-            return await pullRequestService.CreatePullRequestsAsync(requests, progress, cancellationToken);
+            return await RefreshCreatedAsync(workspaceId, contextId, await pullRequestService.CreatePullRequestsAsync(requests, progress, cancellationToken), cancellationToken);
 
         var allowed = requests.Where(request => !refusals.ContainsKey(request.RepositoryId)).ToList();
         var created = allowed.Count == 0
             ? []
-            : await pullRequestService.CreatePullRequestsAsync(allowed, progress, cancellationToken);
+            : await RefreshCreatedAsync(workspaceId, contextId, await pullRequestService.CreatePullRequestsAsync(allowed, progress, cancellationToken), cancellationToken);
 
         var refused = requests
             .Where(request => refusals.ContainsKey(request.RepositoryId))
@@ -38,16 +40,40 @@ public sealed class WorkspacePullRequestOperations(
         return [.. created, .. refused];
     }
 
+    /// <summary>
+    /// The pull requests just opened are read back from GitHub and stored in the context's rows, so their badges show at
+    /// once for the dialog and for MCP alike (the store broadcasts the change). The pull requests exist either way: a
+    /// refresh that fails is logged, the results stay as they are, and the page poll picks the rows up later.
+    /// </summary>
+    private async Task<IReadOnlyList<CreatePullRequestResult>> RefreshCreatedAsync(
+        int workspaceId, WorkspaceFeatureContextId? contextId, IReadOnlyList<CreatePullRequestResult> created, CancellationToken cancellationToken)
+    {
+        var opened = created.Where(r => r.Success).Select(r => r.RepositoryId).Distinct().ToList();
+        if (opened.Count == 0)
+            return created;
+        try
+        {
+            await workspacePullRequestService.RefreshForContextAsync(workspaceId, contextId, opened, force: true, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The pull requests were opened, but their rows could not be refreshed; the Repositories page shows them at its next poll. WorkspaceId={WorkspaceId}", workspaceId);
+        }
+
+        return created;
+    }
+
     public async Task<MergeResult> MergeAsync(
         int workspaceId,
         int repositoryId,
         int prNumber,
         MergeMethod method,
         string? expectedHeadSha,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? contextId = null)
     {
         var refusals = await GetReferenceRefusalsAsync(
-            workspaceId, RepositoryOperation.MergePullRequest, [repositoryId], cancellationToken);
+            workspaceId, RepositoryOperation.MergePullRequest, [repositoryId], cancellationToken, contextId);
         if (refusals.TryGetValue(repositoryId, out var refusal))
             return new MergeResult(false, refusal);
 
@@ -57,8 +83,15 @@ public sealed class WorkspacePullRequestOperations(
             prNumber,
             method,
             expectedHeadSha,
-            cancellationToken);
+            cancellationToken,
+            contextId);
     }
+
+    public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(
+        int workspaceId,
+        IReadOnlyList<MergeMethodRequest> requests,
+        CancellationToken cancellationToken)
+        => workspacePullRequestService.GetMergeMethodsAsync(workspaceId, requests, cancellationToken);
 
     public async Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(
         int workspaceId,
@@ -121,9 +154,10 @@ public sealed class WorkspacePullRequestOperations(
         int workspaceId,
         RepositoryOperation operation,
         IEnumerable<int> repositoryIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId? requestedContextId = null)
     {
-        var contextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        var contextId = requestedContextId ?? await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         var subjects = await operationPolicy.GetSubjectsAsync(workspaceId, contextId, cancellationToken: cancellationToken);
 
         var refusals = new Dictionary<int, string>();

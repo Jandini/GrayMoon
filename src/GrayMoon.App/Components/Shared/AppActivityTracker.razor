@@ -37,6 +37,9 @@
         }
     }
 
+    [JSInvokable]
+    public void OnWindowFocused() => ActivityStateService.NotifyWindowFocused();
+
     public async ValueTask DisposeAsync()
     {
         try

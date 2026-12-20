@@ -1,4 +1,4 @@
-using GrayMoon.Abstractions.Worker;
+﻿using GrayMoon.Abstractions.Worker;
 using GrayMoon.Abstractions.Workspaces;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
@@ -1053,7 +1053,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
             Remote,
             new WorkspaceManifestFile(),
             Manifest,
-            Lock,
+            TestCoordinator.Over(Lock),
             new FakeWorkspacePathResolver(seed.Factory),
             new FakeFeatureContextResolver(),
             workspaceRepository,
@@ -1217,7 +1217,13 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<WorkspaceManifestDrift> DetectDriftAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
-    public Task<GrayMoon.Application.OperationResult> WriteVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+    public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesState> CheckVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<GrayMoon.Application.OperationResult> ReloadVersionFilesFromDefinitionAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<GrayMoon.Application.OperationResult> WriteVersionFilesAsync(int workspaceId, string? expectedSha256, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     public Task<IReadOnlyList<string>> MergeVersionFilesIntoDatabaseAsync(
@@ -1235,8 +1241,11 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<bool> IsCodeGraphEnabledAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         Task.FromResult(CodeGraphEnabled);
 
+    /// <summary>The definition has no <c>"codegraph"</c> key: the switch reads as absent (null), not false.</summary>
+    public bool CodeGraphSwitchAbsent { get; set; }
+
     public Task<bool?> GetCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<bool?>(CodeGraphEnabled);
+        Task.FromResult<bool?>(CodeGraphSwitchAbsent ? null : CodeGraphEnabled);
 
     public Task<GrayMoon.Application.OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
     {
@@ -1244,6 +1253,14 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
         CodeGraphEnabled = enabled;
         return Task.FromResult(GrayMoon.Application.OperationResult.Ok());
     }
+    public Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<bool?>(null);
+
+    public Task<GrayMoon.Application.OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        Task.FromResult(GrayMoon.Application.OperationResult.Ok());
+
+    public Task<GrayMoon.Application.OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        Task.FromResult(GrayMoon.Application.OperationResult.Ok());
 
     public Task<(GrayMoon.Common.Manifest.WorkspaceManifestAi? Ai, string? Error)> ReadAiAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         inner?.ReadAiAsync(workspaceId, cancellationToken) ?? Task.FromResult<(GrayMoon.Common.Manifest.WorkspaceManifestAi?, string?)>((null, null));

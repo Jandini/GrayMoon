@@ -6,6 +6,7 @@ using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GrayMoon.App.Tests;
 
@@ -28,9 +29,9 @@ public sealed class FeatureProjectionSeedTests
         string PathA,
         string PathB);
 
-    private static async Task<Fixture> CreateAsync(Action<AppDbContext, int, int>? customizeSpecial = null)
+    private static async Task<Fixture> CreateAsync(Action<AppDbContext, int, int>? customizeSpecial = null, Action<IServiceCollection>? configureServices = null)
     {
-        var ctx = await SyncStateTestContext.CreateAsync();
+        var ctx = await SyncStateTestContext.CreateAsync(configureServices: configureServices);
         await ctx.UseDotNetDependencyProfileAsync();
 
         await using var scope = ctx.CreateScope();
@@ -175,6 +176,38 @@ public sealed class FeatureProjectionSeedTests
         var appState = states.Single(s => s.WorkspaceRepositoryId == f.Value.LinkA);
         Assert.Null(appState.UnmatchedDeps);
         Assert.Equal(1, appState.Dependencies);
+    }
+
+    [Fact]
+    public async Task Seed_starts_the_unmatched_count_pending_and_never_copies_the_Workspace_s()
+    {
+        // Issue 7 (secondary): the seeded row copied the Workspace's count, which compares against the Workspace's
+        // versions. The seed's own recompute usually replaced it, but when that recompute failed the Feature showed the
+        // Workspace's badge as if it were its own. A repository with dependencies now starts pending.
+        await using var f = new FixtureHolder(await CreateAsync(
+            customizeSpecial: (db, _, special) =>
+            {
+                var appLinkId = db.WorkspaceRepositories.Single(l => l.Repository!.RepositoryName == "graymoon-api").WorkspaceRepositoryId;
+                var state = db.WorkspaceRepositoryContextStates.SingleOrDefault(s => s.WorkspaceFeatureContextId == special && s.WorkspaceRepositoryId == appLinkId);
+                if (state is null)
+                {
+                    state = new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = special, WorkspaceRepositoryId = appLinkId, SyncStatus = RepoSyncStatus.InSync };
+                    db.WorkspaceRepositoryContextStates.Add(state);
+                }
+
+                state.Dependencies = 1;
+                state.UnmatchedDeps = 0;
+            },
+            // The seed's recompute cannot run, so what the seed itself wrote stays.
+            configureServices: services => services.RemoveAll<GrayMoon.App.Services.Workspaces.WorkspaceStateRecomputeScope>()));
+
+        await SeedAsync(f.Value);
+
+        await using var db = await OpenAsync(f.Value);
+        var appState = await db.WorkspaceRepositoryContextStates.AsNoTracking()
+            .SingleAsync(s => s.WorkspaceFeatureContextId == f.Value.Feature.Value && s.WorkspaceRepositoryId == f.Value.LinkA);
+        Assert.Equal(1, appState.Dependencies);
+        Assert.Null(appState.UnmatchedDeps);
     }
 
     [Fact]

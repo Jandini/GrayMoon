@@ -38,6 +38,9 @@ public sealed class RepositoriesNotificationDotTests
         await using var running = await StartAsync(runner, WorkspaceId, WorkspaceJobKeys.RepositoriesOverlayKey(WorkspaceId), "Updating...");
 
         running.Operation.Abort();
+        // An aborted operation stays Running (Cancelling) until its work has returned, and the dot stays with it.
+        // The work ends on another thread, so wait for it; asserting at once passed only when that thread was faster.
+        await running.Operation.WhenCompleted;
 
         Assert.Null(RepositoriesNotificationDot.DetermineTitle(running.Operation, WorkspaceId));
     }

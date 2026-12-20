@@ -1,4 +1,4 @@
-using GrayMoon.Abstractions.Worker;
+﻿using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
@@ -134,7 +134,7 @@ public sealed class WorkspaceGitChangesActivationTests
             Options.Create(new GitChangesOptions { WorkspaceActivityGraceMinutes = 8 }));
         var scanner = new RecordingScanner();
         var runner = new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance);
-        var jobs = new BackgroundJobService(runner, new NoopToastService(), NullLogger<BackgroundJobService>.Instance);
+        var jobs = new BackgroundJobService(TestCoordinator.Over(runner), new NoopToastService(), NullLogger<BackgroundJobService>.Instance);
         var activation = new WorkspaceGitChangesActivation(
             tracker,
             scanner,

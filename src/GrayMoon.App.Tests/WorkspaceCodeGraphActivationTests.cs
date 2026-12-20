@@ -1,5 +1,6 @@
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.Application.Features;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -185,7 +186,8 @@ public sealed class WorkspaceCodeGraphActivationTests
             bridge,
             new WorkspaceRootResolver(),
             new FakeFeatureContextResolver(),
-            NullLogger<FeatureCodeGraphService>.Instance);
+            NullLogger<FeatureCodeGraphService>.Instance,
+            new HostInfoCache(NullLogger<HostInfoCache>.Instance));
         return new WorkspaceCodeGraphActivation(manifest, codeGraph, operations, NullLogger<WorkspaceCodeGraphActivation>.Instance);
     }
 

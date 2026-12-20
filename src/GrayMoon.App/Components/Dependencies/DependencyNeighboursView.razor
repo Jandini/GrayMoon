@@ -1,0 +1,49 @@
+@using GrayMoon.App.Models
+@using GrayMoon.App.Services.Ui
+
+@if (SelectedId is { } selectedId && Explorer.Find(selectedId) is { } selected)
+{
+    <div class="deps-neighbours">
+        @Column("Used by", Explorer.UsedBy(selectedId), "Nothing uses this repository.")
+        <section class="deps-neighbours__column" aria-label="Selected repository">
+            <h3 class="deps-neighbours__title">Selected</h3>
+            <div class="deps-neighbours__tiles">
+                <DependencyTile Node="selected" IsSelected="true" />
+            </div>
+        </section>
+        @Column("Depends on", Explorer.DependsOn(selectedId), "This repository uses no other.")
+    </div>
+}
+else
+{
+    <div class="deps-neighbours-picker">
+        <p class="text-muted mb-2">Select a repository to see what uses it and what it depends on.</p>
+        <div class="deps-neighbours-picker__tiles">
+            @foreach (var node in Explorer.Nodes)
+            {
+                <DependencyTile @key="node.RepositoryId" Node="node" OnSelect="OnSelect" />
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public RepositoryDependencyExplorer Explorer { get; set; } = default!;
+    [Parameter] public int? SelectedId { get; set; }
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+
+    private RenderFragment Column(string title, IReadOnlyList<RepositoryDependencyNode> nodes, string emptyText) =>
+        @<section class="deps-neighbours__column" aria-label="@title">
+            <h3 class="deps-neighbours__title">@title <span class="text-muted">@nodes.Count</span></h3>
+            <div class="deps-neighbours__tiles">
+                @if (nodes.Count == 0)
+                {
+                    <p class="small text-muted mb-0">@emptyText</p>
+                }
+                @foreach (var node in nodes)
+                {
+                    <DependencyTile @key="node.RepositoryId" Node="node" OnSelect="OnSelect" />
+                }
+            </div>
+        </section>;
+}

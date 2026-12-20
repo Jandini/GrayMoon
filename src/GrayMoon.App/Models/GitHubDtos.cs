@@ -358,6 +358,23 @@ public sealed class GitHubTeamDto
     public string Name { get; set; } = string.Empty;
 }
 
+/// <summary>One active rule of GET /repos/{owner}/{repo}/rules/branches/{branch}. Only what limits the merge method is read.</summary>
+public sealed class GitHubBranchRuleDto
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+
+    [JsonPropertyName("parameters")]
+    public GitHubBranchRuleParametersDto? Parameters { get; set; }
+}
+
+public sealed class GitHubBranchRuleParametersDto
+{
+    /// <summary>The methods a <c>pull_request</c> rule permits (merge, squash, rebase). Null when the rule does not limit them.</summary>
+    [JsonPropertyName("allowed_merge_methods")]
+    public List<string>? AllowedMergeMethods { get; set; }
+}
+
 /// <summary>Subset of GET /repos/{owner}/{repo} used to determine which merge methods GitHub currently permits for this repository.</summary>
 public sealed class GitHubRepositoryMergeSettingsDto
 {

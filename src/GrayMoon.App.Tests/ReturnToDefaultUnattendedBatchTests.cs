@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Hubs;
 using GrayMoon.App.Models;
@@ -262,6 +263,92 @@ public sealed class ReturnToDefaultUnattendedBatchTests
         Assert.Equal(1, ctx.WorkerBridge.Calls.Count(call => call.Command == "ReturnToDefaultBranch"));
         Assert.True(batch.ReconciliationAttempted);
         Assert.False(batch.ReconciliationSucceeded);
+    }
+
+    /// <summary>
+    /// The slot a finished return frees goes to the next repository even when the batch is cancelled at that moment:
+    /// SemaphoreSlim lets a waiter that was already released win over the cancellation. On the single-threaded context
+    /// the waiter cannot continue before the progress callback has cancelled, so this order is the same on every run.
+    /// </summary>
+    [Fact]
+    public async Task A_slot_freed_as_the_batch_is_cancelled_does_not_count_as_an_attempted_return()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var second = await AddRepositoryAsync(ctx, "second-repo", ahead: 0, hasUpstream: true);
+        await PrepareEligibleAsync(ctx, ctx.RepositoryId);
+        ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk());
+        ctx.WorkerBridge.RespondAsync("ReturnToDefaultBranch", async (_, _) =>
+        {
+            // A reply that is not synchronous, so the second repository is waiting for the slot when the first finishes.
+            await Task.Yield();
+            return new WorkerCommandResponse(true, ReturnResponse(), null);
+        });
+        var contextId = await ctx.GetSpecialContextIdAsync();
+        using var cts = new CancellationTokenSource();
+        var progress = new CancelAfterFirstReturn(cts);
+        var handler = CreateHandler(ctx, maxParallel: 1);
+
+        var batch = await SingleThreadContext.RunAsync(() => handler.ReturnToDefaultUnattendedBatchAsync(
+            ctx.WorkspaceId, contextId, [ctx.RepositoryId, second], progress, cts.Token)).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(cts.IsCancellationRequested);
+        var first = batch.Results.Single(result => result.RepositoryId == ctx.RepositoryId);
+        var waiting = batch.Results.Single(result => result.RepositoryId == second);
+        Assert.True(first.Completed);
+        Assert.True(first.MutationCompleted);
+        Assert.Equal(UnattendedReturnFailureStage.Cancelled, waiting.FailureStage);
+        Assert.False(waiting.MutationAttempted);
+        Assert.False(waiting.MutationCompleted);
+        Assert.Equal(1, ctx.WorkerBridge.Calls.Count(call => call.Command == "ReturnToDefaultBranch"));
+    }
+
+    private sealed class CancelAfterFirstReturn(CancellationTokenSource cts) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value)
+        {
+            if (value.Message.StartsWith("Returned 1 of ", StringComparison.Ordinal))
+                cts.Cancel();
+        }
+    }
+
+    /// <summary>Runs async work on one dedicated thread: a continuation waits until the running callback returns.</summary>
+    private sealed class SingleThreadContext : SynchronizationContext
+    {
+        private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = [];
+
+        public override void Post(SendOrPostCallback d, object? state) => _queue.Add((d, state));
+
+        public static Task<T> RunAsync<T>(Func<Task<T>> work)
+        {
+            var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var context = new SingleThreadContext();
+            var thread = new Thread(() =>
+            {
+                SetSynchronizationContext(context);
+                _ = CompleteAsync();
+                foreach (var (callback, state) in context._queue.GetConsumingEnumerable())
+                    callback(state);
+            })
+            { IsBackground = true };
+            thread.Start();
+            return result.Task;
+
+            async Task CompleteAsync()
+            {
+                try
+                {
+                    result.TrySetResult(await work());
+                }
+                catch (Exception ex)
+                {
+                    result.TrySetException(ex);
+                }
+                finally
+                {
+                    context._queue.CompleteAdding();
+                }
+            }
+        }
     }
 
     [Fact]

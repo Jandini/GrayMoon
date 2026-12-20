@@ -554,6 +554,7 @@ public sealed class WorkspaceRepositoryStateWriter(
             mergeEdges: true,
             persistDependencyLevel: false,
             cancellationToken);
+        await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
     }
 
     /// <summary>
@@ -587,7 +588,7 @@ public sealed class WorkspaceRepositoryStateWriter(
                 // per-link PR row, which stay reserved for the special Workspace (see the data-corruption note this
                 // guard replaced: a Feature sync used to silently overwrite the Workspace's own branch/PR display).
                 if (Blank(branch) || isOnDefault)
-                    await pullRequestService.ClearContextPullRequestAsync(contextId.Value, wr.WorkspaceRepositoryId, cancellationToken);
+                    await pullRequestService.ClearContextPullRequestAsync(workspaceId, contextId.Value, wr.WorkspaceRepositoryId, cancellationToken);
                 else
                     branchByRepositoryId[wr.RepositoryId] = branch;
                 continue;
@@ -967,7 +968,9 @@ public sealed class WorkspaceRepositoryStateWriter(
         {
             try
             {
+                var touched = ContextStateRevision.PendingContexts(dbContext);
                 await dbContext.SaveChangesAsync(cancellationToken);
+                await ContextStateRevision.BumpAsync(dbContext, touched, cancellationToken);
                 return;
             }
             catch (DbUpdateException ex) when (attempt < DbWriteConflict.MaxAttempts && DbWriteConflict.IsUniqueViolation(ex))
@@ -1122,7 +1125,11 @@ public sealed class WorkspaceRepositoryStateWriter(
         }
 
         if (written > 0)
+        {
             await dbContext.SaveChangesAsync(cancellationToken);
+            await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
+        }
+
         return written;
     }
 
@@ -1159,7 +1166,11 @@ public sealed class WorkspaceRepositoryStateWriter(
         }
 
         if (changed > 0)
+        {
             await dbContext.SaveChangesAsync(cancellationToken);
+            await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
+        }
+
         return changed;
     }
 

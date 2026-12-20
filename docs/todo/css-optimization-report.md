@@ -201,6 +201,8 @@ Global CSS for comparison (bytes): `app.css` 52,353; `css/git-changes.css` 42,78
 
 Status: analysis complete, nothing changed. Waiting for approval of the proposal below.
 
+Update 2026-12-17: part of group B is done, because the scoped total had reached the 245,000-byte budget. The rules the two merge dialogs share are in `wwwroot/css/merge-pull-request.css` (with one global `@keyframes merge-pr-placeholder-pulse` in place of the two scoped copies), and the Based-on dropdown, branch list and field-block rules of `BranchModal`, `SwitchBranchModal` and `PrepareWorkspaceModal` are in `wwwroot/css/branch-picker.css`. Every moved selector starts with `:root` to keep its scoped specificity. Rules that differ between the dialogs stayed scoped, and so did `.merge-pr-btn-close--muted`, because in `MergePullRequestModal` it shares an element with `.merge-pr-btn-close` and would lose to it from a global file. The scoped total went from 244,985 to 230,702 bytes. The other groups below are still open.
+
 ### Summary
 
 - The scoped CSS is mostly unique rules. Duplication is real but small: about 12.4 KB of identical rules across files, out of about 159 KB of actual CSS.

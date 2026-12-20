@@ -201,9 +201,10 @@ public sealed partial class WorkspaceSyncHandler(
             return ReturnToDefaultPlan.Failed(workspaceId, "Fetch failed. Return to default was aborted.");
 
         var prRefreshFailed = false;
+        var mergedHeadShaByRepositoryId = new Dictionary<int, string?>();
         try
         {
-            await prService.RefreshPullRequestsAsync(workspaceId, ids, force: true, cancellationToken);
+            await prService.RefreshPullRequestsAsync(workspaceId, ids, force: true, cancellationToken, mergedHeadShaByRepositoryId: mergedHeadShaByRepositoryId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -219,7 +220,7 @@ public sealed partial class WorkspaceSyncHandler(
             if (!snapshots.TryGetValue(repoId, out var dto))
                 return ReturnToDefaultPlan.Failed(workspaceId, "Repository state could not be read. Return to default was aborted.");
 
-            repoPlans.Add(ClassifyRepository(dto));
+            repoPlans.Add(ClassifyRepository(dto) with { MergedPullRequestHeadSha = mergedHeadShaByRepositoryId.GetValueOrDefault(repoId) });
         }
 
         return BuildPlan(workspaceId, repoPlans, prRefreshFailed);
@@ -499,7 +500,19 @@ public sealed partial class WorkspaceSyncHandler(
         }
     }
 
-    internal static ReturnToDefaultRepositoryPlan ClassifyRepository(WorkspaceRepositoryLinkListItemDto dto)
+    internal static ReturnToDefaultRepositoryPlan ClassifyRepository(WorkspaceRepositoryLinkListItemDto dto) =>
+        ClassifyRepositoryCore(dto) with
+        {
+            OutgoingCommits = dto.OutgoingCommits,
+            IncomingCommits = dto.IncomingCommits,
+            UncommittedChangedFileCount = dto.UncommittedChangedFileCount,
+            // The special Workspace's projection carries its HEAD as VersionHeadCommit (HeadCommit is the Feature's).
+            HeadCommit = dto.HeadCommit ?? dto.VersionHeadCommit,
+            AheadOfDefaultIfKnown = dto.DefaultBranchAheadCommits,
+            HasUpstreamIfKnown = dto.BranchHasUpstream,
+        };
+
+    private static ReturnToDefaultRepositoryPlan ClassifyRepositoryCore(WorkspaceRepositoryLinkListItemDto dto)
     {
         // The plan's IsOnTag is the policy's answer: the repository is left out of Return to Default.
         var decision = RepositoryOperationPolicy.Evaluate(

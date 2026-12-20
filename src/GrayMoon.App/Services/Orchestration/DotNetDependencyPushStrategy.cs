@@ -37,7 +37,7 @@ public sealed class DotNetDependencyPushStrategy(
 
     public async Task PushAsync(
         WorkspacePushRun run,
-        Action<string> setProgress,
+        IProgress<OperationProgress>? progress,
         Action<int, string> onRepoError,
         Action<int, string> onLevelError,
         Action? onAppSideComplete,
@@ -45,12 +45,12 @@ public sealed class DotNetDependencyPushStrategy(
     {
         if (!run.SynchronizedPush)
         {
-            setProgress("Pushing...");
+            progress.Report("Pushing...");
             await workspacePushService.RunPushReposParallelAsync(
                 run.WorkspaceId,
                 run.ContextId,
                 run.RepositoryIds,
-                setProgress,
+                progress,
                 onRepoError,
                 onLevelError,
                 onAppSideComplete: null,
@@ -59,16 +59,16 @@ public sealed class DotNetDependencyPushStrategy(
         }
 
         var registriesSynced = run.RequiredPackageIds.Count > 0 && run.Capabilities.UsesNuGetPackages;
-        setProgress("Syncing package registries for required packages...");
+        progress.Report("Syncing package registries for required packages...");
         if (registriesSynced && serviceProvider.GetService<PackageRegistrySyncService>() is { } syncService)
             await syncService.SyncRegistriesForPackageIdsAsync(run.WorkspaceId, run.RequiredPackageIds, cancellationToken);
 
-        setProgress("Pushing synchronized...");
+        progress.Report("Pushing synchronized...");
         await workspacePushService.RunPushAsync(
             run.WorkspaceId,
             run.ContextId,
             run.RepositoryIds,
-            setProgress,
+            progress,
             onRepoError,
             onLevelError,
             onAppSideComplete,

@@ -7,10 +7,19 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a pull request ends the run of the push before it. Branch, tag and manual runs are never
+# cancelled or queued: GrayMoon.Desktop's Build and Release look up the Test run of one commit and wait for it.
+# They get a group of their own (the run id), because a shared group also cancels a run that is still waiting
+# in it, whatever cancel-in-progress says.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DOTNET_NOLOGO: 1
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
 
+# The four jobs run side by side; the run takes as long as the slowest one.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,6 +32,9 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
+
+      - name: Dependency explorer JavaScript tests
+        run: node --test dev/dependency-explorer.test.cjs
 
       - name: Restore dotnet tools
         run: dotnet tool restore
@@ -61,15 +73,22 @@ jobs:
           retention-days: 7
 
   # The Worker is published as a Native AOT exe. The unit tests above run on the normal runtime and cannot show that
-  # the exe works, so this job publishes it and tests it: the first script compares the in-process Git reads
-  # (GrayMoon.LibGit2Sharp) between the two runtimes, the second starts the exe against a hub and sends commands.
-  # Native AOT cannot be compiled for another operating system, so this needs a Windows runner (MSVC linker).
-  worker-aot:
+  # the exe works, so the next two jobs publish it and test it: libgit2-aot compares the in-process Git reads
+  # (GrayMoon.LibGit2Sharp) between the two runtimes, worker-aot starts the exe against a hub and sends commands.
+  # Native AOT cannot be compiled for another operating system, so both need a Windows runner (MSVC linker).
+  # They are two jobs because each publishes a different project; in one job the second waited for the first.
+  # The probe is built with a fixed version, so its checkout is shallow; the Worker publish runs GitVersion and needs
+  # the history. The runner's C: drive is slow for many small files, so the NuGet packages go to the temp drive.
+  libgit2-aot:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
+
+      - name: Keep NuGet packages on the fast drive
+        shell: pwsh
+        run: |
+          "NUGET_PACKAGES=$env:RUNNER_TEMP\nuget-packages" >> $env:GITHUB_ENV
+          "NUGET_HTTP_CACHE_PATH=$env:RUNNER_TEMP\nuget-http-cache" >> $env:GITHUB_ENV
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -79,6 +98,24 @@ jobs:
       - name: LibGit2Sharp gives the same answers as Native AOT
         shell: pwsh
         run: ./dev/Test-LibGit2SharpAot.ps1 -WorkDir "${{ runner.temp }}\libgit2-aot"
+
+  worker-aot:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Keep NuGet packages on the fast drive
+        shell: pwsh
+        run: |
+          "NUGET_PACKAGES=$env:RUNNER_TEMP\nuget-packages" >> $env:GITHUB_ENV
+          "NUGET_HTTP_CACHE_PATH=$env:RUNNER_TEMP\nuget-http-cache" >> $env:GITHUB_ENV
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
 
       - name: The Native AOT Worker connects and answers commands
         shell: pwsh

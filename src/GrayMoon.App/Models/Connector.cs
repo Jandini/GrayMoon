@@ -46,6 +46,12 @@ public class Connector
     /// </summary>
     public DateTime? RemovedAtUtc { get; set; }
 
+    /// <summary>
+    /// When this connector last answered with its complete repository list and the catalog was merged from it (UTC).
+    /// Null when that never happened, or only partial lists came back. The catalog freshness record MCP reads report.
+    /// </summary>
+    public DateTime? CatalogCompleteAtUtc { get; set; }
+
     /// <summary>True for a removed connector: its repositories have no valid connector until another one returns them.</summary>
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public bool IsRemoved => RemovedAtUtc != null;

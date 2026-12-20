@@ -1,0 +1,37 @@
+/* Colors of a repository type on the Dependencies page: the tiles (DependencyTile) and the type legend of the graph.
+   js/cytoscape-graph.js draws on a canvas and repeats them in its node styles. Class names: DependencyTypeUi.CssClass. */
+.dep-type--service {
+    --dep-type-background: #3b2f1e;
+    --dep-type-border: #c9842f;
+    --dep-type-text: #fde68a;
+}
+
+.dep-type--package {
+    --dep-type-background: #16353f;
+    --dep-type-border: #38bdf8;
+    --dep-type-text: #bae6fd;
+}
+
+.dep-type--library {
+    --dep-type-background: #1e293b;
+    --dep-type-border: #64748b;
+    --dep-type-text: #cbd5e1;
+}
+
+.dep-type--executable {
+    --dep-type-background: #1a2e24;
+    --dep-type-border: #4ade80;
+    --dep-type-text: #bbf7d0;
+}
+
+.dep-type--test {
+    --dep-type-background: #2e1f3d;
+    --dep-type-border: #c084fc;
+    --dep-type-text: #e9d5ff;
+}
+
+.dep-type--other {
+    --dep-type-background: var(--bg-card);
+    --dep-type-border: var(--border-color);
+    --dep-type-text: var(--text-primary);
+}

@@ -148,6 +148,111 @@ public sealed class CreateFeatureVersionStageTests
         Assert.True(coordinator.IsFinalizing(42));
     }
 
+    [Fact]
+    public async Task A_new_Feature_starts_with_pending_badges_and_the_version_stage_gives_it_the_Workspace_s_when_the_parent_branch_is_not_published()
+    {
+        // Issues 7 and 8. The stage decided an own version for every repository of a Feature whose parent branch was
+        // never pushed, and nothing recomputed the badges after it: they stayed gray until the GitVersion syncs turned
+        // them all red. Now the repository at its branch point uses the Workspace's version for that commit, and the
+        // stage recomputes the badges before it announces them, so they equal the Workspace's.
+        var branchPoint = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var s = await EffectiveVersionScenario.CreateAsync(configureServices: services => services.AddSingleton<FeatureVersionStage>());
+        await s.ResolveAsync();
+        await using (var scope = s.Ctx.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Workspaces.WorkspaceStateRecomputeScope>()
+                .RecomputeDependencyStatsAsync(s.Ctx.WorkspaceId, s.Special);
+        var workspaceConsumer = await s.ReadStateAsync(s.ConsumerLinkId);
+        Assert.Equal((1, 0), (workspaceConsumer.Dependencies, workspaceConsumer.UnmatchedDeps));
+
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.GetHeadCommits, new
+        {
+            commits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [EffectiveVersionScenario.ProducerName] = EffectiveVersionScenario.BaseSha,
+                [EffectiveVersionScenario.ConsumerName] = EffectiveVersionScenario.ConsumerSha,
+            },
+            branches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [EffectiveVersionScenario.ProducerName] = "feature/x",
+                [EffectiveVersionScenario.ConsumerName] = "feature/x",
+            },
+        });
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, new { success = true, worktreePath = @"C:wt" });
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.HoldWorktreeHookSyncs, new { success = true });
+        // feature/x was never pushed. The Worker's answer waits, so the seeded rows can be read before the stage decides.
+        s.Ctx.WorkerBridge.RespondAsync(WorkerHubMethods.GetGitVersionAtBranchPoint, async (_, _) =>
+        {
+            await branchPoint.Task;
+            return new WorkerCommandResponse(true, new { success = true, version = (string?)null, baselineOnRemoteParent = false, parentOnRemote = false }, null);
+        });
+
+        var result = await CreateAsync(s.Ctx, "tape-readers");
+        Assert.True(result.Success, result.Error);
+        var contextId = result.ContextId!.Value;
+
+        await Wait.UntilAsync(() => s.Ctx.WorkerBridge.Calls.ToArray().Any(c => c.Command == WorkerHubMethods.GetGitVersionAtBranchPoint));
+        var seeded = await s.ReadStateAsync(s.ConsumerLinkId, contextId);
+        Assert.Equal(1, seeded.Dependencies);
+        Assert.Null(seeded.UnmatchedDeps);
+
+        branchPoint.SetResult();
+        await s.Ctx.Resolve<FeatureVersionStage>().WhenIdleAsync().WaitAsync(Timeout);
+
+        var producer = await s.ReadStateAsync(s.ProducerLinkId, contextId);
+        Assert.Equal(EffectiveVersionReasonCodes.ParentContext, producer.EffectiveVersionReasonCode);
+        Assert.Equal(EffectiveVersionScenario.ParentVersion, producer.EffectiveVersion);
+        Assert.Equal(workspaceConsumer.UnmatchedDeps, (await s.ReadStateAsync(s.ConsumerLinkId, contextId)).UnmatchedDeps);
+        Assert.Contains(s.Ctx.Broadcasts, b => b.Method == "ContextSynced" && Equals(b.Args[1], contextId.Value));
+    }
+
+    [Fact]
+    public async Task Create_stores_the_new_Feature_as_the_Workspace_selection_that_pages_open()
+    {
+        // Create from the New Feature dialog (the facade default) stores the new Feature as the Workspace's selected
+        // context. That selection is per Workspace, not per browser tab, so the next page a person opens in that Workspace
+        // without ?context= opens the new Feature. A page that is already open keeps its own context.
+        await using var ctx = await NewContextAsync(release: null);
+        await using (var scope = ctx.CreateScope())
+        {
+            var special = await ctx.GetSpecialContextIdAsync();
+            await scope.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().SetSelectedAsync(ctx.WorkspaceId, special);
+        }
+
+        var result = await CreateAsync(ctx, "feature/selected");
+        await ctx.Resolve<FeatureVersionStage>().WhenIdleAsync().WaitAsync(Timeout);
+
+        Assert.True(result.Success, result.Error);
+        await using var read = ctx.CreateScope();
+        Assert.Equal(result.ContextId, await read.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().GetSelectedAsync(ctx.WorkspaceId));
+    }
+
+    [Fact]
+    public async Task Create_without_selecting_leaves_the_Workspace_selection_as_it_was()
+    {
+        // Decided 2026-12-17: a Feature an AI agent creates (gm_feature_create passes selectAsWorkspaceContext false)
+        // does not change the context the person has selected. The old code always stored the new Feature.
+        await using var ctx = await NewContextAsync(release: null);
+        WorkspaceFeatureContextId special;
+        await using (var scope = ctx.CreateScope())
+        {
+            special = await ctx.GetSpecialContextIdAsync();
+            await scope.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().SetSelectedAsync(ctx.WorkspaceId, special);
+        }
+
+        CreateFeatureResult result;
+        await using (var scope = ctx.CreateScope())
+        {
+            result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
+                .CreateFeatureAsync(ctx.WorkspaceId, "feature/agent", WorkspaceFeatureBaseKindApplication.CurrentWorkspace, selectAsWorkspaceContext: false)
+                .WaitAsync(Timeout);
+        }
+        await ctx.Resolve<FeatureVersionStage>().WhenIdleAsync().WaitAsync(Timeout);
+
+        Assert.True(result.Success, result.Error);
+        await using var read = ctx.CreateScope();
+        Assert.Equal((WorkspaceFeatureContextId?)special, await read.ServiceProvider.GetRequiredService<IWorkspaceSelectedFeatureContextService>().GetSelectedAsync(ctx.WorkspaceId));
+    }
+
     /// <summary>Never answers, so the stage it serves stays where the test left it until the stage is disposed.</summary>
     private sealed class GatedBridge : IWorkerBridge
     {

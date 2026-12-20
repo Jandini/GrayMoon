@@ -1,9 +1,11 @@
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.Common.Manifest;
 using GrayMoon.Application.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
@@ -358,12 +360,102 @@ public sealed class CodeGraphWorkspaceTests
         Assert.Equal(FeatureCodeGraphService.Failed, await service.UninitializeAsync(7, new WorkspaceFeatureContextId(2)));
     }
 
+    [Theory]
+    [InlineData(true, null, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, null, false)]
+    [InlineData(false, true, false)]
+    public async Task Create_indexes_by_default_when_the_cli_is_installed_and_the_switch_is_not_false(bool installed, bool? codeGraphSwitch, bool expected)
+    {
+        // The New Feature dialog's rule, moved into the service so gm_feature_create uses the same one (issue 6).
+        var manifest = new RecordingManifestService { CodeGraphEnabled = codeGraphSwitch == true, CodeGraphSwitchAbsent = codeGraphSwitch is null };
+        var bridge = new ScriptedWorkerBridge
+        {
+            Handler = (command, _) => command == WorkerHubMethods.GetHostInfo
+                ? new WorkerCommandResponse(true, new { codeGraphVersion = installed ? "0.9.1" : null }, null)
+                : new WorkerCommandResponse(false, null, $"unexpected {command}"),
+        };
+        var service = CreateFeatureService(manifest, bridge);
+
+        Assert.Equal(expected, await service.ShouldIndexByDefaultAsync(7));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(false, false)]
+    public async Task Create_without_a_CodeGraph_choice_follows_the_default_rule(bool? codeGraphSwitch, bool indexed)
+    {
+        // Issue 6: a Create that passes no choice (gm_feature_create) used to start no index although the CLI was
+        // installed and the definition had no "codegraph" key, where New Feature with its defaults started one.
+        await using var ctx = await NewCreateContextAsync(new RecordingManifestService
+        {
+            CodeGraphEnabled = codeGraphSwitch == true,
+            CodeGraphSwitchAbsent = codeGraphSwitch is null,
+        });
+
+        var result = await CreateFeatureAsync(ctx, createCodeGraphIndex: null, watchCodeGraphBuild: true);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(indexed ? 1 : 0, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.InitCodeGraph));
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task Create_follows_the_index_build_in_the_overlay_only_when_asked(bool watchCodeGraphBuild, int watchCalls)
+    {
+        // The watch only streams the build into the overlay terminal. An MCP Create does not follow it, so its
+        // operation ends when the Feature is ready; the index is started either way.
+        await using var ctx = await NewCreateContextAsync(new RecordingManifestService { CodeGraphSwitchAbsent = true });
+
+        var result = await CreateFeatureAsync(ctx, createCodeGraphIndex: null, watchCodeGraphBuild);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(1, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.InitCodeGraph));
+        Assert.Equal(watchCalls, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.WatchCodeGraphInit));
+    }
+
+    /// <summary>A Workspace of one repository whose host has the CodeGraph CLI installed and the given definition.</summary>
+    private static async Task<SyncStateTestContext> NewCreateContextAsync(RecordingManifestService manifest)
+    {
+        var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
+        {
+            services.AddSingleton(new HostInfoCache(NullLogger<HostInfoCache>.Instance));
+            services.AddScoped<FeatureCodeGraphService>();
+            services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(_ => manifest);
+        });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.GetHeadCommits, new
+        {
+            commits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["graymoon-api"] = "abc123def456abc123def456abc123def456abc1" },
+            branches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["graymoon-api"] = "develop" },
+        });
+        await ctx.StoreHeadSnapshotAsCurrentStateAsync();
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, new { success = true, worktreePath = @"C:wt" });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.HoldWorktreeHookSyncs, new { success = true });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.GetHostInfo, new { codeGraphVersion = "0.9.1" });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InitCodeGraph, new { outcome = FeatureCodeGraphService.Started });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.WatchCodeGraphInit, new { outcome = "Completed", next = 0 });
+        return ctx;
+    }
+
+    private static async Task<CreateFeatureResult> CreateFeatureAsync(SyncStateTestContext ctx, bool? createCodeGraphIndex, bool watchCodeGraphBuild)
+    {
+        await using var scope = ctx.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
+            .CreateFeatureAsync(
+                ctx.WorkspaceId, "feature/indexed", WorkspaceFeatureBaseKindApplication.CurrentWorkspace,
+                createCodeGraphIndex: createCodeGraphIndex, watchCodeGraphBuild: watchCodeGraphBuild)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private static FeatureCodeGraphService CreateFeatureService(RecordingManifestService manifest, ScriptedWorkerBridge bridge) => new(
         manifest,
         bridge,
         new RootPathResolver(),
         new FakeFeatureContextResolver(),
-        NullLogger<FeatureCodeGraphService>.Instance);
+        NullLogger<FeatureCodeGraphService>.Instance,
+        new HostInfoCache(NullLogger<HostInfoCache>.Instance));
 
     /// <summary>Context 1 is the special Workspace; any other context is the Feature <c>feat</c>.</summary>
     private sealed class RootPathResolver : IWorkspaceContextPathResolver

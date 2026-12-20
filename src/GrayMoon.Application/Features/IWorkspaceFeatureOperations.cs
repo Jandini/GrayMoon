@@ -5,9 +5,16 @@ namespace GrayMoon.Application.Features;
 public interface IWorkspaceFeatureOperations
 {
     /// <summary>
-    /// <paramref name="createCodeGraphIndex"/> starts a CodeGraph index in the new Feature root even when
-    /// <c>graymoon.json</c> does not turn CodeGraph on. The New Feature dialog passes its checkbox. Repair still
-    /// follows the definition switch.
+    /// <paramref name="createCodeGraphIndex"/> true starts a CodeGraph index in the new Feature root even when
+    /// <c>graymoon.json</c> does not turn CodeGraph on; false starts none. Null uses the default rule
+    /// (<c>FeatureCodeGraphService.ShouldIndexByDefaultAsync</c>: the CLI is installed and the switch is not
+    /// <c>false</c>), which is also what the New Feature dialog ticks; <c>gm_feature_create</c> passes null. The New
+    /// Feature dialog passes its checkbox. Repair still follows the definition switch.
+    /// <paramref name="watchCodeGraphBuild"/> false starts the index without following its build in the overlay
+    /// terminal, so the operation ends when the Feature is ready (MCP); the build goes on in the Worker either way.
+    /// <paramref name="selectAsWorkspaceContext"/> true (the New Feature dialog) stores the new Feature as the
+    /// Workspace's selected context, so the next page opened without <c>?context=</c> shows it. <c>gm_feature_create</c>
+    /// passes false: a Feature an AI agent creates never changes the context the person has selected.
     /// </summary>
     Task<CreateFeatureResult> CreateFeatureAsync(
         int workspaceId,
@@ -15,7 +22,9 @@ public interface IWorkspaceFeatureOperations
         WorkspaceFeatureBaseKindApplication baseKind,
         IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        bool createCodeGraphIndex = false);
+        bool? createCodeGraphIndex = null,
+        bool watchCodeGraphBuild = true,
+        bool selectAsWorkspaceContext = true);
 
     /// <summary>
     /// What the Remove Feature dialog shows when it opens: stored facts only, with no Worker command and no pull
@@ -228,6 +237,18 @@ public sealed class RemoveFeatureRepositoryPlan
 
     /// <summary>True when the Feature branch has a configured upstream, live from the Worker. Null when unknown.</summary>
     public bool? FeatureBranchHasUpstream { get; init; }
+
+    /// <summary>
+    /// True when Remove has a local Feature branch to delete: the Remove dialog offers (and ticks) "Delete local
+    /// branches" when any repository has one.
+    /// </summary>
+    public bool HasLocalFeatureBranchToDelete => FeatureBranchName is not null && FeatureBranchExists != false;
+
+    /// <summary>
+    /// True when the Feature branch was pushed (it has an upstream), so Remove has a remote Feature branch to delete. The
+    /// Remove dialog ticks "Delete remote branches" when any repository has one, and the wrap of <c>gm_merge</c> does the same.
+    /// </summary>
+    public bool HasRemoteFeatureBranchToDelete => FeatureBranchName is not null && FeatureBranchHasUpstream == true;
 
     /// <summary>Commits on the Feature branch not on its upstream, live from the Worker. Null when unknown.</summary>
     public int? FeatureBranchAheadOfUpstream { get; init; }

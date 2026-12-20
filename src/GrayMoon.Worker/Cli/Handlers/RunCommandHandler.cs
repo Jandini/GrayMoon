@@ -202,6 +202,7 @@ builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, E
         builder.Services.AddSingleton<ICommandHandler<AttachWorkspaceRepositoryRequest, AttachWorkspaceRepositoryResponse>, AttachWorkspaceRepositoryCommand>();
         builder.Services.AddSingleton<ICommandHandler<DiscardWorkspaceRootRequest, DiscardWorkspaceRootResponse>, DiscardWorkspaceRootCommand>();
         builder.Services.AddSingleton<ICommandHandler<WriteRepositoryFileRequest, WriteRepositoryFileResponse>, WriteRepositoryFileCommand>();
+        builder.Services.AddSingleton<ICommandHandler<PrepareLocalSettingsFileRequest, PrepareLocalSettingsFileResponse>, PrepareLocalSettingsFileCommand>();
         builder.Services.AddSingleton<IGitChangesMonitoring>(sp => sp.GetRequiredService<GitRepositoryWatcherManager>());
         builder.Services.AddSingleton<ICommandHandler<DetachRepositoriesRequest, DetachRepositoriesResponse>, DetachRepositoriesCommand>();
         builder.Services.AddSingleton<ICommandHandler<GetGitChangesMonitoringRequest, GetGitChangesMonitoringResponse>, GetGitChangesMonitoringCommand>();

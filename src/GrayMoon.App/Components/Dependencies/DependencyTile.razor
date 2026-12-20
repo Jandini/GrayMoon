@@ -1,0 +1,26 @@
+@using GrayMoon.App.Models
+@using GrayMoon.App.Services.Ui
+
+@* wwwroot/js/dependency-levels.js finds a tile by data-repository-id and marks its relation to the repository under the
+   pointer in data-relation. That attribute is never rendered from here, so a render can not overwrite it. *@
+<button type="button"
+        class="deps-tile @DependencyTypeUi.CssClass(Node.RepositoryType) @(IsSelected ? "deps-tile--selected" : "") @(IsMatch ? "deps-tile--match" : "")"
+        data-repository-id="@Node.RepositoryId"
+        title="@DependencyTypeUi.Tooltip(Node)"
+        aria-label="@DependencyTypeUi.Tooltip(Node)"
+        aria-pressed="@(IsSelected ? "true" : "false")"
+        @onclick="() => OnSelect.InvokeAsync(Node.RepositoryId)">
+    <span class="deps-tile__label">
+        @foreach (var part in DependencyTypeUi.BreakableParts(Node.RepositoryName))
+        {
+            <text>@part</text><wbr />
+        }
+    </span>
+</button>
+
+@code {
+    [Parameter, EditorRequired] public RepositoryDependencyNode Node { get; set; } = default!;
+    [Parameter] public bool IsSelected { get; set; }
+    [Parameter] public bool IsMatch { get; set; }
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+}

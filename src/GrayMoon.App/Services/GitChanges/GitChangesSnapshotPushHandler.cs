@@ -210,6 +210,8 @@ public sealed class GitChangesSnapshotPushHandler(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        // The entries were replaced above, so the context's Git Changes projection changed with this snapshot.
+        await ContextStateRevision.BumpAsync(db, contextId.Value.Value, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         notifier.Publish(notification.WorkspaceId, contextId.Value.Value);

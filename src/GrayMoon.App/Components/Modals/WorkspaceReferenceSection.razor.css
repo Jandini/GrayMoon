@@ -2,7 +2,7 @@
    The grid of tabs takes its height from this panel. */
 .workspace-reference-section {
     position: relative;
-    padding-bottom: 8rem;
+    padding-bottom: 10rem;
 }
 
 .workspace-reference-confirm {

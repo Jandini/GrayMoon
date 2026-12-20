@@ -262,13 +262,21 @@ text says "read only" (no hyphen); identifiers say `Reference`, never `ReadOnly`
 3. **Enforce in the service** - a check in a page or dialog alone does not
    protect REST and background callers.
 4. **Mode changes go through `IWorkspaceReferenceOperations`** - never set
-   `IsReference` or `Workspace.ReferenceDefault` directly. The facade takes the
-   structural Workspace lock, runs the activation check (unpushed commits in the
-   Workspace checkout or a Feature worktree refuse the change), writes the
-   database, then `graymoon.json`, then the recorded branch and commit.
+   `IsReference`, `SharedIsReference`, `LocalIsReference` or the
+   `ReferenceDefault` columns directly; `WorkspaceReferenceProjection` is their
+   only writer. The facade takes the structural Workspace lock and runs the
+   activation check (unpushed commits in the Workspace checkout or a Feature
+   worktree refuse the change) for every repository that becomes read only on
+   this computer, whichever file makes it so. Scope `Local` writes
+   `graymoon.local.json` first, then the database, then reconciles; scope
+   `Shared` writes the database, then `graymoon.json`, then the recorded branch
+   and commit. A local choice wins; `graymoon.json` is built from the shared
+   columns only. See "This computer's settings" in
+   `docs/architecture/03-data-model-and-persistence.md`.
 5. **Recording never fails the cause** - the branch and commit of a read only
-   repository are recorded in `graymoon.json` after a mode change, a pull or a
-   manual switch in the special context
+   repository are recorded after a mode change, a pull or a manual switch in
+   the special context: in `graymoon.local.json` when a local override makes it
+   read only, else in `graymoon.json`
    (`SetRepositoryReferenceRevisionsAsync`). A failed write is reported and the
    pull or switch still succeeds. Nothing is recorded from a Feature.
 6. **Features** - a snapshot has no Feature branch; every checkout in it is
@@ -675,7 +683,7 @@ uncommitted.
 
 ## Scrollbars are gray
 
-Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself (`.gm-ai-suggestion__body`). The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
+Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself: the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`, used by the AI suggestion text and the merge text on Agents. The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
 
 ## Unchecked checkboxes and radios are gray
 

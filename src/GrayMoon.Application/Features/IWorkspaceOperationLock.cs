@@ -41,6 +41,9 @@ public interface IWorkspaceLockedOperation
     CancellationToken CancellationToken { get; }
     void ReportProgress(string message);
 
+    /// <summary>Reports the whole progress record (stage, wait, repositories). The default keeps only the message.</summary>
+    void ReportProgress(OperationProgress progress) => ReportProgress(progress.Message);
+
     /// <summary>
     /// Runs <paramref name="work"/> as a phase the user may send to the background: while it runs the overlay offers
     /// Background instead of Abort. Background cancels only the token passed to <paramref name="work"/>, and this

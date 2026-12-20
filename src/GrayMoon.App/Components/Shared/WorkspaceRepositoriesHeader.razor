@@ -53,7 +53,7 @@
                              SelectedContextId="SelectedContextId"
                              SelectedContextIdChanged="OnSelectedContextChanged"
                              OnRequestRemoveFeature="OnRequestRemoveFeature"
-                             Disabled="@(IsSyncing || IsUpdating || IsPushing)">
+                             Disabled="@IsContextSelectorLocked">
             <FilterSearchInput Value="@(SearchTerm ?? string.Empty)"
                                ValueChanged="OnSearchValueChangedAsync"
                                InputId="workspace-repos-search"
@@ -467,6 +467,12 @@
     /// <summary>Repository updates the App has received for this Workspace and not yet applied. Shown only; never disables a button.</summary>
     [Parameter] public int AppTasksPendingCount { get; set; }
     [Parameter] public bool IsOverlayVisible { get; set; }
+    /// <summary>
+    /// True only while this page's own overlay job runs (this context's job or a structural one). The context selector
+    /// binds here, not to the busy flags: a job in another context, or one this tab started before switching, does not
+    /// lock it, because every job keeps the context it was queued with.
+    /// </summary>
+    [Parameter] public bool IsContextSelectorLocked { get; set; }
 
     [Parameter] public EventCallback OnShowRepositories { get; set; }
     [Parameter] public EventCallback OnPrepareWorkspace { get; set; }

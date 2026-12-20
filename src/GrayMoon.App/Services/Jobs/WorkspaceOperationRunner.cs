@@ -1,23 +1,32 @@
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Logging;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using Serilog.Context;
 
 namespace GrayMoon.App.Services.Jobs;
 
 /// <summary>
-/// Hierarchical process-wide lock: structural Workspace mutations block all contexts;
-/// ordinary mutations lock per <see cref="WorkspaceFeatureContextId"/> and may run concurrently.
+/// The hierarchical process-wide lock under <see cref="OperationCoordinator"/>: a structural operation locks the whole
+/// Workspace and blocks every context; a context operation locks only its context, so different contexts run
+/// concurrently. Its start methods are internal: production code starts work only through the coordinator
+/// (<c>OperationStartConventionTests</c>); readers use <see cref="IWorkspaceOperationRunner"/>.
 /// </summary>
-public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> logger)
-    : IWorkspaceOperationRunner, IWorkspaceOperationLock
+public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> logger, TimeProvider? timeProvider = null)
+    : IWorkspaceOperationRunner
 {
+    private static readonly OperationDescriptor UntypedDescriptor = new("workspace", OperationRisk.Local, Structural: true, "Working...");
+
     private readonly object _gate = new();
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<int, WorkspaceOperation> _structuralByWorkspace = new();
     private readonly ConcurrentDictionary<int, WorkspaceOperation> _contextByContextId = new();
     private readonly ConcurrentDictionary<int, ConcurrentDictionary<int, byte>> _contextIdsByWorkspace = new();
 
     public event Action? Changed;
+
+    /// <summary>Raised with the operation on every change of any operation, including its settling. Background thread.</summary>
+    internal event Action<WorkspaceOperation>? OperationChanged;
 
     public WorkspaceOperation? GetRunning(int workspaceId)
     {
@@ -26,7 +35,7 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
 
         if (_contextIdsByWorkspace.TryGetValue(workspaceId, out var set))
         {
-            foreach (var contextId in set.Keys)
+            foreach (var contextId in set.Keys.Order())
             {
                 if (_contextByContextId.TryGetValue(contextId, out var op))
                     return op;
@@ -35,6 +44,28 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
 
         return null;
     }
+
+    public IReadOnlyList<WorkspaceOperation> ListActive(int workspaceId)
+    {
+        var list = new List<WorkspaceOperation>();
+        if (_structuralByWorkspace.TryGetValue(workspaceId, out var structural))
+            list.Add(structural);
+        if (_contextIdsByWorkspace.TryGetValue(workspaceId, out var set))
+        {
+            foreach (var contextId in set.Keys.Order())
+            {
+                if (_contextByContextId.TryGetValue(contextId, out var op))
+                    list.Add(op);
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>The unsettled operation with this id, wherever it holds its lock.</summary>
+    internal WorkspaceOperation? Find(OperationId id) =>
+        _structuralByWorkspace.Values.FirstOrDefault(o => o.Id == id)
+        ?? _contextByContextId.Values.FirstOrDefault(o => o.Id == id);
 
     public WorkspaceOperation? GetRunningForContext(WorkspaceFeatureContextId contextId)
         => _contextByContextId.TryGetValue(contextId.Value, out var op) ? op : null;
@@ -49,38 +80,85 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
         => _contextByContextId.ContainsKey(contextId.Value);
 
     /// <summary>
-    /// Legacy entry: treated as a Workspace-structural lock so existing callers remain safe
-    /// until they migrate to context-scoped keys.
+    /// The one start: takes the lock <paramref name="scope"/> needs, or returns the operation that holds it. The work
+    /// runs on the thread pool; a null report marks a legacy delegate that reports no outcome.
     /// </summary>
-    public bool TryStart(
-        int workspaceId,
-        string operationKind,
+    internal bool TryStart(
+        OperationDescriptor descriptor,
+        OperationScope scope,
+        OperationActor actor,
         string overlayKey,
         string displayMessage,
-        Func<WorkspaceOperation, CancellationToken, Task> work,
-        out WorkspaceOperation operation)
-        => TryStartStructuralCore(workspaceId, operationKind, overlayKey, displayMessage, work, out operation);
-
-    public bool TryStartStructural(
-        int workspaceId,
-        string operationKind,
-        string overlayKey,
-        string displayMessage,
-        Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
-        out IWorkspaceLockedOperation operation)
+        Func<WorkspaceOperation, CancellationToken, Task<OperationOutcomeReport?>> work,
+        out WorkspaceOperation operation,
+        Action<WorkspaceOperation>? configure = null)
     {
-        var started = TryStartStructuralCore(
-            workspaceId,
-            operationKind,
-            overlayKey,
-            displayMessage,
-            async (op, ct) => await work(op, ct),
-            out var concrete);
-        operation = concrete;
-        return started;
+        var workspaceId = scope.WorkspaceId;
+        lock (_gate)
+        {
+            if (_structuralByWorkspace.TryGetValue(workspaceId, out var structural))
+            {
+                operation = structural;
+                return false;
+            }
+
+            WorkspaceOperation created;
+            Action releaseLock;
+            if (scope.ContextId is { } contextId)
+            {
+                if (_contextByContextId.TryGetValue(contextId.Value, out var existing))
+                {
+                    operation = existing;
+                    return false;
+                }
+
+                created = new WorkspaceOperation(descriptor, actor, workspaceId, overlayKey, displayMessage, contextId, _time);
+                _contextByContextId[contextId.Value] = created;
+                _contextIdsByWorkspace.GetOrAdd(workspaceId, _ => new ConcurrentDictionary<int, byte>())[contextId.Value] = 0;
+                releaseLock = () =>
+                {
+                    lock (_gate)
+                    {
+                        _contextByContextId.TryRemove(new KeyValuePair<int, WorkspaceOperation>(contextId.Value, created));
+                        if (_contextIdsByWorkspace.TryGetValue(workspaceId, out var wsSet))
+                        {
+                            wsSet.TryRemove(contextId.Value, out _);
+                            if (wsSet.IsEmpty)
+                                _contextIdsByWorkspace.TryRemove(workspaceId, out _);
+                        }
+                    }
+                };
+            }
+            else
+            {
+                if (HasAnyContextMutation(workspaceId))
+                {
+                    operation = GetRunning(workspaceId)!;
+                    return false;
+                }
+
+                created = new WorkspaceOperation(descriptor, actor, workspaceId, overlayKey, displayMessage, contextId: null, _time);
+                _structuralByWorkspace[workspaceId] = created;
+                releaseLock = () =>
+                {
+                    lock (_gate)
+                        _structuralByWorkspace.TryRemove(new KeyValuePair<int, WorkspaceOperation>(workspaceId, created));
+                };
+            }
+
+            operation = created;
+            created.Changed += () => RaiseChanged(created);
+            // Before the work can run or be cancelled: the coordinator's hooks (journal, holds).
+            configure?.Invoke(created);
+            _ = RunAsync(created, work, releaseLock);
+        }
+
+        Changed?.Invoke();
+        return true;
     }
 
-    public bool TryStartContext(
+    /// <summary>Test convenience: a context start of an untyped intent by a human.</summary>
+    internal bool TryStartContext(
         WorkspaceFeatureContextId contextId,
         int workspaceId,
         string operationKind,
@@ -89,116 +167,91 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
         Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
         out IWorkspaceLockedOperation operation)
     {
-        lock (_gate)
-        {
-            if (IsWorkspaceStructurallyBusy(workspaceId))
+        var started = TryStart(
+            UntypedDescriptor with { Intent = operationKind, Structural = false },
+            OperationScope.Context(workspaceId, contextId),
+            OperationActor.Human,
+            overlayKey,
+            displayMessage,
+            async (op, ct) =>
             {
-                operation = _structuralByWorkspace[workspaceId];
-                return false;
-            }
-
-            if (_contextByContextId.TryGetValue(contextId.Value, out var existing))
-            {
-                operation = existing;
-                return false;
-            }
-
-            var created = new WorkspaceOperation(
-                workspaceId, operationKind, overlayKey, displayMessage, contextId, isStructural: false);
-            if (!_contextByContextId.TryAdd(contextId.Value, created))
-            {
-                operation = _contextByContextId[contextId.Value];
-                created.Dispose();
-                return false;
-            }
-
-            var set = _contextIdsByWorkspace.GetOrAdd(workspaceId, _ => new ConcurrentDictionary<int, byte>());
-            set[contextId.Value] = 0;
-            operation = created;
-            created.Changed += RaiseChanged;
-            _ = RunAsync(created, work, releaseLock: () =>
-            {
-                _contextByContextId.TryRemove(contextId.Value, out _);
-                if (_contextIdsByWorkspace.TryGetValue(workspaceId, out var wsSet))
-                {
-                    wsSet.TryRemove(contextId.Value, out _);
-                    if (wsSet.IsEmpty)
-                        _contextIdsByWorkspace.TryRemove(workspaceId, out _);
-                }
-            });
-        }
-
-        RaiseChanged();
-        return true;
+                await work(op, ct);
+                return null;
+            },
+            out var concrete);
+        operation = concrete;
+        return started;
     }
 
-    private bool TryStartStructuralCore(
+    /// <summary>Test convenience: a structural start of an untyped intent by a human.</summary>
+    internal bool TryStartStructural(
+        int workspaceId,
+        string operationKind,
+        string overlayKey,
+        string displayMessage,
+        Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
+        out IWorkspaceLockedOperation operation)
+    {
+        var started = TryStart(workspaceId, operationKind, overlayKey, displayMessage, async (op, ct) => await work(op, ct), out var concrete);
+        operation = concrete;
+        return started;
+    }
+
+    /// <summary>Test convenience: a structural start of an untyped intent by a human.</summary>
+    internal bool TryStart(
         int workspaceId,
         string operationKind,
         string overlayKey,
         string displayMessage,
         Func<WorkspaceOperation, CancellationToken, Task> work,
         out WorkspaceOperation operation)
-    {
-        lock (_gate)
-        {
-            if (_structuralByWorkspace.TryGetValue(workspaceId, out var existingStructural))
+        => TryStart(
+            UntypedDescriptor with { Intent = operationKind },
+            OperationScope.Structural(workspaceId),
+            OperationActor.Human,
+            overlayKey,
+            displayMessage,
+            async (op, ct) =>
             {
-                operation = existingStructural;
-                return false;
-            }
-
-            if (HasAnyContextMutation(workspaceId))
-            {
-                operation = GetRunning(workspaceId)!;
-                return false;
-            }
-
-            var created = new WorkspaceOperation(
-                workspaceId, operationKind, overlayKey, displayMessage, contextId: null, isStructural: true);
-            if (!_structuralByWorkspace.TryAdd(workspaceId, created))
-            {
-                operation = _structuralByWorkspace[workspaceId];
-                created.Dispose();
-                return false;
-            }
-
-            operation = created;
-            created.Changed += RaiseChanged;
-            _ = RunAsync(created, async (op, ct) => await work((WorkspaceOperation)op, ct), releaseLock: () =>
-            {
-                _structuralByWorkspace.TryRemove(new KeyValuePair<int, WorkspaceOperation>(workspaceId, created));
-            });
-        }
-
-        RaiseChanged();
-        return true;
-    }
+                await work(op, ct);
+                return null;
+            },
+            out operation);
 
     /// <summary>
-    /// Runs the work and then ends the operation. The lock is released before the operation reports its final state,
-    /// so whoever reacts to "completed" can start the next operation at once and is not refused by a lock that is
-    /// about to go.
+    /// Runs the work and settles the operation, in a fixed order: record the outcome, release the lock, publish the
+    /// Settled state, complete <see cref="WorkspaceOperation.WhenCompleted"/>. The lock is released before anyone hears
+    /// "settled", so a listener can start the next operation at once.
     /// </summary>
     private Task RunAsync(
         WorkspaceOperation created,
-        Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
+        Func<WorkspaceOperation, CancellationToken, Task<OperationOutcomeReport?>> work,
         Action releaseLock)
         => Task.Run(async () =>
         {
-            var operationId = GrayMoonOperationContext.NewId();
-            using var operationScope = GrayMoonOperationContext.Begin(operationId);
-            using var operationProp = LogContext.PushProperty(GrayMoonLogProperties.OperationId, operationId);
+            using var operationScope = GrayMoonOperationContext.Begin(created.Id.Value);
+            using var operationProp = LogContext.PushProperty(GrayMoonLogProperties.OperationId, created.Id.Value);
             using var _ = TerminalSinkContext.Use(created.Terminal);
-            Action markEnded;
+            using var ambient = OperationAmbient.Enter(created);
+            OperationOutcomeReport report;
+            Exception? fault = null;
             try
             {
-                await work(created, created.CancellationToken);
-                markEnded = created.MarkCompleted;
+                report = await work(created, created.CancellationToken)
+                    ?? new OperationOutcomeReport(OperationOutcomeStatus.Succeeded, Unclassified: true);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                markEnded = created.MarkAborted;
+                if (created.CancelRequest is not null)
+                {
+                    report = new OperationOutcomeReport(created.AnyTargetChanged() ? OperationOutcomeStatus.Partial : OperationOutcomeStatus.Cancelled);
+                }
+                else
+                {
+                    // Not a user abort: a timeout or an internal token.
+                    fault = ex;
+                    report = OperationOutcomeReport.Failed("The operation was cancelled internally.");
+                }
             }
             catch (Exception ex)
             {
@@ -208,24 +261,44 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
                     created.WorkspaceId,
                     created.OperationKind,
                     ex.Message);
-                markEnded = () => created.MarkFaulted(ex);
+                fault = ex;
+                report = OperationOutcomeReport.Failed(ex.Message);
             }
+
+            // A failure after a Worker command was sent and its reply lost may have changed something: Unknown, and
+            // the operation needs recovery (contract section 6). A user's cancel keeps its own classification.
+            if (report.Status == OperationOutcomeStatus.Failed && created.ReplyLost)
+                report = report with { Status = OperationOutcomeStatus.Unknown };
 
             try
             {
+                created.RecordOutcome(report, fault);
+                if (created.BeforeRelease is { } beforeRelease)
+                {
+                    try
+                    {
+                        await beforeRelease(created);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Settling operation {OperationId} could not be recorded: {Message}", created.Id, ex.Message);
+                    }
+                }
+
                 releaseLock();
-                markEnded();
             }
             finally
             {
-                created.Changed -= RaiseChanged;
-                created.NotifySettled();
-                RaiseChanged();
+                created.PublishSettled();
             }
         });
 
     private bool HasAnyContextMutation(int workspaceId)
         => _contextIdsByWorkspace.TryGetValue(workspaceId, out var set) && !set.IsEmpty;
 
-    private void RaiseChanged() => Changed?.Invoke();
+    private void RaiseChanged(WorkspaceOperation operation)
+    {
+        OperationChanged?.Invoke(operation);
+        Changed?.Invoke();
+    }
 }

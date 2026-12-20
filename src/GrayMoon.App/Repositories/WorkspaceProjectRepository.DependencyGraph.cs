@@ -6,42 +6,6 @@ namespace GrayMoon.App.Repositories;
 
 public sealed partial class WorkspaceProjectRepository
 {
-    /// <summary>Returns the dependency graph for the workspace: nodes (projects with labels) and edges, across every Feature context. Prefer the context-scoped overload below.</summary>
-    public async Task<ProjectDependencyGraph> GetDependencyGraphAsync(int workspaceId, CancellationToken cancellationToken = default)
-    {
-        var projects = await GetByWorkspaceIdAsync(workspaceId, cancellationToken);
-        var edges = await GetDependencyEdgesAsync(workspaceId, cancellationToken);
-
-        var nodes = projects.Select(p => new ProjectDependencyNode(
-            p.ProjectId,
-            p.PackageId ?? p.ProjectName,
-            p.PackageId,
-            p.ProjectName,
-            p.Repository?.RepositoryName ?? "")).ToList();
-
-        var edgeList = edges.Select(e => new ProjectDependencyEdge(e.DependentProjectId, e.ReferencedProjectId)).ToList();
-
-        return new ProjectDependencyGraph(nodes, edgeList);
-    }
-
-    /// <summary>Returns the dependency graph for the workspace scoped to a single context (null reproduces the legacy, unscoped behavior above). Suitable for Cytoscape (nodes + edges).</summary>
-    public async Task<ProjectDependencyGraph> GetDependencyGraphAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken = default)
-    {
-        var projects = await GetByWorkspaceIdAsync(workspaceId, contextId, cancellationToken);
-        var edges = await GetDependencyEdgesAsync(workspaceId, contextId, cancellationToken);
-
-        var nodes = projects.Select(p => new ProjectDependencyNode(
-            p.ProjectId,
-            p.PackageId ?? p.ProjectName,
-            p.PackageId,
-            p.ProjectName,
-            p.Repository?.RepositoryName ?? "")).ToList();
-
-        var edgeList = edges.Select(e => new ProjectDependencyEdge(e.DependentProjectId, e.ReferencedProjectId)).ToList();
-
-        return new ProjectDependencyGraph(nodes, edgeList);
-    }
-
     /// <summary>Returns repository-level dependency graph (nodes = repos, edges = repo depends on repo) across every Feature context. Includes project-derived, file-config, and custom dependency edges. Prefer the context-scoped overload below.</summary>
     public async Task<RepositoryDependencyGraph> GetRepositoryDependencyGraphAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
@@ -84,12 +48,97 @@ public sealed partial class WorkspaceProjectRepository
     /// <summary>Returns repository-level dependency graph scoped to a single context (null reproduces the legacy, unscoped behavior above): the project graph, dependency levels and unmatched-dependency comparisons feeding it all read that context's own data, never a Feature falling back to the Workspace's shared rows. For Cytoscape.</summary>
     public async Task<RepositoryDependencyGraph> GetRepositoryDependencyGraphAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken = default)
     {
+        var loaded = await LoadContextDependencyEdgesAsync(workspaceId, contextId, cancellationToken);
+        if (loaded is null) return new RepositoryDependencyGraph([], []);
+
+        var levels = await GetContextDependencyLevelsAsync(loaded.Links, contextId, cancellationToken);
+        var repoNodes = loaded.Links
+            .Where(wr => wr.Repository != null && !string.IsNullOrEmpty(wr.Repository.RepositoryName))
+            .Select(wr => new RepositoryDependencyNode(
+                wr.RepositoryId,
+                wr.Repository!.RepositoryName!,
+                wr.RepositoryType,
+                levels.GetValueOrDefault(wr.WorkspaceRepositoryId),
+                wr.Role == WorkspaceRepositoryRole.Workspace))
+            .ToList();
+
+        var edgeList = loaded.EdgeSets.All.Select(e => new RepositoryDependencyEdge(e.DepRepoId, e.RefRepoId)).ToList();
+
+        return new RepositoryDependencyGraph(repoNodes, edgeList);
+    }
+
+    /// <summary>
+    /// Every reason <paramref name="dependentRepositoryId"/> depends directly on <paramref name="referencedRepositoryId"/>
+    /// in one context. Built from the same edge sets as the repository graph, so a pair has causes exactly when the graph
+    /// has its edge. Projects come first (tests after the others), then version files, then a custom dependency.
+    /// </summary>
+    public async Task<IReadOnlyList<RepositoryDependencyCause>> GetRepositoryDependencyCausesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int dependentRepositoryId,
+        int referencedRepositoryId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadContextDependencyEdgesAsync(workspaceId, contextId, cancellationToken);
+        var pair = (dependentRepositoryId, referencedRepositoryId);
+        if (loaded is null || !loaded.EdgeSets.All.Contains(pair))
+            return [];
+
+        var causes = new List<RepositoryDependencyCause>();
+        if (loaded.EdgeSets.ProjectDerived.Contains(pair) || loaded.EdgeSets.GeneratedPackage.Contains(pair))
+        {
+            var dependentIds = loaded.ProjectsById.Values.Where(p => p.RepositoryId == dependentRepositoryId).Select(p => p.ProjectId).ToList();
+            var referencedIds = loaded.ProjectsById.Values.Where(p => p.RepositoryId == referencedRepositoryId).Select(p => p.ProjectId).ToList();
+            var rows = await dbContext.ProjectDependencies
+                .AsNoTracking()
+                .Where(d => dependentIds.Contains(d.DependentProjectId) && referencedIds.Contains(d.ReferencedProjectId))
+                .Select(d => new { d.DependentProjectId, d.ReferencedProjectId, d.Version })
+                .ToListAsync(cancellationToken);
+            causes.AddRange(rows
+                .Select(row =>
+                {
+                    var dependent = loaded.ProjectsById[row.DependentProjectId];
+                    var referenced = loaded.ProjectsById[row.ReferencedProjectId];
+                    return new RepositoryDependencyCause(
+                        referenced.IsGenerated ? RepositoryDependencyCauseKind.GeneratedPackage : RepositoryDependencyCauseKind.Project,
+                        dependent.ProjectName,
+                        referenced.IsGenerated ? referenced.PackageId ?? referenced.ProjectName : referenced.ProjectName,
+                        row.Version,
+                        dependent.ProjectType == ProjectType.Test);
+                })
+                .Distinct()
+                .OrderBy(c => c.IsTest)
+                .ThenBy(c => c.DependentName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.ReferencedName, StringComparer.OrdinalIgnoreCase));
+        }
+
+        causes.AddRange(loaded.EdgeSets.VersionFiles
+            .Where(f => f.DepRepoId == dependentRepositoryId && f.RefRepoId == referencedRepositoryId)
+            .Select(f => f.FilePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .Select(path => new RepositoryDependencyCause(RepositoryDependencyCauseKind.VersionFile, path)));
+
+        if (loaded.EdgeSets.Custom.Contains(pair))
+            causes.Add(new RepositoryDependencyCause(RepositoryDependencyCauseKind.Custom));
+
+        return causes;
+    }
+
+    private sealed record ContextDependencyEdges(
+        List<WorkspaceRepositoryLink> Links,
+        Dictionary<int, WorkspaceProject> ProjectsById,
+        RepoDependencyEdgeSets EdgeSets);
+
+    /// <summary>The repositories, projects and edge sets of one context. Null when the workspace has no repositories.</summary>
+    private async Task<ContextDependencyEdges?> LoadContextDependencyEdgesAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken)
+    {
         var links = await dbContext.WorkspaceRepositories
             .AsNoTracking()
             .Include(wr => wr.Repository)
             .Where(wr => wr.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
-        if (links.Count == 0) return new RepositoryDependencyGraph(new List<RepositoryDependencyNode>(), new List<RepositoryDependencyEdge>());
+        if (links.Count == 0) return null;
 
         var (repoIdsInWorkspace, nameToRepoId, workspaceRoleRepoIds) = BuildGraphMembership(links);
 
@@ -111,14 +160,33 @@ public sealed partial class WorkspaceProjectRepository
             cancellationToken,
             contextId?.Value);
 
-        var repoNodes = links
-            .Where(wr => wr.Repository != null && !string.IsNullOrEmpty(wr.Repository.RepositoryName))
-            .Select(wr => new RepositoryDependencyNode(wr.RepositoryId, wr.Repository!.RepositoryName!, wr.RepositoryType))
-            .ToList();
+        return new ContextDependencyEdges(links, byProject, edgeSets);
+    }
 
-        var edgeList = edgeSets.All.Select(e => new RepositoryDependencyEdge(e.DepRepoId, e.RefRepoId)).ToList();
+    /// <summary>
+    /// Dependency levels by workspace repository id. The special Workspace (and the unscoped read) keeps them on the shared
+    /// link; a Feature has its own state rows, and a repository without one has no known level.
+    /// </summary>
+    private async Task<Dictionary<int, int?>> GetContextDependencyLevelsAsync(
+        List<WorkspaceRepositoryLink> links,
+        WorkspaceFeatureContextId? contextId,
+        CancellationToken cancellationToken)
+    {
+        if (contextId is { } id)
+        {
+            var isSpecialWorkspace = await dbContext.WorkspaceFeatureContexts
+                .AsNoTracking()
+                .AnyAsync(c => c.WorkspaceFeatureContextId == id.Value && c.Kind == WorkspaceFeatureContextKind.Workspace, cancellationToken);
+            if (!isSpecialWorkspace)
+            {
+                return await dbContext.WorkspaceRepositoryContextStates
+                    .AsNoTracking()
+                    .Where(s => s.WorkspaceFeatureContextId == id.Value)
+                    .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.DependencyLevel, cancellationToken);
+            }
+        }
 
-        return new RepositoryDependencyGraph(repoNodes, edgeList);
+        return links.ToDictionary(l => l.WorkspaceRepositoryId, l => l.DependencyLevel);
     }
 
     /// <summary>Returns referenced repository IDs derived from csproj and file-version config for the given dependent repository (implicit, non-custom edges).</summary>
@@ -299,6 +367,7 @@ public sealed partial class WorkspaceProjectRepository
         HashSet<(int DepRepoId, int RefRepoId)> ProjectDerived,
         HashSet<(int DepRepoId, int RefRepoId)> GeneratedPackage,
         HashSet<(int DepRepoId, int RefRepoId)> FileConfig,
+        List<(int DepRepoId, int RefRepoId, string FilePath)> VersionFiles,
         HashSet<(int DepRepoId, int RefRepoId)> Custom,
         List<(int DepRepoId, int RefRepoId)> All);
 
@@ -367,6 +436,7 @@ public sealed partial class WorkspaceProjectRepository
         }
 
         var fileConfigRepoEdges = new HashSet<(int DepRepoId, int RefRepoId)>();
+        var versionFiles = new List<(int DepRepoId, int RefRepoId, string FilePath)>();
         var configs = await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken);
 
         // Context-scoped "missing on disk" check (§7/AGENTS.md "Feature-context scoping") when a context was
@@ -416,6 +486,7 @@ public sealed partial class WorkspaceProjectRepository
                 if (referencedRepoId == dependentRepoId) continue;
                 if (IsEdgeIntoWorkspaceRole(workspaceRoleRepoIds, referencedRepoId)) continue;
                 fileConfigRepoEdges.Add((dependentRepoId, referencedRepoId));
+                versionFiles.Add((dependentRepoId, referencedRepoId, cfg.File!.FilePath));
             }
         }
 
@@ -430,6 +501,6 @@ public sealed partial class WorkspaceProjectRepository
             .Distinct()
             .ToList();
 
-        return new RepoDependencyEdgeSets(projectDerivedRepoEdges, generatedPackageRepoEdges, fileConfigRepoEdges, customRepoEdges, allRepoEdges);
+        return new RepoDependencyEdgeSets(projectDerivedRepoEdges, generatedPackageRepoEdges, fileConfigRepoEdges, versionFiles, customRepoEdges, allRepoEdges);
     }
 }

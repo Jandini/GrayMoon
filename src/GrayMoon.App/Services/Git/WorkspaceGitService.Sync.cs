@@ -481,8 +481,9 @@ public sealed partial class WorkspaceGitService
 
     /// <summary>
     /// For Feature contexts: when a repo's Feature PR is merged, replace context GitVersion with the
-    /// InformationalVersion of <c>origin/{default}</c> tip so Update Dependencies writes default-branch
-    /// version strings into higher-level csprojs (no checkout of main required).
+    /// InformationalVersion of the tip of <c>origin/{base}</c> (the parent branch the Feature was created from, else the
+    /// default branch) so Update Dependencies writes the merged version strings into higher-level csprojs (no checkout
+    /// of that branch required; its local branch must contain the remote tip).
     /// </summary>
     private async Task ApplyDefaultTipVersionsForMergedFeatureReposAsync(
         int workspaceId,
@@ -515,6 +516,17 @@ public sealed partial class WorkspaceGitService
         if (links.Count == 0)
             return;
 
+        // A Feature's pull request merges into the branch the Feature was created from (PullRequestBaseResolver), so the
+        // merged version is the one at that branch's tip; a repository without a recorded parent uses the default branch.
+        var linkIds = links.Select(l => l.WorkspaceRepositoryId).ToList();
+        var parentByLinkId = (await _dbContext.WorkspaceFeatureRepositories
+                .AsNoTracking()
+                .Where(r => r.WorkspaceFeatureContextId == contextId.Value && linkIds.Contains(r.WorkspaceRepositoryId))
+                .Select(r => new { r.WorkspaceRepositoryId, r.ParentBranchName })
+                .ToListAsync(cancellationToken))
+            .Where(r => !string.IsNullOrWhiteSpace(r.ParentBranchName))
+            .ToDictionary(r => r.WorkspaceRepositoryId, r => GrayMoon.App.Services.PullRequests.PullRequestBaseResolver.StripOrigin(r.ParentBranchName!));
+
         var workerArgs = await ResolveWorkerPathArgsAsync(workspaceId, contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
@@ -533,7 +545,7 @@ public sealed partial class WorkspaceGitService
             {
                 var response = await _workerBridge.SendCommandAsync(
                     "GetGitVersionAtDefaultTip",
-                    new { workspaceName = workspaceFolderName, repositoryName = repoName, workspaceRoot, workspaceRepositoryName },
+                    new { workspaceName = workspaceFolderName, repositoryName = repoName, workspaceRoot, workspaceRepositoryName, branch = parentByLinkId.GetValueOrDefault(link.WorkspaceRepositoryId) },
                     cancellationToken);
                 if (!response.Success || response.Data == null)
                 {
@@ -578,7 +590,7 @@ public sealed partial class WorkspaceGitService
 
             state.GitVersion = payload.Version;
             _logger.LogInformation(
-                "Feature context {ContextId}: set GitVersion for {Repo} from origin/{DefaultBranch} tip to {Version}",
+                "Feature context {ContextId}: set GitVersion for {Repo} from the origin/{Branch} tip to {Version}",
                 contextId.Value, repoName, payload.DefaultBranch, payload.Version);
         }
 

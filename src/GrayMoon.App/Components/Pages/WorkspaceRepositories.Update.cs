@@ -352,7 +352,8 @@ public sealed partial class WorkspaceRepositories
                     new UpdateAndPushObserver(
                         job.ReportProgress,
                         (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
-                        (errorLevel, msg) => SafeInvoke(() => SetLevelError(errorLevel, msg))),
+                        (errorLevel, msg) => SafeInvoke(() => SetLevelError(errorLevel, msg)),
+                        Report: job.ReportProgress),
                     ct));
 
             await ApplyUpdateAndPushExecutionResultAsync(result);

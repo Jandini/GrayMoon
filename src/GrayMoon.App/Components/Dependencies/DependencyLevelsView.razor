@@ -1,0 +1,80 @@
+@using GrayMoon.App.Models
+@using GrayMoon.App.Services.Ui
+@inject IJSRuntime Js
+@inject ILogger<DependencyLevelsView> Logger
+@implements IAsyncDisposable
+
+<div class="deps-levels @(Matches is null ? "" : "deps-levels--searching")" @ref="_container">
+    <div class="deps-levels__content">
+        @* Filled by wwwroot/js/dependency-levels.js. *@
+        <svg class="deps-levels__edges" aria-hidden="true"></svg>
+        @foreach (var band in Bands)
+        {
+            <section class="deps-levels__band" @key="band.Title">
+                <h3 class="deps-levels__title">@band.Title <span class="text-muted">@band.Nodes.Count @(band.Nodes.Count == 1 ? "repository" : "repositories")</span></h3>
+                <div class="deps-levels__tiles">
+                    @foreach (var node in band.Nodes)
+                    {
+                        <DependencyTile @key="node.RepositoryId"
+                                        Node="node"
+                                        IsSelected="@(node.RepositoryId == SelectedId)"
+                                        IsMatch="@(Matches?.Contains(node.RepositoryId) == true)"
+                                        OnSelect="OnSelect" />
+                    }
+                </div>
+            </section>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DependencyLevelBand> Bands { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<RepositoryDependencyEdge> Edges { get; set; } = [];
+    [Parameter] public int? SelectedId { get; set; }
+
+    /// <summary>The repositories the search found, and null without a search. The others are dimmed, never removed.</summary>
+    [Parameter] public IReadOnlySet<int>? Matches { get; set; }
+
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+
+    private ElementReference _container;
+    private IReadOnlyList<RepositoryDependencyEdge>? _sentEdges;
+    private IReadOnlyList<DependencyLevelBand>? _sentBands;
+    private int? _sentSelection;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // A search owns the highlighting while it runs; the selected tile keeps its outline.
+        var selection = Matches is null ? SelectedId : null;
+        var sendEdges = !ReferenceEquals(_sentEdges, Edges);
+        if (!sendEdges && ReferenceEquals(_sentBands, Bands) && _sentSelection == selection)
+            return;
+
+        (_sentEdges, _sentBands, _sentSelection) = (Edges, Bands, selection);
+        try
+        {
+            var edges = sendEdges ? Edges.Select(e => new[] { e.DependentRepositoryId, e.ReferencedRepositoryId }).ToList() : null;
+            await Js.InvokeVoidAsync("grayMoonDependencyLevels.update", _container, edges, selection);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is no browser to update.
+        }
+        catch (JSException ex)
+        {
+            Logger.LogWarning(ex, "Could not draw the dependency lines of the Levels view");
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("grayMoonDependencyLevels.detach", _container);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or InvalidOperationException or TaskCanceledException)
+        {
+            // The element, the circuit or the prerendered page is gone, and the script's listeners with it.
+        }
+    }
+}

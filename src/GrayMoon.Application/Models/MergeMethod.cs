@@ -36,4 +36,15 @@ public static class MergeMethodExtensions
 }
 
 /// <summary>Result of a merge attempt. Message is always GitHub's own error text on failure - GrayMoon never invents a reason.</summary>
-public sealed record MergeResult(bool Success, string? Message);
+/// <param name="MethodNotAllowed">GitHub refused the merge method itself (405), not the pull request.</param>
+public sealed record MergeResult(bool Success, string? Message, bool MethodNotAllowed = false);
+
+/// <summary>A pull request whose merge methods are asked for: an open one by number, or one not opened yet by its base branch.</summary>
+public sealed record MergeMethodRequest(int RepositoryId, int? PullRequestNumber, string? BaseBranch = null);
+
+/// <summary>
+/// The merge methods GitHub permits into a base branch: the repository's own switches, narrowed by the branch's rulesets.
+/// </summary>
+/// <param name="Default">What the merge dialog preselects: the first of squash, merge, rebase that is allowed. Null when none is.</param>
+/// <param name="RulesRead">False when the rulesets could not be read: GitHub may still refuse a method listed here.</param>
+public sealed record MergeMethodOptions(IReadOnlyList<MergeMethod> Allowed, MergeMethod? Default, bool RulesRead);

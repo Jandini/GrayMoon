@@ -1,4 +1,7 @@
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Queries;
+using GrayMoon.Application.Operations;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.JSInterop;
 
@@ -7,6 +10,8 @@ namespace GrayMoon.App.Components.Pages;
 public sealed partial class WorkspaceRepositories
 {
     private HubConnection? _hubConnection;
+
+    [Inject] private OperationCoordinator Operations { get; set; } = default!;
     private CancellationTokenSource? _fetchRepositoriesCts;
 
     private async Task OnAfterRenderRealtimeAsync(bool firstRender)
@@ -31,6 +36,13 @@ public sealed partial class WorkspaceRepositories
             {
                 if (workspaceId != WorkspaceId || !_isFeatureContext || _selectedContextId?.Value != contextId) return;
                 await RefreshFromSyncDebouncedAsync();
+            });
+            // A pull request of the shown context was opened, merged, closed or changed state, by this page, another
+            // tab, a merge run or an MCP tool: the visible rows are read again now instead of at the next poll.
+            _hubConnection.On<int, int>(WorkspacePullRequestService.PullRequestsChangedEvent, (workspaceId, contextId) =>
+            {
+                if (workspaceId != WorkspaceId || _selectedContextId?.Value != contextId) return Task.CompletedTask;
+                return RefreshPullRequestBadgesAsync(contextId);
             });
             _hubConnection.On<int, int, string>("RepositoryError", (workspaceId, repositoryId, msg) =>
             {
@@ -71,6 +83,36 @@ public sealed partial class WorkspaceRepositories
                 }
             });
             _ = WorkspaceSyncHubConnectionHelper.TryStartAsync(_hubConnection, Logger);
+        }
+    }
+
+    /// <summary>
+    /// Reads the visible rows again after <see cref="WorkspacePullRequestService.PullRequestsChangedEvent"/>, so a badge
+    /// changes as soon as its pull request row was stored. Not deferred to the end of a running job: the rows are only
+    /// re-read, as the page poll does every tick, and applied on the dispatcher for the context the event named.
+    /// </summary>
+    private async Task RefreshPullRequestBadgesAsync(int contextId)
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                if (_disposed || _selectedContextId?.Value != contextId)
+                    return;
+                await RefreshVisibleRowsAsync();
+                if (!_disposed && _selectedContextId?.Value == contextId)
+                    StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            // The page went away while the rows were read; the next page reads them itself.
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "Pull request badge refresh failed for workspace {WorkspaceId} context {ContextId}; the next poll shows it", WorkspaceId, contextId);
         }
     }
 
@@ -123,6 +165,22 @@ public sealed partial class WorkspaceRepositories
     }
 
     private void OnQueueStateChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>
+    /// An AI agent's operation in this Workspace: the grid follows it as it goes (debounced, since every step reports
+    /// progress) and reloads as soon as it ends, so what the agent merged, pushed or returned shows at once instead of
+    /// at the next sync event or poll. Raised on the coordinator's threads; the reload loads off the dispatcher and
+    /// applies on it.
+    /// </summary>
+    private void OnOperationChanged(OperationSnapshot snapshot)
+    {
+        if (_disposed || !AgentActivity.IsAgentOperationIn(snapshot, WorkspaceId))
+            return;
+        if (snapshot.State.IsFinished())
+            _ = RefreshFromSync();
+        else
+            _ = RefreshFromSyncDebouncedAsync();
+    }
 
     private void OnJobServiceChanged()
     {

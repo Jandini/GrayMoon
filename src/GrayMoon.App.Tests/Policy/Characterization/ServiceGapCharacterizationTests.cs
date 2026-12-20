@@ -63,6 +63,8 @@ public sealed class ServiceGapCharacterizationTests
     public async Task Prepare_workspace_with_null_repository_ids_is_allowed_on_a_tag()
     {
         await using var ctx = await PinnedAsync();
+        // Prepare fetches the bases before it creates a branch (sync before prepare, plan 4A.1).
+        ctx.WorkerBridge.Respond("FetchCommits", new GrayMoon.App.Models.Api.WorkerFetchCommitsResponse { Success = true });
         ctx.WorkerBridge.Respond("CreateBranch", new CreateBranchResponse { Success = true, CurrentBranch = "feature/prep", Branch = "feature/prep" });
         var special = await ctx.GetSpecialContextIdAsync();
 
@@ -84,6 +86,7 @@ public sealed class ServiceGapCharacterizationTests
 
         Assert.True(result.Success);
         Assert.Equal([ProducerName], RepositoryNames(ctx, "CreateBranch"));
+        Assert.NotEmpty(RepositoryNames(ctx, "FetchCommits"));
     }
 
     [Fact]

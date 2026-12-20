@@ -34,8 +34,9 @@ namespace GrayMoon.App.Services.Features;
 /// </list>
 /// <para>
 /// The stage never fails anything: a Worker or registry that cannot answer is logged and the next recompute or
-/// operation start resolves the versions. It ends after <see cref="MaxDuration"/> at the latest. When it has ended
-/// it announces the context once, so open pages show the versions.
+/// operation start resolves the versions. It ends after <see cref="MaxDuration"/> at the latest. After the versions
+/// are written it recomputes the context's dependency stats (the seed leaves them pending), and when it has ended it
+/// announces the context once, so open pages show the versions and the badges.
 /// </para>
 /// </remarks>
 public sealed class FeatureVersionStage(
@@ -104,6 +105,11 @@ public sealed class FeatureVersionStage(
             await using var scope = scopeFactory.CreateAsyncScope();
             var resolver = scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Versions.EffectiveVersionResolver>();
             await resolver.ResolveAsync(workspaceId, contextId, repositoryIds: null, bypassCache: false, timeout.Token);
+            // The badges compare against the versions just written: the seed left them pending, and nothing else
+            // recomputes this context before the held GitVersion syncs land. Inside the barrier, so no hook sync
+            // recompute of the context runs beside it.
+            await scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Workspaces.WorkspaceStateRecomputeScope>()
+                .RecomputeDependencyStatsAsync(workspaceId, contextId, timeout.Token);
         }
         catch (OperationCanceledException)
         {

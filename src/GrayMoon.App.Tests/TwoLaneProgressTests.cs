@@ -8,7 +8,7 @@ public sealed class TwoLaneProgressTests
     public void Shows_whichever_lane_reported_last()
     {
         var published = new List<string>();
-        var progress = new TwoLaneProgress(published.Add);
+        var progress = new TwoLaneProgress(p => published.Add(p.Message));
 
         progress.Update("Committing...\nLevel 2");
         progress.Push("Pushing...\nLevel 1");
@@ -21,7 +21,7 @@ public sealed class TwoLaneProgressTests
     public void Ending_a_lane_shows_the_other_lanes_latest_message()
     {
         var published = new List<string>();
-        var progress = new TwoLaneProgress(published.Add);
+        var progress = new TwoLaneProgress(p => published.Add(p.Message));
         progress.Update("Updating...\nLevel 3");
         progress.Push("Waiting for packages...\nLevel 2");
         published.Clear();
@@ -36,7 +36,7 @@ public sealed class TwoLaneProgressTests
     public void Ending_the_only_lane_publishes_nothing()
     {
         var published = new List<string>();
-        var progress = new TwoLaneProgress(published.Add);
+        var progress = new TwoLaneProgress(p => published.Add(p.Message));
 
         progress.EndUpdate();
         progress.EndPush();
@@ -49,7 +49,7 @@ public sealed class TwoLaneProgressTests
     {
         var inCallback = 0;
         var overlapped = false;
-        var progress = new TwoLaneProgress(_ =>
+        var progress = new TwoLaneProgress((OperationProgress _) =>
         {
             if (Interlocked.Increment(ref inCallback) > 1) overlapped = true;
             Thread.SpinWait(50);

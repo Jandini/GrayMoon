@@ -140,6 +140,8 @@ namespace GrayMoon.Worker.Services;
 [JsonSerializable(typeof(DiscardWorkspaceRootResponse))]
 [JsonSerializable(typeof(WriteRepositoryFileRequest))]
 [JsonSerializable(typeof(WriteRepositoryFileResponse))]
+[JsonSerializable(typeof(PrepareLocalSettingsFileRequest))]
+[JsonSerializable(typeof(PrepareLocalSettingsFileResponse))]
 [JsonSerializable(typeof(InitCodeGraphRequest))]
 [JsonSerializable(typeof(InitCodeGraphResponse))]
 [JsonSerializable(typeof(UninitCodeGraphRequest))]

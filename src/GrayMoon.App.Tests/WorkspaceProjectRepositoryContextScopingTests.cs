@@ -263,24 +263,6 @@ public sealed class WorkspaceProjectRepositoryContextScopingTests
             legacy.Edges.Select(e => (e.DependentRepositoryId, e.ReferencedRepositoryId)),
             scoped.Edges.Select(e => (e.DependentRepositoryId, e.ReferencedRepositoryId)));
     }
-
-    [Fact]
-    public async Task Characterization_GetDependencyGraphAsync_workspace_only_database_unaffected()
-    {
-        await using var ctx = await WorkspaceOnlyTestContext.CreateAsync();
-        await using var scope = ctx.CreateScope();
-        var repo = ctx.Repo(scope);
-
-        var legacy = await repo.GetDependencyGraphAsync(ctx.WorkspaceId);
-        var scoped = await repo.GetDependencyGraphAsync(ctx.WorkspaceId, (WorkspaceFeatureContextId?)new WorkspaceFeatureContextId(ctx.SpecialContextId));
-
-        Assert.Equal(
-            legacy.Nodes.Select(n => n.ProjectId).OrderBy(x => x),
-            scoped.Nodes.Select(n => n.ProjectId).OrderBy(x => x));
-        Assert.Equal(
-            legacy.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)),
-            scoped.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)));
-    }
 }
 
 /// <summary>

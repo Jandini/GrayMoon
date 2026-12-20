@@ -1,0 +1,47 @@
+.deps-levels {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+}
+
+.deps-levels__content {
+    position: relative;
+    min-height: 100%;
+    padding: 0.5rem 0.75rem 1rem;
+}
+
+/* Behind the tiles, so a line never covers a name. */
+.deps-levels__edges {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.deps-levels__band + .deps-levels__band {
+    margin-top: 1.1rem;
+}
+
+.deps-levels__title {
+    margin: 0 0 0.5rem;
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.deps-levels__title span {
+    margin-left: 0.35rem;
+    font-weight: 400;
+}
+
+.deps-levels__tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+    gap: 0.75rem;
+}
+
+.deps-levels--searching ::deep .deps-tile:not(.deps-tile--match) {
+    opacity: 0.25;
+}

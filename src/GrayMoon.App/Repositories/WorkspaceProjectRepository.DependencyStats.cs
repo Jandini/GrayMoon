@@ -61,18 +61,23 @@ public sealed partial class WorkspaceProjectRepository
         // A Feature row whose own GitVersion has not been computed yet cannot be compared against: its edges are
         // pending, never matched or mismatched. The special Workspace context never carries the flag.
         // A Feature without its own state row for a repository does not know that repository's version either; it is
-        // never the Workspace's (I6), so its edges are pending too.
+        // never the Workspace's (I6), so its edges are pending too. A row whose stored inheritance is valid for its HEAD
+        // (I10) is not pending: dependents use the inherited version, which does not need its own GitVersion.
         var contextStateFlags = await dbContext.WorkspaceRepositoryContextStates
             .AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == workspaceFeatureContextId)
-            .Select(s => new { s.WorkspaceRepositoryId, s.GitVersionPending })
+            .Select(s => new { s.WorkspaceRepositoryId, s.GitVersionPending, s.HeadCommit, s.EffectiveVersion, s.EffectiveVersionKind, s.EffectiveVersionCommitSha })
             .ToListAsync(cancellationToken);
         var linkIdsWithState = contextStateFlags.Select(s => s.WorkspaceRepositoryId).ToHashSet();
+        var pendingLinkIds = contextStateFlags
+            .Where(s => s.GitVersionPending == true
+                && !EffectiveVersionRules.IsInherited(s.EffectiveVersionKind, s.EffectiveVersion, s.EffectiveVersionCommitSha, s.HeadCommit))
+            .Select(s => s.WorkspaceRepositoryId)
+            .ToHashSet();
         var pendingRepoIds = isSpecialWorkspace
             ? new HashSet<int>()
             : links
-                .Where(l => !linkIdsWithState.Contains(l.WorkspaceRepositoryId)
-                    || contextStateFlags.Any(s => s.WorkspaceRepositoryId == l.WorkspaceRepositoryId && s.GitVersionPending == true))
+                .Where(l => !linkIdsWithState.Contains(l.WorkspaceRepositoryId) || pendingLinkIds.Contains(l.WorkspaceRepositoryId))
                 .Select(l => l.RepositoryId)
                 .ToHashSet();
 

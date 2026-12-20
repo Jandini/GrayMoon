@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
@@ -226,7 +226,7 @@ public sealed class BackgroundJobRefusedStartTests
     {
         var toast = new ToastService();
         using var jobs = new BackgroundJobService(
-            new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance),
+            TestCoordinator.Over(new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance)),
             toast,
             NullLogger<BackgroundJobService>.Instance);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -265,8 +265,8 @@ public sealed class BackgroundJobRefusedStartTests
         // Two circuits (browser tabs) share the process-wide runner.
         var toastA = new ToastService();
         var toastB = new ToastService();
-        using var tabA = new BackgroundJobService(runner, toastA, NullLogger<BackgroundJobService>.Instance);
-        using var tabB = new BackgroundJobService(runner, toastB, NullLogger<BackgroundJobService>.Instance);
+        using var tabA = new BackgroundJobService(TestCoordinator.Over(runner), toastA, NullLogger<BackgroundJobService>.Instance);
+        using var tabB = new BackgroundJobService(TestCoordinator.Over(runner), toastB, NullLogger<BackgroundJobService>.Instance);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondRan = false;
         var key = WorkspaceJobKeys.RepositoriesOverlayKey(4711);
