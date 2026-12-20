@@ -27,9 +27,25 @@ public interface IWorkspaceManifestService
     /// <summary>
     /// Replaces <c>versionFiles</c> in <c>graymoon.json</c> with the version configurations in the database and writes
     /// the file when it changed. Nothing else in the file changes. Does not create a git commit. Does nothing when the
-    /// Workspace has no Workspace repository; fails when the definition is missing or cannot be read.
+    /// Workspace has no Workspace repository; fails when the definition is missing or cannot be read. Writes only while
+    /// the file still has <paramref name="expectedSha256"/> (<see cref="WorkspaceVersionFilesState.Sha256"/> of the
+    /// check the caller acted on), so an edit made outside GrayMoon since then is never overwritten.
     /// </summary>
-    Task<OperationResult> WriteVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default);
+    Task<OperationResult> WriteVersionFilesAsync(int workspaceId, string? expectedSha256, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Compares <c>versionFiles</c> of the <c>graymoon.json</c> on disk (special Workspace) with the version
+    /// configurations in the database. Changes nothing. Never throws except for cancellation.
+    /// </summary>
+    Task<WorkspaceVersionFilesState> CheckVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Makes the version configurations equal to <c>versionFiles</c> on disk: adds and replaces like
+    /// <see cref="MergeVersionFilesFromDefinitionAsync"/> and also removes the configurations of linked repositories
+    /// the file does not list. The Workspace files themselves stay. Fails without changing anything when the file is
+    /// missing or cannot be read. Only on the user's explicit request.
+    /// </summary>
+    Task<OperationResult> ReloadVersionFilesFromDefinitionAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Merges version files of a Workspace definition into the database (Restore): the definition is the source of

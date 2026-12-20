@@ -1217,7 +1217,13 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<WorkspaceManifestDrift> DetectDriftAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
-    public Task<GrayMoon.Application.OperationResult> WriteVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+    public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesState> CheckVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<GrayMoon.Application.OperationResult> ReloadVersionFilesFromDefinitionAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<GrayMoon.Application.OperationResult> WriteVersionFilesAsync(int workspaceId, string? expectedSha256, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     public Task<IReadOnlyList<string>> MergeVersionFilesIntoDatabaseAsync(
