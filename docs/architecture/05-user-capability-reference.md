@@ -1120,13 +1120,23 @@ Tokens `{@Repo:branch}` and `{@Repo:commit}` apply in every Workspace. The out-o
 
 ### Version files in graymoon.json
 
-Version file configurations are stored in `graymoon.json` as `versionFiles`. After a configuration save, a configured file's removal and Update, the page calls `WriteVersionFilesAsync`, which replaces only `versionFiles` (entries of repositories not linked here are preserved). They come back into the database (file wins; entries of repositories not linked here are skipped) when:
+Version file configurations are stored in `graymoon.json` as `versionFiles`. After a configuration save and a configured file's removal the page calls `WriteVersionFilesAsync`, which replaces only `versionFiles` (entries of repositories not linked here are preserved). They come back into the database (file wins; entries of repositories not linked here are skipped) when:
 
 ```text
 a Sync includes the Workspace repository in the special context (ImportVersionFilesFromDefinitionAsync)
 a folder with a definition is imported with Import from disk (MergeVersionFilesIntoDatabaseAsync)
 a Workspace is restored (MergeVersionFilesIntoDatabaseAsync)
+the user clicks Reload from disk on the Files page (ReloadVersionFilesFromDefinitionAsync; the only one that also removes)
 ```
+
+The page compares the `graymoon.json` of the main Workspace checkout with the database (`CheckVersionFilesAsync`, also while a Feature is selected) when it opens, when the window gets the focus back (`AppActivityStateService.WindowFocused` / `BecameActive`), when the Worker comes back, and before a configuration save, a configured file's removal and Update. When they differ, a warning strip names the files that changed, are only on disk or are only in GrayMoon, with two buttons:
+
+```text
+Reload from disk         the configurations become those of the file; one the file does not list is removed, its file stays in the list
+Keep GrayMoon's version  versionFiles in the file are replaced, only while the file is still the one that was compared
+```
+
+Until the user chooses, the save, the removal and Update change nothing. The Configure dialog stays open with the typed pattern and shows the same message and buttons. A missing or unreadable `graymoon.json` shows the reason without buttons and blocks the same actions. Without a Workspace repository nothing is compared; with one, these actions need the Worker.
 
 Drift detection ignores them.
 

@@ -17,6 +17,8 @@ using IWorkspaceManifestService = GrayMoon.Application.WorkspaceManifest.IWorksp
 using WorkspaceManifestDrift = GrayMoon.Application.WorkspaceManifest.WorkspaceManifestDrift;
 using WorkspaceRepositoryReferenceRevisionChange = GrayMoon.Application.WorkspaceManifest.WorkspaceRepositoryReferenceRevisionChange;
 using WorkspaceRepositoryTagPinChange = GrayMoon.Application.WorkspaceManifest.WorkspaceRepositoryTagPinChange;
+using WorkspaceVersionFilesState = GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesState;
+using WorkspaceVersionFilesStatus = GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesStatus;
 
 /// <summary>
 /// Builds, writes and compares the Workspace definition (<c>graymoon.json</c>) and the managed <c>.gitignore</c>
@@ -40,6 +42,8 @@ public sealed class WorkspaceManifestService(
 
     public const string McpNeedsWorkspaceRepositoryMessage =
         "Letting AI agents use GrayMoon is a setting of the Workspace definition and needs a Workspace repository.";
+
+    public const string DefinitionChangedOnDiskMessage = "graymoon.json changed on disk. Nothing was written to it.";
 
     public const string DefinitionNotFoundMessage = "The Workspace definition was not found.";
 
@@ -152,7 +156,113 @@ public sealed class WorkspaceManifestService(
             .ToList();
     }
 
-    public async Task<OperationResult> WriteVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default)
+    public async Task<OperationResult> WriteVersionFilesAsync(
+        int workspaceId, string? expectedSha256, CancellationToken cancellationToken = default)
+    {
+        // The same gate as the recorded revisions: GrayMoon's own writes of the file do not conflict with each other.
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            if (args.WorkspaceRepositoryName is null)
+                return new OperationResult(true, NoWorkspaceRepositoryMessage);
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
+                workerBridge, args, manifestFile.FileName, cancellationToken);
+            if (read.Error is not null)
+                return OperationResult.Fail(read.Error);
+            if (!read.Found || string.IsNullOrWhiteSpace(read.Content))
+                return OperationResult.Fail(DefinitionNotFoundMessage);
+
+            var readSha = WorkspaceLocalSettings.Hash(read.Content);
+            if (!string.Equals(readSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                return OperationResult.Fail(DefinitionChangedOnDiskMessage);
+            if (!manifestFile.TryParse(read.Content, out var manifest, out var parseError) || manifest is null)
+                return OperationResult.Fail(parseError ?? "The Workspace definition could not be read.");
+
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var versionFiles = await WithUnlinkedEntriesAsync(
+                db, workspaceId, await BuildVersionFilesAsync(db, workspaceId, cancellationToken), manifest.VersionFiles, cancellationToken);
+            var content = manifestFile.Serialize(manifest with { VersionFiles = versionFiles.Count > 0 ? versionFiles : null });
+            if (string.Equals(content, read.Content.Replace("\r\n", "\n"), StringComparison.Ordinal))
+                return OperationResult.Ok();
+
+            // The file is updated in the working tree only. The user commits the Workspace repository.
+            var write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+                workerBridge, args, manifestFile.FileName, content, readSha, cancellationToken);
+
+            // The Worker reads text without its byte order mark but hashes the bytes: a file that has one is still
+            // the file that was read.
+            if (write is { Conflict: true, CurrentSha256: { } currentSha }
+                && string.Equals(currentSha, WorkspaceLocalSettings.Hash("\uFEFF" + read.Content), StringComparison.OrdinalIgnoreCase))
+            {
+                write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+                    workerBridge, args, manifestFile.FileName, content, currentSha, cancellationToken);
+            }
+
+            if (write.Conflict)
+                return OperationResult.Fail(DefinitionChangedOnDiskMessage);
+            return write.Error is null ? OperationResult.Ok() : OperationResult.Fail(write.Error);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Writing version files to the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return OperationResult.Fail(ex.Message);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<WorkspaceVersionFilesState> CheckVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            if (args.WorkspaceRepositoryName is null)
+                return new WorkspaceVersionFilesState(WorkspaceVersionFilesStatus.NoWorkspaceRepository);
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
+                workerBridge, args, manifestFile.FileName, cancellationToken);
+            if (read.Error is not null)
+                return new WorkspaceVersionFilesState(WorkspaceVersionFilesStatus.Unreadable) { Error = read.Error };
+            if (!read.Found)
+                return new WorkspaceVersionFilesState(WorkspaceVersionFilesStatus.Missing);
+            var content = read.Content ?? string.Empty;
+            if (!manifestFile.TryParse(content, out var manifest, out var parseError) || manifest is null)
+                return new WorkspaceVersionFilesState(WorkspaceVersionFilesStatus.Unreadable) { Error = parseError };
+
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var linkedNames = await LinkedRepositoryNamesAsync(db, workspaceId, cancellationToken);
+            var disk = VersionFilesByKey((manifest.VersionFiles ?? []).Where(f => linkedNames.Contains(f.Repository)));
+            var database = VersionFilesByKey(await BuildVersionFilesAsync(db, workspaceId, cancellationToken));
+
+            var changed = disk
+                .Where(p => database.TryGetValue(p.Key, out var lines) && !lines.SequenceEqual(p.Value, StringComparer.Ordinal))
+                .Select(p => p.Key)
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var onlyOnDisk = disk.Keys.Where(k => !database.ContainsKey(k)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            var onlyInGrayMoon = database.Keys.Where(k => !disk.ContainsKey(k)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            var differs = changed.Count > 0 || onlyOnDisk.Count > 0 || onlyInGrayMoon.Count > 0;
+            return new WorkspaceVersionFilesState(differs ? WorkspaceVersionFilesStatus.Differs : WorkspaceVersionFilesStatus.InSync)
+            {
+                Sha256 = WorkspaceLocalSettings.Hash(content),
+                Changed = changed,
+                OnlyOnDisk = onlyOnDisk,
+                OnlyInGrayMoon = onlyInGrayMoon,
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Comparing version files with the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return new WorkspaceVersionFilesState(WorkspaceVersionFilesStatus.Unreadable) { Error = ex.Message };
+        }
+    }
+
+    public async Task<OperationResult> ReloadVersionFilesFromDefinitionAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -169,33 +279,65 @@ public sealed class WorkspaceManifestService(
             if (!manifestFile.TryParse(read.Content, out var manifest, out var parseError) || manifest is null)
                 return OperationResult.Fail(parseError ?? "The Workspace definition could not be read.");
 
-            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-            var versionFiles = await WithUnlinkedEntriesAsync(
-                db, workspaceId, await BuildVersionFilesAsync(db, workspaceId, cancellationToken), manifest.VersionFiles, cancellationToken);
-            var content = manifestFile.Serialize(manifest with { VersionFiles = versionFiles.Count > 0 ? versionFiles : null });
-            if (string.Equals(content, read.Content.Replace("\r\n", "\n"), StringComparison.Ordinal))
-                return OperationResult.Ok();
-
-            // The file is updated in the working tree only. The user commits the Workspace repository.
-            return await WorkspaceRepositoryFileAccess.WriteAsync(
-                workerBridge, args, manifestFile.FileName, content, cancellationToken);
+            await ApplyVersionFilesToDatabaseAsync(workspaceId, manifest.VersionFiles ?? [], removeUnlisted: true, cancellationToken);
+            return OperationResult.Ok();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Writing version files to the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            logger.LogWarning(ex, "Reloading version files from the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
             return OperationResult.Fail(ex.Message);
         }
     }
+
+    /// <summary>
+    /// Pattern lines by <c>repository/path</c>. Entries without a path or lines are left out; the last of a duplicate
+    /// wins, as on import.
+    /// </summary>
+    private static Dictionary<string, IReadOnlyList<string>> VersionFilesByKey(IEnumerable<WorkspaceManifestVersionFile> files)
+    {
+        var result = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            var path = WorkspaceManifestVersionFile.NormalizePath(file.Path);
+            var lines = WorkspaceManifestVersionFile.SplitPattern(file.PatternText());
+            if (path.Length > 0 && lines.Count > 0)
+                result[$"{file.Repository}/{path}"] = lines;
+        }
+
+        return result;
+    }
+
+    private static async Task<HashSet<string>> LinkedRepositoryNamesAsync(
+        AppDbContext db, int workspaceId, CancellationToken cancellationToken) =>
+        (await db.WorkspaceRepositories
+            .AsNoTracking()
+            .Where(l => l.WorkspaceId == workspaceId && l.Repository != null)
+            .Select(l => l.Repository!.RepositoryName)
+            .ToListAsync(cancellationToken))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public async Task<IReadOnlyList<string>> MergeVersionFilesIntoDatabaseAsync(
         int workspaceId,
         IReadOnlyList<WorkspaceManifestVersionFile>? versionFiles,
         CancellationToken cancellationToken = default)
     {
-        var skipped = new List<string>();
         if (versionFiles is not { Count: > 0 })
-            return skipped;
+            return [];
 
+        return await ApplyVersionFilesToDatabaseAsync(workspaceId, versionFiles, removeUnlisted: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds and replaces version configurations from definition entries. With <paramref name="removeUnlisted"/> the
+    /// configurations of linked repositories that no entry names are removed in the same save; their files stay.
+    /// </summary>
+    private async Task<List<string>> ApplyVersionFilesToDatabaseAsync(
+        int workspaceId,
+        IReadOnlyList<WorkspaceManifestVersionFile> versionFiles,
+        bool removeUnlisted,
+        CancellationToken cancellationToken)
+    {
+        var skipped = new List<string>();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var repositoryIdsByName = (await db.WorkspaceRepositories
                 .AsNoTracking()
@@ -212,6 +354,7 @@ public sealed class WorkspaceManifestService(
             .Where(c => c.File!.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
 
+        var listed = new HashSet<WorkspaceFileVersionConfig>();
         foreach (var entry in versionFiles)
         {
             var path = WorkspaceManifestVersionFile.NormalizePath(entry.Path);
@@ -254,6 +397,15 @@ public sealed class WorkspaceManifestService(
             {
                 config.VersionPattern = pattern;
             }
+
+            listed.Add(config);
+        }
+
+        if (removeUnlisted)
+        {
+            var linkedIds = repositoryIdsByName.Values.ToHashSet();
+            db.WorkspaceFileVersionConfigs.RemoveRange(
+                configs.Where(c => !listed.Contains(c) && linkedIds.Contains(c.File!.RepositoryId)));
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -299,7 +451,7 @@ public sealed class WorkspaceManifestService(
     /// The version files to write: those of the database, plus the entries already in the file whose repository is not
     /// linked to the Workspace. Those could not be imported (see <see cref="MergeVersionFilesIntoDatabaseAsync"/>), so
     /// dropping them would lose them. An entry of a linked repository is not kept: the database is authoritative for it,
-    /// and Sync imports file-only entries before anything is written.
+    /// and <see cref="WriteVersionFilesAsync"/> runs only on a file the caller compared with the database.
     /// </summary>
     private static async Task<List<WorkspaceManifestVersionFile>> WithUnlinkedEntriesAsync(
         AppDbContext db,
@@ -311,12 +463,7 @@ public sealed class WorkspaceManifestService(
         if (fileEntries is not { Count: > 0 })
             return databaseFiles;
 
-        var linkedNames = (await db.WorkspaceRepositories
-                .AsNoTracking()
-                .Where(l => l.WorkspaceId == workspaceId && l.Repository != null)
-                .Select(l => l.Repository!.RepositoryName)
-                .ToListAsync(cancellationToken))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var linkedNames = await LinkedRepositoryNamesAsync(db, workspaceId, cancellationToken);
 
         var result = databaseFiles.ToList();
         foreach (var entry in fileEntries)
@@ -367,11 +514,9 @@ public sealed class WorkspaceManifestService(
                 // File-owned sections: the database has no copy of them, so the file's value is kept.
                 manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp, AgentSkills = existing.AgentSkills };
 
-                // Version files of repositories that are not linked here could not be imported; keep them in the file.
-                await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-                var versionFiles = await WithUnlinkedEntriesAsync(
-                    db, workspaceId, manifest.VersionFiles?.ToList() ?? [], existing.VersionFiles, cancellationToken);
-                manifest = manifest with { VersionFiles = versionFiles.Count > 0 ? versionFiles : null };
+                // The Files page is the only writer of versionFiles in an existing file, after it compared them with the
+                // database: an edit made outside GrayMoon must not be lost because a repository or the profile changed.
+                manifest = manifest with { VersionFiles = existing.VersionFiles };
             }
 
             var content = manifestFile.Serialize(manifest);

@@ -711,7 +711,7 @@ A Workspace has three persisted settings (`Type`, `VersioningMode`, `CiProvider`
 
 | Section | Owner | Meaning for new code |
 |---|---|---|
-| `workspace.profile`, `connectors`, `repositories`, `versionFiles` | DB | Rebuilt from the database by `BuildFromDatabaseAsync` on every authoritative write. Drift compares repositories, connectors and profile only. The Workspace name is the local folder and is never written; a leftover `workspace.name` is ignored and omitted on the next rewrite. |
+| `workspace.profile`, `connectors`, `repositories`, `versionFiles` | DB | Rebuilt from the database by `BuildFromDatabaseAsync` on every authoritative write, except `versionFiles`: an existing file keeps them, and only the Files page writes them (`WriteVersionFilesAsync`, after `CheckVersionFilesAsync`). Drift compares repositories, connectors and profile only. The Workspace name is the local folder and is never written; a leftover `workspace.name` is ignored and omitted on the next rewrite. |
 | `codegraph`, `ai`, repository `tag`/`commit` pins | File | No DB copy; `WriteAuthoritativeManifestAsync` copies them from the existing file; drift ignores them. |
 
 Rules:

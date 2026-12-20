@@ -32,6 +32,14 @@ public sealed class AppActivityStateService
     /// </summary>
     public event Action? BecameActive;
 
+    /// <summary>
+    /// Raised when the browser window gets the focus back, also when the tab stayed visible and
+    /// <see cref="State"/> never left Active - the user may have edited files in another program.
+    /// </summary>
+    public event Action? WindowFocused;
+
+    public void NotifyWindowFocused() => WindowFocused?.Invoke();
+
     public void SetState(AppActivityState state)
     {
         if (state == State)

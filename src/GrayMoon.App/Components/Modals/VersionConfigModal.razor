@@ -24,6 +24,7 @@
                     <button type="button" class="btn-close" @onclick="RequestCloseAsync"></button>
                 </div>
                 <div class="modal-body">
+                    @Notice
                     <p class="text-muted small mb-3">
                         Enter one version pattern per line. Each pattern is a line prefix followed by a token:
                         <code>@("{@repository}")</code> (GitVersion),
@@ -156,7 +157,7 @@
                     <button type="button"
                             class="btn btn-primary"
                             data-default-action
-                            disabled="@(selfReferencingTokens.Count > 0 || versioningRequiredTokens.Count > 0)"
+                            disabled="@(IsBusy || selfReferencingTokens.Count > 0 || versioningRequiredTokens.Count > 0)"
                             @onclick="SaveAsync">
                         Save
                     </button>
@@ -181,6 +182,10 @@
     [Parameter] public List<WorkspaceRepoItem> WorkspaceRepos { get; set; } = new();
     [Parameter] public string? CurrentPattern { get; set; }
     [Parameter] public bool UsesRepositoryVersioning { get; set; } = true;
+    /// <summary>A message above the editor, such as why the last Save was refused. The typed pattern stays.</summary>
+    [Parameter] public RenderFragment? Notice { get; set; }
+
+    [Parameter] public bool IsBusy { get; set; }
     [Parameter] public EventCallback<string> OnSaved { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
