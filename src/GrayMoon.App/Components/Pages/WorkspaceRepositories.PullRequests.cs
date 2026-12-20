@@ -296,7 +296,8 @@ public sealed partial class WorkspaceRepositories
             IReadOnlyList<CreatePullRequestResult> results;
             try
             {
-                results = await PullRequestOperations.CreateAsync(WorkspaceId, requests, progress, ct);
+                // With the context, the operation stores the new pull requests in its rows itself (a Feature's own projection).
+                results = await PullRequestOperations.CreateAsync(WorkspaceId, requests, progress, ct, jobContextId);
             }
             catch (OperationCanceledException)
             {
@@ -346,22 +347,7 @@ public sealed partial class WorkspaceRepositories
                 }
             }
 
-            var refreshedIds = results.Where(r => r.Success).Select(r => r.RepositoryId).ToList();
-            if (refreshedIds.Count > 0)
-            {
-                try
-                {
-                    // Context-aware: for a Feature this persists into that context's own PR projection instead
-                    // of the legacy per-link row (§3.2/item 6). RefreshFromSync below re-reads via the
-                    // context-aware Project(...) overlay, so no separate prByRepositoryId snapshot is needed here.
-                    await RefreshPullRequestsForContextAsync(refreshedIds, force: true, ct);
-                }
-                catch (Exception ex)
-                {
-                    Logger.LogDebug(ex, "Failed to refresh pull requests after creation");
-                }
-            }
-
+            // CreateAsync stored the new pull requests in the context's rows (as for MCP); the grid reads them again here.
             await InvokeAsync(async () =>
             {
                 if (_disposed) return;

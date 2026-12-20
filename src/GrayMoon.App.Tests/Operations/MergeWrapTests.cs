@@ -32,6 +32,7 @@ public sealed class MergeWrapEngineTests
     {
         public bool IsFeature { get; init; } = true;
         public string BaseBranch { get; init; } = Parent;
+        public bool UsesDependencyLevels { get; init; } = true;
 
         public Dictionary<int, MergeRepositoryFacts> Repos { get; } = [];
         public Dictionary<int, MergeRepositoryFacts> Main { get; } = [];
@@ -55,8 +56,8 @@ public sealed class MergeWrapEngineTests
         // IMergeSteps
         public Task<MergeContextFacts?> LoadAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
             Task.FromResult<MergeContextFacts?>(contextId == MainContext && IsFeature
-                ? new(false, Main.Values.ToList())
-                : new(IsFeature, Repos.Values.ToList()));
+                ? new(false, Main.Values.ToList(), UsesDependencyLevels)
+                : new(IsFeature, Repos.Values.ToList(), UsesDependencyLevels));
 
         public Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken) =>
             Task.FromResult<MergePullRequestLive?>(new(Repos[repositoryId].HeadCommit, true, "clean"));
@@ -167,6 +168,49 @@ public sealed class MergeWrapEngineTests
             ["open 2", "update-and-push 1", "merge 1", "pull 1", "refresh", "update-and-push 2", "merge 2", "pull 2", "refresh", "update-and-push main", "remove"],
             fakes.Log);
         Assert.Contains("The Feature was removed.", result.Summary);
+    }
+
+    /// <summary>
+    /// Regression (GrayMoon Workspace, Feature versions, 2026-12-21): a Basic Workspace stores no dependency level, so
+    /// the approved wrap opened both pull requests and then stopped with "the dependency level of the remaining pull
+    /// requests is unknown". Without levels every pull request merges in one wave, with no Update and Push.
+    /// </summary>
+    [Fact]
+    public async Task A_feature_of_a_workspace_without_dependency_levels_is_wrapped_in_one_wave_without_update_and_push()
+    {
+        var fakes = new Fakes { UsesDependencyLevels = false };
+        fakes.Repos[1] = fakes.Repos[1] with { Level = null };
+        fakes.Repos[2] = fakes.Repos[2] with { Level = null };
+        fakes.SeedMain();
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Null(plan.Refusal);
+        Assert.False(plan.Merge.UsesDependencyLevels);
+        // The base is not the default branch, but nothing uses another repository's package: nothing to update.
+        Assert.False(plan.UpdatesWorkspace);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
+        Assert.Equal(1, result.Waves);
+        // No level orders them, so the name order does: example-api (2), then example-core (1).
+        Assert.Equal(["open 2", "merge 2", "merge 1", "pull 2", "pull 1", "refresh", "remove"], fakes.Log);
+    }
+
+    /// <summary>
+    /// A Workspace with dependency levels where a repository's level was never computed: the wrap is refused at the plan,
+    /// before a person authorizes it and before any pull request is opened.
+    /// </summary>
+    [Fact]
+    public async Task A_wrap_with_a_pull_request_to_open_without_its_dependency_level_is_refused_before_anything_runs()
+    {
+        var fakes = new Fakes();
+        fakes.Repos[2] = fakes.Repos[2] with { Level = null };
+        fakes.SeedMain();
+
+        var (plan, result) = await WrapAsync(fakes);
+
+        Assert.Contains("example-api has no dependency level yet", plan.Refusal);
+        Assert.Null(result);
+        Assert.Empty(fakes.Log);
     }
 
     [Fact]

@@ -646,6 +646,35 @@ public sealed class McpMergeToolTests
         Assert.True(Assert.Single(f.Runs).Wrap);
     }
 
+    /// <summary>
+    /// Regression (GrayMoon Workspace, 2026-12-21): the person approved "one dependency level per wave, lowest first (level
+    /// unknown)" for a Basic Workspace, a run that could never merge. The plan now says the pull requests merge together
+    /// in one wave, and nothing is updated or pushed.
+    /// </summary>
+    [Fact]
+    public async Task A_wrap_without_dependency_levels_asks_to_merge_in_one_wave_and_never_says_level_unknown()
+    {
+        await using var f = await StartAsync();
+        var noLevels = Wrap.Merge with { UsesDependencyLevels = false, Targets = [.. Wrap.Merge.Targets.Select(t => t with { Level = null })] };
+        f.Wrap = Wrap with
+        {
+            Merge = noLevels,
+            PullRequestsToOpen = [.. Wrap.PullRequestsToOpen.Select(p => p with { Level = null })],
+            UpdatesWorkspace = false,
+        };
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Everything));
+
+        var receipt = await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = f.FeatureId, wrap = true, waitMs = 0 });
+        var stored = await f.PendingAsync();
+
+        Assert.Contains("Merge 2 pull requests (squash) together in one wave: this Workspace has no dependency levels (Basic profile)", stored.Summary);
+        Assert.Contains("so they have the merged work", stored.Summary);
+        Assert.DoesNotContain("level unknown", stored.Summary);
+        Assert.DoesNotContain("one dependency level per wave", stored.Summary);
+        Assert.DoesNotContain("Update and Push of the main checkouts", stored.Summary);
+        Assert.False(receipt.GetProperty("plan").GetProperty("dependencyLevels").GetBoolean());
+    }
+
     [Fact]
     public async Task A_wrap_takes_no_wave_limit_or_return_choice_and_a_refused_wrap_requests_nothing()
     {
