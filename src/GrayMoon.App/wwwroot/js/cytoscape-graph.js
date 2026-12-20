@@ -9,11 +9,9 @@
  * @param {number|string} [workspaceId] - Workspace id. Positions are not stored when this is missing.
  * @param {number|string|null} [contextId] - Feature context id. Null or empty keys the layout by workspace only.
  * @param {Array<string|number>} [repositoryIds] - Every repository id in this graph. Saved positions for other ids are dropped on the next drag.
- * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Notified after a drag is stored so the page can enable Reset layout.
- * @param {string} [explorerKind] - 'repository' (default) or 'project'.
- * @param {boolean} [restoreView] - Put back the selection and zoom the repository graph had when it was last destroyed.
+ * @param {{ invokeMethodAsync?: function }} [dotNetRef] - Told when a drag is stored (enables Reset) and when a node or the background is clicked.
  */
-window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef, explorerKind, restoreView) {
+window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, workspaceId, contextId, repositoryIds, dotNetRef) {
     var container = document.getElementById(containerId);
     if (!container || typeof cytoscape === 'undefined') return null;
 
@@ -143,8 +141,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             { selector: 'edge.deps-incoming', style: { 'line-color': theme.incoming, 'target-arrow-color': theme.incoming, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
             { selector: 'edge.deps-outgoing', style: { 'line-color': theme.outgoing, 'target-arrow-color': theme.outgoing, width: 2.5, opacity: 1, 'arrow-scale': 1.3, 'z-index': 4 } },
             { selector: 'edge.deps-both', style: { 'line-color': theme.text, 'target-arrow-color': theme.text } },
-            { selector: 'node.deps-selected', style: { 'border-color': theme.text, 'border-width': 3, 'z-index': 5 } },
-            { selector: '.deps-hidden', style: { display: 'none' } }
+            { selector: 'node.deps-selected', style: { 'border-color': theme.text, 'border-width': 3, 'z-index': 5 } }
         ],
         autounselectify: true,
         minZoom: 0.02,
@@ -191,18 +188,13 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
             cy.fit(20);
         }
     }
-    function showFirstView() {
-        if (!cy || cy.destroyed()) return;
-        fitToContainer();
-        if (view) explorer.restoreView(view);
-    }
     var layoutFinished = false;
     function finishLayout() {
         if (!cy || cy.destroyed()) return;
         restoreSavedPositions();
         if (layoutFinished) return;
         layoutFinished = true;
-        requestAnimationFrame(showFirstView);
+        requestAnimationFrame(fitToContainer);
     }
     // layoutstop is emitted on the layout, and these layouts finish inside run().
     layout.one('layoutstop', finishLayout);
@@ -273,11 +265,7 @@ window.renderCytoscapeGraph = function (containerId, nodes, edges, roots, worksp
         snapDraggedNodeAlignment(cy, event.target);
     });
 
-    var kind = explorerKind || 'repository';
-    var viewKey = '__cy_view_' + containerId;
-    var view = restoreView && kind === 'repository' ? window[viewKey] : null;
-    if (kind === 'repository') window[viewKey] = null;
-    var explorer = createDependencyExplorer(cy, container, dotNetRef, kind, function (v) { window[viewKey] = v; });
+    var explorer = createDependencyExplorer(cy, container, dotNetRef);
     window['__cy_explorer_' + containerId] = explorer;
     var resizeHandler = function () { requestAnimationFrame(explorer.resize); };
     window.addEventListener('resize', resizeHandler);
@@ -561,7 +549,7 @@ function showDependencyTypeLegend(cy, node) {
     var swatch = legend.querySelector('.deps-graph-legend__swatch');
     var text = legend.querySelector('.deps-graph-legend__label');
     if (swatch)
-        swatch.className = 'deps-graph-legend__swatch deps-graph-legend__swatch--' + type;
+        swatch.className = 'deps-graph-legend__swatch deps-graph-legend__swatch--' + type + ' dep-type--' + type;
     if (text) text.textContent = label;
     legend.hidden = false;
 }
@@ -571,8 +559,6 @@ function showDependencyTypeLegend(cy, node) {
  * @param {string} containerId - Id used when calling renderCytoscapeGraph
  */
 window.destroyCytoscapeGraph = function (containerId) {
-    var explorer = window['__cy_explorer_' + containerId];
-    if (explorer) explorer.dispose();
     window['__cy_explorer_' + containerId] = null;
     var cancelLegend = window['__cy_legend_' + containerId];
     window['__cy_legend_' + containerId] = null;
@@ -604,13 +590,13 @@ function dependencyGraphTheme(container) {
     };
 }
 
-/** Client-only navigation. Focus changes visibility, never the layout or persisted coordinates. */
-function createDependencyExplorer(cy, container, dotNetRef, kind, saveView) {
-    var panel = document.getElementById('deps-explorer-inspector');
-    var selected = null, hovered = null, focused = false, depth = 1, direction = 'both';
-    var history = [], cursor = -1, overviewViewport = null, pathStart = null, pathResult = null;
-    var collapsedSections = new Set();
-    var classes = 'deps-muted deps-incoming deps-outgoing deps-both deps-selected deps-hidden';
+/**
+ * Highlighting of the Graph view. The page owns the selection and the search; this script paints them, shows the
+ * direct neighbours of the node under the pointer, and reports clicks.
+ */
+function createDependencyExplorer(cy, container, dotNetRef) {
+    var selected = null, hovered = null, matches = null;
+    var classes = 'deps-muted deps-incoming deps-outgoing deps-both deps-selected';
 
     function walk(root, outgoing, maxDepth) {
         var seen = new Set([root.id()]), queue = [{ node: root, level: 0 }];
@@ -618,8 +604,7 @@ function createDependencyExplorer(cy, container, dotNetRef, kind, saveView) {
         for (var i = 0; i < queue.length; i++) {
             var item = queue[i];
             if (item.level >= maxDepth) continue;
-            var connected = item.node.connectedEdges();
-            connected.forEach(function (edge) {
+            item.node.connectedEdges().forEach(function (edge) {
                 if ((outgoing ? edge.source() : edge.target()).id() !== item.node.id()) return;
                 var next = outgoing ? edge.target() : edge.source();
                 edges = edges.union(edge);
@@ -632,281 +617,71 @@ function createDependencyExplorer(cy, container, dotNetRef, kind, saveView) {
         return { nodes: nodes, edges: edges };
     }
 
-    function neighborhood(root, maxDepth, dir) {
-        var empty = { nodes: cy.collection(root), edges: cy.collection() };
-        var incoming = dir === 'out' ? empty : walk(root, false, maxDepth);
-        var outgoing = dir === 'in' ? empty : walk(root, true, maxDepth);
-        return { nodes: incoming.nodes.union(outgoing.nodes), incoming: incoming.edges, outgoing: outgoing.edges };
-    }
-
     function paint() {
         if (cy.destroyed()) return;
-        var root = hovered || selected;
-        var scope = focused && selected ? neighborhood(selected, depth, direction) : null;
+        var root = hovered || (matches ? null : selected);
         cy.batch(function () {
             cy.elements().removeClass(classes);
-            if (scope) {
-                cy.elements().difference(scope.nodes.union(scope.incoming).union(scope.outgoing)).addClass('deps-hidden');
-            }
             if (root) {
-                var active = neighborhood(root, hovered ? 1 : depth, hovered ? 'both' : direction);
-                if (pathResult && !hovered) active = { nodes: pathResult.nodes, incoming: cy.collection(), outgoing: pathResult.edges };
-                cy.elements().difference(active.nodes.union(active.incoming).union(active.outgoing)).addClass('deps-muted');
-                active.incoming.addClass('deps-incoming');
-                active.outgoing.addClass('deps-outgoing');
-                active.incoming.intersection(active.outgoing).addClass('deps-both');
+                // The selection keeps everything it reaches visible; only its direct edges are colored.
+                var depth = hovered ? 1 : Infinity;
+                var usedBy = walk(root, false, depth), uses = walk(root, true, depth);
+                cy.elements().difference(usedBy.nodes.union(usedBy.edges).union(uses.nodes).union(uses.edges)).addClass('deps-muted');
+                var incoming = walk(root, false, 1).edges, outgoing = walk(root, true, 1).edges;
+                incoming.addClass('deps-incoming');
+                outgoing.addClass('deps-outgoing');
+                incoming.intersection(outgoing).addClass('deps-both');
                 root.addClass('deps-selected');
-                if (selected) selected.removeClass('deps-muted').addClass('deps-selected');
+            } else if (matches) {
+                cy.elements().filter(function (element) { return !element.isNode() || !matches.has(element.id()); }).addClass('deps-muted');
             }
+            if (selected) selected.removeClass('deps-muted').addClass('deps-selected');
         });
     }
 
-    function element(tag, text, className) {
-        var el = document.createElement(tag);
-        if (text !== undefined) el.textContent = text;
-        if (className) el.className = className;
-        return el;
+    /** Brings a node picked in the panel or the search into view without changing the zoom. */
+    function reveal(node) {
+        var box = node.renderedBoundingBox();
+        if (box.x1 < 0 || box.y1 < 0 || box.x2 > cy.width() || box.y2 > cy.height()) cy.center(node);
     }
-    // Match Changes/Documents: shared btn variants, shared icon-only viewer chrome,
-    // and 28px tree rows. All controls are still handled locally.
-    function button(text, fn, disabled, active) {
-        var b = element('button', text, active ? 'btn btn-sm btn-secondary text-nowrap' : 'btn btn-sm btn-outline-secondary text-nowrap');
-        b.type = 'button'; b.disabled = !!disabled;
-        if (active !== undefined) b.setAttribute('aria-pressed', String(active));
-        b.addEventListener('click', fn);
-        return b;
-    }
-    function iconButton(iconClass, label, fn, disabled) {
-        var b = element('button', undefined, 'git-diff-expand-btn');
-        b.type = 'button'; b.disabled = !!disabled;
-        b.title = label; b.setAttribute('aria-label', label);
-        var icon = element('i', undefined, iconClass);
-        icon.setAttribute('aria-hidden', 'true');
-        b.append(icon);
-        b.addEventListener('click', fn);
-        return b;
-    }
-    function navigationRow(text, fn, fullWidth) {
-        var row = element('button', undefined, 'git-changes-tree__row deps-explorer-row' + (fullWidth ? '' : ' deps-explorer-drill-row'));
-        row.type = 'button'; row.title = text;
-        var chevron = element('i', undefined, 'bi bi-chevron-right text-muted');
-        chevron.setAttribute('aria-hidden', 'true');
-        row.append(element('span', text, fullWidth ? 'git-changes-tree__label' : 'deps-explorer-drill-label'), chevron);
-        row.addEventListener('click', fn);
-        return row;
-    }
-    function group(title, nodes, sectionKey) {
-        var section = element('section', undefined, 'deps-explorer-section');
-        var expanded = !collapsedSections.has(sectionKey);
-        var header = element('button', undefined, 'git-changes-tree__row git-changes-tree__row--section deps-explorer-row');
-        header.type = 'button';
-        header.setAttribute('aria-expanded', String(expanded));
-        header.setAttribute('aria-controls', 'deps-explorer-' + sectionKey);
-        header.setAttribute('aria-label', title + ' (' + nodes.length + ')');
-        var label = element('span', undefined, 'git-changes-tree__label');
-        var icon = element('i', undefined, expanded ? 'bi bi-chevron-down text-muted' : 'bi bi-chevron-right text-muted');
-        icon.setAttribute('aria-hidden', 'true');
-        label.append(icon, document.createTextNode(title), element('span', String(nodes.length), 'git-changes-tree__count-badge'));
-        header.append(label); section.append(header);
-        var rows = element('div');
-        rows.id = 'deps-explorer-' + sectionKey;
-        rows.hidden = !expanded;
-        if (!nodes.length) rows.append(element('p', 'None in current graph', 'small text-muted mb-1'));
-        nodes.toArray().sort(function (a, b) { return a.data('fullName').localeCompare(b.data('fullName')); }).forEach(function (node) {
-            rows.append(navigationRow(node.data('fullName'), function () { select(node, true); }, true));
-        });
-        header.addEventListener('click', function () {
-            expanded = !expanded;
-            if (expanded) collapsedSections.delete(sectionKey); else collapsedSections.add(sectionKey);
-            header.setAttribute('aria-expanded', String(expanded));
-            icon.className = expanded ? 'bi bi-chevron-down text-muted' : 'bi bi-chevron-right text-muted';
-            rows.hidden = !expanded;
-        });
-        section.append(rows);
-        return section;
-    }
-    function fitScope() {
+
+    /** selectedId: a node id or null. matchIds: what the search found, or null without a search. */
+    function setState(selectedId, matchIds) {
         if (cy.destroyed()) return;
+        // The panel opening or closing has changed the room for the graph.
         cy.resize();
-        if (focused) cy.fit(cy.elements(':visible'), 45);
+        var node = selectedId === null ? null : cy.getElementById(selectedId);
+        var next = node && node.length ? node : null;
+        var moved = next && (!selected || selected.id() !== next.id());
+        selected = next;
+        matches = matchIds ? new Set(matchIds) : null;
+        paint();
+        if (moved) reveal(selected);
     }
-    function renderPanel() {
-        if (!panel) return;
-        var oldBody = panel.querySelector('.deps-explorer-body');
-        var scrollTop = oldBody ? oldBody.scrollTop : 0;
-        var activeElement = document.activeElement;
-        var hadFocus = panel.contains(activeElement);
-        var focusLabel = hadFocus && (activeElement.getAttribute('aria-label') || activeElement.title || activeElement.textContent);
-        panel.replaceChildren();
-        panel.hidden = !selected;
-        container.parentElement.classList.toggle('deps-explorer-open', !!selected);
-        cy.resize();
-        if (!selected) {
-            if (hadFocus) container.focus({ preventScroll: true });
-            return;
-        }
-        var top = element('div', undefined, 'git-diff-chrome');
-        var tools = element('div', undefined, 'git-diff-chrome__tools');
-        tools.append(iconButton('bi bi-chevron-left', 'Previous ' + kind, function () { navigateHistory(-1); }, cursor <= 0),
-            iconButton('bi bi-chevron-right', 'Next ' + kind, function () { navigateHistory(1); }, cursor >= history.length - 1),
-            element('span', 'Dependencies', 'small text-muted'));
-        var actions = element('div', undefined, 'git-diff-chrome__actions');
-        actions.append(iconButton('bi bi-x-lg', 'Close inspector', clear));
-        top.append(tools, actions);
-        var body = element('div', undefined, 'deps-explorer-body');
-        panel.append(top, body);
-        body.append(element('div', 'Selected ' + kind, 'small text-muted'),
-            element('div', selected.data('fullName'), 'deps-explorer-heading'),
-            element('p', dependencyTypeLabels[selected.data('nodeType')] || (kind === 'project' ? '.NET project' : 'Repository'), 'small text-muted mb-2'));
-        var mode = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
-        mode.append(button('Overview', function () { if (focused) setFocus(false); }, false, !focused),
-            button('Focus', function () { setFocus(true); }, false, focused));
-        body.append(mode);
-        var dirs = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
-        [['in','Used by'],['both','Both'],['out','Depends on']].forEach(function (d) {
-            dirs.append(button(d[1], function () { direction = d[0]; pathResult = null; refresh(); }, false, direction === d[0]));
-        });
-        body.append(dirs);
-        var levels = element('div', undefined, 'deps-explorer-controls git-diff-chrome__group');
-        [[1,'Direct'],[2,'2 levels'],[Infinity,'All levels']].forEach(function (d) {
-            levels.append(button(d[1], function () { depth = d[0]; pathResult = null; refresh(); }, false, depth === d[0]));
-        });
-        body.append(levels);
-        var allIn = walk(selected, false, Infinity).nodes.difference(selected);
-        var allOut = walk(selected, true, Infinity).nodes.difference(selected);
-        body.append(element('p', allIn.length + ' reachable dependents | ' + allOut.length + ' reachable dependencies', 'small mb-1'));
-        body.append(element('p', 'Counts and navigation are within the current graph filter. Arrows point from dependent to dependency.', 'small text-muted mb-1'));
-        var incoming = walk(selected, false, 1).nodes.difference(selected);
-        var outgoing = walk(selected, true, 1).nodes.difference(selected);
-        var inGroup = group('Used by', incoming, 'incoming');
-        var outGroup = group('Depends on', outgoing, 'outgoing');
-        body.append(inGroup, outGroup);
-        if (kind === 'repository' && dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function') {
-            var drill = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-            drill.append(element('div', 'Explore', 'git-changes-tree__row git-changes-tree__row--section'));
-            drill.append(navigationRow('Projects', function () {
-                dotNetRef.invokeMethodAsync('OnExploreRepository', selected.id()).catch(function () {});
-            }, false));
-            body.append(drill);
-        }
-        var path = element('section', undefined, 'deps-explorer-section d-flex flex-column align-items-start gap-1');
-        path.append(element('div', 'Dependency path', 'git-changes-tree__row git-changes-tree__row--section'));
-        path.append(button(pathStart ? 'Choose destination from graph' : 'Set as starting ' + kind, function () {
-            pathStart = selected; pathResult = null;
-            if (focused) setFocus(false); else refresh();
-        }));
-        if (pathStart) {
-            path.append(element('p', 'From: ' + pathStart.data('fullName'), 'small text-muted mb-1'));
-            path.append(button('Find directed path to selected', function () { findPath(); }, pathStart.id() === selected.id()));
-            path.append(button('Clear path', function () { pathStart = pathResult = null; refresh(); }));
-            if (pathResult) path.append(element('p', pathResult.found ? 'Shortest directed path | ' + pathResult.edges.length + ' edges' : 'No directed path in this graph.', 'small text-muted mb-1'));
-        }
-        body.append(path);
-        body.scrollTop = scrollTop;
-        if (hadFocus) {
-            var matching = Array.from(panel.querySelectorAll('button:not(:disabled)')).find(function (b) {
-                return (b.getAttribute('aria-label') || b.title || b.textContent) === focusLabel;
-            });
-            if (matching) matching.focus({ preventScroll: true });
-            else container.focus({ preventScroll: true });
-        }
-    }
-    function findPath() {
-        pathResult = dependencyShortestPath(cy, pathStart, selected);
-        refresh();
-    }
-    function refresh() { paint(); renderPanel(); fitScope(); }
-    function select(node, record) {
-        if (!node || !node.length) return;
-        if (record && (!selected || selected.id() !== node.id())) {
-            history = history.slice(0, cursor + 1);
-            history.push(node.id()); cursor = history.length - 1;
-        }
-        selected = node; hovered = null; pathResult = null;
-        refresh();
-    }
-    function navigateHistory(offset) {
-        var next = cursor + offset;
-        if (next < 0 || next >= history.length) return;
-        cursor = next; select(cy.getElementById(history[cursor]), false);
-    }
-    function setFocus(value) {
-        if (!selected) return;
-        if (value && !focused) overviewViewport = { zoom: cy.zoom(), pan: Object.assign({}, cy.pan()) };
-        var restore = !value && focused ? overviewViewport : null;
-        if (restore) overviewViewport = null;
-        focused = value; pathResult = null;
-        cy.autoungrabify(focused);
-        refresh();
-        if (restore) cy.viewport(restore);
-        else if (!focused) cy.fit(20);
-    }
+
     /** The viewport depends on the container size, so the window's new size gets a new fit. */
     function resize() {
         if (cy.destroyed()) return;
-        overviewViewport = null;
-        if (focused) { fitScope(); return; }
         cy.resize();
         cy.fit(20);
     }
-    function restoreView(view) {
-        select(cy.getElementById(view.selectedId), true);
-        if (!selected) return;
-        cy.viewport(view.viewport);
-    }
-    function clear() {
-        if (focused) setFocus(false);
-        selected = hovered = pathStart = pathResult = null;
-        history = []; cursor = -1; depth = 1; direction = 'both';
-        refresh();
+
+    function report(id) {
+        if (dotNetRef && typeof dotNetRef.invokeMethodAsync === 'function')
+            dotNetRef.invokeMethodAsync('OnGraphNodeSelected', id).catch(function () { /* the page is gone */ });
     }
 
     cy.on('mouseover', 'node', function (event) { hovered = event.target; paint(); });
     cy.on('mouseout', 'node', function (event) {
         if (hovered && hovered.id() === event.target.id()) { hovered = null; paint(); }
     });
-    cy.on('tap', 'node', function (event) { select(event.target, true); });
-    cy.on('tap', function (event) { if (event.target === cy && !focused) clear(); });
-    function onKey(event) {
-        if (event.key === 'Escape' && selected && !event.defaultPrevented) {
-            if (focused) setFocus(false); else clear();
-        }
-    }
-    container.parentElement.addEventListener('keydown', onKey);
-    return { resize: resize, restoreView: restoreView, dispose: function () {
-        if (kind === 'repository' && selected) {
-            saveView({ selectedId: selected.id(), viewport: (focused && overviewViewport) || { zoom: cy.zoom(), pan: Object.assign({}, cy.pan()) } });
-        }
-        if (container.parentElement) {
-            container.parentElement.removeEventListener('keydown', onKey);
-            container.parentElement.classList.remove('deps-explorer-open');
-        }
-        if (panel) { panel.hidden = true; panel.replaceChildren(); }
-    }};
+    cy.on('tap', 'node', function (event) { report(event.target.id()); });
+    cy.on('tap', function (event) { if (event.target === cy && selected) report(null); });
+    return { resize: resize, setState: setState };
 }
 
-
-/** Breadth-first search over outgoing edges; reconstruct only the shortest directed path. */
-function dependencyShortestPath(cy, start, end) {
-    var predecessor = new Map(), queue = [start], seen = new Set([start.id()]);
-    for (var i = 0; i < queue.length && !seen.has(end.id()); i++) {
-        var node = queue[i];
-        node.connectedEdges().forEach(function (edge) {
-            if (edge.source().id() !== node.id()) return;
-            var next = edge.target();
-            if (seen.has(next.id())) return;
-            seen.add(next.id());
-            predecessor.set(next.id(), edge);
-            queue.push(next);
-        });
-    }
-    var nodes = cy.collection(end), edges = cy.collection();
-    if (!seen.has(end.id())) return { found: false, nodes: nodes, edges: edges };
-    for (var current = end; current.id() !== start.id();) {
-        var edge = predecessor.get(current.id());
-        edges = edges.union(edge);
-        current = edge.source();
-        nodes = nodes.union(current);
-    }
-    return { found: true, nodes: nodes, edges: edges };
-}
+/** Shows the page's selection and search matches in a rendered graph. Ids are strings; null means none. */
+window.setDependencyGraphState = function (containerId, selectedId, matchIds) {
+    var explorer = window['__cy_explorer_' + containerId];
+    if (explorer) explorer.setState(selectedId, matchIds);
+};

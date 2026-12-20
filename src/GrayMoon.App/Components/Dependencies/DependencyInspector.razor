@@ -1,0 +1,195 @@
+@using GrayMoon.App.Models
+@using GrayMoon.App.Repositories
+@using GrayMoon.App.Services.Jobs
+@using GrayMoon.App.Services.Ui
+@using GrayMoon.Application.Features
+@inject IScopedServiceExecutor ScopedExecutor
+@inject ILogger<DependencyInspector> Logger
+@implements IDisposable
+
+<aside class="deps-inspector" aria-label="Selected repository">
+    <div class="git-diff-chrome">
+        <div class="git-diff-chrome__tools">
+            <button type="button" class="git-diff-expand-btn" title="Previous repository" aria-label="Previous repository" disabled="@(!CanGoBack)" @onclick="OnBack"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+            <button type="button" class="git-diff-expand-btn" title="Next repository" aria-label="Next repository" disabled="@(!CanGoForward)" @onclick="OnForward"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+            <span class="small text-muted">Dependencies</span>
+        </div>
+        <div class="git-diff-chrome__actions">
+            <button type="button" class="git-diff-expand-btn" title="Close" aria-label="Close" @onclick="OnClose"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+        </div>
+    </div>
+    <div class="deps-inspector__body">
+        <div class="deps-inspector__heading">@Selected.RepositoryName</div>
+        <p class="small text-muted mb-1">@DependencyTypeUi.Describe(Selected)</p>
+        <p class="small mb-1">Used by @_allUsedBy in total | Depends on @_allDependsOn in total</p>
+
+        @DirectSection(UsedByTitle, Explorer.UsedBy(Selected.RepositoryId), id => (id, Selected.RepositoryId))
+        @DirectSection(DependsOnTitle, Explorer.DependsOn(Selected.RepositoryId), id => (Selected.RepositoryId, id))
+
+        <section class="deps-inspector__section">
+            @SectionHeader(IndirectTitle, _indirect.Count)
+            @if (!_collapsedSections.Contains(IndirectTitle))
+            {
+                @foreach (var dependency in _indirect)
+                {
+                    var id = dependency.Node.RepositoryId;
+                    var shown = _shownReasons.Contains(id);
+                    <div class="git-changes-tree__row deps-inspector__row" @key="id">
+                        <button type="button" class="deps-inspector__name" title="@dependency.Node.RepositoryName" @onclick="() => OnSelect.InvokeAsync(id)">@dependency.Node.RepositoryName</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary deps-inspector__why" aria-expanded="@(shown ? "true" : "false")" aria-label="@($"Why {dependency.Node.RepositoryName}?")" @onclick="() => Toggle(_shownReasons, id)">Why?</button>
+                    </div>
+                    @if (shown)
+                    {
+                        <p class="deps-inspector__cause">through @string.Join(", ", dependency.Through.Select(n => n.RepositoryName))</p>
+                    }
+                }
+            }
+        </section>
+    </div>
+</aside>
+
+@code {
+    private const string UsedByTitle = "Used by";
+    private const string DependsOnTitle = "Depends on";
+    private const string IndirectTitle = "Depends on indirectly";
+
+    [Parameter, EditorRequired] public int WorkspaceId { get; set; }
+    [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
+    [Parameter, EditorRequired] public RepositoryDependencyExplorer Explorer { get; set; } = default!;
+    [Parameter, EditorRequired] public RepositoryDependencyNode Selected { get; set; } = default!;
+    [Parameter] public bool CanGoBack { get; set; }
+    [Parameter] public bool CanGoForward { get; set; }
+    [Parameter] public EventCallback OnBack { get; set; }
+    [Parameter] public EventCallback OnForward { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+
+    private readonly HashSet<string> _collapsedSections = [];
+    private readonly HashSet<int> _shownReasons = [];
+    private readonly HashSet<(int Dependent, int Referenced)> _expanded = [];
+    private readonly HashSet<(int Dependent, int Referenced)> _loading = [];
+    private readonly HashSet<(int Dependent, int Referenced)> _failed = [];
+    private readonly Dictionary<(int Dependent, int Referenced), IReadOnlyList<RepositoryDependencyCause>> _causes = [];
+    private IReadOnlyList<IndirectDependency> _indirect = [];
+    private int _allUsedBy;
+    private int _allDependsOn;
+    private RepositoryDependencyExplorer? _loadedFor;
+    private int _loadedSelection;
+
+    /// <summary>Changes with the graph. Causes read for an older one (another context) are dropped.</summary>
+    private int _generation;
+
+    private bool _disposed;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_loadedFor, Explorer))
+        {
+            _generation++;
+            _expanded.Clear();
+            _loading.Clear();
+            _failed.Clear();
+            _causes.Clear();
+        }
+        else if (_loadedSelection == Selected.RepositoryId)
+        {
+            return;
+        }
+
+        _loadedFor = Explorer;
+        _loadedSelection = Selected.RepositoryId;
+        _shownReasons.Clear();
+        _indirect = Explorer.IndirectDependencies(Selected.RepositoryId);
+        _allUsedBy = Explorer.CountAllUsedBy(Selected.RepositoryId);
+        _allDependsOn = Explorer.CountAllDependsOn(Selected.RepositoryId);
+    }
+
+    private RenderFragment SectionHeader(string title, int count) =>
+        @<button type="button" class="git-changes-tree__row git-changes-tree__row--section deps-inspector__row" aria-expanded="@(_collapsedSections.Contains(title) ? "false" : "true")" @onclick="() => Toggle(_collapsedSections, title)">
+            <span class="git-changes-tree__label"><i class="bi @(_collapsedSections.Contains(title) ? "bi-chevron-right" : "bi-chevron-down") text-muted" aria-hidden="true"></i>@title<span class="git-changes-tree__count-badge">@count</span></span>
+        </button>;
+
+    private RenderFragment DirectSection(string title, IReadOnlyList<RepositoryDependencyNode> nodes, Func<int, (int Dependent, int Referenced)> pairOf) =>
+        @<section class="deps-inspector__section">
+            @SectionHeader(title, nodes.Count)
+            @if (!_collapsedSections.Contains(title))
+            {
+                @foreach (var node in nodes)
+                {
+                    var pair = pairOf(node.RepositoryId);
+                    var expanded = _expanded.Contains(pair);
+                    <div class="git-changes-tree__row deps-inspector__row" @key="pair">
+                        <button type="button" class="git-diff-expand-btn" title="Show where this dependency comes from" aria-label="@($"Show where the dependency with {node.RepositoryName} comes from")" aria-expanded="@(expanded ? "true" : "false")" @onclick="() => ToggleCausesAsync(pair)"><i class="bi @(expanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i></button>
+                        <button type="button" class="deps-inspector__name" title="@node.RepositoryName" @onclick="() => OnSelect.InvokeAsync(node.RepositoryId)">@node.RepositoryName</button>
+                    </div>
+                    @if (expanded)
+                    {
+                        @Causes(pair)
+                    }
+                }
+            }
+        </section>;
+
+    private RenderFragment Causes((int Dependent, int Referenced) pair) =>
+        @<div>
+            @if (_failed.Contains(pair))
+            {
+                <p class="deps-inspector__cause">Could not load where this comes from. Close and open the row to try again.</p>
+            }
+            else if (!_causes.TryGetValue(pair, out var causes))
+            {
+                <p class="deps-inspector__cause">Loading...</p>
+            }
+            else if (causes.Count == 0)
+            {
+                <p class="deps-inspector__cause">This dependency no longer exists. Open the page again to refresh it.</p>
+            }
+            else
+            {
+                @foreach (var cause in causes)
+                {
+                    <p class="deps-inspector__cause">@DependencyTypeUi.Describe(cause)</p>
+                }
+            }
+        </div>;
+
+    private static void Toggle<T>(HashSet<T> set, T value)
+    {
+        if (!set.Remove(value))
+            set.Add(value);
+    }
+
+    private async Task ToggleCausesAsync((int Dependent, int Referenced) pair)
+    {
+        if (_expanded.Remove(pair))
+        {
+            _failed.Remove(pair);
+            return;
+        }
+
+        _expanded.Add(pair);
+        if (_causes.ContainsKey(pair) || !_loading.Add(pair))
+            return;
+
+        var generation = _generation;
+        var (workspaceId, contextId) = (WorkspaceId, ContextId);
+        try
+        {
+            // A scope of its own: the page may be loading through the circuit's DbContext at the same time.
+            var causes = await ScopedExecutor.ExecuteAsync<WorkspaceProjectRepository, IReadOnlyList<RepositoryDependencyCause>>(
+                repository => repository.GetRepositoryDependencyCausesAsync(workspaceId, contextId, pair.Dependent, pair.Referenced));
+            if (_disposed || generation != _generation) return;
+            _causes[pair] = causes;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not load why repository {Dependent} depends on {Referenced}", pair.Dependent, pair.Referenced);
+            if (_disposed || generation != _generation) return;
+            _failed.Add(pair);
+        }
+
+        _loading.Remove(pair);
+    }
+
+    public void Dispose() => _disposed = true;
+}

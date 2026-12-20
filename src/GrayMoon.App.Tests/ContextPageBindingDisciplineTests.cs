@@ -77,16 +77,19 @@ public sealed class ContextPageBindingDisciplineTests
         Assert.Contains("SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId))", MethodBody(source, "OnSelectedContextChangedAsync"));
     }
 
-    /// <summary>The project graph reads through the page's scoped DbContext, as LoadAsync does, so it may not overlap it.</summary>
+    /// <summary>
+    /// The panel of the Dependencies page reads what is behind a row while the page may be loading: through a scope of
+    /// its own, never the circuit's DbContext, and it drops an answer that belongs to another graph.
+    /// </summary>
     [Fact]
-    public void The_project_graph_of_the_dependencies_page_loads_through_the_one_at_a_time_guard()
+    public void The_dependency_panel_reads_in_its_own_scope_and_drops_a_late_answer()
     {
-        var source = ReadPage("WorkspaceDependencies");
-        Assert.Contains("_contextBinding.RunLatestAsync(() => LoadProjectGraphAsync(", MethodBody(source, "OnExploreRepository"));
-        var load = MethodBody(source, "LoadProjectGraphAsync");
+        var source = File.ReadAllText(Path.Combine(PagesDirectory(), "..", "Dependencies", "DependencyInspector.razor"));
+        Assert.DoesNotContain("@inject WorkspaceProjectRepository", source);
+        var load = MethodBody(source, "ToggleCausesAsync");
         Assert.NotNull(load);
-        Assert.Contains("_contextBinding.IsCurrent(generation, _disposed)", load);
-        Assert.Single(Regex.Matches(source, @"\.GetDependencyGraphAsync\("));
+        Assert.Contains("ScopedExecutor.ExecuteAsync<WorkspaceProjectRepository", load);
+        Assert.Equal(2, Regex.Matches(load!, Regex.Escape("if (_disposed || generation != _generation) return;")).Count);
     }
 
     private static List<string> FindContextPages()

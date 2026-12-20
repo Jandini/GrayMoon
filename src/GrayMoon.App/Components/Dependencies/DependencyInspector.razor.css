@@ -1,0 +1,84 @@
+/* Controls and rows are the Changes/Documents chrome from css/git-changes.css and app.css.
+   --deps-inspector-width is set by the page, which makes the same room beside it. */
+.deps-inspector {
+    position: absolute;
+    z-index: 3;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--deps-inspector-width);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border-left: 1px solid var(--border-color);
+    font-size: 0.85rem;
+}
+
+.deps-inspector__body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 0.5rem;
+}
+
+.deps-inspector__heading {
+    overflow-wrap: anywhere;
+    font-weight: 600;
+}
+
+.deps-inspector__section {
+    border-top: 1px solid var(--border-color);
+    padding-top: 0.35rem;
+    margin-top: 0.5rem;
+}
+
+.deps-inspector__row {
+    width: 100%;
+    padding-left: 0.35rem;
+    border: none;
+    text-align: left;
+}
+
+button.deps-inspector__row:not(:hover) {
+    background: transparent;
+}
+
+.deps-inspector__name {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.deps-inspector__name:focus-visible,
+.deps-inspector__row:focus-visible {
+    outline: 1px solid var(--focus-ring-outer);
+    outline-offset: -1px;
+}
+
+.deps-inspector__why {
+    flex: 0 0 auto;
+    padding: 0 0.4rem;
+    font-size: 0.75rem;
+}
+
+.deps-inspector__cause {
+    margin: 0;
+    padding: 0.1rem 0.35rem 0.1rem 2rem;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.deps-inspector .git-diff-expand-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

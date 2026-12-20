@@ -53,31 +53,24 @@
     flex: 0 0 auto;
     width: 0.85rem;
     height: 0.7rem;
-    border: 1.5px solid;
+    border: 1.5px solid var(--dep-type-border);
+    background: var(--dep-type-background);
     box-sizing: border-box;
 }
 
 .deps-graph-legend__swatch--service {
     border-radius: 0.2rem;
-    background: #3b2f1e;
-    border-color: #c9842f;
 }
 
 .deps-graph-legend__swatch--package {
     border-radius: 0.2rem;
-    background: #16353f;
-    border-color: #38bdf8;
 }
 
 .deps-graph-legend__swatch--library {
     border-radius: 0;
-    background: #1e293b;
-    border-color: #64748b;
 }
 
 .deps-graph-legend__swatch--executable {
-    background: #1a2e24;
-    border-color: #4ade80;
     clip-path: polygon(12% 0%, 88% 0%, 100% 12%, 100% 88%, 88% 100%, 12% 100%, 0% 88%, 0% 12%);
 }
 
@@ -85,8 +78,6 @@
     width: 0.75rem;
     height: 0.75rem;
     transform: rotate(45deg);
-    background: #2e1f3d;
-    border-color: #c084fc;
 }
 
 .dependencies-page .dependencies-empty-message {
@@ -217,108 +208,29 @@
     white-space: nowrap;
 }
 
-
-/* Only the graph-specific geometry belongs here. Controls and rows are the
-   existing Changes/Documents chrome from git-changes.css and app.css. */
-.deps-graph-stage {
+/* The view on the left and, while a repository is selected, DependencyInspector in the room beside it. */
+.deps-stage {
+    --deps-inspector-width: min(20rem, 42%);
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
 }
 
-.dependencies-page .deps-explorer-open .cytoscape-graph {
-    right: min(20rem, 42%);
-    width: auto;
-}
-
-.deps-explorer-inspector {
+.deps-stage__view {
     position: absolute;
-    z-index: 3;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: min(20rem, 42%);
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    background: var(--bg-card);
-    color: var(--text-primary);
-    border-left: 1px solid var(--border-color);
-    font-size: 0.85rem;
+    inset: 0;
 }
 
-.deps-explorer-inspector[hidden] {
-    display: none;
+.deps-stage--inspector .deps-stage__view {
+    right: var(--deps-inspector-width);
 }
 
-.deps-explorer-inspector ::deep .deps-explorer-body {
-    min-height: 0;
-    flex: 1 1 auto;
-    overflow: auto;
-    padding: 0.5rem;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-light) var(--bg-card);
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-heading {
-    overflow-wrap: anywhere;
-    font-size: 0.85rem;
-    font-weight: 600;
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-controls {
+.deps-search-results {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.35rem;
-    margin: 0.35rem 0;
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-section {
-    border-top: 1px solid var(--border-color);
-    padding-top: 0.35rem;
-    margin-top: 0.5rem;
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-row {
-    width: 100%;
-    text-align: left;
-    font: inherit;
-    color: inherit;
-    background: transparent;
-    border: none;
-    padding-left: 0.35rem;
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-row:hover {
-    background: var(--bg-hover);
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-row:focus-visible {
-    outline: 1px solid var(--focus-ring-outer);
-    outline-offset: -1px;
-}
-
-/* Keep drill-down rows compact and the trailing chevron optically aligned with the label. */
-.deps-explorer-inspector ::deep .deps-explorer-drill-row {
-    height: auto;
-    min-height: 1.75rem;
-    gap: 0.25rem;
-    padding: 0.125rem 0.5rem 0.125rem 1.125rem;
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-drill-row .bi-chevron-right {
-    font-size: 0.75rem;
-    line-height: 1;
-    transform: translateY(1px);
-}
-
-.deps-explorer-inspector ::deep .deps-explorer-drill-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.deps-explorer-inspector ::deep .git-diff-expand-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
+    max-height: 6rem;
+    margin-bottom: 0.5rem;
+    overflow: auto;
+    font-size: 0.85rem;
 }

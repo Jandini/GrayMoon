@@ -7,35 +7,66 @@ const dir = path.join(__dirname, '../src/GrayMoon.App/wwwroot/js');
 const cytoscape = require(path.join(dir, 'cytoscape.min.js'));
 const sandbox = {window: {}, console};
 vm.runInNewContext(fs.readFileSync(path.join(dir, 'cytoscape-graph.js'), 'utf8'), sandbox);
-const shortestPath = sandbox.dependencyShortestPath;
+vm.runInNewContext(fs.readFileSync(path.join(dir, 'dependency-levels.js'), 'utf8'), sandbox);
 
-function graph() {
-    return cytoscape({headless: true, elements: [
-        ...['a','b','c','d','e'].map(id => ({data:{id}})),
-        ...[['a','b'],['b','c'],['a','d'],['d','b'],['c','a']].map(([source,target],i) => ({data:{id:'e'+i,source,target}}))
+test('relations tell direct from indirect and end in a cycle', () => {
+    // 1 uses 2, 2 uses 3, 3 uses 4; 4 uses 2 closes a cycle. 5 stands alone.
+    const relations = sandbox.dependencyRelations([[1, 2], [2, 3], [3, 4], [4, 2]], 2);
+    assert.deepEqual(Object.fromEntries(relations), {
+        1: 'used-by', 2: 'selected', 3: 'uses', 4: 'used-by'
+    });
+    assert.equal(relations.has(5), false);
+});
+
+test('two repositories that use each other are both, and indirect ones stay apart', () => {
+    const relations = sandbox.dependencyRelations([[1, 2], [2, 1], [2, 3], [4, 1], [5, 4]], 1);
+    assert.deepEqual(Object.fromEntries(relations), {
+        1: 'selected', 2: 'both', 3: 'uses-indirect', 4: 'used-by', 5: 'used-by-indirect'
+    });
+});
+
+/** The Graph view's highlighting on a headless graph: a uses b, b uses c, d stands alone. */
+function explorer() {
+    const cy = cytoscape({headless: true, styleEnabled: true, elements: [
+        ...['a','b','c','d'].map(id => ({data:{id}})),
+        ...[['a','b'],['b','c']].map(([source,target],i) => ({data:{id:'e'+i,source,target}}))
     ]});
+    const reports = [];
+    const dotNetRef = { invokeMethodAsync: (name, id) => { reports.push([name, id]); return Promise.resolve(); } };
+    return { cy, reports, state: sandbox.createDependencyExplorer(cy, {}, dotNetRef) };
 }
+const withClass = (cy, name) => Array.from(cy.elements('.' + name).map(e => e.id())).sort();
 
-test('shortest directed path handles a cycle and alternative routes', () => {
-    const cy = graph();
+test('a selection keeps all it reaches, colors only direct edges and mutes the rest', () => {
+    const { cy, state } = explorer();
     try {
-        const result = shortestPath(cy, cy.getElementById('a'), cy.getElementById('c'));
-        assert.equal(result.found, true);
-        assert.equal(result.edges.length, 2);
-        assert.deepEqual(Array.from(result.edges.map(e => e.id())).sort(), ['e0','e1']);
+        state.setState('a', null);
+        assert.deepEqual(withClass(cy, 'deps-muted'), ['d']);
+        assert.deepEqual(withClass(cy, 'deps-outgoing'), ['e0']);
+        assert.deepEqual(withClass(cy, 'deps-selected'), ['a']);
+        state.setState(null, null);
+        assert.deepEqual(withClass(cy, 'deps-muted'), []);
     } finally { cy.destroy(); }
 });
 
-test('unreachable and same-node destinations terminate correctly', () => {
-    const cy = graph();
+test('a search highlights its matches and removes nothing', () => {
+    const { cy, state } = explorer();
     try {
-        const a = cy.getElementById('a'), e = cy.getElementById('e');
-        assert.equal(shortestPath(cy, a, e).found, false);
-        assert.equal(shortestPath(cy, e, a).found, false);
-        assert.equal(shortestPath(cy, a, a).edges.length, 0);
+        state.setState('a', ['c']);
+        assert.deepEqual(withClass(cy, 'deps-muted'), ['b', 'd', 'e0', 'e1']);
+        assert.equal(cy.nodes().length, 4);
     } finally { cy.destroy(); }
 });
 
+test('clicks are reported to the page, which owns the selection', () => {
+    const { cy, reports, state } = explorer();
+    try {
+        cy.getElementById('b').emit('tap');
+        state.setState('b', null);
+        cy.emit('tap');
+        assert.deepEqual(reports, [['OnGraphNodeSelected', 'b'], ['OnGraphNodeSelected', null]]);
+    } finally { cy.destroy(); }
+});
 
 test('graph canvas resolves GrayMoon theme tokens instead of an independent palette', () => {
     const tokens = {

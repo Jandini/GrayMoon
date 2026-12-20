@@ -263,41 +263,6 @@ public sealed class WorkspaceProjectRepositoryContextScopingTests
             legacy.Edges.Select(e => (e.DependentRepositoryId, e.ReferencedRepositoryId)),
             scoped.Edges.Select(e => (e.DependentRepositoryId, e.ReferencedRepositoryId)));
     }
-
-    [Fact]
-    public async Task Characterization_GetDependencyGraphAsync_workspace_only_database_unaffected()
-    {
-        await using var ctx = await WorkspaceOnlyTestContext.CreateAsync();
-        await using var scope = ctx.CreateScope();
-        var repo = ctx.Repo(scope);
-
-        var legacy = await repo.GetDependencyGraphAsync(ctx.WorkspaceId);
-        var scoped = await repo.GetDependencyGraphAsync(ctx.WorkspaceId, (WorkspaceFeatureContextId?)new WorkspaceFeatureContextId(ctx.SpecialContextId));
-
-        Assert.Equal(
-            legacy.Nodes.Select(n => n.ProjectId).OrderBy(x => x),
-            scoped.Nodes.Select(n => n.ProjectId).OrderBy(x => x));
-        Assert.Equal(
-            legacy.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)),
-            scoped.Edges.Select(e => (e.DependentProjectId, e.ReferencedProjectId)));
-    }
-
-    [Fact]
-    public async Task GetDependencyGraphAsync_nodes_carry_the_repository_id_and_project_type()
-    {
-        await using var ctx = await ContextScopingTestContext.CreateAsync();
-        await using var scope = ctx.CreateScope();
-        var contextId = new WorkspaceFeatureContextId(ctx.SpecialContextId);
-        var project = await ctx.Db(scope).WorkspaceProjects.SingleAsync(p => p.ProjectId == ctx.WorkspaceProjectAId);
-        project.ProjectType = ProjectType.Test;
-        await ctx.Db(scope).SaveChangesAsync();
-
-        var graph = await ctx.Repo(scope).GetDependencyGraphAsync(ctx.WorkspaceId, (WorkspaceFeatureContextId?)contextId);
-
-        var node = Assert.Single(graph.Nodes, n => n.ProjectId == ctx.WorkspaceProjectAId);
-        Assert.Equal(ctx.RepoAId, node.RepositoryId);
-        Assert.Equal(ProjectType.Test, node.ProjectType);
-    }
 }
 
 /// <summary>
