@@ -379,8 +379,8 @@ ai                  optional, AI providers and models for commit/PR text (sectio
 
 The Workspace name is the folder on this computer. It is not written to `graymoon.json`. A leftover `workspace.name` in an older file is ignored, and the next rewrite leaves it out.
 
-- GrayMoon rewrites it when Source membership or the profile changes, and when the user writes it from the drift banner. These rewrites keep the `versionFiles` of an existing file as they are; only the Files page changes them, after it compared them with the database (section 13).
-- `codegraph`, `ai` and tag pins are file-owned: rewrites keep them and drift ignores them. Drift compares only repositories, connectors and profile; it also ignores a leftover name and `versionFiles`, which the Files page compares itself.
+- GrayMoon rewrites it when Source membership or the profile changes, and when the user writes it from the drift banner. These rewrites keep the `versionFiles` of an existing file as they are; only the Versions page changes them, after it compared them with the database (section 13).
+- `codegraph`, `ai` and tag pins are file-owned: rewrites keep them and drift ignores them. Drift compares only repositories, connectors and profile; it also ignores a leftover name and `versionFiles`, which the Versions page compares itself.
 - When the Workspace repository is synced in the special context, its `versionFiles` are imported into the database (file wins); entries of repositories not in this Workspace are skipped on import and preserved on write.
 - When a Source repository is checked out on a tag in the special context, the tag and its commit are pinned in the file (not committed); leaving the tag through GrayMoon clears the pin. A fresh clone of a pinned Source is checked out at the pinned commit.
 - The read only state of Source repositories and the default for new ones are database-owned and compared by drift. For a read only repository on a branch the file also records `branch` and `commit` (file-owned, like a tag pin); a fresh clone is checked out on that branch at that commit.
@@ -674,7 +674,7 @@ The file system remains Worker-owned.
 
 Configured-file references also contribute dependency relationships to the Workspace graph (.NET Dependency only). Interpreting a `.csproj` version file as a generated NuGet package is also .NET Dependency only.
 
-When the Workspace has a Workspace repository, version files are stored in `graymoon.json` too (section 4B), so a restored Workspace gets them back. When `versionFiles` on disk differ from the Workspace (edited outside GrayMoon), the Files page shows a banner with **Reload from disk** and **Keep GrayMoon's version**, and saving a configuration, removing a configured file and Update wait for that choice.
+When the Workspace has a Workspace repository, version files are stored in `graymoon.json` too (section 4B), so a restored Workspace gets them back. When `versionFiles` on disk differ from the Workspace (edited outside GrayMoon), the Versions page shows a banner with **Reload from disk** and **Keep GrayMoon's version**, and saving a configuration, removing a configured file and Update wait for that choice.
 
 ---
 

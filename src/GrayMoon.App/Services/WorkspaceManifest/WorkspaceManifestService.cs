@@ -514,7 +514,7 @@ public sealed class WorkspaceManifestService(
                 // File-owned sections: the database has no copy of them, so the file's value is kept.
                 manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp, AgentSkills = existing.AgentSkills };
 
-                // The Files page is the only writer of versionFiles in an existing file, after it compared them with the
+                // The Versions page is the only writer of versionFiles in an existing file, after it compared them with the
                 // database: an edit made outside GrayMoon must not be lost because a repository or the profile changed.
                 manifest = manifest with { VersionFiles = existing.VersionFiles };
             }

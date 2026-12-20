@@ -182,7 +182,7 @@ public sealed class WorkspaceContextNavigationServiceTests
     {
         var selected = new FakeSelected(null);
         var service = new WorkspaceContextNavigationService(
-            new FakeResolver(), selected, new TestNavigationManager("http://localhost/workspaces/19/files"), NullLogger<WorkspaceContextNavigationService>.Instance);
+            new FakeResolver(), selected, new TestNavigationManager("http://localhost/workspaces/19/versions"), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.ResolveSelectionAsync(19, new WorkspaceFeatureContextId(selectedId));
 

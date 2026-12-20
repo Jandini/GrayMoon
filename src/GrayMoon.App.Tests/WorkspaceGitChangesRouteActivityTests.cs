@@ -9,7 +9,7 @@ public sealed class WorkspaceRouteParserTests
     [Theory]
     [InlineData("workspaces/1", 1)]
     [InlineData("workspaces/1/projects", 1)]
-    [InlineData("workspaces/1/files", 1)]
+    [InlineData("workspaces/1/versions", 1)]
     [InlineData("workspaces/1/actions", 1)]
     [InlineData("workspaces/42/changes", 42)]
     [InlineData("workspaces/42/dependencies?context=3", 42)]
@@ -55,7 +55,7 @@ public sealed class WorkspaceGitChangesRouteActivityTests
 
         route.Sync(WorkspaceRouteParser.TryGetWorkspaceId("workspaces/1/changes"));
         route.Sync(WorkspaceRouteParser.TryGetWorkspaceId("workspaces/1/actions"));
-        route.Sync(WorkspaceRouteParser.TryGetWorkspaceId("workspaces/1/files"));
+        route.Sync(WorkspaceRouteParser.TryGetWorkspaceId("workspaces/1/versions"));
 
         Assert.Equal([1], activation.ActivateCalls);
         Assert.Equal(1, activation.LiveLeaseCount);
