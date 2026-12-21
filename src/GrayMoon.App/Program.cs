@@ -97,7 +97,6 @@ try
     if (isDesktopMode)
     {
         builder.Services.AddGrayMoonMcpServer(typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
-        builder.Services.AddGrayMoonAgentSkillsUpdater();
     }
 
     var app = builder.Build();

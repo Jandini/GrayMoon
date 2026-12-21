@@ -9,13 +9,11 @@ public sealed record DesktopAgentIntegrationReply(bool Success, string? Message,
 /// <summary>
 /// Circuit-scoped client of GrayMoon Desktop's agent integration commands (<c>GetAgentIntegration</c>,
 /// <c>ManageAgentIntegration</c>) over the WebView2 bridge. Desktop installs, verifies and removes the user-level skill
-/// folders; this only asks and waits for the answer, and hands every state it gets to
-/// <see cref="AgentIntegrationStateStore"/> so the legacy Workspace copies follow. One request at a time; every call
-/// returns a reply, a timeout or a missing bridge included.
+/// folders; this only asks and waits for the answer. One request at a time; every call returns a reply, a timeout or a
+/// missing bridge included.
 /// </summary>
 public sealed class DesktopAgentIntegrationClient(
     IJSRuntime jsRuntime,
-    AgentIntegrationStateStore store,
     TimeProvider timeProvider,
     ILogger<DesktopAgentIntegrationClient> logger) : IAsyncDisposable
 {
@@ -40,7 +38,7 @@ public sealed class DesktopAgentIntegrationClient(
         SendAsync(ManageCommand, new { action, targets, mcpContract = McpToolContract.Version });
 
     [JSInvokable]
-    public async Task OnAgentIntegrationResult(string id, bool success, string? message, AgentIntegrationWireState? agentIntegration)
+    public void OnAgentIntegrationResult(string id, bool success, string? message, AgentIntegrationWireState? agentIntegration)
     {
         TaskCompletionSource<DesktopAgentIntegrationReply> reply;
         lock (_gate)
@@ -52,14 +50,6 @@ public sealed class DesktopAgentIntegrationClient(
         }
 
         reply.TrySetResult(new DesktopAgentIntegrationReply(success, message, agentIntegration));
-        try
-        {
-            await store.ReportAsync(agentIntegration);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "The agent integration state from GrayMoon Desktop could not be stored");
-        }
     }
 
     private async Task<DesktopAgentIntegrationReply> SendAsync(string command, object payload)

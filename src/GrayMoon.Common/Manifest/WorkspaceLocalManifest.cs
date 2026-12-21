@@ -105,7 +105,7 @@ public static class WorkspaceLocalManifestFile
 
     private static readonly HashSet<string> SharedOnlyTopLevel = new(StringComparer.Ordinal)
     {
-        "connectors", "versionFiles", "agentSkills",
+        "connectors", "versionFiles",
     };
 
     private static readonly HashSet<string> SharedOnlyRepository = new(StringComparer.Ordinal)

@@ -8,6 +8,9 @@ namespace GrayMoon.App.Services.Mcp;
 /// Registers and maps the GrayMoon MCP server. Mapped only in Desktop mode (App bound to loopback), behind
 /// <see cref="McpAccessMiddleware"/>; the installation switch decides at request time whether it answers at all.
 /// </summary>
+/// <summary>Registered only with the SDK server (Desktop mode): its presence says this App serves the MCP endpoint.</summary>
+public sealed class McpEndpointRegistration;
+
 public static class McpHosting
 {
     public const string Path = "/mcp";
@@ -21,10 +24,7 @@ public static class McpHosting
         services.AddSingleton<McpGrantStore>();
         services.AddSingleton(new McpApprovalWait());
         services.AddSingleton(new McpCiWait());
-        // The legacy copies of GrayMoon's skills in the Workspace repository (retired; GrayMoon Desktop installs them per user).
-        services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
-        // What GrayMoon Desktop reported about the user-level skills of this computer (machine state, App database).
-        services.AddSingleton<GrayMoon.App.Services.AgentSkills.AgentIntegrationStateStore>();
+        // Per circuit: asks GrayMoon Desktop about the user-level GrayMoon skills (Settings).
         services.AddScoped<GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
@@ -70,6 +70,7 @@ public static class McpHosting
     /// <summary>Adds the SDK server. Called only in Desktop mode, where the endpoint is mapped.</summary>
     public static IServiceCollection AddGrayMoonMcpServer(this IServiceCollection services, string version)
     {
+        services.AddSingleton<McpEndpointRegistration>();
         services
             .AddMcpServer(options =>
             {
@@ -87,17 +88,6 @@ public static class McpHosting
             .WithMessageFilters(filters => filters.AddOutgoingFilter(McpWireFilters.Outgoing))
             .WithListToolsHandler(McpToolCatalog.ListToolsAsync)
             .WithCallToolHandler(McpToolCatalog.CallToolAsync);
-        return services;
-    }
-
-    /// <summary>
-    /// The retirement of the legacy Workspace skill copies (<see cref="GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater"/>).
-    /// Desktop mode only, like the endpoint: only GrayMoon Desktop installs the replacement, so a Docker App retires nothing.
-    /// </summary>
-    public static IServiceCollection AddGrayMoonAgentSkillsUpdater(this IServiceCollection services)
-    {
-        services.AddSingleton<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>();
-        services.AddHostedService(sp => sp.GetRequiredService<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>());
         return services;
     }
 

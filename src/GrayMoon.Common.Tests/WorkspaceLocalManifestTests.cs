@@ -68,7 +68,6 @@ public sealed class WorkspaceLocalManifestTests
     [InlineData("{ \"version\": 2 }", "version 2 is not supported")]
     [InlineData("{ \"version\": 1, \"codegraph\": \"yes\" }", "\"codegraph\" must be true, false or null")]
     [InlineData("{ \"version\": 1, \"theme\": \"dark\" }", "\"theme\" is not a setting this GrayMoon knows")]
-    [InlineData("{ \"version\": 1, \"agentSkills\": false }", "\"agentSkills\" is shared by the team")]
     [InlineData("{ \"version\": 1, \"versionFiles\": [] }", "\"versionFiles\" is shared by the team")]
     [InlineData("{ \"version\": 1, \"workspace\": { \"profile\": {} } }", "\"workspace.profile\" is shared by the team")]
     [InlineData("{ \"version\": 1, \"ai\": { \"providers\": [ { \"provider\": \"claude\", \"path\": \"C:/x\" } ] } }", "credentials and paths stay on this computer")]

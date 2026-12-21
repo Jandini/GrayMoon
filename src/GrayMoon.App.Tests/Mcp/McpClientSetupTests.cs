@@ -123,12 +123,6 @@ public sealed class McpClientSetupTests
         public required GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService Manifest { get; init; }
         public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
 
-        public async Task<bool> StoredAgentSkillsAsync()
-        {
-            await using var db = new AppDbContext(Fixture.Options);
-            return (await db.Workspaces.SingleAsync(w => w.WorkspaceId == Workspace.WorkspaceId)).AgentSkillsEnabled;
-        }
-
         public IEnumerable<string> WrittenPaths => Fixture.Bridge.Sent
             .Where(s => s.Command == WorkerHubMethods.WriteRepositoryFile)
             .Select(s => ManifestTestFixture.ToJson(s.Args).GetProperty("filePath").GetString()!);
@@ -146,7 +140,7 @@ public sealed class McpClientSetupTests
         }
     }
 
-    private static async Task<Harness> CreateAsync(bool withSkills = false)
+    private static async Task<Harness> CreateAsync()
     {
         var fixture = await ManifestTestFixture.CreateAsync();
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
@@ -169,8 +163,7 @@ public sealed class McpClientSetupTests
             Access = access,
             Provider = provider,
             Setup = new McpWorkspaceSetup(manifest, new FakeWorkspacePathResolver(fixture.Factory), new FakeFeatureContextResolver(),
-                fixture.Bridge, access, fixture.Factory, NullLogger<McpWorkspaceSetup>.Instance,
-                withSkills ? CreateSkills(fixture) : null),
+                fixture.Bridge, access, fixture.Factory, NullLogger<McpWorkspaceSetup>.Instance),
             Manifest = manifest,
         };
         harness.Files["graymoon.json"] = new WorkspaceManifestFile().Serialize(await manifest.BuildFromDatabaseAsync(workspace.WorkspaceId));
@@ -214,90 +207,28 @@ public sealed class McpClientSetupTests
         return harness;
     }
 
-    private static GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService CreateSkills(ManifestTestFixture fixture)
-    {
-        var runner = new GrayMoon.App.Services.Jobs.WorkspaceOperationRunner(NullLogger<GrayMoon.App.Services.Jobs.WorkspaceOperationRunner>.Instance);
-        var coordinator = new GrayMoon.App.Services.Jobs.OperationCoordinator(runner, TimeProvider.System, NullLogger<GrayMoon.App.Services.Jobs.OperationCoordinator>.Instance);
-        return new GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService(fixture.Factory, new FakeWorkspacePathResolver(fixture.Factory),
-            new FakeFeatureContextResolver(), fixture.Bridge, coordinator, NullLogger<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>.Instance);
-    }
-
-    private const string WorkspaceSkill = ".agents/skills/graymoon-workspace/SKILL.md";
-
     [Fact]
-    public async Task Turning_it_on_with_agent_skills_off_sets_up_only_the_mcp_server()
-    {
-        await using var h = await CreateAsync(withSkills: true);
-
-        Assert.Empty(await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: false));
-        Assert.Contains("\"agentSkills\": false", h.Files["graymoon.json"]);
-        Assert.False(await h.StoredAgentSkillsAsync());
-        Assert.DoesNotContain(h.WrittenPaths, p => p.Contains("/skills/", StringComparison.Ordinal));
-
-        var problems = await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true);
-
-        Assert.Empty(problems);
-        foreach (var file in McpClientConfigFiles.All)
-            Assert.True(McpClientConfigFiles.IsCurrent(file, h.Files[file.Path]), file.Path);
-        Assert.DoesNotContain(h.Files.Keys, p => p.Contains("/skills/", StringComparison.Ordinal));
-        Assert.False(h.Files.ContainsKey(GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.FilePath));
-        Assert.Contains("\"agentSkills\": false", h.Files["graymoon.json"]);
-        Assert.False((await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId)).AgentSkills);
-    }
-
-    [Fact]
-    public async Task Turning_it_on_writes_no_skill_and_turning_agent_skills_off_removes_the_untouched_legacy_copies()
-    {
-        await using var h = await CreateAsync(withSkills: true);
-        Assert.Empty(await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
-        // GrayMoon Desktop installs the skills per user: the Workspace repository gets none.
-        Assert.DoesNotContain(h.WrittenPaths, p => p.Contains("/skills/", StringComparison.Ordinal));
-        Assert.True((await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId)).AgentSkills);
-
-        // The copies an older GrayMoon left, one of them changed by a person since.
-        var legacy = GrayMoon.App.Services.AgentSkills.AgentSkillBundle.Files();
-        foreach (var file in legacy)
-            h.Files[file.Path] = file.Content;
-        h.Files[GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.FilePath] = GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.Empty().Serialize(17,
-            legacy.Select(f => new GrayMoon.App.Services.AgentSkills.AgentSkillsManifestEntry(f.Path, f.Template, f.Projection, f.Sha256)));
-        const string changed = ".claude/skills/graymoon-changes/SKILL.md";
-        h.Files[changed] = "a person's edit\n";
-
-        // On with no user-level replacement installed: nothing is touched.
-        Assert.Empty(await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
-        Assert.True(h.Files.ContainsKey(WorkspaceSkill));
-
-        var off = await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: false);
-
-        Assert.Single(off, p => p.Contains(changed, StringComparison.Ordinal));
-        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
-        Assert.False(h.Files.ContainsKey(GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.FilePath));
-        Assert.Equal("a person's edit\n", h.Files[changed]);
-        Assert.True(McpClientConfigFiles.IsCurrent(File("claude"), h.Files[".mcp.json"]));
-        Assert.Contains("\"mcp\": true", h.Files["graymoon.json"]);
-        Assert.False(await h.StoredAgentSkillsAsync());
-
-        Assert.Empty(await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
-        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
-        Assert.Equal("a person's edit\n", h.Files[changed]);
-        Assert.True(await h.StoredAgentSkillsAsync());
-    }
-
-    [Fact]
-    public async Task The_agent_skills_switch_survives_a_rewrite_of_graymoon_json_and_reads_as_on_when_absent()
+    public async Task Turning_it_on_writes_no_skill_into_the_Workspace_repository()
     {
         await using var h = await CreateAsync();
-        Assert.True((await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId)).AgentSkills);
-        Assert.DoesNotContain("agentSkills", h.Files["graymoon.json"]);
 
-        await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: false);
+        Assert.Empty(await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
+
+        // GrayMoon Desktop installs the skills per user; the Workspace repository gets none and no record of them.
+        Assert.DoesNotContain(h.WrittenPaths, p => p.Contains("/skills/", StringComparison.Ordinal));
+        Assert.DoesNotContain(h.WrittenPaths, p => p.EndsWith("graymoon-skills.json", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_agentSkills_property_left_by_a_development_build_is_ignored_and_dropped_on_rewrite()
+    {
+        await using var h = await CreateAsync();
+        h.Files["graymoon.json"] = h.Files["graymoon.json"].TrimEnd().TrimEnd('}').TrimEnd() + ",\n  \"agentSkills\": false\n}\n";
+        Assert.True(new WorkspaceManifestFile().TryParse(h.Files["graymoon.json"], out _, out var error), error);
+
         Assert.True((await h.Manifest.WriteAuthoritativeManifestAsync(h.Workspace.WorkspaceId)).Success);
 
-        Assert.Contains("\"agentSkills\": false", h.Files["graymoon.json"]);
-        // A value pulled with graymoon.json reaches this computer's copy when the switch is read.
-        h.Files["graymoon.json"] = h.Files["graymoon.json"].Replace("\"agentSkills\": false", "\"agentSkills\": true");
-        await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId);
-        Assert.True(await h.StoredAgentSkillsAsync());
+        Assert.DoesNotContain("agentSkills", h.Files["graymoon.json"]);
     }
 
     [Fact]

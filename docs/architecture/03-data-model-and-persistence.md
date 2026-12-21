@@ -136,7 +136,7 @@ Current strict steps:
 28  Repository catalog freshness                           (Connectors.CatalogCompleteAtUtc, section 3)
 29  Operation journal, holds and approvals                 (OperationReceipts, OperationHolds, OperationApprovals, section 18)
 30  Merge authorizations                                   (MergeAuthorizations, section 18)
-31  Agent skills switch                                    (Workspaces.AgentSkillsEnabled, default 1, section 4A)
+31  (development builds only: Workspaces.AgentSkillsEnabled; no longer a step, step 36 removes it)
 32  Merge authorizations rename and Return to Default      (IntegrationAuthorizations renamed MergeAuthorizations, ReturnToDefault column, section 18)
 33  Merge authorizations wrap                              (MergeAuthorizations.Wrap, default 0, section 18)
 34  Shared and local read only projections                 (WorkspaceRepositories.SharedIsReference / LocalIsReference,
@@ -145,6 +145,8 @@ Current strict steps:
                                                            ReferenceDefault when added. The runner adds them before older steps
                                                            too: step 16 loads links through EF)
 35  Merge authorizations plan                              (MergeAuthorizations.PlanLines / Methods, nullable, section 18)
+36  Remove the Workspace agent skills switch               (drops Workspaces.AgentSkillsEnabled and the AgentIntegration.ReplacedTargets
+                                                           setting when present; development builds only)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -397,9 +399,8 @@ ai                 { providers: [ { provider: claude|codex|cursor|<unknown kept>
 
 ```text
 DB-owned    workspace.profile, workspace.reference, connectors, repositories (name/url/connector/reference), versionFiles
-File-owned  codegraph, mcp, agentSkills, ai, repositories[].tag / branch / commit pins   (kept on every rewrite;
-            ignored by drift; mcp and agentSkills have copies on this computer, Workspaces.McpEnabled and
-            Workspaces.AgentSkillsEnabled, see below)
+File-owned  codegraph, mcp, ai, repositories[].tag / branch / commit pins   (kept on every rewrite;
+            ignored by drift; mcp has a copy on this computer, Workspaces.McpEnabled, see below)
 Never       anything local: the Workspace name (folder), pinned AI provider, credentials, paths, local ids, the provider
             and model a run used (recorded in graymoon.local.json, section 4B), this computer's read only choices
 ```
@@ -427,9 +428,8 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 ### Writing
 
 - `BuildFromDatabaseAsync` produces the DB-owned parts, including `versionFiles`.
-- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph`, `ai`, `mcp` and `agentSkills` and the whole `versionFiles` section onto the result (an edit made outside GrayMoon is not lost because a repository or the profile changed); the database's version files are written only when there is no file yet. An existing file that does not parse is never replaced: the write fails with "could not be read ... Nothing was written; fix the file by hand", because a rewrite from the database would lose the file-owned values. A read error fails the write.
+- `WriteAuthoritativeManifestAsync` (special context only; no-op message when there is no Workspace repository): build from the database, then, when the existing file parses, copy its tag pins (`WorkspaceRepositoryRevisionPins.CopyOnto`), `codegraph`, `ai` and `mcp` and the whole `versionFiles` section onto the result (an edit made outside GrayMoon is not lost because a repository or the profile changed); the database's version files are written only when there is no file yet. An existing file that does not parse is never replaced: the write fails with "could not be read ... Nothing was written; fix the file by hand", because a rewrite from the database would lose the file-owned values. A read error fails the write.
 - `SetMcpEnabledAsync` writes the shared `mcp` the same way (`SetCodeGraphEnabledAsync` and it share `SetFileOwnedSwitchAsync`). `GetMcpSettingAsync` reads graymoon.json and graymoon.local.json and stores the effective value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call; a local file that cannot be trusted stores false (fail closed). `GetMcpSwitchAsync` returns that effective value (false without a Workspace repository); a shared read that fails leaves the copy as it was. The files stay the switch: a value pulled from the remote takes effect when Settings next reads it. `SetMcpLocalAsync` writes only graymoon.local.json.
-- `SetAgentSkillsEnabledAsync` writes `agentSkills` the same way and stores it in `Workspaces.AgentSkillsEnabled`. `GetMcpSwitchAsync` refreshes that copy too, with an absent value read as true, so a Workspace set up before the switch existed keeps it on. The switch now decides whether GrayMoon retires the legacy skill copies of the Workspace repository (`.agents/graymoon-skills.json`, see "MCP server" in `02-system-architecture.md`). The skills updater picks Workspaces by both copies and then reads the file (`GetMcpSwitchAsync`) before it deletes anything, so a pulled `"agentSkills": false` or `"mcp": false`, or the 1 that strict step 31 sets before the file was read, is respected; a Workspace whose file cannot be read is skipped and tried again.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles` and keeps the entries of repositories not linked here (`WithUnlinkedEntriesAsync`). The Versions page calls it after a configuration save, a configured file's removal and Keep GrayMoon's version. It takes the hash of the content the caller compared (`CheckVersionFilesAsync`) and writes with `ExpectedSha256`, so a file that changed since then is not overwritten.
 - `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never writes a tracked file. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
@@ -477,7 +477,7 @@ repositories[]           { repositoryUrl (normalized), reference: bool, referenc
                          referenceRevision only with reference: true and a full commit hash; never a tag
 ```
 
-Null or absent inherits. Precedence is local, then shared, then the product default. A key the parser does not know, a shared-only key (`agentSkills`, `versionFiles`, `connectors`, `workspace.profile`, a repository `tag`, `branch` or `commit`), a duplicate provider or repository, or a type that does not fit makes the whole file invalid: it is shown as a problem and never rewritten. `Serialize` writes only what is set, with repositories sorted by normalized URL, two-space indent, LF and a trailing newline; choosing the shared value removes the override instead of repeating it.
+Null or absent inherits. Precedence is local, then shared, then the product default. A key the parser does not know, a shared-only key (`versionFiles`, `connectors`, `workspace.profile`, a repository `tag`, `branch` or `commit`), a duplicate provider or repository, or a type that does not fit makes the whole file invalid: it is shown as a problem and never rewritten. `Serialize` writes only what is set, with repositories sorted by normalized URL, two-space indent, LF and a trailing newline; choosing the shared value removes the override instead of repeating it.
 
 ### Storage and Git hygiene
 
@@ -922,7 +922,6 @@ Terminal.TransparentBackdrop
 Sidebar.Collapsed
 TopBar.Show
 Security:WorkerSecretSeen   (true once a Worker presented the correct Worker secret; from then on a Worker without one is rejected)
-AgentIntegration.ReplacedTargets   (JSON array of user-level skill folders GrayMoon Desktop reports as installed and current here: "claude", "agents"; key in AgentIntegrationStateStore, which alone reads and writes it)
 ```
 
 Per-Workspace preferences live on their own rows, not in Settings:

@@ -1,11 +1,6 @@
 using GrayMoon.App.Components.Pages;
-using GrayMoon.App.Data;
-using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.AgentSkills;
 using GrayMoon.App.Services.Mcp;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 
@@ -13,46 +8,21 @@ namespace GrayMoon.App.Tests;
 
 /// <summary>
 /// Settings, "GrayMoon skills": the page asks GrayMoon Desktop over the WebView2 bridge with this App's MCP tool
-/// contract, and every state Desktop answers with reaches the store that starts the legacy retirement.
+/// contract and shows the state Desktop answers with.
 /// </summary>
-public sealed class DesktopAgentIntegrationTests : IAsyncLifetime
+public sealed class DesktopAgentIntegrationTests
 {
-    private readonly SqliteConnection _connection = new("Data Source=:memory:");
-    private ServiceProvider _provider = null!;
-
-    public async Task InitializeAsync()
-    {
-        await _connection.OpenAsync();
-        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options;
-        await using (var db = new AppDbContext(options))
-            await db.Database.CreateSchemaAsync();
-        _provider = new ServiceCollection()
-            .AddScoped(_ => new AppDbContext(options))
-            .AddScoped<AppSettingRepository>()
-            .BuildServiceProvider();
-    }
-
-    public async Task DisposeAsync()
-    {
-        await _provider.DisposeAsync();
-        await _connection.DisposeAsync();
-    }
-
-    private AgentIntegrationStateStore Store() =>
-        new(_provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentIntegrationStateStore>.Instance);
-
-    private static DesktopAgentIntegrationClient Client(FakeBridge bridge, AgentIntegrationStateStore store, TimeProvider clock) =>
-        new(bridge, store, clock, NullLogger<DesktopAgentIntegrationClient>.Instance);
+    private static DesktopAgentIntegrationClient Client(FakeBridge bridge, TimeProvider clock) =>
+        new(bridge, clock, NullLogger<DesktopAgentIntegrationClient>.Instance);
 
     private static object? Payload(FakeBridge bridge, string name) =>
         bridge.PostedPayload?.GetType().GetProperty(name)?.GetValue(bridge.PostedPayload);
 
     [Fact]
-    public async Task Manage_sends_the_action_the_folders_and_the_contract_and_stores_the_state_Desktop_answers()
+    public async Task Manage_sends_the_action_the_folders_and_the_contract_and_returns_the_state_Desktop_answers()
     {
         var bridge = new FakeBridge();
-        var store = Store();
-        var client = Client(bridge, store, new ManualClock());
+        var client = Client(bridge, new ManualClock());
 
         var reply = client.ManageAsync("install", ["claude"]);
         Assert.Equal("ManageAgentIntegration", bridge.PostedCommand);
@@ -67,24 +37,23 @@ public sealed class DesktopAgentIntegrationTests : IAsyncLifetime
             McpContract = 1,
             Targets = [new AgentIntegrationWireTarget { Id = "claude", Status = AgentIntegrationStatus.Current }],
         };
-        await client.OnAgentIntegrationResult(bridge.PostedId!, true, null, state);
+        client.OnAgentIntegrationResult(bridge.PostedId!, true, null, state);
 
         var answered = await reply;
         Assert.True(answered.Success);
         Assert.Same(state, answered.State);
-        Assert.Equal(["claude"], await store.GetReplacedTargetsAsync());
     }
 
     [Fact]
     public async Task Get_asks_for_a_refresh_only_when_told_and_a_foreign_reply_is_ignored()
     {
         var bridge = new FakeBridge();
-        var client = Client(bridge, Store(), new ManualClock());
+        var client = Client(bridge, new ManualClock());
 
         var reply = client.GetAsync(refresh: false);
         Assert.Equal("GetAgentIntegration", bridge.PostedCommand);
         Assert.Equal(false, Payload(bridge, "refresh"));
-        await client.OnAgentIntegrationResult("someone-else", true, null, new AgentIntegrationWireState());
+        client.OnAgentIntegrationResult("someone-else", true, null, new AgentIntegrationWireState());
 
         Assert.False(reply.IsCompleted);
     }
@@ -92,13 +61,13 @@ public sealed class DesktopAgentIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task No_Desktop_or_no_answer_is_a_failed_reply_with_the_reason()
     {
-        var missing = await Client(new FakeBridge { Posts = false }, Store(), new ManualClock()).GetAsync(refresh: true);
+        var missing = await Client(new FakeBridge { Posts = false }, new ManualClock()).GetAsync(refresh: true);
         Assert.False(missing.Success);
         Assert.Equal("GrayMoon Desktop is not available.", missing.Message);
 
         var clock = new ManualClock();
         var bridge = new FakeBridge();
-        var reply = Client(bridge, Store(), clock).ManageAsync("repair", []);
+        var reply = Client(bridge, clock).ManageAsync("repair", []);
         clock.Advance(DesktopAgentIntegrationClient.ReplyTimeout);
         var timedOut = await reply;
         Assert.False(timedOut.Success);

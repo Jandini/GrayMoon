@@ -652,10 +652,10 @@ before editing.
 8. Conventions still apply: CRLF, ASCII hyphens in comments, buttons never
    wrap, gray unchecked checkboxes.
 
-## Desktop README when features change
+## Desktop history when features change
 
 When you add a user-facing feature or change how an existing one behaves,
-update the sibling `../GrayMoon.Desktop/README.md` **Recent GrayMoon changes**
+update the sibling `../GrayMoon.Desktop/HISTORY.md` **Recent GrayMoon changes**
 section in the same turn (that file lives in the Desktop repo, not this one).
 
 - **New feature** - add a bullet at the top of the list.

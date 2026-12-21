@@ -49,28 +49,6 @@ public static partial class Migrations
     }
 
     /// <summary>
-    /// Strict step 31: adds <c>Workspaces.AgentSkillsEnabled</c>, this computer's copy of <c>"agentSkills"</c> in
-    /// graymoon.json. Every existing Workspace starts with 1 (on), which is what an absent property means, so a Workspace
-    /// that already has GrayMoon's skills keeps them updated. Idempotent.
-    /// </summary>
-    public static async Task MigrateAgentSkillsSwitchAsync(AppDbContext dbContext, ILogger? logger = null)
-    {
-        var conn = dbContext.Database.GetDbConnection();
-        if (conn.State != ConnectionState.Open)
-            await conn.OpenAsync();
-
-        if (!await TableExistsAsync(conn, "Workspaces"))
-            return;
-
-        await using var check = conn.CreateCommand();
-        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Workspaces') WHERE name = 'AgentSkillsEnabled'";
-        if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 0)
-            await ExecuteNonQueryAsync(conn, "ALTER TABLE Workspaces ADD COLUMN AgentSkillsEnabled INTEGER NOT NULL DEFAULT 1");
-
-        logger?.LogDebug("Workspaces.AgentSkillsEnabled is present.");
-    }
-
-    /// <summary>
     /// Strict step 27: adds <c>WorkspaceFeatureContexts.StateRevision</c>, the per-context counter that MCP reads
     /// report so a caller can ask "what changed since revision N". Existing contexts start at 0. Idempotent.
     /// </summary>

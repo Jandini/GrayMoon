@@ -37,8 +37,7 @@ public sealed class DesktopNotificationHub(
     AppSettingRepository appSettingRepository,
     WorkerUpgradeStartupPrompt workerUpgradeStartupPrompt,
     WorkerConnectionTracker workerConnectionTracker,
-    IWorkerBridge workerBridge,
-    GrayMoon.App.Services.AgentSkills.AgentIntegrationStateStore agentIntegration) : Hub
+    IWorkerBridge workerBridge) : Hub
 {
     public override async Task OnConnectedAsync()
     {
@@ -64,7 +63,7 @@ public sealed class DesktopNotificationHub(
         }
 
         // The MCP tool contract this App serves: Desktop brings the user-level skills it installed up to its own
-        // package for it (never installs new ones) and answers with ReportAgentIntegration.
+        // package for it (never installs new ones).
         await Clients.Caller.SendAsync(GrayMoon.App.Services.AgentSkills.AgentIntegrationHub.ContractEvent, GrayMoon.App.Services.Mcp.McpToolContract.Version);
     }
 
@@ -86,13 +85,6 @@ public sealed class DesktopNotificationHub(
         topBarState.SetVisible(visible);
         await Clients.All.SendAsync("TopBarVisibleChanged", visible);
     }
-
-    /// <summary>
-    /// Called by GrayMoon.Desktop after it looked at the user-level skill folders (start, reconcile, an action). Only
-    /// which known folders are installed and current is kept; it starts the retirement of the legacy Workspace copies.
-    /// </summary>
-    public Task ReportAgentIntegration(GrayMoon.App.Services.AgentSkills.AgentIntegrationWireState state) =>
-        agentIntegration.ReportAsync(state, Context.ConnectionAborted);
 
     /// <summary>
     /// Called by GrayMoon.Desktop when the user ticks "Always update the Worker" in the startup
