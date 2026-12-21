@@ -71,6 +71,10 @@ public static class McpClientConfigFiles
     public static bool IsCurrent(McpClientConfigFile file, string? existing) =>
         existing is not null && Apply(file, existing, enabled: true) is { Error: null, Content: null };
 
+    /// <summary>True when the file has a <c>graymoon</c> entry GrayMoon owns, current or not: turning off would remove something.</summary>
+    public static bool HasEntry(McpClientConfigFile file, string? existing) =>
+        Apply(file, existing, enabled: false).Content is not null;
+
     private static string TokenVariable(string clientId) =>
         McpClients.Find(clientId)?.TokenVariable ?? throw new InvalidOperationException($"Unknown MCP client {clientId}.");
 

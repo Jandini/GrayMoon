@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Components.Modals;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
@@ -291,6 +292,65 @@ public sealed class McpClientSetupTests
         Assert.Equal(commented, h.Files[".cursor/mcp.json"]);
         Assert.True(McpClientConfigFiles.IsCurrent(File("claude"), h.Files[".mcp.json"]));
         Assert.True(await h.StoredSwitchAsync());
+    }
+
+    /// <summary>The harness with this computer's graymoon.local.json, which the plain one does not wire.</summary>
+    private static McpWorkspaceSetup WithLocalSettings(Harness h)
+    {
+        h.Fixture.Bridge.Handler = new LocalSettingsDisk().Wrap(h.Fixture.Bridge.Handler!);
+        return new McpWorkspaceSetup(h.Fixture.CreateService(LocalSettingsDisk.CreateService(h.Fixture)), new FakeWorkspacePathResolver(h.Fixture.Factory),
+            new FakeFeatureContextResolver(), h.Fixture.Bridge, h.Access, h.Fixture.Factory, NullLogger<McpWorkspaceSetup>.Instance);
+    }
+
+    [Fact]
+    public async Task Turning_it_on_for_this_computer_succeeds_the_first_time_without_a_warning_about_the_team_files()
+    {
+        // The warning about project files that do not list GrayMoon made a saved choice look refused, so people toggled again.
+        await using var h = await CreateAsync();
+        const string empty = "{\n  \"mcpServers\": {}\n}\n";
+        h.Files[".mcp.json"] = empty;
+        var setup = WithLocalSettings(h);
+
+        Assert.Empty(await setup.SetLocalAsync(h.Workspace.WorkspaceId, true));
+
+        var status = await setup.GetStatusAsync(h.Workspace.WorkspaceId);
+        Assert.True(WorkspaceAiAgentsSection.IsOn(status));
+        Assert.Equal("On for this computer.", WorkspaceAiAgentsSection.HelpText(status));
+        Assert.Equal("Use team setting (Off)", WorkspaceAiAgentsSection.UseTeamSettingText(status.Setting!));
+        Assert.Null(WorkspaceAiAgentsSection.TeamFilesText(status));
+        Assert.Equal(empty, h.Files[".mcp.json"]);
+        Assert.True(await h.StoredSwitchAsync());
+        Assert.True(h.Access.Enabled);
+    }
+
+    [Fact]
+    public async Task With_the_team_setting_on_a_file_without_an_entry_is_not_listed_and_a_different_entry_is_out_of_date()
+    {
+        await using var h = await CreateAsync();
+        await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true);
+        h.Files[".mcp.json"] = "{ \"mcpServers\": {} }";
+        h.Files[".codex/config.toml"] = "[mcp_servers.graymoon]\nurl = \"http://127.0.0.1:9999/mcp\"\n";
+        h.Files.Remove(".cursor/mcp.json");
+
+        var status = await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId);
+
+        Assert.Equal("On for the team.", WorkspaceAiAgentsSection.HelpText(status));
+        Assert.Equal("Team files: .mcp.json: not listed, .codex/config.toml: out of date, .cursor/mcp.json: missing",
+            WorkspaceAiAgentsSection.TeamFilesText(status));
+    }
+
+    [Fact]
+    public async Task A_setting_that_cannot_be_read_is_never_shown_as_off_or_reported_as_done()
+    {
+        await using var h = await CreateAsync();
+        h.Files["graymoon.json"] = "{ broken";
+        var setup = WithLocalSettings(h);
+
+        var status = await setup.GetStatusAsync(h.Workspace.WorkspaceId);
+        Assert.True(status.ReadFailed);
+        Assert.Contains("could not be read", WorkspaceAiAgentsSection.HelpText(status));
+
+        Assert.Equal([McpWorkspaceSetup.SettingUnreadableMessage], await setup.SetLocalAsync(h.Workspace.WorkspaceId, true));
     }
 
     [Fact]

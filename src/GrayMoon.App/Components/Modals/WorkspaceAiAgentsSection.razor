@@ -11,31 +11,43 @@
     <div class="d-flex align-items-start justify-content-between gap-3">
         <div>
             <label class="form-label mb-1" for="workspaceUseGrayMoon">Let AI agents use GrayMoon in this Workspace</label>
-            <div class="form-text mt-0">@Help</div>
+            <div class="form-text mt-0">@(_loading ? "Reading graymoon.json..." : HelpText(_status))</div>
         </div>
-        <div class="form-check form-switch m-0 flex-shrink-0" @key="_attempt">
-            <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
-                   checked="@(_status?.Switch == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
-                   @onchange="OnChangedAsync" />
-        </div>
+        @* No switch while the value is unknown: an off switch would say something nobody read. *@
+        @if (_status is { ReadFailed: false })
+        {
+            <div class="form-check form-switch m-0 flex-shrink-0" @key="_attempt">
+                <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
+                       checked="@IsOn(_status)" disabled="@(_busy || !_status.HasWorkspaceRepository)"
+                       @onchange="OnChangedAsync" />
+            </div>
+        }
+        else if (!_loading)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
+                    @onclick="LoadAsync">Try again</button>
+        }
     </div>
     @if (_status?.Setting is { } setting && _status.HasWorkspaceRepository)
     {
         <div class="d-flex flex-nowrap align-items-center gap-2 mt-1">
-            <span class="form-text m-0 text-nowrap">@SourceText(setting)</span>
             @if (setting.Local is not null)
             {
                 <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
-                        title="Remove this computer's choice; the team's setting applies"
-                        @onclick="UseSharedAsync">Use shared</button>
+                        title="Remove this computer's choice and follow the team"
+                        @onclick="UseTeamSettingAsync">@UseTeamSettingText(setting)</button>
             }
             @if (setting.Effective.Value == true && setting.Shared != true || setting.Effective.Value != true && setting.Shared == true)
             {
                 <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
-                        title="Writes graymoon.json and the AI tools' project files, which you commit"
+                        title="@SaveForTeamTitle(setting)"
                         @onclick="SaveForTeamAsync">Save for the team</button>
             }
         </div>
+        @if (TeamFilesText(_status) is { } teamFiles)
+        {
+            <div class="form-text">@teamFiles</div>
+        }
         @if (setting.LocalProblem is { } localProblem)
         {
             <Callout Severity="MessageSeverity.Warning" Text="@localProblem" Class="mt-2 mb-0" Role="status" />
@@ -68,32 +80,50 @@
 
     private McpWorkspaceStatus? _status;
     private int? _loadedFor;
+    private bool _loading = true;
     private bool _busy;
     private int _attempt;
     private string? _message;
     private MessageSeverity _severity = MessageSeverity.Info;
 
-    private string Help => _status switch
+    /// <summary>Whether agents have access here. A local file that cannot be trusted turns access off, whatever the team set.</summary>
+    public static bool IsOn(McpWorkspaceStatus? status) =>
+        status is { Switch: true, Setting.LocalProblem: null };
+
+    /// <summary>One line: on or off, and for whom.</summary>
+    public static string HelpText(McpWorkspaceStatus? status) => status switch
     {
-        null when _loadedFor is null => "Reading graymoon.json...",
-        null => "graymoon.json could not be read.",
+        null or { ReadFailed: true } => "The setting could not be read from graymoon.json.",
         { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored in its graymoon.json.",
-               { Switch: not true } => "Off. On lets AI agents use GrayMoon on this computer; Save for the team adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
-        var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
+        { Setting.LocalProblem: not null } => "Off on this computer.",
+        _ => (IsOn(status) ? "On" : "Off") + status.Setting!.Effective.Source switch
+        {
+            GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => " for this computer.",
+            GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared => " for the team.",
+            _ => ".",
+        },
     };
 
-    /// <summary>Where the switch's value comes from.</summary>
-    public static string SourceText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) => setting.Effective.Source switch
-    {
-        GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => "Set on this computer.",
-        GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared => "The team's setting.",
-        _ => "Not set by the team.",
-    };
+    /// <summary>The button names the value it leads to. A team without a setting means off.</summary>
+    public static string UseTeamSettingText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) =>
+        $"Use team setting ({(setting.Shared == true ? "On" : "Off")})";
+
+    private static string SaveForTeamTitle(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) =>
+        setting.Effective.Value == true
+            ? "Turns it on in graymoon.json and adds GrayMoon to the project files of Claude Code, Codex and Cursor, which you commit"
+            : "Turns it off in graymoon.json and removes GrayMoon from the project files of Claude Code, Codex and Cursor, which you commit";
+
+    /// <summary>The AI tools' project files, or null: they matter only while the team's setting is on.</summary>
+    public static string? TeamFilesText(McpWorkspaceStatus? status) =>
+        status is { Setting.Shared: true, Files.Count: > 0 }
+            ? "Team files: " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}"))
+            : null;
 
     public static string FileState(McpClientFileState state) => state switch
     {
         McpClientFileState.Current => "set",
         McpClientFileState.Missing => "missing",
+        McpClientFileState.NotListed => "not listed",
         McpClientFileState.Outdated => "out of date",
         _ => "left alone (edit by hand)",
     };
@@ -104,6 +134,12 @@
             return;
 
         _loadedFor = WorkspaceId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
         _status = null;
         _message = null;
         try
@@ -115,6 +151,10 @@
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogWarning(ex, "Could not read the AI agent setup of Workspace {WorkspaceId}", WorkspaceId);
+        }
+        finally
+        {
+            _loading = false;
         }
     }
 
@@ -155,7 +195,7 @@
         }
     }
 
-    private Task UseSharedAsync() =>
+    private Task UseTeamSettingAsync() =>
         RunActionAsync(
             () => McpSetup.SetLocalAsync(WorkspaceId, null),
             "This computer follows the team's setting.");
