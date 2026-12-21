@@ -132,13 +132,6 @@ public interface IWorkspaceManifestService
         Task.FromResult(OperationResult.Fail("Settings for this computer are not available."));
 
     /// <summary>
-    /// Writes <c>"mcp": true</c> or <c>false</c> into <c>graymoon.json</c>, leaving every other property alone, and
-    /// stores it in this computer's copy of the switch. Fails when the Workspace has no Workspace repository or the
-    /// definition cannot be read; then the stored copy is not changed.
-    /// </summary>
-    Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// The effective <c>ai</c> section: the per-provider model choices of the Workspace definition (<c>graymoon.json</c>),
     /// with each provider this computer lists in <c>graymoon.local.json</c> replaced by its entry. Null with no error when
     /// there is no Workspace repository and no section in either file; an error when either file exists but cannot be

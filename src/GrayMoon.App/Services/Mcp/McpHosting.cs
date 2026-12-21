@@ -42,6 +42,8 @@ public static class McpHosting
         services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();
         services.AddScoped<DesktopMcpTokenClient>();
+        services.AddScoped<IMcpDesktop>(static provider => provider.GetRequiredService<DesktopMcpTokenClient>());
+        services.AddScoped<GrayMoon.App.Components.AiOperations.McpClientConnector>();
         // What the tools are made of: the views of gm_workspace_status, the modes of gm_publish, the single merge of gm_merge.
         services.AddScoped<McpWorkspaceListView>();
         services.AddScoped<McpFilesView>();

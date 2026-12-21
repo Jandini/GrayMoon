@@ -26,7 +26,12 @@
 
     if (entry.method === 'OnMcpTokenVariableResult') {
       try {
-        entry.dotNetRef.invokeMethodAsync('OnMcpTokenVariableResult', data.id, !!data.success, data.message || null);
+        entry.dotNetRef.invokeMethodAsync(
+          'OnMcpTokenVariableResult',
+          data.id,
+          !!data.success,
+          data.message || null,
+          data.mcpClients || null);
       } catch (e) {
         // Circuit-scoped callback target may already be disposed (tab closed).
       }
@@ -88,6 +93,7 @@
 
   // method: the [JSInvokable] that receives the reply. Omitted: OnNativeCommandResult (install and restart).
   // 'OnSignInStartupResult' receives (id, success, message, signInStartup).
+  // 'OnMcpTokenVariableResult' receives (id, success, message, mcpClients).
   // 'OnAgentIntegrationResult' receives (id, success, message, agentIntegration).
   function registerPending(id, dotNetRef, method) {
     if (!id || !dotNetRef) return;

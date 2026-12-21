@@ -11,27 +11,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Mcp;
 
-/// <summary>The state of one client's project file in the Workspace repository.</summary>
-public enum McpClientFileState
-{
-    Missing,
-
-    /// <summary>The file exists without a <c>graymoon</c> entry.</summary>
-    NotListed,
-
-    Current,
-
-    /// <summary>The file has a <c>graymoon</c> entry that differs from the one GrayMoon writes.</summary>
-    Outdated,
-    Unreadable,
-}
-
-public sealed record McpClientFileStatus(McpClientInfo Client, string Path, McpClientFileState State);
-
 /// <summary>What "Let AI agents use GrayMoon" looks like for one Workspace.</summary>
 /// <param name="Switch">The effective <c>mcp</c> value on this computer; null when not set or unreadable.</param>
 /// <param name="HasWorkspaceRepository">False when the Workspace has no Workspace repository, so nothing can be stored.</param>
-public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository, IReadOnlyList<McpClientFileStatus> Files)
+public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepository)
 {
     /// <summary>The shared value, this computer's override and the effective result; null without a Workspace repository or when it could not be read.</summary>
     public WorkspaceSwitchSetting? Setting { get; init; }
@@ -41,11 +24,9 @@ public sealed record McpWorkspaceStatus(bool? Switch, bool HasWorkspaceRepositor
 }
 
 /// <summary>
-/// Turns "Let AI agents use GrayMoon" on or off for one Workspace (design, "Client setup"): the <c>mcp</c> switch in
-/// graymoon.json, the <c>graymoon</c> entry in each client's project file in the Workspace repository, and
+/// Turns "Let AI agents use GrayMoon" on or off for one Workspace on this computer: <c>mcp</c> in graymoon.local.json, and
 /// <c>.graymoon/context.json</c> in each context root. Turning it on also turns on the agent endpoint of this
-/// installation. Never runs a client's own "mcp add" and never writes a token: the files name only an environment
-/// variable. Every step reports its outcome; one that fails is named, and the others still run.
+/// installation. Writes no file Git tracks; <see cref="Components.AiOperations.McpClientConnector"/> makes the AI clients see GrayMoon.
 /// </summary>
 public sealed class McpWorkspaceSetup(
     IWorkspaceManifestService manifestService,
@@ -67,73 +48,20 @@ public sealed class McpWorkspaceSetup(
         var setting = await manifestService.GetMcpSettingAsync(workspaceId, cancellationToken);
         var args = await SpecialArgsAsync(workspaceId, cancellationToken);
         if (args.WorkspaceRepositoryName is null)
-            return new McpWorkspaceStatus(null, false, []);
-        if (setting is null)
-            return new McpWorkspaceStatus(null, true, []);
+            return new McpWorkspaceStatus(null, false);
 
-        var files = new List<McpClientFileStatus>();
-        foreach (var file in McpClientConfigFiles.All)
-        {
-            var client = McpClients.Find(file.ClientId)!;
-            var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, file.Path, cancellationToken);
-            var state = read.Error is not null ? McpClientFileState.Unreadable
-                : !read.Found ? McpClientFileState.Missing
-                : McpClientConfigFiles.Apply(file, read.Content, enabled: true) switch
-                {
-                    { Error: not null } => McpClientFileState.Unreadable,
-                    { Content: null } => McpClientFileState.Current,
-                    _ when !McpClientConfigFiles.HasEntry(file, read.Content) => McpClientFileState.NotListed,
-                    _ => McpClientFileState.Outdated,
-                };
-            files.Add(new McpClientFileStatus(client, file.Path, state));
-        }
-
-        return new McpWorkspaceStatus(setting.Effective.Value, true, files) { Setting = setting };
+        return new McpWorkspaceStatus(setting?.Effective.Value, true) { Setting = setting };
     }
-
-    /// <summary>
-    /// The team action: turns the shared switch in graymoon.json on or off and brings the tracked client files in step.
-    /// This computer's override (graymoon.local.json) still wins, so the agent access of this computer follows the
-    /// effective value. Returns the problems, empty when all went well.
-    /// </summary>
-    public async Task<IReadOnlyList<string>> SetEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
-    {
-        if (workerBridge.GetUnavailableReason() is { } unavailable)
-            return [unavailable];
-
-        var stored = await manifestService.SetMcpEnabledAsync(workspaceId, enabled, cancellationToken);
-        if (!stored.Success)
-            return [stored.Error ?? "The Workspace definition could not be written."];
-
-        var problems = new List<string>();
-        problems.AddRange(await ApplyClientFilesAsync(workspaceId, enabled, cancellationToken));
-        var effective = await manifestService.GetMcpSwitchAsync(workspaceId, cancellationToken);
-        if (enabled && effective != true)
-            problems.Add(OverriddenOffMessage);
-        else if (!enabled && effective == true)
-            problems.Add(OverriddenOnMessage);
-
-        if (effective == true)
-            problems.AddRange(await TurnOnHereAsync(workspaceId, cancellationToken));
-
-        return problems;
-    }
-
-    internal const string OverriddenOffMessage =
-        "Saved for the team. This computer's setting keeps AI agents off here; choose Use team setting to follow the team.";
-
-    internal const string OverriddenOnMessage =
-        "Saved for the team. This computer's setting keeps AI agents on here; choose Use team setting to follow the team.";
 
     internal const string SettingUnreadableMessage =
         "The choice was saved, but graymoon.json could not be read, so whether AI agents can use GrayMoon here is not known.";
 
     /// <summary>
-    /// This computer only: writes <c>mcp</c> in graymoon.local.json (null removes the override, so the shared value
-    /// applies), then the context files and the agent endpoint when the result is on. Never writes a tracked file
-    /// of a client, and their state is not a problem of this action. Returns the problems, empty when all went well.
+    /// Writes the choice into graymoon.local.json, always as an explicit value so a later change of graymoon.json never
+    /// flips it, then the context files and the agent endpoint when the result is on. Returns the problems, empty when
+    /// all went well.
     /// </summary>
-    public async Task<IReadOnlyList<string>> SetLocalAsync(int workspaceId, bool? enabled, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<string>> SetLocalAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
     {
         if (workerBridge.GetUnavailableReason() is { } unavailable)
             return [unavailable];
@@ -154,45 +82,11 @@ public sealed class McpWorkspaceSetup(
     {
         var problems = new List<string>();
         problems.AddRange(await WriteContextFilesAsync(workspaceId, cancellationToken));
+        if (problems.Count > 0)
+            logger.LogWarning("AI agent context files of Workspace {WorkspaceId}: {Problems}", workspaceId, string.Join(" | ", problems));
         if (!accessState.Enabled)
             await accessState.SetEnabledAsync(true);
 
-        return problems;
-    }
-
-    /// <summary>Adds or removes the <c>graymoon</c> entry in every client's project file of the Workspace repository.</summary>
-    public async Task<IReadOnlyList<string>> ApplyClientFilesAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
-    {
-        var args = await SpecialArgsAsync(workspaceId, cancellationToken);
-        if (args.WorkspaceRepositoryName is null)
-            return [WorkspaceManifestService.McpNeedsWorkspaceRepositoryMessage];
-
-        var problems = new List<string>();
-        foreach (var file in McpClientConfigFiles.All)
-        {
-            var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, file.Path, cancellationToken);
-            if (read.Error is not null)
-            {
-                problems.Add($"Could not read {file.Path}: {read.Error}");
-                continue;
-            }
-
-            var merge = McpClientConfigFiles.Apply(file, read.Found ? read.Content : null, enabled);
-            if (merge.Error is not null)
-            {
-                problems.Add(merge.Error);
-                continue;
-            }
-
-            if (merge.Content is null)
-                continue;
-            var written = await WorkspaceRepositoryFileAccess.WriteAsync(workerBridge, args, file.Path, merge.Content, cancellationToken);
-            if (!written.Success)
-                problems.Add($"Could not write {file.Path}: {written.Error}");
-        }
-
-        if (problems.Count > 0)
-            logger.LogWarning("MCP client files of Workspace {WorkspaceId}: {Problems}", workspaceId, string.Join(" | ", problems));
         return problems;
     }
 

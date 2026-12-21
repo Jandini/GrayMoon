@@ -40,9 +40,6 @@ public sealed class WorkspaceManifestService(
     public const string CodeGraphNeedsWorkspaceRepositoryMessage =
         "CodeGraph lives in the Workspace definition and needs a Workspace repository.";
 
-    public const string McpNeedsWorkspaceRepositoryMessage =
-        "Letting AI agents use GrayMoon is a setting of the Workspace definition and needs a Workspace repository.";
-
     public const string DefinitionChangedOnDiskMessage = "graymoon.json changed on disk. Nothing was written to it.";
 
     public const string DefinitionNotFoundMessage = "The Workspace definition was not found.";
@@ -647,16 +644,6 @@ public sealed class WorkspaceManifestService(
 
     public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
         SetFileOwnedSwitchAsync(workspaceId, m => m with { CodeGraph = enabled }, CodeGraphNeedsWorkspaceRepositoryMessage, "codegraph", cancellationToken);
-
-    public async Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
-    {
-        var result = await SetFileOwnedSwitchAsync(
-            workspaceId, m => m with { Mcp = enabled }, McpNeedsWorkspaceRepositoryMessage, "mcp", cancellationToken);
-        // The stored copy is the effective value: an override of this computer still wins over the shared one.
-        if (result.Success)
-            await GetMcpSettingAsync(workspaceId, cancellationToken);
-        return result;
-    }
 
     public async Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         (await GetMcpSettingAsync(workspaceId, cancellationToken))?.Effective.Value;

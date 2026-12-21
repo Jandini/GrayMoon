@@ -1,8 +1,7 @@
-
+using GrayMoon.App.Components.AiOperations;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Ui;
 using Microsoft.AspNetCore.Components;
-
 
 namespace GrayMoon.App.Components.Pages;
 
@@ -15,6 +14,9 @@ namespace GrayMoon.App.Components.Pages;
 public sealed partial class Settings
 {
     private IReadOnlyList<McpGrantSummary> mcpGrants = [];
+
+    /// <summary>What was found for each client on this computer; null until GrayMoon Desktop has answered.</summary>
+    private IReadOnlyList<McpClientConnection>? mcpConnections;
     private bool mcpBusy;
 
     /// <summary>The client whose card shows the busy overlay and its text; null while nothing runs or for the endpoint switch.</summary>
@@ -28,7 +30,12 @@ public sealed partial class Settings
     {
         mcpGrants = await McpGrants.ListActiveAsync();
         StateHasChanged();
+        mcpConnections = await McpConnector.GetAsync();
+        StateHasChanged();
     }
+
+    [Inject]
+    private McpClientConnector McpConnector { get; set; } = null!;
 
     [Inject]
     private ILogger<Settings> Logger { get; set; } = null!;
@@ -39,21 +46,41 @@ public sealed partial class Settings
         ?? "Custom: a set of permissions none of the choices has.";
 
     /// <summary>The short status beside a client's name; <c>Kind</c> picks its color in Settings.razor.css.</summary>
-    internal static (string Kind, string Text) McpClientStatus(McpGrantSummary? grant) => grant switch
+    internal static (string Kind, string Text) McpClientStatus(McpClientConnection? connection) => connection switch
     {
-        null => ("none", "No token"),
-        { LastSeenAt: null } => ("waiting", "Not connected yet"),
-        _ => ("connected", "Connected"),
+        null => ("none", "Checking..."),
+        { Problem: not null } => ("failed", "Not checked"),
+        { Ready: true } => ("connected", "Ready"),
+        { Detected: false } => ("none", "Not installed"),
+        { Grant: not null } => ("waiting", "Not connected"),
+        _ => ("none", "Not connected"),
     };
 
-    internal static string McpClientHelp(McpClientInfo client, McpGrantSummary? grant) => grant switch
+    internal static string McpClientHelp(McpClientInfo client, McpClientConnection? connection) => connection switch
     {
-        null => $"No token. Create one to let {client.DisplayName} connect.",
-        { LastSeenAt: null } => $"Token in {client.TokenVariable}. Not connected yet: restart terminals and editors opened before the token was created."
-            + (client.SetupNote is null ? "" : " " + client.SetupNote),
-        _ => $"Token in {client.TokenVariable}. Last connected {grant.LastSeenAt:yyyy-MM-dd HH:mm} UTC"
-             + (grant.LastClientName is null ? "." : $" by {grant.LastClientName} {grant.LastClientVersion}."),
+        null => string.Empty,
+        { Problem: { } problem } => problem,
+        { Ready: false } => $"Connect lets {client.DisplayName} see GrayMoon in every folder. It works in the Workspaces you turn on.",
+        { Grant: { LastSeenAt: { } seen } grant } => $"Last used {seen:yyyy-MM-dd HH:mm} UTC"
+            + (grant.LastClientName is null ? "." : $" by {grant.LastClientName} {grant.LastClientVersion}."),
+        _ => $"Start a new {client.DisplayName} session to use GrayMoon." + (client.SetupNote is null ? "" : " " + client.SetupNote),
     };
+
+    private McpClientConnection? McpConnection(McpClientInfo client) => mcpConnections?.FirstOrDefault(c => c.Client.Id == client.Id);
+
+    private Task ConnectMcpAsync(McpClientInfo client) => RunMcpAsync(client, $"Connecting {client.DisplayName}…", async () =>
+    {
+        var result = await McpConnector.ConnectAsync(client);
+        await RefreshMcpAsync();
+        ShowMcp(result.Problem ?? $"{client.DisplayName}: {Modals.WorkspaceAiAgentsSection.ClientText(result, connectedNow: true)}",
+            result.Ready ? MessageSeverity.Info : MessageSeverity.Error);
+    });
+
+    private async Task RefreshMcpAsync()
+    {
+        mcpGrants = await McpGrants.ListActiveAsync();
+        mcpConnections = await McpConnector.GetAsync();
+    }
 
     private async Task OnMcpEndpointChanged(ChangeEventArgs e)
     {
@@ -87,7 +114,7 @@ public sealed partial class Settings
                 ShowMcp($"{client.DisplayName} has a new token in {client.TokenVariable}. Restart open terminals and editors to pick it up.", MessageSeverity.Info);
             }
 
-            mcpGrants = await McpGrants.ListActiveAsync();
+            await RefreshMcpAsync();
         });
     }
 
@@ -119,16 +146,18 @@ public sealed partial class Settings
 
     private async Task RevokeMcpTokenAsync(McpClientInfo client, McpGrantSummary grant)
     {
-        await RunMcpAsync(client, "Revoking token…", async () =>
+        await RunMcpAsync(client, $"Disconnecting {client.DisplayName}…", async () =>
         {
             var stopped = await AiOperationsControls.RevokeGrantAsync(grant.GrantId);
-            var error = await McpTokens.SetAsync(client.TokenVariable, string.Empty);
+            var error = await McpConnector.RemoveAsync(client);
+            var tokenError = await McpTokens.SetAsync(client.TokenVariable, string.Empty);
+            error = error is null ? tokenError : tokenError is null ? error : $"{error} {tokenError}";
             var stoppedText = stopped == 0 ? string.Empty : $" {stopped} running operation(s) of it were asked to stop.";
             ShowMcp(error is null
-                    ? $"{client.DisplayName}'s token is revoked and removed.{stoppedText}"
-                    : $"{client.DisplayName}'s token is revoked; GrayMoon refuses it.{stoppedText} {error}",
+                    ? $"{client.DisplayName} is disconnected.{stoppedText}"
+                    : $"GrayMoon refuses {client.DisplayName} now.{stoppedText} {error}",
                 error is null ? MessageSeverity.Info : MessageSeverity.Warning);
-            mcpGrants = await McpGrants.ListActiveAsync();
+            await RefreshMcpAsync();
         });
     }
 
