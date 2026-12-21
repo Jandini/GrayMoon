@@ -1,0 +1,8 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "graymoon",
+  "version": "0.2.0",
+  "description": "Agent skills for safe, dependency-aware multi-repository development with GrayMoon MCP.",
+  "homepage": "https://graymoon.io",
+  "repository": "https://github.com/Jandini/GrayMoon.Skills"
+}

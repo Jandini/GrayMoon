@@ -7,58 +7,78 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Services.AgentSkills;
 
 /// <summary>
-/// Brings GrayMoon's skills up to this release's bundle in every Workspace that lets AI agents use GrayMoon
-/// and keeps them, once per App process when the Worker comes online: the first access after an upgrade. A Workspace
-/// whose stored copies (<c>McpEnabled</c>, <c>AgentSkillsEnabled</c>) are off is not read at all. For the others it
-/// first reads <c>graymoon.json</c>, which refreshes both copies, because a pulled <c>"agentSkills": false</c> or
-/// <c>"mcp": false</c> (or a copy the migration set before the file was read) must not bring the skills back; a
-/// Workspace whose file could not be read is skipped. It never changes the switch. An unchanged bundle reads one
-/// manifest and writes nothing. A Workspace that was busy or failed is tried again at the next Worker connection.
-/// Never on a page refresh, a sync or an agent's read.
+/// Retires the legacy skill copies (<see cref="WorkspaceAgentSkillsService.MigrateAsync"/>) in every Workspace that
+/// lets AI agents use GrayMoon. A pass runs when the Worker comes online and when GrayMoon Desktop reports a different
+/// set of installed user-level folders (<see cref="AgentIntegrationStateStore.Changed"/>); never on a timer, a page
+/// refresh, a sync or an agent's read. A Workspace whose stored copies (<c>McpEnabled</c>, <c>AgentSkillsEnabled</c>)
+/// are off is not read at all. For the others it first reads <c>graymoon.json</c>, which refreshes both copies, so a
+/// pulled <c>"agentSkills": false</c> or <c>"mcp": false</c> is respected; a Workspace whose file could not be read is
+/// skipped. It never changes the switch. A Workspace is done once per process for each set of installed folders; one
+/// that was busy or failed is tried again at the next trigger.
 /// </summary>
 public sealed class AgentSkillsUpdater(
     WorkerConnectionTracker tracker,
+    AgentIntegrationStateStore integration,
     IServiceScopeFactory scopeFactory,
     ILogger<AgentSkillsUpdater> logger) : IHostedService
 {
-    private readonly ConcurrentDictionary<int, byte> _done = new();
+    private readonly ConcurrentDictionary<(int WorkspaceId, string Replaced), byte> _done = new();
     private int _running;
+    private int _again;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         tracker.OnStateChanged(OnStateChanged);
+        integration.Changed += OnIntegrationChanged;
         return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         tracker.RemoveStateChanged(OnStateChanged);
+        integration.Changed -= OnIntegrationChanged;
         return Task.CompletedTask;
     }
 
     private void OnStateChanged(WorkerConnectionState state)
     {
-        if (state != WorkerConnectionState.Online || Interlocked.Exchange(ref _running, 1) == 1)
+        if (state == WorkerConnectionState.Online)
+            StartPass();
+    }
+
+    private void OnIntegrationChanged(IReadOnlySet<string> replaced) => StartPass();
+
+    /// <summary>Starts a pass, or asks the running one to run once more: a trigger during a pass is never lost.</summary>
+    private void StartPass()
+    {
+        Volatile.Write(ref _again, 1);
+        if (Interlocked.Exchange(ref _running, 1) == 1)
             return;
         _ = Task.Run(async () =>
         {
             try
             {
-                await UpdateAllAsync(CancellationToken.None);
+                while (Interlocked.Exchange(ref _again, 0) == 1)
+                    await UpdateAllAsync(CancellationToken.None);
             }
             finally
             {
                 Volatile.Write(ref _running, 0);
             }
+
+            if (Volatile.Read(ref _again) == 1)
+                StartPass();
         });
     }
 
-    /// <summary>Updates every Workspace not yet brought to this bundle by this process. Returns how many were updated.</summary>
+    /// <summary>Runs the migration in every Workspace not yet done for the current set. Returns how many were done.</summary>
     internal async Task<int> UpdateAllAsync(CancellationToken cancellationToken)
     {
         var updated = 0;
         try
         {
+            var replaced = await integration.GetReplacedTargetsAsync(cancellationToken);
+            var key = string.Join(",", replaced.Order(StringComparer.Ordinal));
             await using var scope = scopeFactory.CreateAsyncScope();
             var services = scope.ServiceProvider;
             List<int> workspaceIds;
@@ -68,7 +88,7 @@ public sealed class AgentSkillsUpdater(
             var skills = services.GetRequiredService<WorkspaceAgentSkillsService>();
             var manifest = services.GetRequiredService<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>();
             var bridge = services.GetRequiredService<IWorkerBridge>();
-            foreach (var workspaceId in workspaceIds.Where(id => !_done.ContainsKey(id)))
+            foreach (var workspaceId in workspaceIds.Where(id => !_done.ContainsKey((id, key))))
             {
                 if (bridge.GetUnavailableReason() is { } unavailable)
                 {
@@ -90,14 +110,14 @@ public sealed class AgentSkillsUpdater(
                 if (!mcp || !skillsOn)
                     continue;
 
-                var report = await skills.InstallAsync(workspaceId, cancellationToken);
+                var report = await skills.MigrateAsync(workspaceId, replaced, cancellationToken);
                 if (report.Skipped is not null && report.Skipped != WorkspaceAgentSkillsService.NewerBundleMessage || report.Error is not null)
                 {
                     logger.LogInformation("GrayMoon skills of Workspace {WorkspaceId} were not updated: {Reason}", workspaceId, report.Skipped ?? report.Error);
                     continue;
                 }
 
-                _done[workspaceId] = 0;
+                _done[(workspaceId, key)] = 0;
                 foreach (var notice in report.Notices())
                     logger.LogInformation("GrayMoon skills of Workspace {WorkspaceId}: {Notice}", workspaceId, notice);
                 updated++;
@@ -105,7 +125,7 @@ public sealed class AgentSkillsUpdater(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Updating the GrayMoon skills failed; the next Worker connection tries again");
+            logger.LogWarning(ex, "Retiring the GrayMoon skills of the Workspace repositories failed; the next trigger tries again");
         }
 
         return updated;

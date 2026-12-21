@@ -14,6 +14,7 @@
 @inject GrayMoon.App.Components.AiOperations.AiOperationsControls AiOperationsControls
 
 @inject GrayMoon.App.Services.Mcp.DesktopMcpTokenClient McpTokens
+@inject GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient AgentIntegration
 
 <PageTitle>Settings - GrayMoon</PageTitle>
 
@@ -128,6 +129,71 @@
                     @if (!string.IsNullOrEmpty(mcpMessage))
                     {
                         <Callout Severity="@mcpMessageSeverity" Text="@mcpMessage" Class="mb-0" />
+                    }
+                </section>
+
+                <section class="settings-section" aria-labelledby="settingsAgentSkills">
+                    <div class="settings-section__heading">
+                        <h3 class="settings-section__title" id="settingsAgentSkills">GrayMoon skills</h3>
+                        <span class="settings-section__note">@AgentSkillsNote</span>
+                    </div>
+                    <div class="settings-section__box">
+                        <div class="settings-row">
+                            <div class="settings-row__text">
+                                <span class="settings-row__name">Install for this computer's AI clients</span>
+                                <div class="settings-row__help">Skills teach AI agents how to use GrayMoon's tools. They are installed once for your Windows user, in the folders the AI clients found here read, and updated with GrayMoon. They are guidance only: what an agent may do is set by its token above.</div>
+                            </div>
+                            <button type="button" class="btn btn-primary text-nowrap" disabled="@(mcpBusy || !CanInstallAllSkills)"
+                                    @onclick="InstallAllSkillsAsync">Install for all found</button>
+                        </div>
+
+                        @if (agentSkills is null)
+                        {
+                            <div class="settings-row"><div class="settings-row__help">@(agentSkillsError ?? "Reading the skill folders...")</div></div>
+                        }
+                        else
+                        {
+                            @foreach (var target in agentSkills.Targets)
+                            {
+                                var status = AgentSkillsStatus(target);
+                                <div class="settings-row settings-row--stacked settings-ai-client" @key="target.Id" aria-busy="@(mcpBusyClientId == SkillsBusyId(target) ? "true" : "false")">
+                                    <div class="settings-ai-client__head">
+                                        <div class="settings-ai-client__title">
+                                            <span class="settings-row__name">@target.Folder</span>
+                                            <span class="settings-ai-client__status settings-ai-client__status--@status.Kind">@status.Text</span>
+                                        </div>
+                                        <div class="settings-ai-client__actions">
+                                            @if (AgentSkillsPrimaryAction(target) is { } primary)
+                                            {
+                                                <button type="button" class="btn @(primary.Action == AgentSkillsRepair ? "btn-secondary" : "btn-primary") text-nowrap" disabled="@mcpBusy"
+                                                        @onclick="() => RunAgentSkillsAsync(target, primary.Action)">@primary.Label</button>
+                                            }
+                                            @if (target.Status != GrayMoon.App.Services.AgentSkills.AgentIntegrationStatus.NotInstalled)
+                                            {
+                                                <button type="button" class="btn btn-outline-secondary btn-remove text-nowrap" disabled="@mcpBusy"
+                                                        @onclick="() => RunAgentSkillsAsync(target, AgentSkillsRemove)">Remove</button>
+                                            }
+                                        </div>
+                                    </div>
+                                    <div class="settings-row__help"><span class="settings-ai-client__label">Read by:</span> @AgentSkillsClientsText(target)</div>
+                                    @foreach (var notice in target.Notices)
+                                    {
+                                        <div class="settings-row__help">@notice</div>
+                                    }
+                                    @if (mcpBusyClientId == SkillsBusyId(target))
+                                    {
+                                        <div class="settings-ai-client__busy" role="status">
+                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                            <span>@mcpBusyText</span>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(agentSkillsMessage))
+                    {
+                        <Callout Severity="@agentSkillsMessageSeverity" Text="@agentSkillsMessage" Class="mb-0" />
                     }
                 </section>
             }
@@ -351,6 +417,8 @@
         ApplySignInStartupReply(await SignInStartup.GetAsync());
         StateHasChanged();
         await LoadMcpAsync();
+        StateHasChanged();
+        await LoadAgentSkillsAsync();
         StateHasChanged();
     }
 

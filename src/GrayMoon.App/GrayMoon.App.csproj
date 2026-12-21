@@ -30,9 +30,29 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The package is copied once, to agent-plugin\ (below); the Web SDK would also publish its JSON files as Content. -->
+    <Content Remove="Resources\AgentPlugin\**" />
+    <None Remove="Resources\AgentPlugin\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Every file of the pinned skills package, as it is (LF, hashed), into agent-plugin\ of the build and publish output. -->
+    <None Include="Resources\AgentPlugin\**\*" Exclude="Resources\AgentPlugin\source.json">
+      <Link>agent-plugin\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Resources\install-worker.ps1" />
-    <!-- GrayMoon's own agent skills (AgentSkillBundle). The logical name keeps the skill folder. -->
-    <EmbeddedResource Include="Resources\AgentSkills\*\SKILL.md" LogicalName="AgentSkills/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!--
+      GrayMoon's agent skills: the GrayMoon.Skills package pinned by dev/Sync-AgentPlugin.ps1 (source.json names the commit).
+      Embedded for AgentSkillBundle and AgentPluginPackageInfo; copied as files to agent-plugin\ next to the App, where
+      GrayMoon Desktop verifies and installs it for the user. The logical name keeps the skill folder.
+    -->
+    <EmbeddedResource Include="Resources\AgentPlugin\skills\*\SKILL.md" LogicalName="AgentSkills/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Resources\AgentPlugin\graymoon-package.json" LogicalName="AgentPlugin/graymoon-package.json" />
     <EmbeddedResource Include="Resources\uninstall-worker.ps1" />
     <!-- The moon the MCP server advertises in serverInfo.icons (McpServerIcons); copies of GrayMoon.Desktop's res\moon_32/64.png. -->
     <EmbeddedResource Include="Resources\Mcp\moon-*.png" LogicalName="Mcp/%(Filename)%(Extension)" />

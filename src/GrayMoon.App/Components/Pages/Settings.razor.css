@@ -164,6 +164,7 @@ html.pointer-idle .settings-page__body {
 
 .settings-ai-client__status--connected { --status: var(--success); }
 .settings-ai-client__status--waiting { --status: var(--warning); }
+.settings-ai-client__status--failed { --status: var(--error); }
 
 .settings-ai-client__actions {
     display: flex;

@@ -246,14 +246,26 @@ public sealed class McpClientSetupTests
     }
 
     [Fact]
-    public async Task Turning_agent_skills_off_and_on_while_it_is_on_removes_untouched_skills_and_installs_them_again()
+    public async Task Turning_it_on_writes_no_skill_and_turning_agent_skills_off_removes_the_untouched_legacy_copies()
     {
         await using var h = await CreateAsync(withSkills: true);
         Assert.Empty(await h.Setup.SetEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
-        Assert.True(h.Files.ContainsKey(WorkspaceSkill));
+        // GrayMoon Desktop installs the skills per user: the Workspace repository gets none.
+        Assert.DoesNotContain(h.WrittenPaths, p => p.Contains("/skills/", StringComparison.Ordinal));
         Assert.True((await h.Setup.GetStatusAsync(h.Workspace.WorkspaceId)).AgentSkills);
+
+        // The copies an older GrayMoon left, one of them changed by a person since.
+        var legacy = GrayMoon.App.Services.AgentSkills.AgentSkillBundle.Files();
+        foreach (var file in legacy)
+            h.Files[file.Path] = file.Content;
+        h.Files[GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.FilePath] = GrayMoon.App.Services.AgentSkills.AgentSkillsManifest.Empty().Serialize(17,
+            legacy.Select(f => new GrayMoon.App.Services.AgentSkills.AgentSkillsManifestEntry(f.Path, f.Template, f.Projection, f.Sha256)));
         const string changed = ".claude/skills/graymoon-changes/SKILL.md";
         h.Files[changed] = "a person's edit\n";
+
+        // On with no user-level replacement installed: nothing is touched.
+        Assert.Empty(await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
+        Assert.True(h.Files.ContainsKey(WorkspaceSkill));
 
         var off = await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: false);
 
@@ -265,10 +277,8 @@ public sealed class McpClientSetupTests
         Assert.Contains("\"mcp\": true", h.Files["graymoon.json"]);
         Assert.False(await h.StoredAgentSkillsAsync());
 
-        var on = await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: true);
-
-        Assert.Single(on, p => p.Contains(changed, StringComparison.Ordinal));
-        Assert.True(h.Files.ContainsKey(WorkspaceSkill));
+        Assert.Empty(await h.Setup.SetAgentSkillsEnabledAsync(h.Workspace.WorkspaceId, enabled: true));
+        Assert.False(h.Files.ContainsKey(WorkspaceSkill));
         Assert.Equal("a person's edit\n", h.Files[changed]);
         Assert.True(await h.StoredAgentSkillsAsync());
     }

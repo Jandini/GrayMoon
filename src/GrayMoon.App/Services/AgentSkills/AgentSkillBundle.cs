@@ -1,37 +1,44 @@
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace GrayMoon.App.Services.AgentSkills;
 
-/// <summary>One GrayMoon skill template: its name, the exact bytes GrayMoon installs (LF line endings) and their hash.</summary>
+/// <summary>One GrayMoon skill template: its name, the exact bytes of the package (LF line endings) and their hash.</summary>
 public sealed record AgentSkillTemplate(string Name, string Content, string Sha256);
 
-/// <summary>Where one client discovers project skills, verified against that client (compatibility matrix).</summary>
-public sealed record AgentSkillProjection(string Id, string Folder, string Clients);
+/// <summary>
+/// A Workspace repository folder where older GrayMoon releases put the skills for one set of clients, and the
+/// user-level folder GrayMoon Desktop installs that replaces it (<see cref="ReplacedBy"/>, a Desktop target id).
+/// </summary>
+public sealed record AgentSkillProjection(string Id, string Folder, string Clients, string ReplacedBy);
 
-/// <summary>One file GrayMoon wants in the Workspace repository.</summary>
+/// <summary>One file an older release put in the Workspace repository.</summary>
 public sealed record AgentSkillFile(string Path, string Template, string Projection, string Content, string Sha256);
 
 /// <summary>
-/// The skill bundle shipped with this App: the templates under <c>Resources/AgentSkills</c> (embedded, never fetched)
-/// and the client folders they are installed to. A template's bytes are normalized to LF before hashing, so the
-/// hash is the same whatever line endings the build checkout used.
+/// The skills of the GrayMoon.Skills package this App ships (<c>Resources/AgentPlugin</c>, embedded, never fetched) and
+/// the legacy Workspace repository folders older releases installed them in. GrayMoon no longer writes skills into a
+/// Workspace repository: GrayMoon Desktop installs them once per user, and <see cref="WorkspaceAgentSkillsService"/>
+/// only retires the legacy copies (migration). A template's bytes are normalized to LF before hashing, so the hash is
+/// the same whatever line endings a checkout uses.
 /// </summary>
 public static class AgentSkillBundle
 {
-    /// <summary>Raised when any template changes; an installed bundle that is newer is never downgraded.</summary>
-    public const int Version = 17;
+    /// <summary>
+    /// The bundle number written into <c>.agents/graymoon-skills.json</c> when GrayMoon changes it. 18 is the first
+    /// bundle that installs no Workspace copy: an older release finds a newer bundle there and leaves the folder alone,
+    /// so it never puts back the skills a migration retired.
+    /// </summary>
+    public const int Version = 18;
 
     /// <summary>
-    /// One folder per client, never two for the same client. Codex reads both <c>.agents/skills</c> and
-    /// <c>.codex/skills</c>, so only <c>.agents/skills</c> is used; Claude Code reads only <c>.claude/skills</c>.
-    /// Cursor reads both of these folders, so it gets no copy of its own.
+    /// The folders older releases installed (one per client family) and the user-level folder that replaces each. Codex,
+    /// Cursor, GitHub Copilot and Gemini CLI read <c>~/.agents/skills</c>; Claude Code reads <c>~/.claude/skills</c>.
     /// </summary>
     public static IReadOnlyList<AgentSkillProjection> Projections { get; } =
     [
-        new("agents", ".agents/skills", "Codex"),
-        new("claude", ".claude/skills", "Claude Code"),
+        new("agents", ".agents/skills", "Codex", ReplacedBy: "agents"),
+        new("claude", ".claude/skills", "Claude Code", ReplacedBy: "claude"),
     ];
 
     /// <summary>
@@ -52,12 +59,15 @@ public static class AgentSkillBundle
 
     public static IReadOnlyList<AgentSkillTemplate> Templates => LoadedTemplates.Value;
 
-    /// <summary>Every file of the bundle, sorted by path.</summary>
+    /// <summary>Every path a legacy Workspace copy of a current template can have, sorted by path.</summary>
     public static IReadOnlyList<AgentSkillFile> Files() =>
         Projections
             .SelectMany(p => Templates.Select(t => new AgentSkillFile($"{p.Folder}/{t.Name}/SKILL.md", t.Name, p.Id, t.Content, t.Sha256)))
             .OrderBy(f => f.Path, StringComparer.Ordinal)
             .ToList();
+
+    public static AgentSkillProjection? FindProjection(string id) =>
+        Projections.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
 
     public static string Hash(string content) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));

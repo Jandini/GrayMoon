@@ -21,8 +21,11 @@ public static class McpHosting
         services.AddSingleton<McpGrantStore>();
         services.AddSingleton(new McpApprovalWait());
         services.AddSingleton(new McpCiWait());
-        // GrayMoon's own agent skills in the Workspace repository (plan 6.2).
+        // The legacy copies of GrayMoon's skills in the Workspace repository (retired; GrayMoon Desktop installs them per user).
         services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
+        // What GrayMoon Desktop reported about the user-level skills of this computer (machine state, App database).
+        services.AddSingleton<GrayMoon.App.Services.AgentSkills.AgentIntegrationStateStore>();
+        services.AddScoped<GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
@@ -88,8 +91,8 @@ public static class McpHosting
     }
 
     /// <summary>
-    /// The release update of GrayMoon's skills (<see cref="GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater"/>).
-    /// Desktop mode only, like the endpoint: a Docker App never writes skill files.
+    /// The retirement of the legacy Workspace skill copies (<see cref="GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater"/>).
+    /// Desktop mode only, like the endpoint: only GrayMoon Desktop installs the replacement, so a Docker App retires nothing.
     /// </summary>
     public static IServiceCollection AddGrayMoonAgentSkillsUpdater(this IServiceCollection services)
     {

@@ -47,7 +47,8 @@ public sealed class McpWorkspaceSetup(
     McpAccessState accessState,
     IDbContextFactory<AppDbContext> dbContextFactory,
     ILogger<McpWorkspaceSetup> logger,
-    GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService? skills = null)
+    GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService? skills = null,
+    GrayMoon.App.Services.AgentSkills.AgentIntegrationStateStore? integration = null)
 {
     public const string ContextFilePath = ".graymoon/context.json";
     private const string ContextFolderIgnorePath = ".graymoon/.gitignore";
@@ -83,9 +84,10 @@ public sealed class McpWorkspaceSetup(
     }
 
     /// <summary>
-    /// Turns GrayMoon's own agent skills on or off for one Workspace: the <c>agentSkills</c> switch in graymoon.json, then
-    /// the skill files. While "Let AI agents use GrayMoon" is on, on installs them and off removes every one nobody has
-    /// changed; while it is off only the switch is written. Returns the problems, empty when all went well.
+    /// Turns the management of the legacy skill copies in the Workspace repository on or off: the <c>agentSkills</c>
+    /// switch in graymoon.json, then the files. While "Let AI agents use GrayMoon" is on, on retires the copies whose
+    /// user-level replacement GrayMoon Desktop installed, and off removes every copy nobody has changed; while it is off
+    /// only the switch is written. GrayMoon writes no skill into a Workspace repository any more. Returns the problems, empty when all went well.
     /// </summary>
     public async Task<IReadOnlyList<string>> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
     {
@@ -100,13 +102,16 @@ public sealed class McpWorkspaceSetup(
             return [];
 
         var report = enabled
-            ? await skills.InstallAsync(workspaceId, cancellationToken)
+            ? await skills.MigrateAsync(workspaceId, await ReplacedTargetsAsync(cancellationToken), cancellationToken)
             : await skills.RemoveAsync(workspaceId, cancellationToken);
         var problems = report.Notices().ToList();
         if (report.Skipped is { } skipped)
-            problems.Add((enabled ? "GrayMoon skills were not installed: " : "GrayMoon skills were not removed: ") + skipped);
+            problems.Add((enabled ? "GrayMoon skills in the Workspace repository were not checked: " : "GrayMoon skills were not removed: ") + skipped);
         return problems;
     }
+
+    private async Task<IReadOnlySet<string>> ReplacedTargetsAsync(CancellationToken cancellationToken) =>
+        integration is null ? new HashSet<string>(StringComparer.Ordinal) : await integration.GetReplacedTargetsAsync(cancellationToken);
 
     /// <summary>This computer's copy of <c>agentSkills</c>, as <see cref="IWorkspaceManifestService.GetMcpSwitchAsync"/> last stored it.</summary>
     private async Task<bool> IsAgentSkillsEnabledAsync(int workspaceId, CancellationToken cancellationToken)
@@ -185,12 +190,12 @@ public sealed class McpWorkspaceSetup(
         // The caller has just read the switch, which refreshed the stored agentSkills copy from graymoon.json.
         if (skills is not null && await IsAgentSkillsEnabledAsync(workspaceId, cancellationToken))
         {
-            // Turning it on installs GrayMoon's own skills once (unless the skills switch is off); later releases
-            // update them (AgentSkillsUpdater).
-            var report = await skills.InstallAsync(workspaceId, cancellationToken);
+            // GrayMoon Desktop installs the skills for the user; here only the legacy Workspace copies are retired
+            // where their replacement is installed (AgentSkillsUpdater does the same at each trigger).
+            var report = await skills.MigrateAsync(workspaceId, await ReplacedTargetsAsync(cancellationToken), cancellationToken);
             problems.AddRange(report.Notices());
             if (report.Skipped is { } skipped)
-                problems.Add("GrayMoon skills were not installed: " + skipped);
+                problems.Add("GrayMoon skills in the Workspace repository were not checked: " + skipped);
         }
 
         if (!accessState.Enabled)
