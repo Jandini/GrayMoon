@@ -41,6 +41,8 @@ function dependencyRelations(edges, rootId) {
 (function () {
     var states = new WeakMap();
     var svgNamespace = 'http://www.w3.org/2000/svg';
+    // The straight end of a line, in px: a little longer than the arrow head, so a shallow curve never shows beside it.
+    var arrowRun = 12;
 
     function idOf(tile) { return Number(tile.dataset.repositoryId); }
 
@@ -84,10 +86,12 @@ function dependencyRelations(edges, rootId) {
             var down = to.top >= from.top;
             var x1 = from.left + from.width / 2 - origin.left, y1 = (down ? from.bottom : from.top) - origin.top;
             var x2 = to.left + to.width / 2 - origin.left, y2 = (down ? to.top : to.bottom) - origin.top;
-            var bend = Math.max(18, Math.abs(y2 - y1) / 2) * (down ? 1 : -1);
+            var direction = down ? 1 : -1;
+            var curveEnd = y2 - arrowRun * direction;
+            var bend = Math.max(18, Math.abs(curveEnd - y1) / 2) * direction;
             var uses = edge[0] === root;
             var line = svgElement('path', {
-                d: ['M', x1, y1, 'C', x1, y1 + bend, x2, y2 - bend, x2, y2].join(' '),
+                d: ['M', x1, y1, 'C', x1, y1 + bend, x2, curveEnd - bend, x2, curveEnd, 'L', x2, y2].join(' '),
                 fill: 'none',
                 'stroke-width': 1.75,
                 'marker-end': 'url(#' + (uses ? 'deps-arrow-uses' : 'deps-arrow-used-by') + ')'
