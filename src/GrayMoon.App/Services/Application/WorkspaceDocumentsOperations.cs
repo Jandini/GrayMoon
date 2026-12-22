@@ -193,12 +193,11 @@ public sealed class WorkspaceDocumentsOperations(
             return DocumentGitOverlay.Empty;
 
         // Context tables only: a Feature reads its own projection, never the Workspace's.
-        var withStatus = (await db.WorkspaceGitContextRepositoryStatuses
-                .AsNoTracking()
-                .Where(s => s.WorkspaceFeatureContextId == contextId.Value)
-                .Select(s => s.WorkspaceRepositoryId)
-                .ToListAsync(cancellationToken))
-            .ToHashSet();
+        var statusTimes = await db.WorkspaceGitContextRepositoryStatuses
+            .AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == contextId.Value)
+            .Select(s => new { s.WorkspaceRepositoryId, s.WorkerScannedAt })
+            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.WorkerScannedAt.UtcTicks, cancellationToken);
 
         var paths = await pathResolver.GetRepositoryPathsAsync(
             contextId, links.Select(l => l.WorkspaceRepositoryId).ToList(), cancellationToken);
@@ -216,7 +215,7 @@ public sealed class WorkspaceDocumentsOperations(
                 link.RepositoryId,
                 link.RepositoryName ?? string.Empty,
                 prefix,
-                withStatus.Contains(link.WorkspaceRepositoryId)));
+                statusTimes.ContainsKey(link.WorkspaceRepositoryId)));
         }
 
         if (repositories.Count == 0)
@@ -248,7 +247,15 @@ public sealed class WorkspaceDocumentsOperations(
             .Select(e => new DocumentChange(e.WorkspaceRepositoryId, e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsConflicted))
             .ToList();
 
-        return new DocumentGitOverlay(repositories, changes);
+        // Only the repositories below the context root: a scan of it does not see the files of the others.
+        long? newestStatus = null;
+        foreach (var id in known)
+        {
+            if (statusTimes.TryGetValue(id, out var ticks) && ticks > (newestStatus ?? 0))
+                newestStatus = ticks;
+        }
+
+        return new DocumentGitOverlay(repositories, changes, newestStatus);
     }
 
     public async Task<DocumentDiffResult> GetDiffAsync(

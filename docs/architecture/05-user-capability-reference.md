@@ -1250,7 +1250,7 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 
 - A full-width grid with a header row as high as the bar of the tree next to it (one rule in `documents.css` gives the grid header, the tree's bar and the document's bar their height): Name, Location (the folder, relative to the context root; the root itself shows the Workspace or Feature name; left aligned, and a path too long for the column loses its start behind an ellipsis so the folder that holds the file stays visible, with the full path in the tooltip), Last modified. Newest first by default; every column sorts. Rows are virtualized. The Git status letters of a row sit at the right edge of its Name cell.
 - The shared filter box. A plain term matches the file name, `path:value` matches the folder. Terms combine as in every grid (`and`, `or`, parentheses). An unknown field such as `status:x` matches nothing. Matches are highlighted in the Name column. The sort order does not change with the query. A click on a folder of the tree, while the list is shown, writes the search (see the tree below).
-- **Status toggles** inside the filter box at its right end: one for each status letter the documents carry (M, A, D, and R, C, T, U when there are such documents; none when nothing is changed), in the letter's Changes color, gray when on, with the number of documents in the tooltip. Each is switched on its own; the list keeps the documents that carry a letter that is on, and all documents when none is. A letter that is on stays in the box while no document carries it, so it can be switched off (`DocumentStatusFilter`). Then **Next document** and **Previous document** (down and up chevrons, as on Changes), **Back**, **Forward** and **Refresh**. While a refresh runs, Refresh is disabled and the top right corner of the header says what runs; otherwise that corner shows when the folder was last scanned.
+- **Status toggles** inside the filter box at its right end: one for each status letter the documents carry (M, A, D, and R, C, T, U when there are such documents; none when nothing is changed), in the letter's Changes color, gray when on, with the number of documents in the tooltip. Each is switched on its own; the list keeps the documents that carry a letter that is on, and all documents when none is. A letter that is on stays in the box while no document carries it, so it can be switched off (`DocumentStatusFilter`). Then **Next document** and **Previous document** (down and up chevrons, as on Changes), **Back**, **Forward** and **Refresh**. While a refresh runs, Refresh is disabled and the top right corner of the header says what runs; otherwise that corner shows when the folder was last scanned, or that the list is behind (see "When the folder is scanned").
 - The status letters are the letters, texts and colors of the Changes tree (`GitChangeStatusPresentation`, shared by both). A path that is staged and changed is one row with both letters. A clean file shows nothing. A file under no configured repository, or in a repository without a stored Git status, shows a gray `?` (unknown, not clean).
 - A changed markdown file that the catalog does not hold (a deletion, or a file created after the last scan) is a row built from the Git projection, with no time.
 
@@ -1258,7 +1258,8 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 
 Choosing a row replaces the grid by the reading view (the grid is hidden, not removed, so its scroll position is there on return):
 
-- the rendered document (`MarkdownDiffViewer`, the viewer of the Changes preview: same sanitizing, link policy, diagrams, zoom). A document opened from the list, the tree, a link or previous / next starts at its beginning, or at the heading a link names. Back and Forward return to where that document was left. The same document again (another mode, Reload, Working tree / Staged) keeps its place. The viewer does this in the browser: the page names the document when it sets the content (`SetHtmlAsync` `positionKey`, the path) and asks for the stored place only for Back and Forward (`restorePosition`); the script follows the scroll position as it changes, because the pane is hidden when the list returns and a hidden element reports 0, and keeps the place of the last 200 documents until the session ends. The Changes preview names no document and is not affected;
+- the rendered document (`MarkdownDiffViewer`, the viewer of the Changes preview: same sanitizing, link policy, diagrams, zoom). A document opened from the list, the tree, a link or previous / next starts at its beginning, or at the heading a link names. Back and Forward return to where that document was left. The same document again (another mode, Working tree / Staged) keeps its place. The viewer does this in the browser: the page names the document when it sets the content (`SetHtmlAsync` `positionKey`, the path) and asks for the stored place only for Back and Forward (`restorePosition`); the script follows the scroll position as it changes, because the pane is hidden when the list returns and a hidden element reports 0, and keeps the place of the last 200 documents until the session ends. The Changes preview names no document and is not affected;
+- the open document **follows the disk** by itself; see "When the open document changes on disk";
 - a breadcrumb of the path below the context root, the status letters and the reading time. Every part of the breadcrumb is a button (`DocumentCrumb`): a folder shows that folder in the tree (the tree is shown when it was hidden, opened down to the folder, the folder is opened and put at the top of the panel), and the last part, the document, shows the document in the tree. A tree filter that hides the place gives way, as for the target button. The target button (crosshair) in the tree's bar puts the open document at the top of the panel, as far as the tree can scroll (near the end of the list the row stays lower but visible); opening a document only keeps its row in view, so the tree does not jump while documents are read one after another. The open document does not change. The tree is scrolled by the position of the line (`DocumentTree.IndexOfFolder` / `IndexOfDocument` and the fixed row height), not by looking the row up, because the rows are virtualized and the line may not be rendered;
 - for a changed document the Changes / After / Before modes of the Changes preview, with a Working tree / Staged switch when the path has both, and previous / next change;
 - next / previous document of the list as it is filtered and sorted: the chevron buttons after the filter box in the page header (Alt+Down, Alt+Up). They are enabled while a document of the list is open; the tooltip gives its place ("4 of 8");
@@ -1276,22 +1277,46 @@ Keyboard: `/` focuses the filter box, Enter in the box moves to the first row, U
 
 The list comes from a catalog the Worker keeps per context root; opening the page does not walk the disk.
 
+The list is **behind** when a repository of the context has a stored Git status (`WorkerScannedAt`, the newest one is `DocumentGitOverlay.NewestStatusUtcTicks`) newer than the start of the last document scan (`last_full_scan_utc_ticks`). Both times come from the Worker. The signal is the existing Git watchers' `ContextGitChangesUpdated`; Documents has no watcher of its own. A list that is behind is scanned by itself. `DocumentRefreshScheduler` holds the rules.
+
 | Situation | Behavior |
 |---|---|
-| Page opens, catalog exists | The catalog is shown. No scan. |
+| Page opens, catalog exists | The catalog is shown at once. It is scanned only when it is behind. |
+| The list falls behind | One scan after a fixed 3 seconds (later changes do not extend it), and not sooner after the end of the previous scan than the larger of 15 seconds and 10 times the duration of that scan. No toast, no Git status refresh. A change during a scan leads to one more. |
+| The browser tab is hidden or Desktop is minimized | No automatic scan. One when it is shown again, if the list is behind. |
 | Page opens, no catalog yet | One scan with a loading state. |
 | A complete, valid query matches nothing and no scan of this session saw the whole folder | One scan, once per session. Then the query in the box is applied again. |
-| Refresh | Always scans, and asks for one Git status refresh of the context. Query, sort, status toggles and scroll position stay. |
+| Refresh | Always scans, after one Git status refresh of the context (not beside it, or that status would start the next scan). Query, sort, status toggles and scroll position stay. |
 | A document is opened | The Worker reads the file and stores its current time; a file that is gone loses its row and the message says so. |
-| A scan fails, is cancelled, cannot read some folders or finds more than 200,000 documents | The list stays as it was and the reason is shown above it. Refresh is the retry. |
+| A scan fails, is cancelled, cannot read some folders or finds more than 200,000 documents | The list stays as it was and the reason is shown above it. Refresh is the retry. After a failed scan no scan starts by itself until one succeeds. |
 
-A session is one activation of the page for one context. A status toggle never starts a scan.
+The top right corner of the header says `Scanned 2 minutes ago`, `Changes found, refreshing soon` (behind, a scan is planned), `Scanning for documents...` or `May be out of date` (behind, automatic scans stopped; the tooltip has the reason). It never says that the list is up to date: a file in no repository of the Workspace gives no signal, and is updated by whichever scan runs next. Any change in a repository counts, also of a source file, because the signal names no file. The periodic Git audit stores a new status every few minutes, so an idle open page scans about that often.
+
+A session is one activation of the page for one context, and a planned scan ends with it. A status toggle never starts a scan.
+
+### When the open document changes on disk
+
+The page reads the open document again after a Git signal of the repository that owns it (after the rows were rebuilt), when its status changes, and, for a document in no repository, when a scan finds a newer time. `DocumentReloadPacer` allows one read every 2 seconds, one at a time, and none in a hidden tab. It does not wait for the scan. The same content does nothing.
+
+New content goes through `MarkdownDiffViewer.UpdateHtmlAsync` (`updateHtml` in the script), not `SetHtmlAsync`: no loading panel, no scrolling to the change, no toast. The script compares the new HTML block by block (paragraph, heading, list, table, code, diagram) with the HTML the shown blocks had before diagrams and colors were added. Unchanged blocks keep their elements. Changed blocks are drawn in an invisible copy of the pane and swapped in one step, the first unchanged block on screen stays at its height, and the new blocks fade in for 1.5 seconds (not with reduced motion). The outline, the reading time and the mode buttons follow.
+
+| Situation | Behavior |
+|---|---|
+| A clean document is edited while it is read | It stays the plain document; Changes / After / Before appear. The mode on screen is kept until the user chooses another one or opens another document. |
+| The file is committed while Changes is shown | The plain document is shown. |
+| Text is selected in a block that changed (with Find open: anywhere) | The update waits until nothing is selected, then the page reads the document again. |
+| Find is open | The matches are found again and the current one stays current. |
+| A diagram is open in the large view | It stays open. |
+| A changed diagram cannot be drawn | The last good one stays until the next version can. |
+| The file was deleted or cannot be read, twice in a row (many editors replace the file when they save) | The text stays under a notice that says so. The notice goes when the file can be read again. |
+| Another document or mode is chosen during a reload | The reload is dropped and done again for what is open then. |
 
 ### Implementation areas
 
 - Page: `Components/Pages/WorkspaceDocuments.razor`, `.razor.cs` (catalog, grid, session rules), `.Reading.cs` (reading view), `.razor.js` (keyboard, focus, stored preference); components in `Components/Documents/`; styles in `wwwroot/css/documents.css`.
 - Facade: `IWorkspaceDocumentsOperations` (`GrayMoon.Application/Documents`), implemented by `WorkspaceDocumentsOperations`. The page calls nothing else for data.
 - In-memory model: `Services/Documents` (`DocumentCatalogMerger`, `DocumentRowQuery`, `DocumentTree`, `DocumentOutline`, `DocumentTrail`) and `DocumentSearchMatcher`.
+- Refresh by itself: `DocumentRefreshScheduler` (the list) and `DocumentReloadPacer` (the open document), both in `Services/Documents`, owned by the page and driven by `TimeProvider`. `MarkdownViewerUpdateTests` runs `updateHtml` on a small stand-in for the DOM.
 - Worker: `Services/Documents` and the three commands in `Commands/DocumentCatalogCommands.cs`; see "Documents catalog" in `04-runtime-communication-and-concurrency.md`.
 
 ---

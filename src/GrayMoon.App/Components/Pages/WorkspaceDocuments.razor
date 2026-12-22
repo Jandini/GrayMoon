@@ -19,12 +19,18 @@
                     <span>@CountText</span>
                 </p>
                 <span class="workspace-repos-title-spacer"></span>
-                @* The place of the Changes page's refresh indicator: the work that runs, or when the folder was last scanned. *@
+                @* The place of the Changes page's refresh indicator: the work that runs, that the list is behind the disk, or when the folder was last scanned. *@
                 @if (IsRefreshing)
                 {
                     <div class="git-changes-header__scan-indicator" role="status">
                         <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
                         <span>@RefreshStatusText</span>
+                    </div>
+                }
+                else if (BehindText is { } behind)
+                {
+                    <div class="git-changes-header__scan-indicator" role="status" title="@BehindTitle">
+                        <span>@behind</span>
                     </div>
                 }
                 else if (IndexedText is { } indexed)
@@ -335,13 +341,9 @@
                     </div>
                 </div>
 
-                @if (_statusChangedHint)
+                @if (_documentNotice is { } documentNotice)
                 {
-                    <Callout Severity="MessageSeverity.Info" Title="The Git status of this document changed." Class="documents-page__notice">
-                        <Actions>
-                            <button type="button" class="gm-callout__btn gm-callout__btn--primary" @onclick="ReloadCurrentAsync">Reload</button>
-                        </Actions>
-                    </Callout>
+                    <Callout Severity="MessageSeverity.Warning" Title="@documentNotice.Title" Text="@documentNotice.Text" Class="documents-page__notice" />
                 }
 
                 <div class="documents-reader__body">
@@ -354,7 +356,8 @@
                                             FileName="@_current?.Name"
                                             FilePath="@_current?.RelativePath"
                                             SideLabel="@SideLabel"
-                                            OnOpenLink="OpenLinkAsync" />
+                                            OnOpenLink="OpenLinkAsync"
+                                            OnUpdateWanted="() => _reloads.Signal()" />
                     </div>
                     @if (_showOutline)
                     {
