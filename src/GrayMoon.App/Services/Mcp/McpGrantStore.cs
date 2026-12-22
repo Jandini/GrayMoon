@@ -6,7 +6,7 @@ namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>The identity of an authenticated MCP request. Resolved from the database on every request.</summary>
 /// <param name="Capabilities">The base: what the client may do everywhere, without asking.</param>
-/// <param name="MaxCapabilities">What a person may add for one Feature at a time; null when nothing.</param>
+/// <param name="MaxCapabilities">What a person may add for one Feature at a time, as they chose it; null when they chose nothing. A value the base already includes adds nothing: see <see cref="Extras"/>.</param>
 public sealed record McpCaller(int GrantId, string ClientId, McpCapabilities Capabilities, McpCapabilities? MaxCapabilities = null)
 {
     /// <summary>The only capabilities a ceiling can add. Never Destructive: a merge has its own approval.</summary>
@@ -89,7 +89,7 @@ public sealed class McpGrantStore(
             Name = $"{client.DisplayName} on this computer",
             TokenHash = McpToken.Hash(token),
             Capabilities = (int)capabilities,
-            MaxCapabilities = (max & ~capabilities) is null or McpCapabilities.None ? null : (int?)max,
+            MaxCapabilities = (int?)max,
             CreatedAt = now,
         };
         db.McpGrants.Add(row);
@@ -102,30 +102,31 @@ public sealed class McpGrantStore(
 
     /// <summary>
     /// Changes what an active grant may do, keeping its token. Takes effect on the client's next call; a client that
-    /// cached the tool list sees new tools after it restarts. A ceiling that adds nothing to the new base is cleared, and
-    /// the open work authorizations that add nothing to it any more are revoked, by the rule of <see cref="SetCeilingAsync"/>.
+    /// cached the tool list sees new tools after it restarts. The ceiling stays what the person chose, also while the new
+    /// base includes it. The open work authorizations that add nothing to the new base are revoked, by the rule of
+    /// <see cref="SetCeilingAsync"/>.
     /// </summary>
     public async Task<McpAccessChange> SetCapabilitiesAsync(int grantId, McpCapabilities capabilities, CancellationToken cancellationToken = default)
     {
         if ((capabilities & McpCapabilities.Read) == 0)
             throw new ArgumentException("A grant always includes Read.", nameof(capabilities));
 
-        return await ChangeAccessAsync(grantId, active => active.ExecuteUpdateAsync(s => s
-            .SetProperty(g => g.Capabilities, (int)capabilities)
-            .SetProperty(g => g.MaxCapabilities, g => (g.MaxCapabilities & ~(int)capabilities) == 0 ? null : g.MaxCapabilities), cancellationToken), cancellationToken);
+        return await ChangeAccessAsync(grantId, active => active.ExecuteUpdateAsync(
+            s => s.SetProperty(g => g.Capabilities, (int)capabilities), cancellationToken), cancellationToken);
     }
 
     /// <summary>
     /// Sets what a person may add to an active grant for one Feature at a time: Commit, or RemotePush (which includes
-    /// Commit); null for nothing more. A ceiling the base already includes is stored as null. Takes effect on the next
-    /// call. A pending or approved work authorization that has something above the new ceiling, or nothing the base lacks,
-    /// is revoked in the same change; raising the ceiling again never brings it back.
+    /// Commit); null for nothing more. Stored as chosen, also when the base already includes it: it adds nothing then
+    /// (<see cref="McpCaller.Extras"/>), and counts again under a smaller base. Takes effect on the next call.
+    /// A pending or approved work authorization that has something above the new ceiling, or nothing the base lacks, is
+    /// revoked in the same change; raising the ceiling again never brings it back.
     /// </summary>
     public async Task<McpAccessChange> SetCeilingAsync(int grantId, McpCapabilities? maxCapabilities, CancellationToken cancellationToken = default)
     {
         var max = (int?)NormalizeCeiling(maxCapabilities, nameof(maxCapabilities));
         return await ChangeAccessAsync(grantId, active => active.ExecuteUpdateAsync(
-            s => s.SetProperty(g => g.MaxCapabilities, g => (max & ~g.Capabilities) == 0 ? null : max), cancellationToken), cancellationToken);
+            s => s.SetProperty(g => g.MaxCapabilities, max), cancellationToken), cancellationToken);
     }
 
     /// <summary>

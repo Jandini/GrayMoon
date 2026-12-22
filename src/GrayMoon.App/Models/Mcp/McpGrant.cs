@@ -23,7 +23,8 @@ public sealed class McpGrant
 
     /// <summary>
     /// What a person may add to <see cref="Capabilities"/> for one Feature at a time with a work authorization: Commit, or
-    /// Commit and RemotePush. Null when nothing (the default).
+    /// Commit and RemotePush. Null when nothing (the default). It is the person's choice as made: a change of
+    /// <see cref="Capabilities"/> never changes it, also when they include it.
     /// </summary>
     public int? MaxCapabilities { get; set; }
 

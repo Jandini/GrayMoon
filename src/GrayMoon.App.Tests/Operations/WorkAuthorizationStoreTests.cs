@@ -345,7 +345,7 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task The_grant_store_keeps_a_ceiling_only_while_it_adds_something()
+    public async Task The_grant_store_keeps_the_ceiling_a_person_chose_whatever_the_base_includes()
     {
         var grants = new McpGrantStore(_factory, _clock, _store);
         var (grant, token) = await grants.CreateAsync("claude", McpCapabilities.Default);
@@ -360,9 +360,11 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
         await grants.SetCapabilitiesAsync(grant.GrantId, McpCapabilities.Default | McpCapabilities.Commit);
         Assert.Equal(Push, await CeilingAsync());
         await grants.SetCapabilitiesAsync(grant.GrantId, McpCapabilities.Default | Push);
-        Assert.Null(await CeilingAsync());
+        Assert.Equal(Push, await CeilingAsync());
+        Assert.False((await grants.AuthenticateAsync(token))!.IsOptedIn);
         await grants.SetCeilingAsync(grant.GrantId, McpCapabilities.Commit);
-        Assert.Null(await CeilingAsync());
+        Assert.Equal(McpCapabilities.Commit, await CeilingAsync());
+        Assert.False((await grants.AuthenticateAsync(token))!.IsOptedIn);
 
         // A replaced token keeps the ceiling only when the caller passes it on; the old grant's authorizations end.
         var open = await RequestAsync(grant.GrantId);
@@ -370,6 +372,38 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
         Assert.Equal(McpCapabilities.Commit, replacement.MaxCapabilities);
         Assert.Equal(WorkAuthorizationState.Revoked, await StateAsync(open));
         Assert.False(await grants.SetCeilingAsync(grant.GrantId, Push));
+    }
+
+    /// <summary>
+    /// Regression: raising the base to include commit and push erased the ceiling, so lowering it again left "Nothing more"
+    /// although the person never changed that choice. A token replaced in between keeps it too. What ended stays ended.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_base_raised_over_the_ceiling_and_lowered_again_leaves_the_same_ceiling(bool replaceToken)
+    {
+        var grants = new McpGrantStore(_factory, _clock, _store);
+        var (grant, token) = await grants.CreateAsync("claude", McpCapabilities.Default | McpCapabilities.Destructive, maxCapabilities: Push);
+        var approved = await RequestAsync(grant.GrantId);
+        Assert.True(await _store.ApproveAsync(approved.AuthorizationId, TimeSpan.FromHours(1)));
+
+        Assert.True(await grants.SetCapabilitiesAsync(grant.GrantId, McpCapabilities.Default | Push));
+        var raised = (await grants.AuthenticateAsync(token))!;
+        Assert.Equal((McpCapabilities.Default | Push, McpCapabilities.None, false), (raised.Ceiling, raised.Extras, raised.IsOptedIn));
+        Assert.Equal(WorkAuthorizationState.Revoked, await StateAsync(approved));
+        if (replaceToken)
+        {
+            var current = (await grants.ListActiveAsync()).Single();
+            (grant, token) = await grants.CreateAsync("claude", current.Capabilities, maxCapabilities: current.MaxCapabilities);
+        }
+
+        Assert.True(await grants.SetCapabilitiesAsync(grant.GrantId, McpCapabilities.Default | McpCapabilities.Destructive));
+
+        Assert.Equal(Push, (await grants.ListActiveAsync()).Single().MaxCapabilities);
+        Assert.Equal(Push, (await grants.AuthenticateAsync(token))!.Extras);
+        Assert.Equal(WorkAuthorizationState.Revoked, await StateAsync(approved));
+        Assert.Null(await _store.FindOpenAsync(grant.GrantId, Feature.Value));
     }
 
     /// <summary>
