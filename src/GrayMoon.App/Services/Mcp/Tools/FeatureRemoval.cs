@@ -24,7 +24,10 @@ internal static class FeatureRemoval
         if (r.HasUncommittedChanges || r.HasStagedChanges) risks.Add("uncommitted changes");
         if (r.HasConflicts) risks.Add("conflicts");
         if (r.OutgoingCommits is > 0) risks.Add($"{r.OutgoingCommits} unpushed commits");
-        if (r.PullRequestMerged != true && r.AheadOfDefault is > 0) risks.Add($"{r.AheadOfDefault} commits not on the default branch");
+        if (r.PullRequestMerged != true && r.HasOwnCommitsNotOnDefault) risks.Add($"{r.AheadOfDefault} commits not on the default branch");
+        // Without a branch nothing else speaks for commits added there, so a count that is missing is not zero.
+        if (r.PullRequestMerged != true && r.AheadOfDefault is null && (r.IsReferenceSnapshot || r.IsPinnedToTag) && !r.IsUnchangedDetachedCheckout)
+            risks.Add("commits not on the default branch could not be counted");
         if (r.IsLocked) risks.Add("worktree locked");
         return risks;
     }

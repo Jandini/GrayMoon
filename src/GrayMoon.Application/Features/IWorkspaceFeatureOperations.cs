@@ -202,15 +202,32 @@ public sealed class RemoveFeatureRepositoryPlan
     public string? BaseCommitSha { get; init; }
 
     /// <summary>
-    /// True for a read-only snapshot whose HEAD is still the commit it was created at. Nothing was added to it, so
-    /// removing it loses nothing; how far that commit is from the default branch says nothing about that.
-    /// An unknown HEAD is never treated as unchanged.
+    /// True when the Workspace had this repository on a tag, so the Feature holds it detached at
+    /// <see cref="BaseCommitSha"/>, with no Feature branch to delete. A read-only snapshot can be on a tag too.
     /// </summary>
-    public bool IsUnchangedReferenceSnapshot =>
-        IsReferenceSnapshot
+    public bool IsPinnedToTag { get; init; }
+
+    /// <summary>True for a read-only snapshot that is still as it was created (<see cref="IsUnchangedDetachedCheckout"/>).</summary>
+    public bool IsUnchangedReferenceSnapshot => IsReferenceSnapshot && IsUnchangedDetachedCheckout;
+
+    /// <summary>
+    /// True for a repository the Feature holds without a branch (a read-only snapshot or one on a tag) whose HEAD is
+    /// still the commit it was created at. No commit was added to it, so removing it loses none; how far that commit
+    /// is from the default branch says nothing about that. A commit made there moves HEAD, and an unknown HEAD is
+    /// never treated as unchanged.
+    /// </summary>
+    public bool IsUnchangedDetachedCheckout =>
+        (IsReferenceSnapshot || IsPinnedToTag)
         && HeadCommit is { Length: > 0 } head
         && BaseCommitSha is { Length: > 0 } baseCommit
         && string.Equals(head, baseCommit, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when HEAD holds commits of this Feature that are not on the default branch. The history of an
+    /// <see cref="IsUnchangedDetachedCheckout"/> is not the Feature's work, so it never counts. The one rule for
+    /// <see cref="AheadOfDefault"/> as a risk: the Remove dialog and the removal that ends a merge run both ask it.
+    /// </summary>
+    public bool HasOwnCommitsNotOnDefault => AheadOfDefault is > 0 && !IsUnchangedDetachedCheckout;
 
     /// <summary>
     /// The branch Remove actually deletes for this repository: the Feature's own name, or null for a
@@ -288,9 +305,13 @@ public sealed class RemoveFeatureRepositoryPlan
     /// Feature branch for a non-pinned repository (even when the worktree has drifted to another
     /// branch), or this repository's own <see cref="AheadOfDefault"/> when there is no Feature branch
     /// to judge (a tag-pinned repository, or a plan built without setting <see cref="FeatureBranchName"/>).
+    /// Zero for an <see cref="IsUnchangedDetachedCheckout"/>: its history is not work of the Feature.
     /// Null means unknown, never zero (09 SB-2).
     /// </summary>
-    public int? EffectiveAheadOfDefault => FeatureBranchName is null ? AheadOfDefault : FeatureBranchAheadOfDefault;
+    public int? EffectiveAheadOfDefault =>
+        IsUnchangedDetachedCheckout ? 0
+        : FeatureBranchName is null ? AheadOfDefault
+        : FeatureBranchAheadOfDefault;
 
     /// <summary>
     /// Commits not on its upstream for whichever branch Remove will actually delete, with the same
