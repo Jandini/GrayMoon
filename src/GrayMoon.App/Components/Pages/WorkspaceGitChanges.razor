@@ -101,6 +101,9 @@
                                 var primaryCommitClass = string.IsNullOrWhiteSpace(_workspaceCommitMessage) && !generatesMessage
                                     ? "btn btn-sm btn-outline-primary text-nowrap"
                                     : "btn btn-sm btn-primary text-nowrap";
+                                // Yellow with black text: files staged outside GrayMoon (git rm, an IDE, an agent) also turn
+                                // Commit All into Commit Staged, and in the same blue the change was easy to miss.
+                                var stagedCommitClass = primaryCommitClass.Replace("btn-primary", "btn-warning");
                             }
                             <div class="git-changes-workspace-commit__buttons gm-split-control" role="group" aria-label="Commit">
                                 @*
@@ -116,7 +119,7 @@
                                     <button type="button"
                                             @key="@("commit-primary-staged")"
                                             data-primary-commit
-                                            class="@primaryCommitClass"
+                                            class="@stagedCommitClass"
                                             disabled="@IsCommitButtonDisabled"
                                             title="@PrimaryCommitTitle(WorkspaceCommitMode.Staged)"
                                             aria-keyshortcuts="Control+Enter"

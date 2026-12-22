@@ -51,6 +51,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     [Inject] private NavigationManager NavigationManager { get; set; } = default!;
     [Inject] private IJSRuntime JSRuntime { get; set; } = default!;
     [Inject] private ILogger<WorkspaceDocuments> Logger { get; set; } = default!;
+    [Inject] private AppActivityStateService ActivityStateService { get; set; } = default!;
+    [Inject] private TimeProvider Clock { get; set; } = default!;
 
     /// <summary>Which <c>?context=</c> value the page shows, and the guard for results that arrive late.</summary>
     private readonly PageContextBinding _contextBinding = new();
@@ -97,6 +99,20 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     private DocumentSortColumn _sortColumn = DocumentSortColumn.Modified;
     private bool _sortDescending = true;
 
+    /// <summary>What asked for a scan.</summary>
+    private enum ScanCause
+    {
+        /// <summary>The user's Refresh: its result is reported.</summary>
+        Refresh,
+        /// <summary>No catalog yet, or a search that finds nothing.</summary>
+        Missing,
+        /// <summary>The list was behind the disk (<see cref="_scheduler"/>). It runs without a message when it succeeds.</summary>
+        Planned,
+    }
+
+    /// <summary>Knows whether the list is behind the disk and when it is scanned again by itself.</summary>
+    private DocumentRefreshScheduler _scheduler = default!;
+
     private bool _scanInFlight;
     private bool _statusRefreshInFlight;
     /// <summary>A scan of this session saw the whole folder: a search that finds nothing is final.</summary>
@@ -105,7 +121,12 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     private bool _automaticScanStarted;
 
     private int _rebuildVersion;
-    private int _overlaySignalVersion;
+    /// <summary>The stored projection changed since it was last read.</summary>
+    private bool _overlaySignalled;
+    /// <summary>The repositories (RepositoryId) whose status changed since the projection was last read.</summary>
+    private readonly HashSet<int> _signalledRepositories = [];
+    /// <summary>One loop reads the projection; a signal that arrives meanwhile makes it read once more.</summary>
+    private bool _overlayReadRunning;
 
     private bool IsRefreshing => _scanInFlight || _statusRefreshInFlight;
 
@@ -180,6 +201,21 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             ? $"The folder was last scanned for markdown files at {DocumentTimeText.Exact(ticks, TimeProvider.System)}. Refresh scans it again."
             : null;
 
+    /// <summary>In place of the scan time while files changed after the last scan; null when nothing new is known.</summary>
+    private string? BehindText =>
+        _phase != CatalogPhase.Ready || !_scheduler.IsBehind
+            ? null
+            : _scheduler.StoppedReason is null ? "Changes found, refreshing soon" : "May be out of date";
+
+    private string? BehindTitle =>
+        _scheduler.StoppedReason switch
+        {
+            null => "Files changed after the last scan of the folder. The list is updated by itself.",
+            // Only the Worker card says that the Worker is away.
+            var reason when MessageText.IsWorkerUnavailable(reason) => "The last scan failed. Refresh scans the folder now.",
+            var reason => $"The last scan failed: {reason.TrimEnd('.')}. Refresh scans the folder now.",
+        };
+
     /// <summary>Why the Status column cannot be trusted to mean "clean"; null when Git status is available.</summary>
     private string? GitStatusUnavailableReason =>
         _overlayError
@@ -221,6 +257,12 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     protected override async Task OnInitializedAsync()
     {
+        _scheduler = new DocumentRefreshScheduler(Clock, OnScanDue);
+        _scheduler.SetHidden(ActivityStateService.State == AppActivityState.Hidden);
+        _reloads = new DocumentReloadPacer(Clock, OnReloadDue);
+        _reloads.SetHidden(ActivityStateService.State == AppActivityState.Hidden);
+        ActivityStateService.StateChanged += OnActivityStateChanged;
+
         // Back on the page in the same tab: the search and the toggles are there from the first render; the
         // document that was open is opened again once the rows are there (RestoreViewAsync). Until then the
         // page shows the document's pane as loading, never the list.
@@ -371,7 +413,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
                 _phase = CatalogPhase.Scanning;
                 _restoringDocument = false;
                 StateHasChanged();
-                _ = RunScanAsync(generation, contextId, ct, userRequested: false);
+                _ = RunScanAsync(generation, contextId, ct, ScanCause.Missing);
                 return;
             }
 
@@ -387,6 +429,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
+            ReadMissedOverlaySignal();
             await RestoreViewAsync(contextId);
             if (_contextBinding.IsCurrent(generation, _disposed))
                 RememberView();
@@ -417,13 +460,17 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         _entries = snapshot.Entries;
         _lastFullScanUtcTicks = snapshot.LastFullScanUtcTicks;
         _lastScanWasPartial = snapshot.LastScanWasPartial;
+        _scheduler.OnCatalogRead(snapshot.LastFullScanUtcTicks);
     }
 
     /// <summary>Clears everything that belongs to the session that ended.</summary>
     private async Task ResetSessionAsync()
     {
         _rebuildVersion++;
-        _overlaySignalVersion++;
+        _overlaySignalled = false;
+        _signalledRepositories.Clear();
+        _overlayReadRunning = false;
+        _scheduler.Reset();
         _entries = [];
         _lastFullScanUtcTicks = null;
         _lastScanWasPartial = false;
@@ -486,28 +533,48 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         _overlay = overlay;
         _overlayError = error;
         _repositoriesLongestFirst = overlay.Repositories.OrderByDescending(r => r.RelativePrefix.Length).ToList();
+        _scheduler.OnGitStatus(overlay.NewestStatusUtcTicks);
     }
 
-    /// <summary>The stored projection of this context changed. Signals arrive in bursts; the last one of a burst reads.</summary>
+    /// <summary>
+    /// The stored projection of this context changed. Signals arrive in bursts: one read, a moment after the first
+    /// signal, covers those that came meanwhile, and later ones do not postpone it. A signal that arrives before
+    /// the list is there is read when it is (<see cref="ReadMissedOverlaySignal"/>).
+    /// </summary>
     private async Task OnGitChangesSignalAsync()
     {
-        if (_disposed || _phase != CatalogPhase.Ready || _selectedContextId is not { } contextId || _sessionCts is not { } session)
+        _overlaySignalled = true;
+        if (_disposed || _overlayReadRunning || _phase != CatalogPhase.Ready
+            || _selectedContextId is not { } contextId || _sessionCts is not { } session)
             return;
 
         var generation = _contextBinding.Generation;
-        var version = ++_overlaySignalVersion;
         var ct = session.Token;
+        _overlayReadRunning = true;
         try
         {
-            await Task.Delay(300, ct);
-            if (version != _overlaySignalVersion || !_contextBinding.IsCurrent(generation, _disposed))
-                return;
+            while (_overlaySignalled)
+            {
+                await Task.Delay(300, ct);
+                if (!_contextBinding.IsCurrent(generation, _disposed))
+                    return;
 
-            await LoadOverlayAsync(generation, contextId, ct);
-            if (version != _overlaySignalVersion || !_contextBinding.IsCurrent(generation, _disposed))
-                return;
+                _overlaySignalled = false;
+                var signalled = _signalledRepositories.ToHashSet();
+                _signalledRepositories.Clear();
+                await LoadOverlayAsync(generation, contextId, ct);
+                if (!_contextBinding.IsCurrent(generation, _disposed))
+                    return;
 
-            await RebuildRowsAsync(generation);
+                await RebuildRowsAsync(generation);
+                if (!_contextBinding.IsCurrent(generation, _disposed))
+                    return;
+
+                // After the rows: they say whether the document is read as a file or as a change. A second save of a
+                // changed file leaves its row as it was, so the signal itself is the reason to read.
+                if (_loaded?.Repository is { } owner && signalled.Contains(owner.RepositoryId))
+                    _reloads.Signal();
+            }
         }
         catch (OperationCanceledException)
         {
@@ -516,6 +583,19 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         {
             Logger.LogWarning(ex, "Failed to apply a Git status update on the Documents page");
         }
+        finally
+        {
+            // The loop of a session that ended leaves the flag to the new one.
+            if (_contextBinding.IsCurrent(generation, _disposed))
+                _overlayReadRunning = false;
+        }
+    }
+
+    /// <summary>The list is there now: a signal that came while it was loaded or scanned for the first time is read.</summary>
+    private void ReadMissedOverlaySignal()
+    {
+        if (_overlaySignalled)
+            _ = OnGitChangesSignalAsync();
     }
 
     // ---- Rows: merge, filter, sort ----
@@ -605,7 +685,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             return;
 
         _automaticScanStarted = true;
-        _ = RunScanAsync(generation, contextId, session.Token, userRequested: false);
+        _ = RunScanAsync(generation, contextId, session.Token, ScanCause.Missing);
     }
 
     private async Task OnQueryChangedAsync(string value)
@@ -673,7 +753,30 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
     // ---- Scan and Refresh ----
 
-    /// <summary>Refresh: scan the folder again and ask for one Git status refresh. Query, sort, toggle and scroll position stay.</summary>
+    /// <summary>The timer of a planned scan fired, on the thread pool. Whether a scan is due is decided on the dispatcher, for the context shown then.</summary>
+    private void OnScanDue()
+    {
+        if (_disposed)
+            return;
+
+        _ = InvokeAsync(() =>
+            !_disposed && _selectedContextId is { } contextId && _sessionCts is { } session && _scheduler.IsScanDue()
+                ? RunScanAsync(_contextBinding.Generation, contextId, session.Token, ScanCause.Planned)
+                : Task.CompletedTask);
+    }
+
+    private void OnActivityStateChanged(AppActivityState state) =>
+        _ = InvokeAsync(() =>
+        {
+            _scheduler.SetHidden(state == AppActivityState.Hidden);
+            _reloads.SetHidden(state == AppActivityState.Hidden);
+        });
+
+    /// <summary>
+    /// Refresh: one Git status refresh, then a scan of the folder. The scan starts after the status refresh has
+    /// ended: beside it, the new status would be newer than the scan and start another one. Query, sort, toggle and
+    /// scroll position stay.
+    /// </summary>
     private async Task RefreshAsync()
     {
         if (IsRefreshing || _selectedContextId is not { } contextId || _sessionCts is not { } session)
@@ -681,15 +784,32 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
         var generation = _contextBinding.Generation;
         var ct = session.Token;
-        await Task.WhenAll(
-            RunScanAsync(generation, contextId, ct, userRequested: true),
-            RefreshGitStatusAsync(generation, contextId, ct));
+        _statusRefreshInFlight = true;
+        _scheduler.Hold();
+        StateHasChanged();
+        try
+        {
+            await RefreshGitStatusAsync(generation, contextId, ct);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
+
+            // No render in between: the header goes from one text to the other and Refresh stays disabled.
+            _statusRefreshInFlight = false;
+            await RunScanAsync(generation, contextId, ct, ScanCause.Refresh);
+        }
+        finally
+        {
+            if (_contextBinding.IsCurrent(generation, _disposed))
+            {
+                _statusRefreshInFlight = false;
+                _scheduler.Release();
+                StateHasChanged();
+            }
+        }
     }
 
     private async Task RefreshGitStatusAsync(int generation, WorkspaceFeatureContextId contextId, CancellationToken ct)
     {
-        _statusRefreshInFlight = true;
-        StateHasChanged();
         try
         {
             var error = await Operations.RefreshGitStatusAsync(WorkspaceId, contextId, ct);
@@ -716,27 +836,39 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             if (_contextBinding.IsCurrent(generation, _disposed))
                 ToastService.ShowError("Git status could not be refreshed. See logs for details.");
         }
-        finally
-        {
-            if (_contextBinding.IsCurrent(generation, _disposed))
-            {
-                _statusRefreshInFlight = false;
-                StateHasChanged();
-            }
-        }
     }
 
     /// <summary>
     /// One scan of the context root. A scan that fails, is cancelled, is partial or exceeds the limit leaves the
     /// list as it was and says why; it is not repeated by itself.
     /// </summary>
-    private async Task RunScanAsync(int generation, WorkspaceFeatureContextId contextId, CancellationToken ct, bool userRequested)
+    private async Task RunScanAsync(int generation, WorkspaceFeatureContextId contextId, CancellationToken ct, ScanCause cause)
     {
         if (_scanInFlight)
             return;
 
         _scanInFlight = true;
+        _scheduler.OnScanStarted();
         StateHasChanged();
+        var ended = false;
+        string? failure = "The scan was cancelled.";
+
+        // Once, and only for the scan's own session: what the rows of the result start is another scan.
+        void End()
+        {
+            if (ended || !_contextBinding.IsCurrent(generation, _disposed))
+                return;
+            ended = true;
+            _scanInFlight = false;
+            _scheduler.OnScanEnded(failure);
+        }
+
+        void Fail(string message)
+        {
+            failure = message;
+            ReportScanProblem(message);
+        }
+
         try
         {
             var result = await Operations.ScanAsync(contextId, ct);
@@ -751,7 +883,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
                 if (!snapshot.IsReady)
                 {
-                    ReportScanProblem(CatalogMessage(snapshot.State, snapshot.Message));
+                    Fail(CatalogMessage(snapshot.State, snapshot.Message));
                     return;
                 }
 
@@ -762,21 +894,25 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
                 {
                     _scannedThisSession = true;
                     _notice = null;
-                    if (userRequested)
+                    if (cause == ScanCause.Refresh)
                         ToastService.Show(ScanSummary(result));
                 }
-                else
+                else if (cause != ScanCause.Planned || _notice is not null)
                 {
+                    // A notice the user dismissed does not come back with every planned scan; the header still says it.
                     _notice = PartialScanMessage(result);
                 }
 
                 // The scan is over for the rows that are built now: a search that still finds nothing is final.
-                _scanInFlight = false;
+                failure = null;
+                End();
                 await RebuildRowsAsync(generation);
+                if (_contextBinding.IsCurrent(generation, _disposed))
+                    ReadMissedOverlaySignal();
                 return;
             }
 
-            ReportScanProblem(ScanProblemMessage(result));
+            Fail(ScanProblemMessage(result));
         }
         catch (OperationCanceledException)
         {
@@ -785,15 +921,13 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         {
             Logger.LogError(ex, "Documents scan failed (workspace {WorkspaceId})", WorkspaceId);
             if (_contextBinding.IsCurrent(generation, _disposed))
-                ReportScanProblem("The scan failed. See logs for details.");
+                Fail("The scan failed. See logs for details.");
         }
         finally
         {
+            End();
             if (_contextBinding.IsCurrent(generation, _disposed))
-            {
-                _scanInFlight = false;
                 StateHasChanged();
-            }
         }
     }
 
@@ -848,15 +982,19 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
 
         _hubConnection = WorkspaceSyncHubConnectionHelper.Create(NavigationManager);
         // (workspaceId, contextId, repositoryId, contentDigest): the stored projection of one repository changed.
-        _hubConnection.On<int, int, int, string?>("ContextGitChangesUpdated", (workspaceId, contextId, _, _) =>
+        _hubConnection.On<int, int, int, string?>("ContextGitChangesUpdated", (workspaceId, contextId, repositoryId, _) =>
         {
             if (workspaceId != WorkspaceId || _disposed)
                 return Task.CompletedTask;
 
             return InvokeAsync(() =>
-                _selectedContextId is { } selected && selected.Value == contextId
-                    ? OnGitChangesSignalAsync()
-                    : Task.CompletedTask);
+            {
+                if (_selectedContextId is not { } selected || selected.Value != contextId)
+                    return Task.CompletedTask;
+
+                _signalledRepositories.Add(repositoryId);
+                return OnGitChangesSignalAsync();
+            });
         });
         _ = WorkspaceSyncHubConnectionHelper.TryStartAsync(_hubConnection, Logger);
 
@@ -933,6 +1071,9 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             return;
 
         _disposed = true;
+        ActivityStateService.StateChanged -= OnActivityStateChanged;
+        _scheduler?.Dispose();
+        _reloads?.Dispose();
         _sessionCts?.Cancel();
         _sessionCts?.Dispose();
 

@@ -5,7 +5,7 @@ using GrayMoon.Application.Operations;
 namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
-/// The rules of the Feature removal that ends a wrap (<c>gm_merge</c> with <c>wrap</c>). Agents have no other way to
+/// The rules of the Feature removal that ends a Feature's complete merge run or wrap (<c>gm_merge</c>). Agents have no other way to
 /// remove a Feature: a person removes or repairs one in GrayMoon.
 /// </summary>
 internal static class FeatureRemoval
@@ -13,7 +13,7 @@ internal static class FeatureRemoval
     /// <summary>
     /// Whether the removal deletes the remote Feature branches, by the Remove dialog's rule: ticked when any repository's
     /// Feature branch was pushed (<see cref="RemoveFeatureRepositoryPlan.HasRemoteFeatureBranchToDelete"/>). The person
-    /// who authorizes the wrap reads it in the plan.
+    /// who authorizes the run reads it in the plan.
     /// </summary>
     public static bool RemoteChoice(RemoveFeaturePlan plan) => plan.Repositories.Any(r => r.HasRemoteFeatureBranchToDelete);
 

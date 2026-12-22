@@ -1,0 +1,15 @@
+{
+  "name": "graymoon-skills",
+  "description": "Official GrayMoon agent skills marketplace",
+  "owner": {
+    "name": "GrayMoon"
+  },
+  "plugins": [
+    {
+      "name": "graymoon",
+      "source": "./",
+      "description": "Use GrayMoon MCP for dependency-aware multi-repository development.",
+      "version": "0.1.0"
+    }
+  ]
+}

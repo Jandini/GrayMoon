@@ -197,6 +197,35 @@ public sealed class McpCiToolTests
         Assert.Contains("could not be read", failed.GetProperty("repositories")[1].GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// Regression (2026-12-22): GrayMoon looked idle while an agent waited for CI. The wait is shown while it goes on,
+    /// stays for the next call when CI still runs, and goes at once when CI finished or nothing was waited for.
+    /// </summary>
+    [Fact]
+    public async Task A_wait_is_shown_while_it_goes_on_and_until_the_agent_can_call_again()
+    {
+        var ci = new FakeCi();
+        ci.Answer(Commit(0), One(CiState.Running));
+        ci.Answer(Commit(1), CiCommitStatus.Of([]) with { State = CiState.None });
+        var (server, workspaceId, contextId, _) = await StartAsync(ci, 2, s => s.AddSingleton(new McpCiWait(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(20))));
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync(capabilities: McpCapabilities.Read));
+        var waits = server.Services.GetRequiredService<McpCiWaits>();
+
+        await CallAsync(client, new { workspaceId });
+        Assert.Empty(waits.List());
+
+        Assert.Equal("running", (await CallAsync(client, new { workspaceId, wait = true })).GetProperty("state").GetString());
+        var shown = Assert.Single(waits.List());
+        Assert.Equal((workspaceId, contextId), (shown.WorkspaceId, shown.ContextId));
+        // The repository without CI is not counted.
+        Assert.Equal((0, 1), (shown.Progress.Wait!.Found, shown.Progress.Wait.Needed));
+
+        ci.Answer(Commit(0), One(CiState.Running), One(CiState.Passed));
+        await CallAsync(client, new { workspaceId, wait = true });
+        Assert.Empty(waits.List());
+    }
+
     [Fact]
     public async Task Without_wait_it_answers_at_once_and_a_push_still_on_its_way_is_applied_first()
     {

@@ -171,6 +171,48 @@ public sealed class McpMergeToolTests
     }
 
     /// <summary>
+    /// Regression (2026-12-22): only a wrap removed the Feature; after a plain merge a person had to remove it. The one
+    /// approval of a complete merge covers the removal, and the person reads it before approving.
+    /// </summary>
+    [Fact]
+    public async Task The_approval_of_a_complete_Feature_merge_includes_removing_the_Feature()
+    {
+        await using var f = await StartAsync();
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Everything));
+
+        var receipt = await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = f.FeatureId, waitMs = 0 });
+        var authorization = await f.PendingAsync();
+
+        Assert.Contains("Feature feature-one is removed, with its pushed branches on the remote, only when nothing can be lost", authorization.Summary);
+        Assert.Contains("0|the run|removes the Feature|yes", authorization.PlanLines);
+        Assert.True(receipt.GetProperty("plan").GetProperty("removesFeature").GetBoolean());
+        Assert.True(await f.Store.ApproveAsync(authorization.AuthorizationId));
+        await f.SettledAsync(client, receipt);
+        Assert.True(Assert.Single(f.Runs).RemoveFeature);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_merge_that_leaves_levels_open_or_runs_in_the_main_checkouts_removes_no_Feature(bool inFeature)
+    {
+        await using var f = await StartAsync();
+        if (!inFeature)
+            f.Plan = MainPlan;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Everything));
+
+        var receipt = await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = inFeature ? f.FeatureId : f.WorkspaceContextId, maxWaves = inFeature ? 1 : 10, waitMs = 0 });
+        var authorization = await f.PendingAsync();
+
+        Assert.DoesNotContain("is removed", authorization.Summary);
+        Assert.Equal(inFeature, authorization.Summary.Contains("the Feature is kept", StringComparison.Ordinal));
+        Assert.DoesNotContain(authorization.PlanLines, l => l.Contains("removes the Feature", StringComparison.Ordinal));
+        Assert.True(await f.Store.ApproveAsync(authorization.AuthorizationId));
+        await f.SettledAsync(client, receipt);
+        Assert.False(Assert.Single(f.Runs).RemoveFeature);
+    }
+
+    /// <summary>
     /// A retry after the run ended gets its receipt: planning first would answer that there is nothing left to merge (or
     /// start a second run).
     /// </summary>

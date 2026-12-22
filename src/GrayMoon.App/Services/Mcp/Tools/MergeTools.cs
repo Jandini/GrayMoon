@@ -18,9 +18,10 @@ internal static class McpMerge
     public static OperationDescriptor Intent { get; } = new("merge.run", OperationRisk.Destructive, Structural: true, "Merging...");
 
     /// <summary>
-    /// The merge run of a Feature: Update and Push of a level, the merges and a Sync of the Feature only. It returns
-    /// nothing to the default branch and a Feature's Sync never touches the Workspace definition, so it locks only the
-    /// Feature (triage 2026-12-17, #3).
+    /// The merge run of a Feature: Update and Push of a level, the merges, a Sync of the Feature only and, when nothing is
+    /// left to merge, the Feature's removal. It returns nothing to the default branch, a Feature's Sync never touches the
+    /// Workspace definition, and the removal goes through the queue of the Remove dialog, which takes no lock, so it
+    /// locks only the Feature (triage 2026-12-17, #3).
     /// </summary>
     public static OperationDescriptor FeatureIntent { get; } = Intent with
     {
@@ -30,7 +31,7 @@ internal static class McpMerge
 
     /// <summary>
     /// The descriptor of a merge run in <paramref name="context"/>. A wrap is structural in a Feature too: it pulls the
-    /// main checkouts, updates and pushes them, and removes the Feature (decision 7).
+    /// main checkouts, and updates and pushes them (decision 7).
     /// </summary>
     public static OperationDescriptor IntentOf(McpContextRef context, bool wrap = false) => context.IsWorkspace || wrap ? Intent : FeatureIntent;
 
@@ -65,9 +66,9 @@ internal static class McpMerge
     /// What the person authorizes, one fact per line (<c>id|repository|field|value</c>): the pull requests in scope with
     /// their level, number, head and method, and the repositories the run returns to the default branch. A repository the
     /// run does not touch is not part of it: the run plans again before every wave and checks each return again, so a
-    /// change there cannot make the run unsafe.
+    /// change there cannot make the run unsafe. <paramref name="removesFeature"/>: the run ends with the Feature's removal.
     /// </summary>
-    public static IReadOnlyList<string> PlanLines(MergePlan plan, IReadOnlyDictionary<int, MergeMethod> methods, bool returnToDefault)
+    public static IReadOnlyList<string> PlanLines(MergePlan plan, IReadOnlyDictionary<int, MergeMethod> methods, bool returnToDefault, bool removesFeature = false)
     {
         var lines = new List<string>();
         foreach (var t in ScopeOf(plan).OrderBy(t => t.RepositoryId))
@@ -81,6 +82,8 @@ internal static class McpMerge
 
         if (returnToDefault)
             lines.AddRange(plan.Targets.Where(t => t.ReturnsToDefault).OrderBy(t => t.RepositoryId).Select(t => Line(t.RepositoryId, t.RepositoryName, "returns to default", "yes")));
+        if (removesFeature)
+            lines.Add(Line(0, "the run", "removes the Feature", "yes"));
         return lines;
     }
 
@@ -157,30 +160,41 @@ internal static class McpMerge
                 McpCapabilityPresets.MissingMessage("Merge (it merges, commits and pushes)", McpCapabilityPresets.MissingFor(caller, Needed)),
                 new { missing = McpCapabilityPresets.MissingFor(caller, Needed) });
 
+    /// <summary>The Feature's removal at the end of a run, as the person reads it before approving: the same in a merge and a wrap.</summary>
+    public static string RemovalText(string where) =>
+        $"{where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named.";
+
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
-    public static string Effects(bool isWorkspaceContext, bool usesDependencyLevels = true) => !usesDependencyLevels
+    public static string Effects(bool isWorkspaceContext, bool usesDependencyLevels = true, bool removesFeature = false) =>
+        MergeEffects(isWorkspaceContext, usesDependencyLevels)
+        + (isWorkspaceContext ? ""
+            : removesFeature ? $" When everything is merged, {RemovalText("the Feature")}"
+            : " The Feature is kept: pull requests of higher levels stay open.");
+
+    private static string MergeEffects(bool isWorkspaceContext, bool usesDependencyLevels) => !usesDependencyLevels
         ? SingleWaveEffects(isWorkspaceContext)
         : isWorkspaceContext
         ? "Merges one dependency level per wave, lowest first. Each wave: first the repositories at or below the level still on the merged branch with no pull request and no commits of their own (or a merged pull request) return to the default branch, so the level never pins their branch versions; then Update and Push of that level only (its pins move to the versions its merged producers have on the default branch, and the push waits until those packages exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run), then the merged repositories and the level's others still on the merged branch return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too). When nothing is left to merge, every other repository still on the merged branch returns too, lowest level first; with no open pull request at all the run is only that return. A return runs only where no commit can be lost; any other stops the run for a person. With returnToDefault false nothing returns and one level is merged. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request."
-        : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request. Afterwards a person removes the Feature, or wrap removes it.";
+        : "Merges one dependency level per wave, lowest first. Each wave: Update and Push of that level only in this Feature (the push waits until the packages of its merged producers exist), then waits until the CI of every pull request of the level is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run), then refreshes the Feature. The merges delete no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Stops at the first wave that does not update, push or merge completely, before a dependency commit on a default branch, or at a repository that gains commits without an open pull request.";
 
     /// <summary>The words of a Workspace without dependency levels (Basic profile): one wave, nothing updated.</summary>
     public const string NoLevelsNote = "This Workspace has no dependency levels (Basic profile), so the order of the merges does not matter: every pull request merges in one wave, and nothing is updated or pushed before it.";
 
     private static string SingleWaveEffects(bool isWorkspaceContext) => isWorkspaceContext
         ? $"{NoLevelsNote} The wave waits until the CI of every pull request is green (GitHub Actions) and tries each merge at its pushed head (a required review the person's GitHub access may override; a refusal stops the merge run); nothing merges while one of them cannot. Then the merged repositories and the others still on the merged branch with no pull request return to the default branch like the merge dialog's Return To Default (checkout, pull, local branch deleted, and the remote branch of a merged pull request too), where no commit can be lost; with no open pull request at all the run is only that return. With returnToDefault false nothing returns."
-        : $"{NoLevelsNote} The wave waits until the CI of every pull request is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run); nothing merges while one of them cannot. Then it refreshes the Feature. Deletes no branch or worktree; a repository set to delete merged branches on the provider does so on its own. Afterwards a person removes the Feature, or wrap removes it.";
+        : $"{NoLevelsNote} The wave waits until the CI of every pull request is green (GitHub Actions) and tries each merge at its pushed head (a refusal stops the merge run); nothing merges while one of them cannot. Then it refreshes the Feature. The merges delete no branch or worktree; a repository set to delete merged branches on the provider does so on its own.";
 }
 
 /// <summary>
 /// <c>gm_merge</c>: merges the pull requests of a Feature or of the main checkouts in dependency waves, or wraps the
 /// context up. One call plans, requests a person's one authorization of the whole run and starts the run, which waits
 /// for the decision itself, so the agent follows one operation. <c>dryRun</c> stops after the plan. The run starts
-/// only while the plan is what the person saw (<see cref="McpMerge.PlanLines(MergePlan, IReadOnlyDictionary{int, MergeMethod}, bool)"/>),
+/// only while the plan is what the person saw (<see cref="McpMerge.PlanLines(MergePlan, IReadOnlyDictionary{int, MergeMethod}, bool, bool)"/>),
 /// merges stop as soon as the authorization is revoked or expires, and the authorization is closed when the run ends. A
 /// <c>repositoryId</c> merges that repository's one pull request instead (<see cref="McpSinglePullRequestMerge"/>). A
 /// plan that cannot run (uncommitted changes, a repository that needs a pull request, a merge method a repository
-/// forbids) is refused before anything is requested.
+/// forbids) is refused before anything is requested. A run that merges every open pull request of a Feature ends with
+/// the Feature's removal under the same authorization, only when nothing can be lost; a run that leaves some open keeps it.
 /// </summary>
 public sealed class MergeTool(
     McpWorkspaceAccess access,
@@ -195,14 +209,14 @@ public sealed class MergeTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_merge",
         "Merge pull requests",
-        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. repositoryId merges one pull request only. dryRun only plans. Follow with gm_operation.",
+        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. A fully merged Feature is then removed if safe. repositoryId merges one pull request only. dryRun only plans. Follow with gm_operation.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
             McpProperty.Enum("method", "Only when the user named one. Omit for each repository's default.", ["merge", "squash", "rebase"]),
             McpProperty.Integer("maxWaves", "Levels to merge, lowest first (1 = next only). Default 10.", minimum: 1, maximum: 20),
             McpProperty.Boolean("returnToDefault", "Workspace only. Default true; false merges one level."),
-            McpProperty.Boolean("wrap", "Wrap up: open missing PRs, merge all, end on default, remove a Feature if safe. Omit maxWaves, returnToDefault."),
+            McpProperty.Boolean("wrap", "Wrap up: open missing PRs, merge all, end on default. Omit maxWaves, returnToDefault."),
             McpProperty.Boolean("dryRun", "Only return the plan; request and change nothing."),
             McpProperty.Integer("repositoryId", "Only this repository's open pull request."),
             McpProperty.String("approvalId", "With repositoryId: the id an earlier call returned.", maxLength: 64),
@@ -241,7 +255,8 @@ public sealed class MergeTool(
         bool Wrap,
         IReadOnlyList<string> Lines,
         string Summary,
-        object Payload);
+        object Payload,
+        bool RemovesFeature = false);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -318,7 +333,7 @@ public sealed class MergeTool(
                 else
                 {
                     var planNow = await merging.PlanAsync(workspaceId, contextId, ct);
-                    (notPlannable, now) = (planNow.Refusal, McpMerge.PlanLines(planNow, proposal.Methods, proposal.ReturnToDefault));
+                    (notPlannable, now) = (planNow.Refusal, McpMerge.PlanLines(planNow, proposal.Methods, proposal.ReturnToDefault, proposal.RemovesFeature));
                 }
 
                 if (notPlannable is not null)
@@ -335,7 +350,7 @@ public sealed class MergeTool(
 
                 var result = await merging.RunAsync(
                     new MergeRun(workspaceId, contextId, proposal.Scope.ToHashSet(), proposal.Methods, proposal.MaxWaves, proposal.ReturnToDefault,
-                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token), proposal.Wrap),
+                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token), proposal.Wrap, proposal.RemovesFeature),
                     op.ToOperationProgress(),
                     ct);
                 return new OperationOutcomeReport(result.Status, result.Summary, result.Targets);
@@ -427,6 +442,8 @@ public sealed class MergeTool(
             Repositories = g.Select(t => t.RepositoryName).ToList(),
         }).ToList();
         var later = byLevel.Skip(maxWaves).Sum(g => g.Count());
+        // The Feature is finished when this run leaves no pull request open: its removal is part of the same approval.
+        var removesFeature = !context.IsWorkspace && later == 0;
         var methodText = McpMerge.MethodText(merged.ToDictionary(t => t.RepositoryId, t => t.RepositoryName), methods.Methods);
         string summary;
         if (plan.UsesDependencyLevels)
@@ -441,7 +458,9 @@ public sealed class MergeTool(
         }
 
         if (later > 0)
-            summary += $" {later} pull requests of higher levels stay open for a later plan.";
+            summary += $" {later} pull requests of higher levels stay open for a later plan{(context.IsWorkspace ? "" : ", and the Feature is kept")}.";
+        if (removesFeature)
+            summary += $" When everything is merged, {McpMerge.RemovalText(where)}";
         if (plan.IsWorkspaceContext && !returnToDefault)
             summary += " Return to Default is off: the merged repositories stay on their branch.";
         else if (plan.IsWorkspaceContext)
@@ -463,12 +482,13 @@ public sealed class MergeTool(
 
         var note = McpMerge.RulesNote(methods);
         return (new Proposal([.. merged.Select(t => t.RepositoryId)], methods.Methods, maxWaves, returnToDefault, Wrap: false,
-            McpMerge.PlanLines(plan, methods.Methods, returnToDefault), note is null ? summary : $"{summary} {note}", new
+            McpMerge.PlanLines(plan, methods.Methods, returnToDefault, removesFeature), note is null ? summary : $"{summary} {note}", new
             {
                 Method = methodText,
                 MethodNote = note,
                 MaxWaves = maxWaves,
                 ReturnToDefault = returnToDefault,
+                RemovesFeature = context.IsWorkspace ? (bool?)null : removesFeature,
                 Waves = waves.Select(w => new
                 {
                     w.Wave,
@@ -480,10 +500,10 @@ public sealed class MergeTool(
                 LaterPullRequests = later,
                 DependencyLevels = plan.UsesDependencyLevels ? (bool?)null : false,
                 Targets = Targets(methods.Methods),
-                Effects = McpMerge.Effects(plan.IsWorkspaceContext, plan.UsesDependencyLevels),
+                Effects = McpMerge.Effects(plan.IsWorkspaceContext, plan.UsesDependencyLevels, removesFeature),
                 Lifetime = McpMerge.Lifetime,
-                Message = $"Show the waves to the user. {McpMerge.AuthorizeText}",
-            }), null);
+                Message = $"Show the waves to the user{(removesFeature ? ", and that the Feature is removed at the end" : "")}. {McpMerge.AuthorizeText}",
+            }, removesFeature), null);
     }
 
     /// <summary>
@@ -554,7 +574,7 @@ public sealed class MergeTool(
                 : $"After the wave the main checkouts are pulled on the branch it merged into ({bases}), so they have the merged work.");
             if (wrap.UpdatesWorkspace)
                 steps.Add($"At the end Update and Push of the main checkouts, so {string.Join(", ", wrap.BaseCheckouts.Where(b => !b.IsDefaultBranch).Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))} use the merged packages.");
-            steps.Add($"Last, {where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named.");
+            steps.Add($"Last, {McpMerge.RemovalText(where)}");
         }
 
         var note = McpMerge.RulesNote(methods);

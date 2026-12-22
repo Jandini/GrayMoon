@@ -88,6 +88,14 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
         return new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
     }
 
+    /// <summary>True when <paramref name="tokenHash"/> is the token of the client's active grant.</summary>
+    public async Task<bool> IsActiveTokenHashAsync(string clientId, string tokenHash, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.McpGrants.AsNoTracking()
+            .AnyAsync(g => g.ClientId == clientId && g.RevokedAt == null && g.TokenHash == tokenHash, cancellationToken);
+    }
+
     /// <summary>The active grant of a client, or null.</summary>
     public async Task<McpCaller?> GetActiveAsync(int grantId, CancellationToken cancellationToken = default)
     {

@@ -1,6 +1,6 @@
 # GrayMoon agent plugin and skills (issues #11, #12, #13)
 
-Status: proposal, not built. Since 2026-12-20 (bundle 16) the seven skills are changes, ci, feature, merge, operation-recovery, publish and workspace; graymoon-dependencies is retired, and the tools named below have changed. Raised in `../2026-12-17-issue-triage-report.md`. The tool surface it depends on is in `mcp-tool-surface-and-parameters.md`.
+Status: #11 (the plugin) is superseded by what was built on 2026-12-21: GrayMoon Desktop installs the GrayMoon.Skills package for the user in `~/.claude/skills` and `~/.agents/skills` (GrayMoon.Desktop `docs/architecture/05-agent-skills-integration.md`, which also says why native plugins were not used), and the skills moved to `src/GrayMoon.App/Resources/AgentPlugin`. #12 and #13 are still proposals, not built. Since 2026-12-20 (bundle 16) the seven skills are changes, ci, feature, merge, operation-recovery, publish and workspace; graymoon-dependencies is retired, and the tools named below have changed. Raised in `../2026-12-17-issue-triage-report.md`. The tool surface it depends on is in `mcp-tool-surface-and-parameters.md`.
 
 ## Today
 

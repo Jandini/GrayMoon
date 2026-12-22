@@ -152,29 +152,32 @@ public sealed class McpAccessUnitTests
     }
 
     [Fact]
-    public async Task A_version_30_database_gets_the_agent_skills_column_on_for_every_existing_Workspace()
+    public async Task A_version_35_database_loses_the_agent_skills_column_and_setting_and_keeps_everything_else()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
         await db.Database.CreateSchemaAsync();
         db.Workspaces.Add(new Models.Workspace { Name = "kept", RootPath = @"C:\example\kept", McpEnabled = true });
+        db.Settings.Add(new Models.Setting { Key = Migrations.RemovedAgentIntegrationReplacedTargetsKey, Value = "[\"claude\"]" });
+        db.Settings.Add(new Models.Setting { Key = Repositories.AppSettingRepository.TerminalShowByDefaultKey, Value = "true" });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        await ExecuteAsync(connection, "ALTER TABLE Workspaces DROP COLUMN AgentSkillsEnabled;");
-        await ExecuteAsync(connection, "PRAGMA user_version = 30;");
+        // What a development build's step 31 left behind.
+        await ExecuteAsync(connection, "ALTER TABLE Workspaces ADD COLUMN AgentSkillsEnabled INTEGER NOT NULL DEFAULT 1;");
+        await ExecuteAsync(connection, "PRAGMA user_version = 35;");
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
 
         Assert.Equal(Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
-        Assert.Equal(1L, await ScalarAsync(connection, "SELECT AgentSkillsEnabled FROM Workspaces WHERE Name = 'kept'"));
+        Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM pragma_table_info('Workspaces') WHERE name = 'AgentSkillsEnabled'"));
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT McpEnabled FROM Workspaces WHERE Name = 'kept'"));
-        await Migrations.MigrateAgentSkillsSwitchAsync(db);
+        Assert.Equal(0L, await ScalarAsync(connection, $"SELECT COUNT(*) FROM Settings WHERE Key = '{Migrations.RemovedAgentIntegrationReplacedTargetsKey}'"));
+        Assert.Equal(1L, await ScalarAsync(connection, $"SELECT COUNT(*) FROM Settings WHERE Key = '{Repositories.AppSettingRepository.TerminalShowByDefaultKey}'"));
 
-        // An explicit false is stored as false, not replaced by the column default.
-        db.Workspaces.Add(new Models.Workspace { Name = "bare", RootPath = @"C:\example\bare", AgentSkillsEnabled = false });
-        await db.SaveChangesAsync();
-        Assert.Equal(0L, await ScalarAsync(connection, "SELECT AgentSkillsEnabled FROM Workspaces WHERE Name = 'bare'"));
+        // Idempotent, and a database that never had them is left as it is.
+        await Migrations.MigrateRemovedAgentSkillsSwitchAsync(db);
+        Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM Workspaces"));
     }
 
     [Fact]

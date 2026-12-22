@@ -8,6 +8,9 @@ namespace GrayMoon.App.Services.Mcp;
 /// Registers and maps the GrayMoon MCP server. Mapped only in Desktop mode (App bound to loopback), behind
 /// <see cref="McpAccessMiddleware"/>; the installation switch decides at request time whether it answers at all.
 /// </summary>
+/// <summary>Registered only with the SDK server (Desktop mode): its presence says this App serves the MCP endpoint.</summary>
+public sealed class McpEndpointRegistration;
+
 public static class McpHosting
 {
     public const string Path = "/mcp";
@@ -21,8 +24,9 @@ public static class McpHosting
         services.AddSingleton<McpGrantStore>();
         services.AddSingleton(new McpApprovalWait());
         services.AddSingleton(new McpCiWait());
-        // GrayMoon's own agent skills in the Workspace repository (plan 6.2).
-        services.AddScoped<GrayMoon.App.Services.AgentSkills.WorkspaceAgentSkillsService>();
+        services.AddSingleton<McpCiWaits>();
+        // Per circuit: asks GrayMoon Desktop about the user-level GrayMoon skills (Settings).
+        services.AddScoped<GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
@@ -39,6 +43,8 @@ public static class McpHosting
         services.AddScoped<McpLocalScan>();
         services.AddScoped<McpWorkspaceSetup>();
         services.AddScoped<DesktopMcpTokenClient>();
+        services.AddScoped<IMcpDesktop>(static provider => provider.GetRequiredService<DesktopMcpTokenClient>());
+        services.AddScoped<GrayMoon.App.Components.AiOperations.McpClientConnector>();
         // What the tools are made of: the views of gm_workspace_status, the modes of gm_publish, the single merge of gm_merge.
         services.AddScoped<McpWorkspaceListView>();
         services.AddScoped<McpFilesView>();
@@ -67,6 +73,7 @@ public static class McpHosting
     /// <summary>Adds the SDK server. Called only in Desktop mode, where the endpoint is mapped.</summary>
     public static IServiceCollection AddGrayMoonMcpServer(this IServiceCollection services, string version)
     {
+        services.AddSingleton<McpEndpointRegistration>();
         services
             .AddMcpServer(options =>
             {
@@ -84,17 +91,6 @@ public static class McpHosting
             .WithMessageFilters(filters => filters.AddOutgoingFilter(McpWireFilters.Outgoing))
             .WithListToolsHandler(McpToolCatalog.ListToolsAsync)
             .WithCallToolHandler(McpToolCatalog.CallToolAsync);
-        return services;
-    }
-
-    /// <summary>
-    /// The release update of GrayMoon's skills (<see cref="GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater"/>).
-    /// Desktop mode only, like the endpoint: a Docker App never writes skill files.
-    /// </summary>
-    public static IServiceCollection AddGrayMoonAgentSkillsUpdater(this IServiceCollection services)
-    {
-        services.AddSingleton<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>();
-        services.AddHostedService(sp => sp.GetRequiredService<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>());
         return services;
     }
 

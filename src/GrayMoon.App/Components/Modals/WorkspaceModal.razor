@@ -358,11 +358,11 @@
     }
 
     /// <summary>
-    /// AI agents reach GrayMoon only in Desktop mode, where the endpoint and the skills updater are registered, and the
+    /// AI agents reach GrayMoon only in Desktop mode, where the MCP endpoint is registered, and the
     /// switch lives in an existing Workspace's graymoon.json.
     /// </summary>
     private bool ShowAiAgentsTab => WorkspaceId is not null
-        && Services.GetService<GrayMoon.App.Services.AgentSkills.AgentSkillsUpdater>() is not null;
+        && Services.GetService<GrayMoon.App.Services.Mcp.McpEndpointRegistration>() is not null;
 
     private void SetTab(string tab) => _tab = tab;
 

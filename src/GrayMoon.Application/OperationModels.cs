@@ -43,7 +43,8 @@ public sealed record OperationProgress(string Message, int? Completed = null, in
 
     /// <summary>
     /// The report for a wait on CI checks: message "Waiting for CI", a <see cref="OperationWaitReason.Checks"/> wait whose
-    /// found and needed are the repositories done and all <paramref name="repositories"/>, and the rows themselves.
+    /// found and needed are the repositories done and all <paramref name="repositories"/> that have CI, and the rows
+    /// themselves. A repository without CI keeps its row but is not counted: there is nothing of it to wait for.
     /// </summary>
     public static OperationProgress WaitingForChecks(
         OperationStage? stage,
@@ -53,7 +54,7 @@ public sealed record OperationProgress(string Message, int? Completed = null, in
         => new("Waiting for CI")
         {
             Stage = stage,
-            Wait = new OperationWait(OperationWaitReason.Checks, since, deadline, repositories.Count(r => r.ChecksDone), repositories.Count),
+            Wait = new OperationWait(OperationWaitReason.Checks, since, deadline, repositories.Count(r => r.ChecksDone), repositories.Count(r => r.Phase != OperationRepositoryPhase.NoChecks)),
             Repositories = repositories,
         };
 }
@@ -106,6 +107,9 @@ public enum OperationRepositoryPhase
     WaitingForChecks,
     ChecksPassed,
     ChecksFailed,
+
+    /// <summary>The repository has no CI for this commit, so nothing is waited for.</summary>
+    NoChecks,
     Merging,
     Merged,
     Failed,
@@ -181,6 +185,10 @@ public sealed class ChecksWaitProgress(
     /// <summary>Sets one repository's check counts (adding its row when it was not seeded) and reports when anything changed.</summary>
     public void Update(string name, int? pullRequestNumber, string? sha, int passed, int failed, int running)
         => Set(OperationRepositoryProgress.Checks(name, pullRequestNumber, sha, passed, failed, running));
+
+    /// <summary>Marks a repository that has no CI: its row stays, and it leaves the found and needed counts.</summary>
+    public void SetNoChecks(string name, int? pullRequestNumber, string? sha)
+        => Set(new OperationRepositoryProgress(name, OperationRepositoryPhase.NoChecks, pullRequestNumber, sha));
 
     /// <summary>Replaces one repository's row (for example with <see cref="OperationRepositoryPhase.Merged"/>) and reports when it changed.</summary>
     public void Set(OperationRepositoryProgress row)

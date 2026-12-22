@@ -21,11 +21,11 @@
 }
 
 .deps-levels__band + .deps-levels__band {
-    margin-top: 1.1rem;
+    margin-top: 1.4rem;
 }
 
 .deps-levels__title {
-    margin: 0 0 0.5rem;
+    margin: 0 0 1.1rem;
     color: var(--text-primary);
     font-size: 0.8rem;
     font-weight: 600;

@@ -187,11 +187,6 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
 
             entity.Property(workspace => workspace.McpEnabled)
                 .HasDefaultValue(false);
-
-            // The CLR default is true, so true is the sentinel: an explicit false is still inserted.
-            entity.Property(workspace => workspace.AgentSkillsEnabled)
-                .HasDefaultValue(true)
-                .HasSentinel(true);
         });
 
         modelBuilder.Entity<GrayMoon.App.Models.Mcp.McpGrant>(entity =>

@@ -8,7 +8,7 @@ Everything under `docs/`, what it is for, and which code to compare it with. Use
 | `todo/defects/` | Open work | Known problem, cause, fix plan. Delete when fixed. |
 | `todo/ideas/` | Open work | Proposals not committed to. Delete when built or rejected. |
 
-The index of open work, with a status per note, is [todo/README.md](todo/README.md). The workspace-level `docs/documentation-update/` folder (one level above this repository) holds the plan for the wiki and README pass; it is not product documentation.
+The index of open work, with a status per note, is [todo/README.md](todo/README.md).
 
 ## Architecture documents and the code they describe
 
@@ -30,8 +30,8 @@ Desktop documents live in the sibling repository: `GrayMoon.Desktop/docs/archite
 ## Other documents that make claims about the code
 
 - `README.md`, `CLAUDE.md`, `AGENTS.md` in this repository, and the workspace-level `README`-style files (`CLAUDE.md`, `AGENTS.md`).
-- `GrayMoon.Desktop/README.md`, including `## Recent GrayMoon changes`.
-- The wiki checkout `GrayMoon.wiki/` (user guide). Its review plan is in the workspace `docs/documentation-update/`.
+- `GrayMoon.Desktop/README.md` and `GrayMoon.Desktop/HISTORY.md` (`## Recent GrayMoon changes`).
+- The wiki checkout `GrayMoon.wiki/` (user guide).
 
 ## Keeping it clean
 

@@ -4,8 +4,8 @@ using GrayMoon.App.Tests.Conventions;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// Release check (plan phase 8): a Docker App has no MCP endpoint, no MCP server and writes no skill files. The
-/// endpoint, the SDK server and the skills updater are registered only inside <c>if (isDesktopMode)</c> blocks of
+/// Release check (plan phase 8): a Docker App has no MCP endpoint and no MCP server. The
+/// endpoint and the SDK server are registered only inside <c>if (isDesktopMode)</c> blocks of
 /// Program.cs; the runtime check (non-Desktop App answers 404 on /mcp) is recorded in the build log.
 /// </summary>
 public sealed class McpDesktopOnlyConventionTests
@@ -13,7 +13,6 @@ public sealed class McpDesktopOnlyConventionTests
     [Theory]
     [InlineData("app.MapGrayMoonMcp(")]
     [InlineData("AddGrayMoonMcpServer(")]
-    [InlineData("AddGrayMoonAgentSkillsUpdater(")]
     public void A_desktop_only_registration_appears_only_inside_an_isDesktopMode_block(string call)
     {
         var source = ConventionSource.WithoutLineComments(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Program.cs")));

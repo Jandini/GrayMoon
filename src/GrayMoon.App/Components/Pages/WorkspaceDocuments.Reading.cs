@@ -29,7 +29,21 @@ public sealed partial class WorkspaceDocuments
         string BoundaryPath,
         DocumentChange? Change,
         GitDiffDocument? Diff,
-        string? Content);
+        string? Content,
+        long? ModifiedUtcTicks = null)
+    {
+        public bool IsDeletion => Diff?.State == GitDiffContentState.DeletedFile;
+
+        /// <summary>The same text on both sides, from the same place. Only the time may differ.</summary>
+        public bool ShowsTheSameAs(LoadedDocument other) =>
+            Location == other.Location
+            && Equals(Repository, other.Repository)
+            && Equals(Change, other.Change)
+            && string.Equals(Content, other.Content, StringComparison.Ordinal)
+            && Diff?.State == other.Diff?.State
+            && string.Equals(Diff?.OriginalContent, other.Diff?.OriginalContent, StringComparison.Ordinal)
+            && string.Equals(Diff?.ModifiedContent, other.Diff?.ModifiedContent, StringComparison.Ordinal);
+    }
 
     private enum ShowOutcome
     {
@@ -55,11 +69,22 @@ public sealed partial class WorkspaceDocuments
 
     private int _readVersion;
     private bool _isDocumentLoading;
-    private bool _statusChangedHint;
+    /// <summary>Says when the open document is read again after a change on disk.</summary>
+    private DocumentReloadPacer _reloads = default!;
+    /// <summary>How many times in a row the open document could not be read again.</summary>
+    private int _failedReloads;
+    /// <summary>Why the text on screen is no longer what is on disk; shown above it.</summary>
+    private (string Title, string Text)? _documentNotice;
     private string? _lastReadPath;
     private int _walkIndex = -1;
 
+    /// <summary>The mode the user chose, for every document.</summary>
     private MarkdownProsePreviewMode _mode = MarkdownProsePreviewMode.Changes;
+    /// <summary>
+    /// The mode the open document had on screen when it was reloaded in place. It wins over <see cref="_mode"/>, so
+    /// a document that is edited while it is read does not switch to the Changes mode by itself.
+    /// </summary>
+    private MarkdownProsePreviewMode? _heldMode;
     private IReadOnlyList<DocumentHeading> _outline = [];
     private DocumentReadingStats? _stats;
 
@@ -121,11 +146,12 @@ public sealed partial class WorkspaceDocuments
         {
             if (_currentDiff is null || IsAddedDocument)
                 return MarkdownProsePreviewMode.After;
-            if (_mode == MarkdownProsePreviewMode.Before && IsBeforeModeDisabled)
+            var mode = _heldMode ?? _mode;
+            if (mode == MarkdownProsePreviewMode.Before && IsBeforeModeDisabled)
                 return MarkdownProsePreviewMode.Changes;
-            if (_mode == MarkdownProsePreviewMode.After && IsAfterModeDisabled)
+            if (mode == MarkdownProsePreviewMode.After && IsAfterModeDisabled)
                 return MarkdownProsePreviewMode.Changes;
-            return _mode;
+            return mode;
         }
     }
 
@@ -162,9 +188,6 @@ public sealed partial class WorkspaceDocuments
 
         await ShowAsync(new DocumentLocation(_visible[index].RelativePath, Staged: false), heading: null, DocumentTrailStep.Push);
     }
-
-    private Task ReloadCurrentAsync() =>
-        _current is { } current ? ShowAsync(current, heading: null, DocumentTrailStep.Replace) : Task.CompletedTask;
 
     private Task SwitchSectionAsync(bool staged) =>
         _current is { } current && current.Staged != staged
@@ -204,7 +227,9 @@ public sealed partial class WorkspaceDocuments
                 return outcome;
             }
 
-            var mode = ModeFor(loaded);
+            // The other side of the same document keeps its mode; another document gets the one the user chose.
+            var heldMode = step == DocumentTrailStep.Replace ? _heldMode : null;
+            var mode = ModeFor(loaded, heldMode);
             var (html, renderProblem) = await RenderAsync(loaded, mode, contextId, ct);
             if (Superseded())
                 return ShowOutcome.Superseded;
@@ -220,9 +245,11 @@ public sealed partial class WorkspaceDocuments
             _current = loaded.Location;
             _currentDiff = loaded.Diff;
             _lastReadPath = loaded.Location.RelativePath;
-            _statusChangedHint = false;
+            _heldMode = heldMode;
+            _documentNotice = null;
+            _failedReloads = 0;
             _outline = DocumentOutline.Extract(html);
-            _stats = DocumentOutline.Measure(loaded.Diff is { } diff ? diff.ModifiedContent ?? diff.OriginalContent : loaded.Content);
+            _stats = MeasureText(loaded);
             UpdateWalkIndex();
             RememberView();
             if (_showTree)
@@ -258,6 +285,161 @@ public sealed partial class WorkspaceDocuments
                 StateHasChanged();
             }
         }
+    }
+
+    private static DocumentReadingStats? MeasureText(LoadedDocument loaded) =>
+        DocumentOutline.Measure(loaded.Diff is { } diff ? diff.ModifiedContent ?? diff.OriginalContent : loaded.Content);
+
+    // ---- The open document changed on disk ----
+
+    /// <summary>The timer of a reload fired, on the thread pool. Whether one is due is decided on the dispatcher.</summary>
+    private void OnReloadDue()
+    {
+        if (_disposed)
+            return;
+
+        _ = InvokeAsync(() => !_disposed && _reloads.IsReloadDue() ? ReloadInPlaceAsync() : Task.CompletedTask);
+    }
+
+    /// <summary>
+    /// Reads the open document again and shows what changed, without a loading panel and without moving the text.
+    /// The same content does nothing. What the user does meanwhile (another document, another mode) wins: the read
+    /// is dropped, and done again for the document that is open then.
+    /// </summary>
+    private async Task ReloadInPlaceAsync()
+    {
+        _reloads.OnReloadStarted();
+        try
+        {
+            if (_loaded is not { } shown || _viewer is not { } viewer
+                || _selectedContextId is not { } contextId || _sessionCts is not { } session)
+                return;
+
+            if (_isDocumentLoading)
+            {
+                _reloads.Signal();
+                return;
+            }
+
+            var generation = _contextBinding.Generation;
+            var version = _readVersion;
+            var ct = session.Token;
+            bool Superseded()
+            {
+                if (version == _readVersion && IsCurrent(generation))
+                    return false;
+                _reloads.Signal();
+                return true;
+            }
+
+            var (loaded, outcome, problem) = await ReadDocumentAsync(shown.Location, contextId, ct);
+            if (Superseded())
+                return;
+
+            if (loaded is null || (loaded.IsDeletion && !shown.IsDeletion))
+            {
+                await OnReloadFailedAsync(shown, isGone: loaded is not null || outcome == ShowOutcome.Missing, problem, generation);
+                return;
+            }
+
+            _failedReloads = 0;
+            if (loaded.ShowsTheSameAs(shown))
+            {
+                _loaded = loaded;
+                ClearDocumentNotice();
+                return;
+            }
+
+            var mode = ModeFor(loaded, EffectiveMode);
+            var (html, renderProblem) = await RenderAsync(loaded, mode, contextId, ct);
+            if (Superseded())
+                return;
+
+            if (html is null)
+            {
+                ShowDocumentNotice("The new version of this document cannot be shown.", renderProblem ?? "The markdown could not be rendered.");
+                return;
+            }
+
+            // False: replaced meanwhile, or text is selected in a part that changed. Then the page keeps the state of
+            // the text on screen, so the reload that follows finds the difference again.
+            var updated = await viewer.UpdateHtmlAsync(html, shown.Location.RelativePath);
+            if (Superseded() || !updated)
+                return;
+
+            _loaded = loaded;
+            _current = loaded.Location;
+            _currentDiff = loaded.Diff;
+            _heldMode = mode;
+            _documentNotice = null;
+            _trail.Record(loaded.Location, DocumentTrailStep.Replace);
+            _outline = DocumentOutline.Extract(html);
+            _stats = MeasureText(loaded);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to reload the open document");
+        }
+        finally
+        {
+            _reloads.OnReloadEnded();
+        }
+    }
+
+    /// <summary>
+    /// The text on screen stays. Many editors save by replacing the file, so one failure is only a reason to look
+    /// again; the second one in a row is reported.
+    /// </summary>
+    private async Task OnReloadFailedAsync(LoadedDocument shown, bool isGone, string? problem, int generation)
+    {
+        if (++_failedReloads == 1)
+        {
+            _reloads.Signal();
+            return;
+        }
+
+        if (isGone)
+        {
+            ShowDocumentNotice("This document was deleted.", "The text below is what was read last.");
+            await ForgetMissingDocumentAsync(shown.Location.RelativePath, generation);
+        }
+        else
+        {
+            ShowDocumentNotice("This document could not be read again.", problem ?? "The text below is what was read last.");
+        }
+    }
+
+    private void ShowDocumentNotice(string title, string text)
+    {
+        _documentNotice = (title, text);
+        StateHasChanged();
+    }
+
+    private void ClearDocumentNotice()
+    {
+        if (_documentNotice is null)
+            return;
+
+        _documentNotice = null;
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// The rows changed: true when the row of the open document says something else than what is on screen. For a
+    /// document in no repository that is its time, because no Git signal ever names it.
+    /// </summary>
+    private bool IsOpenDocumentBehindItsRow()
+    {
+        if (_loaded is not { } shown)
+            return false;
+
+        _rowByPath.TryGetValue(shown.Location.RelativePath, out var row);
+        return !Equals(row?.Change, shown.Change)
+               || (shown.Repository is null && row?.ModifiedUtcTicks > (shown.ModifiedUtcTicks ?? 0));
     }
 
     /// <summary>
@@ -300,22 +482,23 @@ public sealed partial class WorkspaceDocuments
             return (null, ShowOutcome.Failed, file.Message ?? $"Could not read {path}.");
 
         RememberModifiedTime(path, file.ModifiedUtcTicks);
-        return (new LoadedDocument(location with { Staged = false }, repository, boundaryPath, null, null, file.Content ?? string.Empty),
+        return (new LoadedDocument(location with { Staged = false }, repository, boundaryPath, null, null, file.Content ?? string.Empty, file.ModifiedUtcTicks),
             ShowOutcome.Shown, null);
     }
 
-    private MarkdownProsePreviewMode ModeFor(LoadedDocument loaded)
+    /// <param name="heldMode">The mode to keep where the document allows it; null for the one the user chose.</param>
+    private MarkdownProsePreviewMode ModeFor(LoadedDocument loaded, MarkdownProsePreviewMode? heldMode)
     {
         // Evaluate the mode rules against the document that is about to be shown, not the one on screen.
-        var (previousLoaded, previousDiff) = (_loaded, _currentDiff);
-        (_loaded, _currentDiff) = (loaded, loaded.Diff);
+        var (previousLoaded, previousDiff, previousHeld) = (_loaded, _currentDiff, _heldMode);
+        (_loaded, _currentDiff, _heldMode) = (loaded, loaded.Diff, heldMode);
         try
         {
             return EffectiveMode;
         }
         finally
         {
-            (_loaded, _currentDiff) = (previousLoaded, previousDiff);
+            (_loaded, _currentDiff, _heldMode) = (previousLoaded, previousDiff, previousHeld);
         }
     }
 
@@ -528,7 +711,9 @@ public sealed partial class WorkspaceDocuments
         _loaded = null;
         _currentDiff = null;
         _isDocumentLoading = false;
-        _statusChangedHint = false;
+        _heldMode = null;
+        _documentNotice = null;
+        _failedReloads = 0;
         _outline = [];
         _stats = null;
         _walkIndex = -1;
@@ -547,6 +732,7 @@ public sealed partial class WorkspaceDocuments
             return;
 
         _mode = mode;
+        _heldMode = null;
         await SavePreferencesAsync();
         if (_loaded is not { } loaded || _selectedContextId is not { } contextId || _sessionCts is not { } session)
             return;
@@ -923,13 +1109,8 @@ public sealed partial class WorkspaceDocuments
         if (!IsCurrent(generation))
             return;
 
-        // The document stays as it is shown; the user decides when to load its new state.
-        if (_loaded is { } loaded)
-        {
-            _rowByPath.TryGetValue(loaded.Location.RelativePath, out var row);
-            if (!Equals(row?.Change, loaded.Change))
-                _statusChangedHint = true;
-        }
+        if (IsOpenDocumentBehindItsRow())
+            _reloads.Signal();
 
         StateHasChanged();
         StartAutomaticScanIfNothingMatches(generation);

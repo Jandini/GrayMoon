@@ -690,8 +690,8 @@ function resolveMermaidDiffKind(node) {
     return null;
 }
 
-async function renderMermaidIn(entry) {
-    const root = entry.el;
+/** @param root Where the fences are: the document on screen, or blocks that are prepared to replace a part of it. */
+async function renderMermaidIn(entry, root = entry.el) {
     const nodes = Array.from(root.querySelectorAll('pre.mermaid'));
     if (nodes.length === 0) {
         return;
@@ -716,7 +716,6 @@ async function renderMermaidIn(entry) {
     // an error caption + source fallback; later diagrams still render.
     for (const node of nodes) {
         const source = node.textContent ?? '';
-        const title = findPrecedingHeadingTitle(node);
         const wrap = document.createElement('div');
         wrap.className = 'mermaid-panzoom';
         const diffKind = resolveMermaidDiffKind(node);
@@ -725,7 +724,6 @@ async function renderMermaidIn(entry) {
             wrap.dataset.mermaidDiff = diffKind;
         }
         wrap.dataset.mermaidSource = source;
-        wrap.dataset.mermaidTitle = title;
         const content = document.createElement('div');
         content.className = 'mermaid-panzoom__content';
         const host = document.createElement('div');
@@ -750,7 +748,8 @@ async function renderMermaidIn(entry) {
             attachPanZoom(wrap, content, {
                 showExpand: true,
                 host,
-                onExpand: () => openMermaidLightbox(entry, source, title),
+                // Looked up when it is needed: an update may have changed the heading, or drawn the diagram apart from it.
+                onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap)),
                 onLink: (anchor) => activateLink(entry, anchor),
             });
         } catch (err) {
@@ -1693,6 +1692,10 @@ export async function init(elementId, dotNetRef) {
         positions: new Map(),
         scrollTop: 0,
         onScroll: null,
+        blocks: [],
+        drawing: null,
+        updateVersion: 0,
+        onSelectionChange: null,
     };
     viewers.set(elementId, entry);
     entry.onLinkClick = (e) => onPreviewLinkClick(entry, e);
@@ -1728,6 +1731,7 @@ export async function setHtml(elementId, html, headingId, positionKey, restorePo
     }
 
     const version = ++entry.contentVersion;
+    stopWaitingForSelection(entry);
     closeMermaidLightbox();
     // Another document: where the one on screen was left is stored, and this one starts at the top.
     let startTop = null;
@@ -1740,26 +1744,454 @@ export async function setHtml(elementId, html, headingId, positionKey, restorePo
     if (startTop !== null) {
         setScrollTop(entry, 0);
     }
+    trackBlocks(entry);
     entry.changeIndex = -1;
     openSafeLinks(entry.el);
     attachBrokenImageFallbacks(entry.el);
     attachCodeCopy(entry.el);
 
     if (!html || !html.trim()) {
-        entry.el.innerHTML = '<p class="markdown-diff-empty text-muted">Nothing to preview.</p>';
+        entry.el.innerHTML = NOTHING_TO_PREVIEW;
         refreshFindAfterContent(entry);
         return;
     }
 
-    await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);
-    refreshFindAfterContent(entry);
-    // After the diagrams: they change the height of everything above the heading or the stored place.
-    if (version === entry.contentVersion) {
-        if (headingId) {
-            scrollToHeadingIn(entry, headingId);
-        } else if (startTop) {
-            setScrollTop(entry, startTop);
+    let drawn;
+    const drawing = new Promise((resolve) => {
+        drawn = resolve;
+    });
+    entry.drawing = drawing;
+    try {
+        await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);
+        refreshFindAfterContent(entry);
+        // After the diagrams: they change the height of everything above the heading or the stored place.
+        if (version === entry.contentVersion) {
+            if (headingId) {
+                scrollToHeadingIn(entry, headingId);
+            } else if (startTop) {
+                setScrollTop(entry, startTop);
+            }
         }
+    } finally {
+        if (entry.drawing === drawing) {
+            entry.drawing = null;
+        }
+        drawn();
+    }
+}
+
+// ---- Update in place (Documents page) ----
+// The document on screen changed on disk. Only its changed blocks (paragraph, heading, list, table, code, diagram)
+// are replaced: the others keep their elements, and with them diagrams, colors, images, zoom and selection. The
+// changed ones are drawn out of sight first and put in place in one step, so nothing flashes and nothing moves.
+
+const NOTHING_TO_PREVIEW = '<p class="markdown-diff-empty text-muted">Nothing to preview.</p>';
+const BLOCK_MARKER = 'gm-block';
+const UPDATE_FADE_CLASS = 'markdown-update-fade';
+const UPDATE_FADE_MS = 1500;
+const UPDATE_IMAGE_WAIT_MS = 2000;
+// Above this many comparisons (about 2,000 changed blocks on each side) everything between the equal ends is replaced.
+const MAX_BLOCK_COMPARISONS = 4000000;
+
+function isBlockMarker(node) {
+    return node.nodeType === 8 && node.nodeValue === BLOCK_MARKER;
+}
+
+/** The top-level nodes of a rendered document with their HTML as it was rendered. White space belongs to the block before it. */
+function splitBlocks(parent) {
+    const blocks = [];
+    for (const node of Array.from(parent.childNodes)) {
+        if (node.nodeType === 1) {
+            blocks.push({ html: node.outerHTML, node });
+        } else if (node.nodeType === 3 && node.nodeValue.trim()) {
+            blocks.push({ html: node.nodeValue, node });
+        }
+    }
+    return blocks;
+}
+
+/**
+ * Puts a marker (a comment, invisible to layout and stylesheets) before each block. What is drawn later replaces
+ * elements, so a block is known as "the nodes between two markers", never by its element.
+ */
+function markBlocks(parent, blocks) {
+    return blocks.map(({ html, node }) => {
+        const marker = document.createComment(BLOCK_MARKER);
+        parent.insertBefore(marker, node);
+        return { html, marker };
+    });
+}
+
+/** Remembers the blocks of a document that was just set, before diagrams and colors change its HTML. */
+function trackBlocks(entry) {
+    // Only a named document (the Documents page) is ever updated in place.
+    entry.blocks = entry.positionKey === null ? [] : markBlocks(entry.el, splitBlocks(entry.el));
+}
+
+function blockNodes(block) {
+    const nodes = [];
+    for (let node = block.marker.nextSibling; node && !isBlockMarker(node); node = node.nextSibling) {
+        nodes.push(node);
+    }
+    return nodes;
+}
+
+/** For each new block the index of the old block it is, in order, or -1 when it is new (longest common subsequence). */
+function matchBlocks(before, after) {
+    const kept = new Array(after.length).fill(-1);
+    let start = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) {
+        kept[start] = start;
+        start++;
+    }
+    let endBefore = before.length;
+    let endAfter = after.length;
+    while (endBefore > start && endAfter > start && before[endBefore - 1] === after[endAfter - 1]) {
+        kept[--endAfter] = --endBefore;
+    }
+
+    const rows = endBefore - start;
+    const columns = endAfter - start;
+    if (rows === 0 || columns === 0 || rows * columns > MAX_BLOCK_COMPARISONS) {
+        return kept;
+    }
+
+    const width = columns + 1;
+    const lengths = new Uint32Array((rows + 1) * width);
+    for (let i = rows - 1; i >= 0; i--) {
+        for (let j = columns - 1; j >= 0; j--) {
+            lengths[i * width + j] = before[start + i] === after[start + j]
+                ? lengths[(i + 1) * width + j + 1] + 1
+                : Math.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1]);
+        }
+    }
+    for (let i = 0, j = 0; i < rows && j < columns;) {
+        if (before[start + i] === after[start + j]) {
+            kept[start + j++] = start + i++;
+        } else if (lengths[(i + 1) * width + j] >= lengths[i * width + j + 1]) {
+            i++;
+        } else {
+            j++;
+        }
+    }
+    return kept;
+}
+
+/** The changed places: the old blocks that go, the new ones that come, and the kept block they stand before (null: the end). */
+function changedPlaces(oldBlocks, newBlocks, kept) {
+    const places = [];
+    let removed = [];
+    let added = [];
+    let next = 0;
+    const close = (before) => {
+        if (removed.length > 0 || added.length > 0) {
+            places.push({ removed, added, before });
+            removed = [];
+            added = [];
+        }
+    };
+    newBlocks.forEach((block, index) => {
+        if (kept[index] < 0) {
+            added.push(block);
+            return;
+        }
+        while (next < kept[index]) {
+            removed.push(oldBlocks[next++]);
+        }
+        close(oldBlocks[next++]);
+    });
+    while (next < oldBlocks.length) {
+        removed.push(oldBlocks[next++]);
+    }
+    close(null);
+    return places;
+}
+
+/** An invisible copy of the viewer's box: diagrams and code are drawn in it with the width, zoom and styles of the document. */
+function createStaging(entry) {
+    const staging = document.createElement('div');
+    staging.className = 'markdown-diff-viewer markdown-body markdown-update-staging';
+    staging.setAttribute('aria-hidden', 'true');
+    const zoom = getPreviewZoom();
+    const box = entry.el.getBoundingClientRect();
+    staging.style.zoom = entry.el.style.zoom;
+    staging.style.width = `${box.width / zoom}px`;
+    staging.style.height = `${box.height / zoom}px`;
+    entry.el.parentElement.appendChild(staging);
+    return staging;
+}
+
+/** An image has its height only once it is decoded. One that does not answer is not waited for longer than a moment. */
+function decodeImagesIn(root) {
+    const images = Array.from(root.querySelectorAll('img[src]'));
+    if (images.length === 0) {
+        return Promise.resolve();
+    }
+    return Promise.race([
+        Promise.all(images.map((img) => img.decode().catch(() => {}))),
+        new Promise((resolve) => setTimeout(resolve, UPDATE_IMAGE_WAIT_MS)),
+    ]);
+}
+
+function heldSelection(entry) {
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+        return null;
+    }
+    const range = selection.getRangeAt(0);
+    return range.intersectsNode(entry.el) ? range : null;
+}
+
+/** True when the update would take away text the user has selected. */
+function isSelectionInTheWay(entry, places) {
+    const range = heldSelection(entry);
+    if (!range) {
+        return false;
+    }
+    // With search open the matches are marked again in every block, which breaks a selection anywhere.
+    return entry.findOpen
+        || places.some((place) => place.removed.some((block) => blockNodes(block).some((node) => range.intersectsNode(node))));
+}
+
+function stopWaitingForSelection(entry) {
+    if (entry.onSelectionChange) {
+        document.removeEventListener('selectionchange', entry.onSelectionChange);
+        entry.onSelectionChange = null;
+    }
+}
+
+/** Asks the page for the update again once nothing is selected. The page reads the document then, so it is the current one. */
+function waitForSelection(entry) {
+    stopWaitingForSelection(entry);
+    entry.onSelectionChange = () => {
+        if (!heldSelection(entry)) {
+            stopWaitingForSelection(entry);
+            entry.dotNetRef?.invokeMethodAsync('ResumeUpdateAsync').catch(() => {});
+        }
+    };
+    document.addEventListener('selectionchange', entry.onSelectionChange);
+}
+
+function elementsOf(nodes) {
+    return nodes.filter((node) => node.nodeType === 1);
+}
+
+function findIn(nodes, selector) {
+    return elementsOf(nodes).flatMap((node) => [
+        ...(node.matches(selector) ? [node] : []),
+        ...node.querySelectorAll(selector),
+    ]);
+}
+
+/**
+ * The block that must not move: the first unchanged one on screen. When none is on screen, the nearest one above, so
+ * that what changed above it still does not move the text.
+ */
+function findAnchor(entry, keptBlocks) {
+    const view = entry.el.getBoundingClientRect();
+    let anchor = null;
+    for (const block of keptBlocks) {
+        const [node] = elementsOf(blockNodes(block));
+        const box = node?.getBoundingClientRect();
+        if (!box || box.height === 0) {
+            continue;
+        }
+        if (box.bottom > view.top) {
+            return box.top < view.bottom ? { node, top: box.top } : anchor;
+        }
+        anchor = { node, top: box.top };
+    }
+    return anchor;
+}
+
+function restoreAnchor(entry, anchor, scrollTop) {
+    if (!anchor) {
+        entry.el.scrollTop = scrollTop;
+    }
+    // The second pass takes what rounding left over.
+    for (let pass = 0; anchor && pass < 2; pass++) {
+        const moved = anchor.node.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(moved) < 0.5) {
+            break;
+        }
+        entry.el.scrollTop += moved / getPreviewZoom();
+    }
+    entry.scrollTop = entry.el.scrollTop;
+}
+
+function blockMarkerOf(entry, node) {
+    let top = node;
+    while (top && top.parentNode !== entry.el) {
+        top = top.parentNode;
+    }
+    while (top && !isBlockMarker(top)) {
+        top = top.previousSibling;
+    }
+    return top;
+}
+
+/** Which match is the current one, as "the n-th match of its block": the numbers change when text above it does. */
+function rememberFindMatch(entry) {
+    const current = entry.findMarks[entry.findIndex];
+    if (!entry.findOpen || !current) {
+        return null;
+    }
+    const marker = blockMarkerOf(entry, current);
+    const inBlock = entry.findMarks.filter((mark) => blockMarkerOf(entry, mark) === marker);
+    return { marker, ordinal: inBlock.indexOf(current), index: entry.findIndex };
+}
+
+/** Finds the matches again after an update, without scrolling to one. */
+function refreshFindInPlace(entry, remembered) {
+    // Text typed a moment ago is searched for by its own timer.
+    if (!entry.findOpen || entry.findDebounce) {
+        entry.findMarks = [];
+        entry.findIndex = -1;
+        return;
+    }
+    applyFind(entry, { reveal: false });
+    if (!remembered || entry.findMarks.length === 0) {
+        return;
+    }
+    const inBlock = entry.findMarks.filter((mark) => blockMarkerOf(entry, mark) === remembered.marker);
+    const same = inBlock[Math.min(remembered.ordinal, inBlock.length - 1)];
+    entry.findIndex = same ? entry.findMarks.indexOf(same) : Math.min(remembered.index, entry.findMarks.length - 1);
+    entry.findMarks[entry.findIndex].classList.add(FIND_MARK_CURRENT);
+    updateFindUi(entry);
+}
+
+/** A half-written diagram can not be drawn: the last good one takes its place until the next version can. */
+function keepLastGoodDiagrams(removedNodes, addedNodes) {
+    const before = findIn(removedNodes, '.mermaid-panzoom, .mermaid-error');
+    const after = findIn(addedNodes, '.mermaid-panzoom, .mermaid-error');
+    // Another number of diagrams: which one is which is not known.
+    if (before.length !== after.length) {
+        return;
+    }
+    after.forEach((failed, index) => {
+        const good = before[index];
+        if (!failed.matches('.mermaid-error') || !good.matches('.mermaid-panzoom--ready')) {
+            return;
+        }
+        // The error is two elements, the caption and the source below it.
+        failed.nextElementSibling?.remove();
+        failed.replaceWith(good);
+    });
+}
+
+function fadeIn(node) {
+    // Code has an opaque background of its own inside its frame.
+    const target = node.matches('.markdown-code-block') ? node.querySelector('pre') : node;
+    target.classList.add(UPDATE_FADE_CLASS);
+    window.setTimeout(() => target.classList.remove(UPDATE_FADE_CLASS), UPDATE_FADE_MS + 100);
+}
+
+/** Replaces the changed blocks. Runs without a pause, so the browser paints the document only before and after it. */
+function swapBlocks(entry, newBlocks, kept, places) {
+    const el = entry.el;
+    const oldBlocks = entry.blocks;
+    const scrollTop = el.scrollTop;
+    const anchor = findAnchor(entry, kept.filter((index) => index >= 0).map((index) => oldBlocks[index]));
+    const remembered = rememberFindMatch(entry);
+    const change = collectChangeNodes(el)[entry.changeIndex];
+    unwrapFindMarks(el);
+    // The browser would correct the scroll position as well, on top of restoreAnchor.
+    el.style.overflowAnchor = 'none';
+
+    if (oldBlocks.length === 0) {
+        el.innerHTML = '';
+    }
+    const inserted = [];
+    for (const place of places) {
+        const removedNodes = place.removed.flatMap((block) => [block.marker, ...blockNodes(block)]);
+        keepLastGoodDiagrams(removedNodes, place.added.flatMap(blockNodes));
+        // A diagram that is kept has left the document already.
+        for (const node of removedNodes.filter((node) => node.parentNode === el)) {
+            node.remove();
+        }
+        const addedNodes = place.added.flatMap((block) => [block.marker, ...blockNodes(block)]);
+        for (const node of addedNodes) {
+            el.insertBefore(node, place.before?.marker ?? null);
+        }
+        inserted.push(...elementsOf(addedNodes));
+    }
+
+    entry.blocks = newBlocks.map((block, index) => (kept[index] < 0 ? block : oldBlocks[kept[index]]));
+    if (entry.blocks.length === 0) {
+        el.innerHTML = NOTHING_TO_PREVIEW;
+    }
+
+    for (const frame of findIn(inserted, '.mermaid-panzoom')) {
+        sizeMermaidFrame(frame);
+        frame.dispatchEvent(new Event(MERMAID_REFIT_EVENT));
+    }
+    refreshFindInPlace(entry, remembered);
+    const changes = collectChangeNodes(el);
+    entry.changeIndex = change?.isConnected ? changes.indexOf(change) : Math.min(entry.changeIndex, changes.length - 1);
+    restoreAnchor(entry, anchor, scrollTop);
+    inserted.forEach(fadeIn);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        el.style.overflowAnchor = '';
+    }));
+}
+
+/**
+ * Shows a new version of the document on screen by replacing only the blocks that changed.
+ * @returns True when the document shows this HTML. False when it does not: another document or a newer version was
+ * set meanwhile, or selected text would be lost. In the last case the page is asked for the update again.
+ */
+export async function updateHtml(elementId, html, positionKey) {
+    const entry = viewers.get(elementId);
+    if (!entry || entry.positionKey === null || entry.positionKey !== positionKey) {
+        return false;
+    }
+
+    const update = ++entry.updateVersion;
+    const content = entry.contentVersion;
+    const isCurrent = () => viewers.get(elementId) === entry
+        && update === entry.updateVersion && content === entry.contentVersion;
+    stopWaitingForSelection(entry);
+    // The document may still be drawing its own diagrams.
+    await entry.drawing;
+    if (!isCurrent()) {
+        return false;
+    }
+
+    // Parsed without loading anything: the images of an unchanged block are not fetched again.
+    const template = document.createElement('template');
+    template.innerHTML = html || '';
+    const blocks = splitBlocks(template.content);
+    const kept = matchBlocks(entry.blocks.map((block) => block.html), blocks.map((block) => block.html));
+    if (blocks.length === entry.blocks.length && !kept.includes(-1)) {
+        return true;
+    }
+
+    const staging = createStaging(entry);
+    try {
+        const changed = blocks.filter((_, index) => kept[index] < 0);
+        for (const { node } of changed) {
+            staging.appendChild(node);
+        }
+        const drawn = new Map(changed.map((block, index) => [block, index]));
+        const marked = markBlocks(staging, changed);
+        const newBlocks = blocks.map((block) => (drawn.has(block) ? marked[drawn.get(block)] : block));
+        openSafeLinks(staging);
+        attachBrokenImageFallbacks(staging);
+        attachCodeCopy(staging);
+        await Promise.all([highlightCodeIn(staging), renderMermaidIn(entry, staging), decodeImagesIn(staging)]);
+        if (!isCurrent()) {
+            return false;
+        }
+
+        const places = changedPlaces(entry.blocks, newBlocks, kept);
+        if (isSelectionInTheWay(entry, places)) {
+            waitForSelection(entry);
+            return false;
+        }
+        swapBlocks(entry, newBlocks, kept, places);
+        return true;
+    } finally {
+        staging.remove();
     }
 }
 
@@ -1784,6 +2216,8 @@ export function clear(elementId, forgetPositions) {
         entry.positions.clear();
     }
     entry.contentVersion++;
+    stopWaitingForSelection(entry);
+    entry.blocks = [];
     closeMermaidLightbox();
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);
@@ -1848,6 +2282,7 @@ export function dispose(elementId) {
         return;
     }
 
+    stopWaitingForSelection(entry);
     closeMermaidLightbox();
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);

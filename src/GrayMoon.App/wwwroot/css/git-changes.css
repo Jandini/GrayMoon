@@ -1275,6 +1275,30 @@ a .markdown-img-fallback {
     outline-offset: 2px;
 }
 
+/* Changed blocks of a document that was updated in place: drawn here first, then moved into the document. */
+.markdown-update-staging {
+    position: absolute;
+    top: 0;
+    left: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+/* A block that was just updated. The duration is UPDATE_FADE_MS in MarkdownDiffViewer.razor.js. */
+.markdown-update-fade {
+    animation: markdown-update-fade 1.5s ease-out;
+}
+
+@keyframes markdown-update-fade {
+    from { background-color: rgba(77, 163, 255, 0.18); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .markdown-update-fade {
+        animation: none;
+    }
+}
+
 .markdown-diff-empty {
     margin: 1rem 0;
 }

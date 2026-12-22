@@ -1,125 +1,128 @@
-﻿@using GrayMoon.App.Services.Mcp
-@using GrayMoon.App.Services.AgentSkills
+﻿@using GrayMoon.App.Components.AiOperations
+@using GrayMoon.App.Services.Mcp
 @inject McpWorkspaceSetup McpSetup
+@inject McpClientConnector Connector
 @inject McpAccessState McpAccess
 @inject WorkerNoticeService WorkerNotice
 @inject ILogger<WorkspaceAiAgentsSection> Logger
 
-@* "Use GrayMoon" for one Workspace: the switch is this computer's (graymoon.local.json); "Save for the team" writes the "mcp" switch of graymoon.json and the AI clients' project files. Applied at
-   once, not with the dialog's Save. Tokens and what each client may do stay in Settings, because they belong to this
-   computer, not to the Workspace. *@
+@* "Use GrayMoon" for one Workspace, on this computer (graymoon.local.json). Applied at once, not with the dialog's Save.
+   On also connects the AI tools found on this computer, and each tool's line shows what was found there, so the tab never
+   says on while a tool cannot see GrayMoon. No file of a repository changes. *@
 <div class="mb-0 workspace-ai-agents-section">
     <div class="d-flex align-items-start justify-content-between gap-3">
         <div>
             <label class="form-label mb-1" for="workspaceUseGrayMoon">Let AI agents use GrayMoon in this Workspace</label>
-            <div class="form-text mt-0">@Help</div>
+            <div class="form-text mt-0">@(_loading ? "Reading the setting..." : HelpText(_status))</div>
         </div>
-        <div class="form-check form-switch m-0 flex-shrink-0" @key="_attempt">
-            <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
-                   checked="@(_status?.Switch == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
-                   @onchange="OnChangedAsync" />
-        </div>
-    </div>
-    @if (_status?.Setting is { } setting && _status.HasWorkspaceRepository)
-    {
-        <div class="d-flex flex-nowrap align-items-center gap-2 mt-1">
-            <span class="form-text m-0 text-nowrap">@SourceText(setting)</span>
-            @if (setting.Local is not null)
-            {
-                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
-                        title="Remove this computer's choice; the team's setting applies"
-                        @onclick="UseSharedAsync">Use shared</button>
-            }
-            @if (setting.Effective.Value == true && setting.Shared != true || setting.Effective.Value != true && setting.Shared == true)
-            {
-                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@_busy"
-                        title="Writes graymoon.json and the AI tools' project files, which you commit"
-                        @onclick="SaveForTeamAsync">Save for the team</button>
-            }
-        </div>
-        @if (setting.LocalProblem is { } localProblem)
+        @* No switch while the value is unknown: an off switch would say something nobody read. *@
+        @if (_status is { ReadFailed: false })
         {
-            <Callout Severity="MessageSeverity.Warning" Text="@localProblem" Class="mt-2 mb-0" Role="status" />
+            <div class="form-check form-switch m-0 flex-shrink-0" @key="_attempt">
+                <input class="form-check-input" type="checkbox" role="switch" id="workspaceUseGrayMoon"
+                       checked="@IsOn" disabled="@(_busyText is not null || !_status.HasWorkspaceRepository)"
+                       @onchange="OnChangedAsync" />
+            </div>
         }
-    }
-
-    <div class="d-flex align-items-start justify-content-between gap-3 mt-3">
-        <div>
-            <label class="form-label mb-1" for="workspaceAgentSkills">Install GrayMoon's agent skills</label>
-            <div class="form-text mt-0">@SkillsHelp</div>
-        </div>
-        <div class="form-check form-switch m-0 flex-shrink-0" @key="_skillsAttempt">
-            <input class="form-check-input" type="checkbox" role="switch" id="workspaceAgentSkills"
-                   checked="@(_status?.AgentSkills == true)" disabled="@(_busy || _status is null || _status.HasWorkspaceRepository == false)"
-                   @onchange="OnSkillsChangedAsync" />
-        </div>
+        else if (!_loading)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" @onclick="LoadAsync">Try again</button>
+        }
     </div>
 
-    @if (!McpAccess.Enabled)
+    @if (_status?.Setting?.LocalProblem is { } localProblem)
     {
-        <Callout Severity="MessageSeverity.Info" Text="@InstallationOffText" Class="mt-3 mb-0" Role="note" />
+        <Callout Severity="MessageSeverity.Warning" Text="@localProblem" Class="mt-2 mb-0" Role="status" />
     }
 
-    @if (!string.IsNullOrEmpty(_message))
+    @if (IsOn && _connections is not null)
     {
-        <Callout Severity="@_severity" Text="@_message" Class="mt-3 mb-0" />
+        <div class="d-flex flex-column gap-2 mt-3">
+            @foreach (var connection in Shown(_connections))
+            {
+                <div class="d-flex align-items-start justify-content-between gap-3" @key="connection.Client.Id">
+                    <div>
+                        <div>@connection.Client.DisplayName</div>
+                        <div class="form-text mt-0">@ClientText(connection, _connectedNow.Contains(connection.Client.Id))</div>
+                    </div>
+                    @if (!connection.Ready)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" disabled="@(_busyText is not null)"
+                                @onclick="() => ConnectOneAsync(connection.Client)">@(connection.Problem is null ? "Connect" : "Try again")</button>
+                    }
+                </div>
+            }
+            @if (Shown(_connections).Count == 0)
+            {
+                <div class="form-text mt-0">No AI tool was found on this computer. GrayMoon works with Claude Code, Codex and Cursor.</div>
+            }
+        </div>
+    }
+
+    @if (_busyText is not null)
+    {
+        <div class="form-text mt-3" role="status">
+            <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>@_busyText
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <Callout Severity="MessageSeverity.Error" Text="@_error" Class="mt-3 mb-0" />
     }
 </div>
 
 @code {
-    public const string InstallationOffText =
-        "AI agents are refused on this computer. Turning this on also turns on Let AI agents connect to GrayMoon in Settings, where each AI client gets its token.";
-
     /// <summary>The Workspace being edited.</summary>
     [Parameter, EditorRequired] public int WorkspaceId { get; set; }
 
     /// <summary>
-    /// True while the tab is shown. The dialog keeps every tab mounted, so the switch is read from graymoon.json only
-    /// the first time the tab is shown, not each time the dialog opens.
+    /// True while the tab is shown. The dialog keeps every tab mounted, so the setting is read only the first time the
+    /// tab is shown, not each time the dialog opens.
     /// </summary>
     [Parameter] public bool Active { get; set; }
 
     private McpWorkspaceStatus? _status;
+    private IReadOnlyList<McpClientConnection>? _connections;
+    private readonly HashSet<string> _connectedNow = [];
     private int? _loadedFor;
-    private bool _busy;
+    private bool _loading = true;
     private int _attempt;
-    private int _skillsAttempt;
-    private string? _message;
-    private MessageSeverity _severity = MessageSeverity.Info;
+    private string? _busyText;
+    private string? _error;
 
-    private string Help => _status switch
+    /// <summary>On means an agent is let in: this Workspace is open and Settings lets agents connect at all.</summary>
+    private bool IsOn => IsOpen(_status) && McpAccess.Enabled;
+
+    /// <summary>A local file that cannot be trusted closes the Workspace, whatever graymoon.json says.</summary>
+    public static bool IsOpen(McpWorkspaceStatus? status) =>
+        status is { Switch: true, Setting.LocalProblem: null };
+
+    private string HelpText(McpWorkspaceStatus? status) => status switch
     {
-        null when _loadedFor is null => "Reading graymoon.json...",
-        null => "graymoon.json could not be read.",
-        { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored in its graymoon.json.",
-        { Switch: not true, AgentSkills: true } => "Off. On lets AI agents use GrayMoon on this computer and installs GrayMoon's skills; Save for the team adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
-        { Switch: not true } => "Off. On lets AI agents use GrayMoon on this computer; Save for the team adds GrayMoon to the project files of Claude Code, Codex and Cursor. No token is written.",
-        var status => "On. " + string.Join(", ", status.Files.Select(f => $"{f.Path}: {FileState(f.State)}")),
+        null or { ReadFailed: true } => "The setting could not be read from graymoon.json.",
+        { HasWorkspaceRepository: false } => "Needs a Workspace repository: the setting is stored next to its graymoon.json.",
+        _ when IsOn => "This Workspace is open to the AI tools on this computer.",
+        _ => "Turn on to let the AI tools on this computer work here through GrayMoon.",
     };
 
-    private string SkillsHelp => _status switch
-    {
-        null or { HasWorkspaceRepository: false } => "Skills teach AI agents how to use GrayMoon's tools.",
-        { Switch: not true, AgentSkills: true } => "On: turning on the switch above also installs the skills. Turn this off for the bare MCP server.",
-        { Switch: not true } => "Off: turning on the switch above sets up only the MCP server.",
-        { AgentSkills: true } => $"On. The skills are in .agents/skills and .claude/skills, recorded in {AgentSkillsManifest.FilePath}. Off removes every skill file nobody has changed.",
-        _ => "Off. AI agents get only the MCP server. On installs GrayMoon's skills in .agents/skills and .claude/skills.",
-    };
+    /// <summary>The tools on this computer, and one GrayMoon could not check.</summary>
+    public static IReadOnlyList<McpClientConnection> Shown(IReadOnlyList<McpClientConnection> connections) =>
+        connections.Where(c => c.Detected || c.Problem is not null).ToList();
 
-    /// <summary>Where the switch's value comes from.</summary>
-    public static string SourceText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) => setting.Effective.Source switch
-    {
-        GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => "Set on this computer.",
-        GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared => "The team's setting.",
-        _ => "Not set by the team.",
-    };
+    /// <summary>An open terminal or editor hands its old environment to every session started in it.</summary>
+    public static string NewTokenText(McpClientInfo client) =>
+        $"Ready. Close open terminals and editors, then start {client.DisplayName} to use GrayMoon.";
 
-    public static string FileState(McpClientFileState state) => state switch
+    /// <summary>What the tool can do now, and the one step left for the person.</summary>
+    public static string ClientText(McpClientConnection connection, bool connectedNow) => connection switch
     {
-        McpClientFileState.Current => "set",
-        McpClientFileState.Missing => "missing",
-        McpClientFileState.Outdated => "out of date",
-        _ => "left alone (edit by hand)",
+        { Problem: { } problem } => problem,
+        { Ready: false } => "Not connected: it cannot see GrayMoon yet.",
+        { NewToken: true } => NewTokenText(connection.Client),
+        _ when connectedNow || connection.Grant?.LastSeenAt is null => "Ready. Start a new session to use GrayMoon.",
+        { Grant.LastSeenAt: { } seen } => $"Ready. Last used {seen:yyyy-MM-dd HH:mm} UTC.",
+        _ => "Ready.",
     };
 
     protected override async Task OnParametersSetAsync()
@@ -128,146 +131,89 @@
             return;
 
         _loadedFor = WorkspaceId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
         _status = null;
-        _message = null;
+        _connections = null;
+        _error = null;
         try
         {
-            // Reading the switch also refreshes this computer's copy of it, so a value pulled with graymoon.json takes
-            // effect when a person looks at it here.
             _status = await McpSetup.GetStatusAsync(WorkspaceId);
+            _loading = false;
+            if (IsOn)
+            {
+                StateHasChanged();
+                _connections = await Connector.GetAsync();
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogWarning(ex, "Could not read the AI agent setup of Workspace {WorkspaceId}", WorkspaceId);
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
         }
     }
 
-    private async Task OnChangedAsync(ChangeEventArgs e)
+    private Task OnChangedAsync(ChangeEventArgs e)
     {
         var enabled = e.Value is true;
-        if (_busy || WorkerNotice.RefuseIfUnavailable())
+        return RunAsync(enabled ? "Turning on..." : "Turning off...", async () =>
+        {
+            var problems = await McpSetup.SetLocalAsync(WorkspaceId, enabled);
+            _status = await McpSetup.GetStatusAsync(WorkspaceId);
+            if (problems.Count > 0)
+                _error = string.Join(" ", problems);
+            if (!IsOn)
+                return;
+
+            _connections = await Connector.GetAsync();
+            foreach (var connection in _connections.Where(c => c is { Detected: true, Ready: false, Problem: null }).ToList())
+                await ConnectAsync(connection.Client);
+        });
+    }
+
+    private Task ConnectOneAsync(McpClientInfo client) => RunAsync($"Connecting {client.DisplayName}...", () => ConnectAsync(client));
+
+    private async Task ConnectAsync(McpClientInfo client)
+    {
+        _busyText = $"Connecting {client.DisplayName}...";
+        StateHasChanged();
+        var result = await Connector.ConnectAsync(client);
+        if (result.Ready)
+            _connectedNow.Add(client.Id);
+        _connections = _connections?.Select(c => c.Client.Id == client.Id ? result : c).ToList();
+    }
+
+    private async Task RunAsync(string busyText, Func<Task> action)
+    {
+        if (_busyText is not null || WorkerNotice.RefuseIfUnavailable())
         {
             _attempt++;
             return;
         }
 
-        _busy = true;
-        _message = null;
+        _busyText = busyText;
+        _error = null;
         try
         {
-            // This computer only (graymoon.local.json): the switch never changes a tracked file. Choosing the team's
-            // value removes the override.
-            var shared = _status?.Setting?.Shared;
-            var problems = await McpSetup.SetLocalAsync(WorkspaceId, enabled == (shared == true) ? null : enabled);
-            _status = await McpSetup.GetStatusAsync(WorkspaceId);
-            if (problems.Count == 0)
-                Show(enabled
-                    ? "AI agents can use GrayMoon here, on this computer."
-                    : "AI agents can no longer use GrayMoon here, on this computer.", MessageSeverity.Info);
-            else
-                Show(string.Join(" ", problems), MessageSeverity.Warning);
+            await action();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogWarning(ex, "Changing the AI agent setup of Workspace {WorkspaceId} failed", WorkspaceId);
-            Show(ex.Message, MessageSeverity.Error);
+            _error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            _busyText = null;
             _attempt++;
         }
-    }
-
-    private async Task OnSkillsChangedAsync(ChangeEventArgs e)
-    {
-        var enabled = e.Value is true;
-        if (_busy || WorkerNotice.RefuseIfUnavailable())
-        {
-            _skillsAttempt++;
-            return;
-        }
-
-        _busy = true;
-        _message = null;
-        try
-        {
-            var problems = await McpSetup.SetAgentSkillsEnabledAsync(WorkspaceId, enabled);
-            _status = await McpSetup.GetStatusAsync(WorkspaceId);
-            if (problems.Count == 0 && _status?.Switch != true)
-                Show(enabled
-                    ? "Saved in graymoon.json: turning AI agents on will install GrayMoon's skills."
-                    : "Saved in graymoon.json: turning AI agents on will set up only the MCP server.", MessageSeverity.Info);
-            else if (problems.Count == 0)
-                Show(enabled
-                    ? "GrayMoon's skills are installed. The files are in the Workspace repository's Git Changes."
-                    : "GrayMoon's skills were removed. The change is in the Workspace repository's Git Changes.", MessageSeverity.Info);
-            else
-                Show(string.Join(" ", problems), MessageSeverity.Warning);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Logger.LogWarning(ex, "Changing the agent skills of Workspace {WorkspaceId} failed", WorkspaceId);
-            Show(ex.Message, MessageSeverity.Error);
-        }
-        finally
-        {
-            _busy = false;
-            _skillsAttempt++;
-        }
-    }
-
-    private Task UseSharedAsync() =>
-        RunActionAsync(
-            () => McpSetup.SetLocalAsync(WorkspaceId, null),
-            "This computer follows the team's setting.");
-
-    /// <summary>The team action: the effective value becomes the shared one, with the AI tools' project files.</summary>
-    private Task SaveForTeamAsync()
-    {
-        var enabled = _status?.Setting?.Effective.Value == true;
-        return RunActionAsync(
-            async () =>
-            {
-                var problems = (await McpSetup.SetEnabledAsync(WorkspaceId, enabled)).ToList();
-                // The value is now the team's, so this computer's override is no longer needed.
-                if (problems.Count == 0)
-                    problems.AddRange(await McpSetup.SetLocalAsync(WorkspaceId, null));
-                return problems;
-            },
-            enabled
-                ? "Saved for the team. The files are in the Workspace repository's Git Changes."
-                : "Saved for the team. The change is in the Workspace repository's Git Changes.");
-    }
-
-    private async Task RunActionAsync(Func<Task<IReadOnlyList<string>>> action, string done)
-    {
-        if (_busy || WorkerNotice.RefuseIfUnavailable())
-            return;
-
-        _busy = true;
-        _message = null;
-        try
-        {
-            var problems = await action();
-            _status = await McpSetup.GetStatusAsync(WorkspaceId);
-            Show(problems.Count == 0 ? done : string.Join(" ", problems), problems.Count == 0 ? MessageSeverity.Info : MessageSeverity.Warning);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Logger.LogWarning(ex, "Changing the AI agent setup of Workspace {WorkspaceId} failed", WorkspaceId);
-            Show(ex.Message, MessageSeverity.Error);
-        }
-        finally
-        {
-            _busy = false;
-            _attempt++;
-        }
-    }
-
-    private void Show(string message, MessageSeverity severity)
-    {
-        _message = message;
-        _severity = severity;
     }
 }

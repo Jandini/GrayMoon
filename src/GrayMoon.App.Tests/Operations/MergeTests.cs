@@ -723,6 +723,40 @@ public sealed class MergeEngineTests
         Assert.DoesNotContain(reports, r => r.Message.Contains(FakeSteps.Sha('a')[..12], StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Regression (GrayMoon Workspace, 2026-12-22): the Agents tile said "CI 0 of 2 done" for two pull requests of which
+    /// only one had CI. The one without check runs was ready, but its row stayed "waiting for CI" and was counted, so the
+    /// count could never be complete. It also said "Level 1 of 1" in a Workspace that has no dependency levels.
+    /// </summary>
+    [Theory]
+    [InlineData(MergeChecksState.NoChecks)]
+    [InlineData(MergeChecksState.NotGated)]
+    public async Task A_CI_wait_counts_only_pull_requests_with_CI_and_names_no_level_without_dependency_levels(MergeChecksState withoutCi)
+    {
+        var steps = new FakeSteps { UsesDependencyLevels = false };
+        foreach (var id in steps.Repos.Keys.ToList())
+            steps.Repos[id] = steps.Repos[id] with { Level = null };
+        steps.Checks[1] = new([MergeChecksState.Pending, MergeChecksState.Pending, MergeChecksState.Passed]);
+        steps.Checks[2] = new([withoutCi]);
+        steps.Checks[3] = new([withoutCi]);
+        var reports = new List<OperationProgress>();
+        var clock = new ManualClock();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(30)));
+
+        var result = await DriveAsync(engine.RunAsync(Run(), new SynchronousOperationProgress(reports.Add), CancellationToken.None), clock);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal([1, 2, 3], steps.Merges.Select(m => m.Repo).Order());
+        var waits = reports.Where(r => r.Wait is not null).ToList();
+        Assert.NotEmpty(waits);
+        Assert.All(waits, r => Assert.Null(r.Stage));
+        // Every pull request keeps its row; only the one with CI is counted.
+        Assert.All(waits, r => Assert.Equal(3, r.Repositories!.Count));
+        Assert.Contains(waits, r => r.Wait is { Found: 0, Needed: 1 } && r.Repositories!.Any(row => row.Running > 0));
+        Assert.Contains(waits, r => r.Wait is { Found: 1, Needed: 1 });
+    }
+
     /// <summary>Moves the clock exactly to each next armed timer until the run ends, so no poll is skipped or late.</summary>
     private static async Task<T> DriveAsync<T>(Task<T> run, ManualClock clock)
     {

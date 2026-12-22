@@ -1,4 +1,3 @@
-- When you complete a task, write a single sentence about the completed task.
 - **Line endings:** Always use **Windows (CRLF)** in generated or edited code. Do not use LF-only.
 - **Hyphens only:** Never use em dash or en dash; ASCII hyphen-minus (`-`) only.
 - Page state is assigned only on the Blazor dispatcher (`InvokeAsync` / `SafeInvoke`), never from a job body; capture `RequireSelectedContextId()` before a job is queued, not inside its lambda.

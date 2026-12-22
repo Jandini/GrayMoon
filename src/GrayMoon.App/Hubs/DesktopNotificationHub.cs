@@ -61,6 +61,10 @@ public sealed class DesktopNotificationHub(
             var autoUpdate = await appSettingRepository.GetBoolAsync(AppSettingRepository.WorkerAutoUpdateKey);
             await Clients.Caller.SendAsync(WorkerUpgradePrompt.ClientEventName, workerUpgrade with { AutoUpdate = autoUpdate });
         }
+
+        // The MCP tool contract this App serves: Desktop brings the user-level skills it installed up to its own
+        // package for it (never installs new ones).
+        await Clients.Caller.SendAsync(GrayMoon.App.Services.AgentSkills.AgentIntegrationHub.ContractEvent, GrayMoon.App.Services.Mcp.McpToolContract.Version);
     }
 
     public override Task OnDisconnectedAsync(Exception? exception)

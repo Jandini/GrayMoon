@@ -40,9 +40,6 @@ public sealed class WorkspaceManifestService(
     public const string CodeGraphNeedsWorkspaceRepositoryMessage =
         "CodeGraph lives in the Workspace definition and needs a Workspace repository.";
 
-    public const string McpNeedsWorkspaceRepositoryMessage =
-        "Letting AI agents use GrayMoon is a setting of the Workspace definition and needs a Workspace repository.";
-
     public const string DefinitionChangedOnDiskMessage = "graymoon.json changed on disk. Nothing was written to it.";
 
     public const string DefinitionNotFoundMessage = "The Workspace definition was not found.";
@@ -512,7 +509,7 @@ public sealed class WorkspaceManifestService(
                 manifest = WorkspaceManifestSchemaPolicy.KeepSchema(manifest, existing);
                 manifest = WorkspaceRepositoryRevisionPins.CopyOnto(manifest, existing);
                 // File-owned sections: the database has no copy of them, so the file's value is kept.
-                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp, AgentSkills = existing.AgentSkills };
+                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp };
 
                 // The Versions page is the only writer of versionFiles in an existing file, after it compared them with the
                 // database: an edit made outside GrayMoon must not be lost because a repository or the profile changed.
@@ -648,16 +645,6 @@ public sealed class WorkspaceManifestService(
     public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
         SetFileOwnedSwitchAsync(workspaceId, m => m with { CodeGraph = enabled }, CodeGraphNeedsWorkspaceRepositoryMessage, "codegraph", cancellationToken);
 
-    public async Task<OperationResult> SetMcpEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
-    {
-        var result = await SetFileOwnedSwitchAsync(
-            workspaceId, m => m with { Mcp = enabled }, McpNeedsWorkspaceRepositoryMessage, "mcp", cancellationToken);
-        // The stored copy is the effective value: an override of this computer still wins over the shared one.
-        if (result.Success)
-            await GetMcpSettingAsync(workspaceId, cancellationToken);
-        return result;
-    }
-
     public async Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         (await GetMcpSettingAsync(workspaceId, cancellationToken))?.Effective.Value;
 
@@ -690,8 +677,6 @@ public sealed class WorkspaceManifestService(
 
             // Fail closed: when this computer's file cannot be trusted, no agent reaches the Workspace.
             await StoreMcpSwitchAsync(workspaceId, local.IsTrusted && setting.Effective.IsOn, cancellationToken);
-            // Absent means on: a Workspace set up before the skills switch existed keeps its skills. Shared only.
-            await StoreAgentSkillsSwitchAsync(workspaceId, manifest?.AgentSkills != false, cancellationToken);
             return setting;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -718,29 +703,12 @@ public sealed class WorkspaceManifestService(
             ? new WorkspaceLocalSettingsRead(WorkspaceLocalSettingsState.Missing, WorkspaceLocalManifest.Empty, null, null)
             : await localSettings.ReadAsync(workspaceId, checkGit: false, cancellationToken);
 
-    public async Task<OperationResult> SetAgentSkillsEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
-    {
-        var result = await SetFileOwnedSwitchAsync(
-            workspaceId, m => m with { AgentSkills = enabled }, McpNeedsWorkspaceRepositoryMessage, "agentSkills", cancellationToken);
-        if (result.Success)
-            await StoreAgentSkillsSwitchAsync(workspaceId, enabled, cancellationToken);
-        return result;
-    }
-
     private async Task StoreMcpSwitchAsync(int workspaceId, bool enabled, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await db.Workspaces
             .Where(w => w.WorkspaceId == workspaceId && w.McpEnabled != enabled)
             .ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, enabled), cancellationToken);
-    }
-
-    private async Task StoreAgentSkillsSwitchAsync(int workspaceId, bool enabled, CancellationToken cancellationToken)
-    {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await db.Workspaces
-            .Where(w => w.WorkspaceId == workspaceId && w.AgentSkillsEnabled != enabled)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.AgentSkillsEnabled, enabled), cancellationToken);
     }
 
     private async Task<OperationResult> SetFileOwnedSwitchAsync(

@@ -642,7 +642,7 @@ Strip is `role="listbox"` horizontal, dots are `role="option"` with `aria-select
 
 ## Docs and release steps when built
 
-Update `docs/architecture/07-git-changes-projection-and-tree.md` (new data flow and tables), `03-data-model-and-persistence.md` (new tables and lifetime), `04-runtime-communication-and-concurrency.md` (hydrator, new read-pool commands), `05-user-capability-reference.md`, `01-product-model-and-user-workflows.md` (section 18), and the wiki page for the Changes screen. Add one bullet at the top of `## Recent GrayMoon changes` in `GrayMoon.Desktop/README.md` (App and Worker ship together). Delete this note and its index row when shipped.
+Update `docs/architecture/07-git-changes-projection-and-tree.md` (new data flow and tables), `03-data-model-and-persistence.md` (new tables and lifetime), `04-runtime-communication-and-concurrency.md` (hydrator, new read-pool commands), `05-user-capability-reference.md`, `01-product-model-and-user-workflows.md` (section 18), and the wiki page for the Changes screen. Add one bullet at the top of `## Recent GrayMoon changes` in `GrayMoon.Desktop/HISTORY.md` (App and Worker ship together). Delete this note and its index row when shipped.
 
 ## Research summary (unchanged conclusion)
 
