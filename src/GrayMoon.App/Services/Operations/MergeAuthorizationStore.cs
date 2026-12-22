@@ -36,7 +36,14 @@ public sealed record MergeAuthorization(
     MergeAuthorizationState State,
     DateTimeOffset RequestedAt,
     DateTimeOffset ExpiresAt,
-    bool Wrap = false);
+    bool Wrap = false)
+{
+    /// <summary>The plan line of a run that merges nothing and only removes a Feature with nothing left to merge.</summary>
+    public const string OnlyRemovesFeatureLine = "0|the run|only removes the Feature|yes";
+
+    /// <summary>The person authorizes the Feature's removal alone; the Agents page then does not speak of a merge.</summary>
+    public bool OnlyRemovesFeature => PlanLines.Contains(OnlyRemovesFeatureLine);
+}
 
 public enum MergeStartResult
 {
@@ -242,6 +249,17 @@ public sealed class MergeAuthorizationStore(
     public async Task<string?> CheckActiveAsync(string authorizationId, CancellationToken cancellationToken = default)
     {
         var current = await GetAsync(authorizationId, cancellationToken);
+        if (current is { OnlyRemovesFeature: true })
+        {
+            return current.State switch
+            {
+                MergeAuthorizationState.Running => null,
+                MergeAuthorizationState.Revoked => "A person revoked the authorization; the Feature was not removed.",
+                MergeAuthorizationState.Expired => "The authorization expired; the Feature was not removed. A person can authorize a new plan.",
+                _ => "The authorization is no longer active; the Feature was not removed.",
+            };
+        }
+
         return current?.State switch
         {
             MergeAuthorizationState.Running => null,

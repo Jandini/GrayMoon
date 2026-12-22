@@ -44,7 +44,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         var repo = Assert.Single(plan.Repositories);
 
         Assert.Equal(3, repo.AheadOfDefault);
-        Assert.Empty(FeatureRemoval.Risks(repo));
+        Assert.Empty(FeatureRemoval.Risks(repo, plan.PullRequestStatusUnknown));
 
         // The Remove dialog reads the same plan and agrees.
         Assert.Equal(RemoveFeatureClassification.Completed, plan.Classification);
@@ -96,7 +96,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
 
         var plan = await AnalyzeAsync(ctx, contextId);
 
-        Assert.Equal(["3 commits not on the default branch"], FeatureRemoval.Risks(Assert.Single(plan.Repositories)));
+        Assert.Equal(["3 commits not on the default branch"], FeatureRemoval.Risks(Assert.Single(plan.Repositories), plan.PullRequestStatusUnknown));
         Assert.False(plan.IsAutomaticallySafe);
     }
 
@@ -115,16 +115,18 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         Assert.Equal("Kept: commits not on the default branch could not be counted.", Assert.Single(removal.Targets).Message);
     }
 
+    /// <summary>Nothing to count in an unchanged checkout; a Feature branch whose commits nobody could count is kept (2026-12-23).</summary>
     [Theory]
-    [InlineData(true, "0.32.0-aot.3", null)] // unchanged: nothing to count
-    [InlineData(false, null, FeatureName)] // a normal repository on its branch keeps its rule
-    public async Task An_unknown_count_adds_no_risk_to_an_unchanged_detached_or_a_normal_repository(bool readOnly, string? tag, string? branch)
+    [InlineData(true, "0.32.0-aot.3", null, null)]
+    [InlineData(false, null, FeatureName, "commits not on the default branch could not be counted")]
+    public async Task An_unknown_count_is_a_risk_only_where_a_commit_could_have_been_added(bool readOnly, string? tag, string? branch, string? risk)
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(branch: branch, aheadOfDefault: null));
 
-        Assert.Empty(FeatureRemoval.Risks(Assert.Single((await AnalyzeAsync(ctx, contextId)).Repositories)));
+        var plan = await AnalyzeAsync(ctx, contextId);
+        Assert.Equal(risk is null ? [] : [risk], FeatureRemoval.Risks(Assert.Single(plan.Repositories), plan.PullRequestStatusUnknown));
     }
 
     /// <summary>
@@ -156,10 +158,11 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         var contextId = await SeedAsync(ctx, readOnly: true, tag: "0.32.0-aot.3", baseSha);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: headSha));
 
-        var repo = Assert.Single((await AnalyzeAsync(ctx, contextId)).Repositories);
+        var plan = await AnalyzeAsync(ctx, contextId);
+        var repo = Assert.Single(plan.Repositories);
 
         Assert.Equal(unchanged, repo.IsUnchangedDetachedCheckout);
-        Assert.Equal(unchanged ? [] : ["3 commits not on the default branch"], FeatureRemoval.Risks(repo));
+        Assert.Equal(unchanged ? [] : ["3 commits not on the default branch"], FeatureRemoval.Risks(repo, plan.PullRequestStatusUnknown));
     }
 
     [Fact]
@@ -204,7 +207,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
             new WorkerCommandResponse(
                 true,
                 JsonSerializer.SerializeToElement(args).GetProperty("worktreePath").GetString() == mergedPath
-                    ? Inspect(headSha: "def456", aheadOfDefault: 2, branch: FeatureName)
+                    ? Inspect(headSha: "def456", aheadOfDefault: 2, branch: FeatureName, featureBranchSha: "def456")
                     : Inspect(),
                 null));
 
@@ -214,9 +217,65 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         Assert.Equal(2, plan.Repositories.Count);
         Assert.Single(plan.Repositories, r => r.PullRequestMerged == true && r.AheadOfDefault == 2);
         Assert.Single(plan.Repositories, r => r.IsUnchangedDetachedCheckout && r.AheadOfDefault == 3);
-        Assert.All(plan.Repositories, r => Assert.Empty(FeatureRemoval.Risks(r)));
+        Assert.Empty(FeatureRemoval.Risks(plan));
         Assert.True(removal.Removed, removal.Message);
         Assert.Equal([contextId], queued);
+    }
+
+    /// <summary>
+    /// A leftover Feature (gm_merge with nothing left to merge) by the real review: a squash-merged repository beside a read
+    /// only one on a tag is removed; commits pushed after the merge would exist nowhere else once the remote branch is
+    /// deleted, so they keep it.
+    /// </summary>
+    [Theory]
+    [InlineData("def456", true)]
+    [InlineData("fff999", false)]
+    public async Task A_leftover_Feature_is_removed_only_while_its_branch_is_the_commit_that_was_merged(string tip, bool removed)
+    {
+        await using var real = await MergedFeatureAsync(tip);
+        var (ctx, contextId) = (real.Context, real.ContextId);
+        await using var scope = ctx.CreateScope();
+        var queue = new RecordingQueue();
+        var steps = new MergeWrapSteps(null!, null!, null!, null!, null!, null!,
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), queue, null!, new RunningHost());
+
+        var review = await steps.ReviewLeftoverFeatureAsync(contextId, CancellationToken.None);
+        var removal = await steps.RemoveLeftoverFeatureAsync(contextId, new GrayMoon.Application.Merging.LeftoverFeatureRemoval(true), CancellationToken.None);
+
+        Assert.Equal(removed, review.CanRemove);
+        Assert.Equal(removed ? "" : "graymoon-web: feat-detached is not at the commit its pull request merged", review.RiskText);
+        Assert.Equal(removed, removal.Removed);
+        Assert.Equal(removed ? 1 : 0, queue.Queued.Count);
+
+        // The end of a merge run judges the same Feature the same way.
+        var (atTheEnd, queued) = await RunMergeRemovalAsync(ctx, contextId);
+        Assert.Equal(removed, atTheEnd.Removed);
+        Assert.Equal(removed ? 1 : 0, queued.Count);
+    }
+
+    /// <summary>A Feature with a squash-merged repository whose branch is at <paramref name="tip"/> ("def456" was merged) and a read only one on a tag.</summary>
+    internal static async Task<RealFeature> MergedFeatureAsync(string tip)
+    {
+        var ctx = await SyncStateTestContext.CreateAsync(
+            userToken: "test-token",
+            configureServices: services => services.AddSingleton(new HttpClient(new MergedPullRequestGitHub())));
+        var contextId = await SeedAsync(ctx, readOnly: true, tag: "0.32.0-aot.3");
+        var mergedPath = await AddMergedRepositoryAsync(ctx, contextId);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args =>
+            new WorkerCommandResponse(
+                true,
+                JsonSerializer.SerializeToElement(args).GetProperty("worktreePath").GetString() == mergedPath
+                    ? Inspect(headSha: tip, aheadOfDefault: 2, branch: FeatureName, aheadOfUpstream: 0, featureBranchSha: tip)
+                    : Inspect(),
+                null));
+        return new RealFeature(ctx, contextId);
+    }
+
+    internal sealed record RealFeature(SyncStateTestContext Context, WorkspaceFeatureContextId ContextId) : IAsyncDisposable
+    {
+        public Task<RemoveFeaturePlan> AnalyzeAsync() => RemoveFeatureDetachedRepositoryRiskTests.AnalyzeAsync(Context, ContextId);
+
+        public ValueTask DisposeAsync() => Context.DisposeAsync();
     }
 
     public static TheoryData<bool, string?, string, string> OtherRisks
@@ -256,9 +315,25 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         var plan = await AnalyzeAsync(ctx, contextId);
         var (removal, queued) = await RunMergeRemovalAsync(ctx, contextId);
 
-        Assert.Contains(expected, FeatureRemoval.Risks(Assert.Single(plan.Repositories)));
+        Assert.Contains(expected, FeatureRemoval.Risks(Assert.Single(plan.Repositories), plan.PullRequestStatusUnknown));
         Assert.False(removal.Removed);
         Assert.Empty(queued);
+    }
+
+    [Fact]
+    public async Task An_untouched_writable_repository_on_its_Feature_branch_is_no_risk_and_the_Feature_is_queued()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var contextId = await SeedAsync(ctx, readOnly: false, tag: null);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(branch: FeatureName, aheadOfDefault: 0, featureBranchSha: BaseSha));
+
+        var plan = await AnalyzeAsync(ctx, contextId);
+        var (removal, queued) = await RunMergeRemovalAsync(ctx, contextId);
+
+        Assert.Equal(0, Assert.Single(plan.Repositories).FeatureBranchAheadOfDefault);
+        Assert.Empty(FeatureRemoval.Risks(plan));
+        Assert.True(removal.Removed, removal.Message);
+        Assert.Equal([contextId], queued);
     }
 
     [Fact]
@@ -287,7 +362,8 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         int? aheadOfUpstream = null,
         int unstagedCount = 0,
         bool isLocked = false,
-        bool operationInProgress = false) => new
+        bool operationInProgress = false,
+        string? featureBranchSha = null) => new
     {
         exists = true,
         headSha,
@@ -303,6 +379,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         aheadOfUpstream,
         aheadOfDefault,
         featureBranchExists = branch == FeatureName ? true : (bool?)null,
+        featureBranchSha,
         featureBranchAheadOfDefault = branch == FeatureName ? aheadOfDefault : null,
         featureBranchHasUpstream = branch == FeatureName ? false : (bool?)null,
     };

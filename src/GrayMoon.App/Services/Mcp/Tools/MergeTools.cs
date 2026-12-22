@@ -97,6 +97,18 @@ internal static class McpMerge
         Line(0, "the wrap", "removes the Feature", wrap.RemovesFeature ? "yes" : "no"),
     ];
 
+    /// <summary>
+    /// The removal of a leftover Feature the person saw: each repository with its state, and whether pushed branches go. A
+    /// pull request that opened since shows as a difference.
+    /// </summary>
+    public static IReadOnlyList<string> PlanLines(MergePlan plan, LeftoverFeatureRemoval leftover) =>
+    [
+        .. PlanLines(plan, new Dictionary<int, MergeMethod>(), returnToDefault: false),
+        .. plan.Targets.OrderBy(t => t.RepositoryId).Select(t => Line(t.RepositoryId, t.RepositoryName, "state", McpResult.Name(t.State))),
+        MergeAuthorization.OnlyRemovesFeatureLine,
+        Line(0, "the run", "deletes pushed branches on the remote", leftover.DeleteRemoteBranches ? "yes" : "no"),
+    ];
+
     private static string Line(int id, string name, string field, string? value) => $"{id}|{name}|{field}|{value}";
 
     /// <summary>What differs between the lines the person authorized and the ones read now: "example-core: head a1b2c3d4 -> e5f6a7b8".</summary>
@@ -156,6 +168,9 @@ internal static class McpMerge
     /// </summary>
     public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
 
+    /// <summary>The removal of a leftover Feature merges, commits and pushes nothing, but it is as destructive: "ask_to_merge_or_remove".</summary>
+    public const McpCapabilities NeededForRemoval = McpCapabilities.Destructive;
+
     public static CallToolResult? RefuseWithoutCapabilities(McpCaller caller) =>
         McpEffectiveAccess.CoversWithOwnApproval(caller, Needed)
             ? null
@@ -198,6 +213,7 @@ internal static class McpMerge
 /// plan that cannot run (uncommitted changes, a repository that needs a pull request, a merge method a repository
 /// forbids) is refused before anything is requested. A run that merges every open pull request of a Feature ends with
 /// the Feature's removal under the same authorization, only when nothing can be lost; a run that leaves some open keeps it.
+/// A Feature with no pull request to merge gets a run that is only its removal, or a refusal that names what could be lost.
 /// </summary>
 public sealed class MergeTool(
     McpWorkspaceAccess access,
@@ -212,7 +228,7 @@ public sealed class MergeTool(
     public McpToolDefinition Definition { get; } = new(
         "gm_merge",
         "Merge pull requests",
-        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. A fully merged Feature is then removed if safe. repositoryId merges one pull request only. dryRun only plans. Follow with gm_operation.",
+        "Merge a context's pull requests in dependency waves, or wrap it up. Returns the plan and starts one operation that waits for a person to authorize it in GrayMoon, then runs every level. A Feature with nothing left to merge is removed if safe. repositoryId merges one pull request only. dryRun only plans. Follow with gm_operation.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpToolArguments.ContextId,
@@ -237,15 +253,16 @@ public sealed class MergeTool(
     /// Checked before every wave: the authorization is still running, the client still has its access with every
     /// capability merge run needs, and the Workspace still lets agents use GrayMoon. Null while all hold.
     /// </summary>
-    internal async Task<string?> CheckRunAllowedAsync(string authorizationId, int grantId, int workspaceId, CancellationToken cancellationToken)
+    internal async Task<string?> CheckRunAllowedAsync(string authorizationId, int grantId, int workspaceId, CancellationToken cancellationToken, McpCapabilities needed = McpMerge.Needed)
     {
         if (await authorizations.CheckActiveAsync(authorizationId, cancellationToken) is { } inactive)
             return inactive;
+        var stopped = needed == McpMerge.NeededForRemoval ? "the Feature was not removed" : "nothing more is merged";
         var grant = await grants.GetActiveAsync(grantId, cancellationToken);
-        if (grant is null || !McpEffectiveAccess.CoversWithOwnApproval(grant, McpMerge.Needed))
-            return "A person revoked or narrowed this client's access; nothing more is merged.";
+        if (grant is null || !McpEffectiveAccess.CoversWithOwnApproval(grant, needed))
+            return $"A person revoked or narrowed this client's access; {stopped}.";
         if (await access.GetAsync(workspaceId, cancellationToken) is null)
-            return "The Workspace no longer lets AI agents use GrayMoon; nothing more is merged.";
+            return $"The Workspace no longer lets AI agents use GrayMoon; {stopped}.";
         return null;
     }
 
@@ -259,7 +276,16 @@ public sealed class MergeTool(
         IReadOnlyList<string> Lines,
         string Summary,
         object Payload,
-        bool RemovesFeature = false);
+        bool RemovesFeature = false,
+        LeftoverFeatureRemoval? Leftover = null)
+    {
+        public McpCapabilities Needed => Leftover is null ? McpMerge.Needed : McpMerge.NeededForRemoval;
+
+        /// <summary>What the run is called while it waits for the person and when it does not run.</summary>
+        public string RunName => Leftover is null ? "merge run" : "removal";
+
+        public string NothingDone => Leftover is null ? "Nothing was merged" : "Nothing was removed";
+    }
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -276,11 +302,13 @@ public sealed class MergeTool(
 
         if (call.Arguments.Has("approvalId"))
             return McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "approvalId belongs to the merge of one pull request: pass its repositoryId too. A merge run waits for its authorization itself. Nothing was requested.");
-        if (McpMerge.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
+        var wrap = call.Arguments.BoolOrNull("wrap") == true;
+        // A Feature's run may be only its removal, which commits and pushes nothing: ProposeAsync asks for the rest of the
+        // permissions once it knows that there is a merge. The catalog already asked for Destructive, which both need.
+        if ((wrap || context!.IsWorkspace) && McpMerge.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
             return noCapability;
 
         var requested = McpMerge.RequestedMethod(call.Arguments);
-        var wrap = call.Arguments.BoolOrNull("wrap") == true;
         var dryRun = call.Arguments.BoolOrNull("dryRun") == true;
         var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context!, wrap), McpMerge.ScopeOf(context!, wrap), context, McpMerge.Needed, ownApproval: true);
         if (!dryRun)
@@ -302,6 +330,9 @@ public sealed class MergeTool(
             return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new { DryRun = true, Plan = proposal.Payload });
 
         var workspaceId = context.Workspace.WorkspaceId;
+        start = start with { Needed = proposal.Needed };
+        if (proposal.Leftover is not null)
+            start = start with { Descriptor = start.Descriptor with { DisplayText = "Removing the Feature..." } };
         return await operations.StartAsync(start, async (op, ct) =>
         {
             // Requested inside the admitted work, so a busy or held scope never leaves a request nobody runs.
@@ -310,17 +341,17 @@ public sealed class MergeTool(
             var authorizationId = authorization.AuthorizationId;
             try
             {
-                op.ReportProgress("Waiting for a person to authorize the merge run in GrayMoon, on the Agents page.");
+                op.ReportProgress($"Waiting for a person to authorize {(proposal.Leftover is null ? "the merge run" : "the Feature's removal")} in GrayMoon, on the Agents page.");
                 await authorizations.WaitForDecisionAsync(authorizationId, MergeAuthorizationStore.RequestLifetime, ct);
                 var started = await authorizations.TryStartAsync(authorizationId, call.Caller.GrantId, workspaceId, context.ContextId, ct);
                 if (started != MergeStartResult.Started)
                 {
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, started switch
                     {
-                        MergeStartResult.Denied => "A person denied this merge run. Nothing was merged; do not retry, ask the user.",
-                        MergeStartResult.Pending or MergeStartResult.Expired => "Nobody authorized the merge run in time. Nothing was merged; call gm_merge again when the user asks.",
-                        MergeStartResult.Revoked => "A person revoked this authorization. Nothing was merged.",
-                        _ => "The authorization is no longer approved. Nothing was merged.",
+                        MergeStartResult.Denied => $"A person denied this {proposal.RunName}. {proposal.NothingDone}; do not retry, ask the user.",
+                        MergeStartResult.Pending or MergeStartResult.Expired => $"Nobody authorized the {proposal.RunName} in time. {proposal.NothingDone}; call gm_merge again when the user asks.",
+                        MergeStartResult.Revoked => $"A person revoked this authorization. {proposal.NothingDone}.",
+                        _ => $"The authorization is no longer approved. {proposal.NothingDone}.",
                     });
                 }
 
@@ -336,11 +367,13 @@ public sealed class MergeTool(
                 else
                 {
                     var planNow = await merging.PlanAsync(workspaceId, contextId, ct);
-                    (notPlannable, now) = (planNow.Refusal, McpMerge.PlanLines(planNow, proposal.Methods, proposal.ReturnToDefault, proposal.RemovesFeature));
+                    (notPlannable, now) = (planNow.Refusal, proposal.Leftover is { } leftover
+                        ? McpMerge.PlanLines(planNow, leftover)
+                        : McpMerge.PlanLines(planNow, proposal.Methods, proposal.ReturnToDefault, proposal.RemovesFeature));
                 }
 
                 if (notPlannable is not null)
-                    return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, $"ChangedSinceReview: {notPlannable} Nothing was merged.");
+                    return new OperationOutcomeReport(OperationOutcomeStatus.Blocked, $"ChangedSinceReview: {notPlannable} {proposal.NothingDone}.");
                 var changes = McpMerge.Differences(authorization.PlanLines, now);
                 if (changes.Count > 0)
                 {
@@ -348,12 +381,12 @@ public sealed class MergeTool(
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                         $"ChangedSinceReview: since the plan was made, {string.Join("; ", changes.Take(McpMerge.DifferencesShown))}"
                         + (changes.Count > McpMerge.DifferencesShown ? $"; and {changes.Count - McpMerge.DifferencesShown} more" : "")
-                        + ". Nothing was merged. Plan again with gm_merge; the person must authorize the new plan.");
+                        + $". {proposal.NothingDone}. Plan again with gm_merge; the person must authorize the new plan.");
                 }
 
                 var result = await merging.RunAsync(
                     new MergeRun(workspaceId, contextId, proposal.Scope.ToHashSet(), proposal.Methods, proposal.MaxWaves, proposal.ReturnToDefault,
-                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token), proposal.Wrap, proposal.RemovesFeature),
+                        token => CheckRunAllowedAsync(authorizationId, call.Caller.GrantId, workspaceId, token, proposal.Needed), proposal.Wrap, proposal.RemovesFeature, proposal.Leftover),
                     op.ToOperationProgress(),
                     ct);
                 return new OperationOutcomeReport(result.Status, result.Summary, result.Targets);
@@ -377,6 +410,21 @@ public sealed class MergeTool(
         await using var services = scopeFactory.CreateAsyncScope();
         var merging = services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>();
         var plan = await merging.PlanAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+        if (!context.IsWorkspace && plan.Refusal is null && !plan.HasPullRequestsToMerge)
+        {
+            // A dry run too: without the Worker the review knows nothing, which is not work that could be lost.
+            if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
+                return (null, noWorker);
+            var review = await merging.PlanLeftoverRemovalAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+            // The review refreshed the pull requests from GitHub: the states the person reads, and the run compares, are
+            // those. An open one it found, or a plan it made impossible, is answered below as for every merge.
+            plan = await merging.PlanAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+            if (plan.Refusal is null && !plan.HasPullRequestsToMerge)
+                return ProposeRemoval(context, plan, review, maxWaves);
+        }
+
+        if (McpMerge.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
+            return (null, noCapability);
         // A plan with repositories was refused for them (a level not computed yet): a person looks; else the context is gone.
         if (plan.Refusal is not null)
             return (null, McpResult.Refused("PlanUnavailable", plan.Targets.Count > 0 ? McpNextAction.AskUser : McpNextAction.ListContexts, plan.Refusal));
@@ -384,37 +432,17 @@ public sealed class MergeTool(
         if (context.IsWorkspace && plan.UsesDependencyLevels && !returnToDefault && maxWaves > 1)
             return (null, McpResult.Refused("InvalidArgument", McpNextAction.FixArguments, "Without returnToDefault the merged producers stay on the branch and the next level would pin their branch versions: pass maxWaves 1. Nothing was requested."));
 
-        List<object> Targets(IReadOnlyDictionary<int, MergeMethod>? methods = null) => [.. plan.Targets.Select(t => (object)new
-        {
-            t.RepositoryId,
-            Repository = t.RepositoryName,
-            t.Level,
-            t.Branch,
-            PullRequest = t.PullRequestNumber,
-            Head = t.HeadCommit,
-            Method = methods is not null && methods.TryGetValue(t.RepositoryId, out var m) ? m.ToGitHubValue() : null,
-            State = McpResult.Name(t.State),
-            t.Reason,
-            Uncommitted = t.UncommittedChanges > 0 ? t.UncommittedChanges : (int?)null,
-            ReturnsToDefault = returnToDefault && t.ReturnsToDefault ? true : (bool?)null,
-        })];
+        List<object> Targets(IReadOnlyDictionary<int, MergeMethod>? methods = null) => TargetsOf(plan, methods, returnToDefault);
         if (plan.Uncommitted.Count > 0)
         {
-            return (null, McpResult.Refused("UncommittedChanges", McpNextAction.AskUser,
-                $"{WorkspaceMergeOperations.UncommittedText(plan.Uncommitted)} on the merged branch; the run would push and switch it. "
-                + WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)
-                + "Ask the user before anything starts: commit them (gm_changes_commit), or they discard or move them. Then plan again. Nothing was requested. "
-                + WorkspaceMergeOperations.OwnFilesNote,
-                new { Targets = Targets() }));
+            return (null, RefuseUncommitted(plan, Targets()));
         }
 
         var needPullRequests = plan.Targets.Where(t => t.State == MergeTargetState.NeedsPullRequest).ToList();
         if (needPullRequests.Count > 0)
         {
             return (null, McpResult.Refused("NeedsPullRequest", McpNextAction.FixArguments,
-                $"{string.Join(", ", needPullRequests.Select(t => t.RepositoryName))} has commits beyond the default branch on the merged branch but no open pull request; "
-                + "a merge run would leave its default branch on old versions. Open the pull requests with gm_pull_request_create, then plan again. Nothing was requested.",
-                new { Targets = Targets() }));
+                $"{NeedsPullRequestText(needPullRequests.Select(t => t.RepositoryName))}, then plan again. Nothing was requested.", new { Targets = Targets() }));
         }
 
         var where = context.IsWorkspace ? "the main checkouts" : $"Feature {context.FeatureName}";
@@ -507,6 +535,113 @@ public sealed class MergeTool(
                 Lifetime = McpMerge.Lifetime,
                 Message = $"Show the waves to the user{(removesFeature ? ", and that the Feature is removed at the end" : "")}. {McpMerge.AuthorizeText}",
             }, removesFeature), null);
+    }
+
+    /// <summary>The repositories of a plan as the agent reads them.</summary>
+    private static List<object> TargetsOf(MergePlan plan, IReadOnlyDictionary<int, MergeMethod>? methods = null, bool returnToDefault = false) => [.. plan.Targets.Select(t => (object)new
+    {
+        t.RepositoryId,
+        Repository = t.RepositoryName,
+        t.Level,
+        t.Branch,
+        PullRequest = t.PullRequestNumber,
+        Head = t.HeadCommit,
+        Method = methods is not null && methods.TryGetValue(t.RepositoryId, out var m) ? m.ToGitHubValue() : null,
+        State = McpResult.Name(t.State),
+        t.Reason,
+        Uncommitted = t.UncommittedChanges > 0 ? t.UncommittedChanges : (int?)null,
+        ReturnsToDefault = returnToDefault && t.ReturnsToDefault ? true : (bool?)null,
+    })];
+
+    private static CallToolResult RefuseUncommitted(MergePlan plan, object targets) =>
+        McpResult.Refused("UncommittedChanges", McpNextAction.AskUser,
+            $"{WorkspaceMergeOperations.UncommittedText(plan.Uncommitted)} on the merged branch; the run would push and switch it. "
+            + WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)
+            + "Ask the user before anything starts: commit them (gm_changes_commit), or they discard or move them. Then plan again. Nothing was requested. "
+            + WorkspaceMergeOperations.OwnFilesNote,
+            new { Targets = targets });
+
+    private static string NeedsPullRequestText(IEnumerable<string> repositories) =>
+        $"{string.Join(", ", repositories)} has commits beyond the default branch on the merged branch but no open pull request; "
+        + "a merge run would leave its default branch on old versions. Open the pull requests with gm_pull_request_create";
+
+    /// <summary>
+    /// The answer for a Feature whose only risks are work that is simply not merged yet: the agent's next step, not a
+    /// question about a removal. Null when anything else could be lost, or nothing is left to merge.
+    /// </summary>
+    private static CallToolResult? RefuseUnfinished(MergePlan plan, LeftoverFeaturePlan review)
+    {
+        const FeatureRemovalRiskKinds unfinished = FeatureRemovalRiskKinds.NeedsPullRequest | FeatureRemovalRiskKinds.PullRequestOpen;
+        if ((review.Kinds & unfinished) == 0 || (review.Kinds & (FeatureRemovalRiskKinds.Other | FeatureRemovalRiskKinds.CanPass)) != 0)
+            return null;
+        List<string> With(FeatureRemovalRiskKinds kind) => [.. review.Risks.Where(r => r.Kinds.HasFlag(kind)).Select(r => r.RepositoryName)];
+
+        if (With(FeatureRemovalRiskKinds.Uncommitted) is { Count: > 0 } uncommitted)
+        {
+            // The review names the repositories; the stored state may know how many files.
+            string Count(string name) => plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name) is { } t ? $" ({t.UncommittedChanges})" : "";
+            var notToCommit = With(FeatureRemovalRiskKinds.NotToCommit);
+            var toCommit = uncommitted.Except(notToCommit).ToList();
+            return McpResult.Refused("UncommittedChanges", McpNextAction.AskUser,
+                $"{string.Join(", ", uncommitted.Select(name => name + Count(name)))} {(uncommitted.Count == 1 ? "has" : "have")} uncommitted changes{(notToCommit.Count > 0 ? " or conflicts" : "")}. "
+                + "They would be lost with the Feature's worktree. "
+                + WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)
+                + "Ask the user before anything starts. "
+                + (toCommit.Count == 0 ? "" : $"In {string.Join(", ", toCommit)}: commit them (gm_changes_commit) and open a pull request (gm_pull_request_create) if they should be kept. ")
+                + (notToCommit.Count == 0 ? "" : $"In {string.Join(", ", notToCommit)}: do not commit (conflicts, or a repository that is read only or on a tag); ask the user what to do. ")
+                + "Then plan again. Or a person removes the Feature in GrayMoon. Nothing was requested. "
+                + WorkspaceMergeOperations.OwnFilesNote,
+                new { Targets = TargetsOf(plan) });
+        }
+
+        var steps = new List<string>();
+        if (With(FeatureRemovalRiskKinds.NeedsPullRequest) is { Count: > 0 } toOpen)
+            steps.Add(NeedsPullRequestText(toOpen));
+        if (With(FeatureRemovalRiskKinds.PullRequestOpen) is { Count: > 0 } toPush)
+            steps.Add($"{string.Join(", ", toPush)} has an open pull request whose branch is not pushed (or its state is unknown); push it with gm_publish");
+        return McpResult.Refused("NeedsPullRequest", McpNextAction.FixArguments,
+            $"{string.Join(". ", steps)}, then plan again. Nothing was requested.", new { Targets = TargetsOf(plan) });
+    }
+
+    /// <summary>
+    /// A Feature with no open and pushed pull request: one authorization for its removal alone when nothing can be lost,
+    /// else a refusal that names each repository with what could be (decided 2026-12-23). The run reads the risks again.
+    /// </summary>
+    private static (Proposal? Proposal, CallToolResult? Refusal) ProposeRemoval(McpContextRef context, MergePlan plan, LeftoverFeaturePlan review, int maxWaves)
+    {
+        var nothingToMerge = $"No pull request in Feature {context.FeatureName} is open and pushed, so there is nothing to merge.";
+        if (review.Error is not null)
+        {
+            return (null, McpResult.Refused("RemovalNotReviewed", McpNextAction.AskUser,
+                $"{nothingToMerge} Whether the Feature can be removed could not be read ({review.Error}). Nothing was requested; ask the user."));
+        }
+
+        if (RefuseUnfinished(plan, review) is { } unfinished)
+            return (null, unfinished);
+        if (!review.CanRemove)
+        {
+            var files = plan.Uncommitted.Count == 0 ? "" : $" {WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)}{WorkspaceMergeOperations.OwnFilesNote}";
+            return (null, McpResult.Refused("RemovalCouldLoseWork", McpNextAction.AskUser,
+                $"{nothingToMerge} The Feature is not removed, because that could lose work: {review.RiskText}. Nothing was requested. "
+                + $"Tell the user: work that should be merged first needs a commit and a pull request (gm_pull_request_create); otherwise a person removes the Feature in GrayMoon, from its menu.{files}",
+                new { Risks = review.Risks.Select(r => new { Repository = r.RepositoryName, r.Risks }), Targets = TargetsOf(plan) }));
+        }
+
+        var leftover = new LeftoverFeatureRemoval(review.DeletesRemoteBranches);
+        var branches = leftover.DeleteRemoteBranches ? "its pushed branches are deleted on the remote" : "no branch is deleted on the remote";
+        var effects = $"The run only removes the Feature: its worktrees and local branches are deleted, and {branches}. It checks again first and keeps the whole Feature when anything could be lost.";
+        var methods = new Dictionary<int, MergeMethod>();
+        return (new Proposal([], methods, maxWaves, ReturnToDefault: false, Wrap: false, McpMerge.PlanLines(plan, leftover),
+            $"Remove Feature {context.FeatureName} of {context.Workspace.Name}. No pull request is open, so nothing is merged. {effects}", new
+            {
+                RemovesFeature = true,
+                DeletesRemoteBranches = leftover.DeleteRemoteBranches,
+                Waves = Array.Empty<object>(),
+                Targets = TargetsOf(plan),
+                Effects = effects,
+                Lifetime = McpMerge.Lifetime,
+                Message = $"Nothing is left to merge: the run only removes Feature {context.FeatureName}, and {branches}. Tell the user that. {McpMerge.AuthorizeText}",
+            }, RemovesFeature: true, Leftover: leftover), null);
     }
 
     /// <summary>

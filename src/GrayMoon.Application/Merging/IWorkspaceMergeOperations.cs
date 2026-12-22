@@ -45,11 +45,65 @@ public interface IWorkspaceMergeOperations
     Task<WrapPlan> PlanWrapAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Changes nothing in the Feature: whether a Feature with nothing left to merge can be removed without losing work
+    /// (<see cref="LeftoverFeaturePlan"/>). It reads the Remove dialog's review, which also refreshes the pull requests.
+    /// </summary>
+    Task<LeftoverFeaturePlan> PlanLeftoverRemovalAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Read only: the merge method of each pull request of a plan. With <paramref name="requested"/> every repository must
     /// allow it; without it each gets its own default, the one the merge dialog preselects.
     /// </summary>
     Task<MergeMethodPlan> PlanMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodTarget> targets, MergeMethod? requested, CancellationToken cancellationToken);
 }
+
+/// <param name="Error">Why the review could not be read; null when it was.</param>
+/// <param name="Risks">The repositories the removal could lose work of; empty when the Feature can be removed.</param>
+/// <param name="DeletesRemoteBranches">Some Feature branch was pushed, so the removal deletes the branches on the remote too.</param>
+public sealed record LeftoverFeaturePlan(string? Error, IReadOnlyList<LeftoverFeatureRisk> Risks, bool DeletesRemoteBranches)
+{
+    public bool CanRemove => Error is null && Risks.Count == 0;
+
+    /// <summary>Every kind of risk of every repository together.</summary>
+    public FeatureRemovalRiskKinds Kinds => Risks.Aggregate(FeatureRemovalRiskKinds.None, (all, r) => all | r.Kinds);
+
+    /// <summary>Every risk is one that can be different when it is read again, so removing the Feature later can work.</summary>
+    public bool RisksCanPass => Kinds == FeatureRemovalRiskKinds.CanPass;
+
+    /// <summary>"example-core: 2 unpushed commits, uncommitted changes; example-web: worktree locked".</summary>
+    public string RiskText => string.Join("; ", Risks.Select(r => $"{r.RepositoryName}: {string.Join(", ", r.Risks)}"));
+}
+
+public sealed record LeftoverFeatureRisk(string RepositoryName, IReadOnlyList<string> Risks, FeatureRemovalRiskKinds Kinds);
+
+/// <summary>What the risks of a repository ask for: work that is simply not merged yet has a next step, the rest is a person's decision.</summary>
+[Flags]
+public enum FeatureRemovalRiskKinds
+{
+    None = 0,
+
+    /// <summary>Uncommitted changes or conflicts.</summary>
+    Uncommitted = 1,
+
+    /// <summary>Commits of the Feature without an open pull request.</summary>
+    NeedsPullRequest = 2,
+
+    /// <summary>An open pull request whose branch still has to be pushed.</summary>
+    PullRequestOpen = 4,
+
+    /// <summary>Anything else.</summary>
+    Other = 8,
+
+    /// <summary>Something that was not known: GitHub did not answer, a status could not be read, commits could not be counted.</summary>
+    CanPass = 16,
+
+    /// <summary>With <see cref="Uncommitted"/>: a commit is not the next step (conflicts, or a repository without a Feature branch).</summary>
+    NotToCommit = 32,
+}
+
+/// <summary>A run that merges nothing and only removes a leftover Feature, as the person authorized it.</summary>
+/// <param name="DeleteRemoteBranches">What the person read: the pushed Feature branches are deleted on the remote, or no branch is.</param>
+public sealed record LeftoverFeatureRemoval(bool DeleteRemoteBranches);
 
 /// <summary>A pull request to merge: open (its number), or not opened yet (the base branch it will merge into).</summary>
 public sealed record MergeMethodTarget(int RepositoryId, string RepositoryName, int? PullRequestNumber, string? BaseBranch = null);
@@ -195,6 +249,7 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
 /// the main checkouts on the base after each wave, and the follow-up at the end.</param>
 /// <param name="RemoveFeature">A Feature: when nothing is left to merge, it is removed last, only when nothing can be lost.
 /// A wrap does this without it. Never set for a run that leaves pull requests open.</param>
+/// <param name="Leftover">A Feature with nothing left to merge: the run is only its removal, after its risks are read again.</param>
 public sealed record MergeRun(
     int WorkspaceId,
     WorkspaceFeatureContextId ContextId,
@@ -204,7 +259,8 @@ public sealed record MergeRun(
     bool ReturnToDefault,
     Func<CancellationToken, Task<string?>> CheckAuthorization,
     bool Wrap = false,
-    bool RemoveFeature = false);
+    bool RemoveFeature = false,
+    LeftoverFeatureRemoval? Leftover = null);
 
 public sealed record MergeRunResult(
     OperationOutcomeStatus Status,
