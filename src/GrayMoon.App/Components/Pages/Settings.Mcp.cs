@@ -69,6 +69,7 @@ public sealed partial class Settings
     {
         null or McpCapabilities.None => "It cannot ask for more than its permissions.",
         McpCapabilities.Commit => "It can ask to commit in one Feature for a limited time. Each request waits for your approval on the Agents page.",
+        McpCapabilities.RemotePush => "It can ask to push and open pull requests in one Feature for a limited time. Each request waits for your approval on the Agents page.",
         _ => "It can ask to commit, push and open pull requests in one Feature for a limited time. Each request waits for your approval on the Agents page.",
     };
 
@@ -154,6 +155,24 @@ public sealed partial class Settings
     private static string McpEndedText(McpAccessChange change) =>
         change.RevokedAuthorizations > 0 ? " Requests you had approved for it in a Feature were ended." : string.Empty;
 
+    /// <summary>What the stored ceiling adds to the grant's permissions.</summary>
+    private static McpCapabilities McpExtras(McpGrantSummary grant) => (grant.MaxCapabilities ?? McpCapabilities.None) & ~grant.Capabilities;
+
+    /// <summary>Follows the result of changed permissions when the kept choice added nothing before and counts again now.</summary>
+    private static string McpAgainText(McpGrantSummary before, McpGrantSummary? after)
+    {
+        if (after is null || McpExtras(before) != McpCapabilities.None)
+            return string.Empty;
+        var operations = McpExtras(after) switch
+        {
+            McpCapabilities.None => null,
+            McpCapabilities.Commit => "commit",
+            McpCapabilities.RemotePush => "push",
+            _ => "commit and push",
+        };
+        return operations is null ? string.Empty : $" It can again ask to {operations} in one Feature, with your approval each time.";
+    }
+
     /// <summary>Changes what a client may do; the token stays. A replaced token keeps the choice.</summary>
     private async Task OnMcpCapabilitiesChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
     {
@@ -167,11 +186,12 @@ public sealed partial class Settings
         await RunMcpAsync(client, "Changing permissions…", async () =>
         {
             var changed = await McpGrants.SetCapabilitiesAsync(grant.GrantId, preset.Capabilities);
+            mcpGrants = await McpGrants.ListActiveAsync();
+            var again = McpAgainText(grant, mcpGrants.FirstOrDefault(g => g.GrantId == grant.GrantId));
             ShowMcp(changed.Changed
-                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}"
+                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}{again}"
                     : $"{client.DisplayName}'s token was revoked; nothing changed.",
                 changed.Changed ? MessageSeverity.Info : MessageSeverity.Warning);
-            mcpGrants = await McpGrants.ListActiveAsync();
         });
         mcpCapabilityAttempt++;
     }

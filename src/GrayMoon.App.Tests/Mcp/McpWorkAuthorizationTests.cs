@@ -753,6 +753,111 @@ public sealed class McpWorkAuthorizationTests
         Assert.Empty(await f.Store.ListPendingAsync());
     }
 
+    /// <summary>
+    /// Regression: once the client could ask for nothing more, get and release of its own authorization were refused with
+    /// NotElevatable, so it never learned that the authorization had ended. Asking for a new one is still refused, and
+    /// another client's authorization still looks like an unknown one.
+    /// </summary>
+    [Theory]
+    [InlineData("get", false)]
+    [InlineData("get", true)]
+    [InlineData("release", false)]
+    [InlineData("release", true)]
+    public async Task A_client_that_may_no_longer_ask_still_gets_its_own_authorization(string action, bool byBase)
+    {
+        await using var f = await StartAsync();
+        var (client, grantId) = await f.ConnectAsync();
+        await using var owned = client;
+        var (other, otherGrantId) = await f.ConnectAsync("codex");
+        await using var ownedOther = other;
+        var revoked = await f.ApprovedAsync(grantId);
+        var denied = (await f.Store.RequestAsync(grantId, f.WorkspaceId, new WorkspaceFeatureContextId(f.OtherFeatureId), Push, null, null)).Authorization.AuthorizationId;
+        Assert.True(await f.Store.DenyAsync(denied));
+        var foreign = await f.ApprovedAsync(otherGrantId);
+        Assert.True(byBase ? await f.Server.Grants.SetCapabilitiesAsync(grantId, Local | Push) : await f.Server.Grants.SetCeilingAsync(grantId, null));
+        Task<CallToolResult> AskAsync(string id) => Call(client, "gm_authorization", new { action, authorizationId = id });
+
+        foreach (var (id, state) in new[] { (revoked, "revoked"), (denied, "denied") })
+        {
+            var result = await AskAsync(id);
+            var payload = McpResultReader.Read(result).Payload;
+            Assert.False(payload.TryGetProperty("reason", out var reason), $"Refused: {reason}");
+            Assert.NotEqual(true, result.IsError);
+            Assert.Equal((id, state), (payload.GetProperty("authorizationId").GetString(), payload.GetProperty("state").GetString()));
+        }
+
+        // The same answer but for the id that was sent: nothing tells that the other client's one exists.
+        Assert.Equal(
+            Refused(await AskAsync("wa_unknown"), "AuthorizationNotFound").GetRawText().Replace("wa_unknown", "ID"),
+            Refused(await AskAsync(foreign), "AuthorizationNotFound").GetRawText().Replace(foreign, "ID"));
+        Assert.Equal(WorkAuthorizationState.Approved, (await f.Store.GetAsync(foreign))!.State);
+        Assert.DoesNotContain(await client.ListToolsAsync(), t => t.Name == "gm_authorization");
+        Refused(await Call(client, "gm_authorization", new { action = "request", workspaceId = f.WorkspaceId, contextId = f.FeatureId, operations = new[] { "commit" } }), "NotElevatable");
+        Refused(await Call(client, "gm_authorization", new { action = 1 }), "NotElevatable");
+        Assert.Empty(await f.Store.ListPendingAsync());
+    }
+
+    /// <summary>What it asked for ended when it lost the right to ask, so no open one is found by the Feature.</summary>
+    [Theory]
+    [InlineData("get")]
+    [InlineData("release")]
+    public async Task A_client_that_may_no_longer_ask_has_no_open_authorization_in_a_Feature(string action)
+    {
+        await using var f = await StartAsync();
+        var (client, grantId) = await f.ConnectAsync();
+        await using var owned = client;
+        var ended = await f.ApprovedAsync(grantId);
+        Assert.True(await f.Server.Grants.SetCeilingAsync(grantId, null));
+
+        var payload = Refused(await Call(client, "gm_authorization", new { action, workspaceId = f.WorkspaceId, contextId = f.FeatureId }), "AuthorizationNotFound");
+
+        Assert.Equal("This client has no pending or approved authorization in this context.", payload.GetProperty("message").GetString());
+        Assert.Equal(WorkAuthorizationState.Revoked, (await f.Store.GetAsync(ended))!.State);
+    }
+
+    [Fact]
+    public async Task A_base_raised_over_the_ceiling_and_lowered_again_lets_the_client_ask_again()
+    {
+        await using var f = await StartAsync();
+        var (client, grantId) = await f.ConnectAsync();
+        await using var owned = client;
+        async Task<bool> ListedAsync() => (await client.ListToolsAsync()).Any(t => t.Name == "gm_authorization");
+
+        Assert.True(await f.Server.Grants.SetCapabilitiesAsync(grantId, Local | Push));
+        Assert.False(await ListedAsync());
+        Assert.True(await f.Server.Grants.SetCapabilitiesAsync(grantId, Local));
+
+        Assert.True(await ListedAsync());
+        var result = await Call(client, "gm_authorization", new { action = "request", workspaceId = f.WorkspaceId, contextId = f.FeatureId, operations = new[] { "commit", "push" } });
+        Assert.NotEqual(true, result.IsError);
+        var payload = McpResultReader.Read(result).Payload;
+        Assert.Equal("awaiting_approval", payload.GetProperty("state").GetString());
+        Assert.Equal(payload.GetProperty("authorizationId").GetString(), Assert.Single(await f.Store.ListPendingAsync()).AuthorizationId);
+    }
+
+    /// <summary>The gate runs before the arguments are validated, so it meets anything a client can send.</summary>
+    [Theory]
+    [InlineData("""{"action":"get"}""", McpCapabilities.Read, true)]
+    [InlineData("""{"action":"release"}""", McpCapabilities.Read, true)]
+    [InlineData("""{"action":"request"}""", McpCapabilities.Read, false)]
+    [InlineData("""{"action":"GET"}""", McpCapabilities.Read, false)]
+    [InlineData("""{"action":"Release"}""", McpCapabilities.Read, false)]
+    [InlineData("""{"action":null}""", McpCapabilities.Read, false)]
+    [InlineData("""{"action":1}""", McpCapabilities.Read, false)]
+    [InlineData("""{"action":["get"]}""", McpCapabilities.Read, false)]
+    [InlineData("""{"authorizationId":"wa_1"}""", McpCapabilities.Read, false)]
+    [InlineData("null", McpCapabilities.Read, false)]
+    [InlineData("""{"action":"get"}""", McpCapabilities.None, false)]
+    [InlineData("""{"action":"release"}""", McpCapabilities.LocalMutation, false)]
+    public void Only_get_and_release_are_callable_by_a_client_that_may_not_ask(string arguments, McpCapabilities capabilities, bool callable)
+    {
+        var definition = new AuthorizationTool(null!, null!).Definition;
+        var caller = new McpCaller(1, "claude", capabilities);
+
+        Assert.False(definition.IsAvailableTo(caller));
+        Assert.Equal(callable, definition.IsCallableBy(caller, JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments)));
+    }
+
     [Fact]
     public async Task An_opted_in_client_is_listed_the_tools_it_may_ask_for_and_the_authorization_tool_last()
     {

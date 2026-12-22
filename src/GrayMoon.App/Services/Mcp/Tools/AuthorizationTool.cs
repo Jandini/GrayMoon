@@ -6,8 +6,9 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
 /// <c>gm_authorization</c>: how an agent asks a person to let it commit, or commit and push, in one Feature for a time.
-/// Listed only for a client the person allowed that much (<see cref="McpCaller.IsOptedIn"/>). It only asks, reads and gives
-/// back: approving, denying and revoking exist in GrayMoon's UI alone. <c>get</c> and <c>release</c> see only the calling
+/// Listed only for a client the person allowed that much (<see cref="McpCaller.IsOptedIn"/>); one that may no longer ask can
+/// still <c>get</c> and <c>release</c> what it asked for. It only asks, reads and gives back: approving, denying and revoking
+/// exist in GrayMoon's UI alone. <c>get</c> and <c>release</c> see only the calling
 /// grant's rows; another grant's id looks like an unknown one.
 /// </summary>
 public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizationStore authorizations) : IMcpTool
@@ -36,7 +37,8 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
             McpProperty.Integer("waitMs", "Milliseconds to wait for the decision (default 0).", minimum: 0, maximum: MaxWaitMs)),
         McpCapabilities.Read,
         ReadOnly: false,
-        OptedInOnly: true);
+        OptedInOnly: true,
+        ActionsWithoutOptIn: [Get, Release]);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
