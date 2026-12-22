@@ -8,9 +8,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace GrayMoon.App.Tests;
 
 /// <summary>
-/// The operation coordinator contract (docs/mcp/coordinator-contract.md, section 9) for what step B built: admission
-/// over the hierarchical lock, the three-part state, cancel ownership, join, listing and waiting. Work is gated with
-/// TaskCompletionSource and time is a ManualClock; nothing waits on real time.
+/// Admission over the hierarchical lock, the three-part state, cancel ownership, join, listing and waiting.
+/// Work is gated with TaskCompletionSource and time is a ManualClock; nothing waits on real time.
 /// </summary>
 public sealed class OperationCoordinatorTests
 {

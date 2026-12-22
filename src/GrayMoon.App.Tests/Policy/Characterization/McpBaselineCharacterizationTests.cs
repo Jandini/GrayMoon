@@ -11,10 +11,8 @@ using Microsoft.Extensions.Options;
 namespace GrayMoon.App.Tests.Policy.Characterization;
 
 /// <summary>
-/// MCP phase 0: what the code does today at the seams the MCP work changes. Every test here passes on the
-/// baseline and records a behaviour that a later phase replaces; when that phase lands, the test is rewritten
-/// to assert the new rule (it must not be deleted without a successor). See docs/mcp/phase-0 in the workspace
-/// repository.
+/// Characterization of the MCP seams. A test that records a behaviour is rewritten when that behaviour
+/// changes; it must not be deleted without a successor.
 /// </summary>
 public sealed class McpBaselineCharacterizationTests
 {

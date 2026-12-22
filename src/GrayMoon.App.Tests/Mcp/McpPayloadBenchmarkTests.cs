@@ -13,8 +13,7 @@ namespace GrayMoon.App.Tests.Mcp;
 /// <summary>
 /// Plan phase 7 payload budgets, measured on synthetic fixtures. Sizes are the exact text bytes the model receives;
 /// "est. tokens" is characters / 4, a labelled estimate, not a tokenizer or a client's count. The naive baseline is
-/// the full rows an eager "dump the state" tool would return for the same question. Numbers go to the test output;
-/// docs/mcp/benchmark-report.md records a run.
+/// the full rows an eager "dump the state" tool would return for the same question. Numbers go to the test output.
 /// </summary>
 public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
 {
@@ -37,12 +36,12 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// Design budget: median 200, p95 400 est. tokens a tool, schema included, eager catalog about 8k. Measured after
     /// trimming (implicit id maximum, annotations.title, escaped apostrophes, shared argument text): median 234, p95
     /// 410, full catalog 8,865. The rest is the strict input schema the safety rules require (maxLength, maxItems,
-    /// additionalProperties false) and the tools a full grant has, so the limits below hold the measured values and
-    /// docs/mcp/benchmark-report.md records the deviation. The MCP-first revision added gm_workspace_update_push and
+/// additionalProperties false) and the tools a full grant has, so the limits below hold the measured values.
+/// The MCP-first revision added gm_workspace_update_push and
     /// the per-repository arrays of the batch tools: measured median 253, p95 410, full catalog 9,666 (37 tools).
     /// gm_return_to_default (the selection, the remote choice and the approval) add about
     /// 610: measured median 254, p95 410, full catalog 10,278 (39 tools).
-    /// Removing seven small tools left 28 (8,369 total) and raised the median to 293 and p95 to 442; see the report.
+    /// Removing seven small tools left 28 (8,369 total) and raised the median to 293 and p95 to 442.
     /// The read consolidation took four small tools out and put their arguments on four others, so the catalog holds
     /// its total while one tool is larger on average: measured median 267, p95 434, full catalog 10,287 (35 tools).
     /// Collapsing the plan and execute pairs (2026-12-18) took out four tools that were small by themselves: total 7,867

@@ -13,8 +13,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Task completion
 
-When you complete a task, write a single sentence summarizing what was done. Keep it to one sentence - never write a multi-line summary.
-
 After every completed task that changes product behavior, update `## Recent GrayMoon changes` in the sibling `../GrayMoon.Desktop/HISTORY.md` (one bullet at the top, or edit the existing bullet for that feature) before replying; see `AGENTS.md` for the style. Skip it for questions, reviews, refactors, tests and documentation-only edits.
 
 ## Never commit or push without an explicit request
