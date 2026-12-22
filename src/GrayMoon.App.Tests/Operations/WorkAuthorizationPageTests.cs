@@ -277,6 +277,33 @@ public sealed class WorkAuthorizationPageTests
         Assert.Equal(0, changes);
     }
 
+    /// <summary>A merge request that only removes a leftover Feature: the card speaks of the removal, never of a merge or waves.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_request_that_only_removes_a_Feature_reads_as_a_removal_and_a_merge_still_as_a_merge(bool removalOnly)
+    {
+        await using var f = await StartAsync();
+        var merges = f.Context.Resolve<MergeAuthorizationStore>();
+        var asked = await merges.RequestAsync(f.GrantId, f.Context.WorkspaceId, new WorkspaceFeatureContextId(f.FeatureId), [], null,
+            new Dictionary<int, MergeMethod>(), 10, false, [removalOnly ? "0|the run|only removes the Feature|yes" : "0|the run|removes the Feature|yes"], "The summary.");
+        await f.Page.RenderAsync<AiOperations>();
+        var pending = await f.Page.HtmlAsync();
+        await f.Page.ClickAsync("Approve...");
+        var confirming = await f.Page.HtmlAsync();
+        await f.Page.ClickAsync("Yes, approve");
+        var approved = await f.Page.HtmlWhenAsync(h => h.Contains("allowed until", StringComparison.Ordinal));
+
+        Assert.Equal(MergeAuthorizationState.Approved, (await merges.GetAsync(asked.AuthorizationId))!.State);
+        Assert.Equal(removalOnly, pending.Contains("Remove Feature", StringComparison.Ordinal));
+        Assert.Equal(!removalOnly, pending.Contains("Merge Feature", StringComparison.Ordinal));
+        Assert.Equal(removalOnly, pending.Contains("Approving allows this one removal; nothing is merged.", StringComparison.Ordinal));
+        Assert.Equal(!removalOnly, pending.Contains("waves", StringComparison.Ordinal));
+        Assert.Contains(removalOnly ? "Remove this Feature?" : "Approve this merge?", confirming);
+        Assert.Contains(removalOnly ? "Removal approved" : "Merge approved", approved);
+        Assert.Equal(!removalOnly, approved.Contains("before its next merge", StringComparison.Ordinal));
+    }
+
     private sealed class FixedNavigation : NavigationManager
     {
         public FixedNavigation() => Initialize("http://localhost/", "http://localhost/ai-operations");

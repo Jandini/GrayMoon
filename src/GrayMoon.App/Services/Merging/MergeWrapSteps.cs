@@ -52,6 +52,15 @@ public interface IMergeWrapSteps
     /// any risk keeps the whole Feature. Pushed Feature branches are deleted on the remote, as the dialog ticks.
     /// </summary>
     Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
+
+    /// <summary>The Remove dialog's review of a Feature with nothing left to merge, by <see cref="FeatureRemoval.Risks(RemoveFeaturePlan)"/>.</summary>
+    Task<LeftoverFeaturePlan> ReviewLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes a Feature with nothing left to merge as <see cref="RemoveFeatureAsync"/> does: the review is read again now,
+    /// and any risk keeps the whole Feature. Remote branches are deleted only when the person read that they are.
+    /// </summary>
+    Task<WrapRemoval> RemoveLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, LeftoverFeatureRemoval authorized, CancellationToken cancellationToken);
 }
 
 public sealed class MergeWrapSteps(
@@ -156,18 +165,44 @@ public sealed class MergeWrapSteps(
         return result.Success ? null : result.Error ?? "The pull failed.";
     }
 
-    public async Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    public Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+        RemoveReviewedAsync(contextId, deleteRemoteBranches: null, cancellationToken);
+
+    public async Task<LeftoverFeaturePlan> ReviewLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+        ReviewOf(await features.AnalyzeRemoveFeatureAsync(contextId, cancellationToken));
+
+    // Only what the person read: a branch pushed since the plan stays on the remote.
+    public Task<WrapRemoval> RemoveLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, LeftoverFeatureRemoval authorized, CancellationToken cancellationToken) =>
+        RemoveReviewedAsync(contextId, authorized.DeleteRemoteBranches, cancellationToken);
+
+    /// <summary>Reads the review now and queues the removal, or keeps the Feature and names every risk.</summary>
+    /// <param name="deleteRemoteBranches">Null at the end of a merge run or wrap: by the Remove dialog's rule (<see cref="FeatureRemoval.RemoteChoice"/>).</param>
+    private async Task<WrapRemoval> RemoveReviewedAsync(WorkspaceFeatureContextId contextId, bool? deleteRemoteBranches, CancellationToken cancellationToken)
     {
         var plan = await features.AnalyzeRemoveFeatureAsync(contextId, cancellationToken);
-        if (!plan.Success)
-            return new WrapRemoval(false, $"The Feature was kept: its details could not be read ({plan.Error ?? "no reason given"}).", []);
-        var risky = plan.Repositories.Select(r => (r.RepositoryName, Risks: FeatureRemoval.Risks(r))).Where(r => r.Risks.Count > 0).ToList();
-        if (risky.Count > 0)
+        var review = ReviewOf(plan);
+        if (review.Error is not null)
+            return new WrapRemoval(false, $"The Feature was kept: its details could not be read ({review.Error}).", []);
+        if (review.Risks.Count > 0)
         {
-            return new WrapRemoval(false, "The Feature was kept, because removing it could lose work; a person removes it in GrayMoon.",
-                [.. risky.Select(r => new OperationTargetResult(r.RepositoryName, OperationOutcomeStatus.Skipped, $"Kept: {string.Join(", ", r.Risks)}."))]);
+            // Only the end of a merge run or wrap follows merges; a leftover Feature's run merged nothing.
+            var next = !review.RisksCanPass ? "A person removes it in GrayMoon."
+                : $"{(deleteRemoteBranches is null ? "The pull requests are merged. " : "")}This can pass: call gm_merge for this Feature again later to remove it. "
+                    + "That call plans only the removal and needs a new authorization from the person. A person can also remove it in GrayMoon.";
+            return new WrapRemoval(false, $"The Feature was kept, because removing it could lose work: {review.RiskText}. {next}",
+                [.. review.Risks.Select(r => new OperationTargetResult(r.RepositoryName, OperationOutcomeStatus.Skipped, $"Kept: {string.Join(", ", r.Risks)}."))]);
         }
 
+        return await QueueRemovalAsync(contextId, plan, deleteRemoteBranches ?? review.DeletesRemoteBranches);
+    }
+
+    private static LeftoverFeaturePlan ReviewOf(RemoveFeaturePlan plan) => plan.Success
+        ? new LeftoverFeaturePlan(null, FeatureRemoval.Risks(plan), FeatureRemoval.RemoteChoice(plan))
+        : new LeftoverFeaturePlan(plan.Error ?? "no reason given", [], false);
+
+    /// <summary>The removal of a reviewed Feature through the Remove dialog's queue. Nothing is forced.</summary>
+    private async Task<WrapRemoval> QueueRemovalAsync(WorkspaceFeatureContextId contextId, RemoveFeaturePlan plan, bool deleteRemoteBranches)
+    {
         var completed = new TaskCompletionSource<OperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnCompleted(FeatureRemovalCompleted c)
         {
@@ -178,7 +213,7 @@ public sealed class MergeWrapSteps(
         removals.Completed += OnCompleted;
         try
         {
-            if (!await removals.TryEnqueueAsync(contextId, new RemoveFeatureOptions { AnalyzedPlan = plan, DeleteRemoteBranches = FeatureRemoval.RemoteChoice(plan) }, CancellationToken.None))
+            if (!await removals.TryEnqueueAsync(contextId, new RemoveFeatureOptions { AnalyzedPlan = plan, DeleteRemoteBranches = deleteRemoteBranches }, CancellationToken.None))
                 return new WrapRemoval(false, "The Feature was kept: it is already being removed.", []);
             // Not cancellable once queued, as on the page; only shutdown stops the wait.
             var report = FeatureRemoval.ToReport(await completed.Task.WaitAsync(lifetime.ApplicationStopping), plan);

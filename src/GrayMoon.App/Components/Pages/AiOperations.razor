@@ -119,14 +119,14 @@
                                     <div class="ai-op-tile__head">
                                         <span class="ai-op-tile__icon"><i class="bi @(pending ? "bi-diagram-3" : "bi-shield-check")" aria-hidden="true"></i></span>
                                         <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : "Merge " + AuthorizationState(authorization.State))</div>
-                                            <div class="ai-op-tile__title">@MergeTitle(authorization.ContextId)</div>
+                                            <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : (authorization.OnlyRemovesFeature ? "Removal " : "Merge ") + AuthorizationState(authorization.State))</div>
+                                            <div class="ai-op-tile__title">@(authorization.OnlyRemovesFeature ? "Remove Feature" : MergeTitle(authorization.ContextId))</div>
                                         </div>
                                         @if (!pending)
                                         {
                                             <div class="ai-op-tile__actions">
                                                 <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
-                                                        title="Stops the run before its next merge"
+                                                        title="@StopsBefore(authorization)"
                                                         @onclick="() => DecideAsync(() => Controls.RevokeMergeAsync(authorization.AuthorizationId), approved: false)">Revoke</button>
                                             </div>
                                         }
@@ -152,20 +152,22 @@
                                     {
                                         @* Approved: the person has read it; it stays one line until opened, with Revoke in the header. *@
                                         <details class="ai-op-tile__approved">
-                                            <summary title="Revoking stops the run before its next merge">What you approved</summary>
+                                            <summary title="@("Revoking: " + StopsBefore(authorization))">What you approved</summary>
                                             <pre class="ai-op-tile__summary gm-thin-scrollbar">@authorization.Summary</pre>
                                         </details>
                                     }
                                     @if (pending)
                                     {
-                                        <p class="ai-op-tile__note">Approving allows one run of up to @authorization.MaxWaves waves for 4 hours; you can revoke it at any time.</p>
+                                        <p class="ai-op-tile__note">@(authorization.OnlyRemovesFeature
+                                            ? "Approving allows this one removal; nothing is merged."
+                                            : $"Approving allows one run of up to {authorization.MaxWaves} waves for 4 hours; you can revoke it at any time.")</p>
                                     }
                                     @if (pending)
                                     {
                                     <div class="ai-op-tile__footer">
                                         @if (confirming == authorization.AuthorizationId)
                                         {
-                                            <span class="ai-op-tile__confirm">Approve this merge?</span>
+                                            <span class="ai-op-tile__confirm">@(authorization.OnlyRemovesFeature ? "Remove this Feature?" : "Approve this merge?")</span>
                                             <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => confirming = null">Cancel</button>
                                             <button type="button" class="btn btn-danger text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ApproveMergeAsync(authorization.AuthorizationId), approved: true)">Yes, approve</button>
                                         }
@@ -633,6 +635,9 @@
     /// <summary>Merge Workspace for the main checkouts' pull requests, Merge Feature for a Feature's.</summary>
     private string MergeTitle(int contextId) =>
         view.ContextNames.TryGetValue(contextId, out var name) && name == AiOperationsView.WorkspaceContextName ? "Merge Workspace" : "Merge Feature";
+
+    private static string StopsBefore(MergeAuthorization authorization) =>
+        authorization.OnlyRemovesFeature ? "Stops the run if the removal has not started" : "Stops the run before its next merge";
 
     private string? TilePlace(OperationScope scope) => TilePlace(scope.WorkspaceId, scope.ContextId?.Value);
 

@@ -130,6 +130,15 @@ public sealed class MergeWrapEngineTests
             Log.Add("remove");
             return Task.FromResult(RemovalAnswer);
         }
+
+        public Task<LeftoverFeaturePlan> ReviewLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+            Task.FromResult(new LeftoverFeaturePlan(null, [], false));
+
+        public Task<WrapRemoval> RemoveLeftoverFeatureAsync(WorkspaceFeatureContextId contextId, LeftoverFeatureRemoval authorized, CancellationToken cancellationToken)
+        {
+            Log.Add($"remove leftover {authorized.DeleteRemoteBranches}");
+            return Task.FromResult(RemovalAnswer);
+        }
     }
 
     private static WorkspaceMergeOperations Engine(Fakes fakes) =>
@@ -378,6 +387,23 @@ public sealed class MergeWrapEngineTests
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
         Assert.Contains("2 pull requests were merged", result.Summary);
         Assert.Contains(result.Targets, t => t.Message == "Kept: uncommitted changes.");
+    }
+
+    /// <summary>The run of a leftover Feature is only its removal, and it still needs the authorization at that moment.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("A person revoked it.")]
+    public async Task A_leftover_feature_run_only_removes_and_never_after_the_authorization_ended(string? ended)
+    {
+        var fakes = new Fakes();
+        var run = new MergeRun(WorkspaceId, FeatureContext, new HashSet<int>(), new Dictionary<int, MergeMethod>(), 10, false,
+            _ => Task.FromResult(ended), RemoveFeature: true, Leftover: new LeftoverFeatureRemoval(true));
+
+        var result = await Engine(fakes).RunAsync(run, null, CancellationToken.None);
+
+        Assert.Equal(ended is null ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Equal(ended is null ? ["remove leftover True"] : [], fakes.Log);
+        Assert.Contains(ended ?? "The Feature was removed.", result.Summary);
     }
 
     [Fact]
