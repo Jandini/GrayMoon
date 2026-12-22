@@ -102,9 +102,11 @@ public sealed record DocumentChange(
 }
 
 /// <summary>What Git knows about the markdown files of a context: read from the stored projection, never from Git.</summary>
+/// <param name="NewestStatusUtcTicks">When the Worker read the newest stored Git status of these repositories, UTC ticks of its clock; null when none is stored.</param>
 public sealed record DocumentGitOverlay(
     IReadOnlyList<DocumentRepositoryRoot> Repositories,
-    IReadOnlyList<DocumentChange> Changes)
+    IReadOnlyList<DocumentChange> Changes,
+    long? NewestStatusUtcTicks = null)
 {
     public static DocumentGitOverlay Empty { get; } = new([], []);
 }

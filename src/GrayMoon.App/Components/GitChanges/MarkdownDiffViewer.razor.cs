@@ -29,6 +29,11 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
 
     [Parameter] public EventCallback OnGoBack { get; set; }
 
+    /// <summary>
+    /// Raised when an update that <see cref="UpdateHtmlAsync"/> refused because of selected text can be shown now.
+    /// </summary>
+    [Parameter] public EventCallback OnUpdateWanted { get; set; }
+
     private readonly string _elementId = $"markdown-diff-viewer-{Guid.NewGuid():N}";
     private IJSObjectReference? _module;
     private DotNetObjectReference<MarkdownDiffViewer>? _dotNetRef;
@@ -62,6 +67,11 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
     public Task OpenLinkAsync(string href) =>
         _disposed ? Task.CompletedTask : InvokeAsync(() => OnOpenLink.InvokeAsync(href));
 
+    /// <summary>Invoked by the script when the selection that held up an update is gone.</summary>
+    [JSInvokable]
+    public Task ResumeUpdateAsync() =>
+        _disposed ? Task.CompletedTask : InvokeAsync(() => OnUpdateWanted.InvokeAsync());
+
     /// <param name="html">The rendered document.</param>
     /// <param name="headingId">Heading to scroll to once the document and its diagrams are drawn; null for none.</param>
     /// <param name="positionKey">
@@ -87,6 +97,35 @@ public sealed partial class MarkdownDiffViewer : IAsyncDisposable
         catch (InvalidOperationException)
         {
         }
+    }
+
+    /// <summary>
+    /// Shows a new version of the document on screen: only the blocks that changed are replaced, and the text the
+    /// user reads does not move. <see cref="SetHtmlAsync"/> must have shown the document under the same name.
+    /// </summary>
+    /// <returns>
+    /// False when the document does not show this version: another one was set meanwhile, or the user has text
+    /// selected that would be lost (<see cref="OnUpdateWanted"/> follows when the selection is gone).
+    /// </returns>
+    public async Task<bool> UpdateHtmlAsync(string html, string positionKey)
+    {
+        if (!await EnsureReadyAsync())
+        {
+            return false;
+        }
+
+        try
+        {
+            return await _module!.InvokeAsync<bool>("updateHtml", _elementId, html, positionKey);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        return false;
     }
 
     /// <summary>Scrolls the document that is shown to one of its headings.</summary>

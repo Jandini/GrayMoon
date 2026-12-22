@@ -306,7 +306,7 @@ public sealed class MarkdownPreviewLinkTests
         var inline = Function("renderMermaidIn");
         Assert.Contains("openSafeLinks(host);", inline);
         Assert.Contains("onLink: (anchor) => activateLink(entry, anchor),", inline);
-        Assert.Contains("onExpand: () => openMermaidLightbox(entry, source, title),", inline);
+        Assert.Contains("onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap)),", inline);
 
         var lightbox = Function("openMermaidLightbox");
         Assert.Contains("openSafeLinks(host);", lightbox);

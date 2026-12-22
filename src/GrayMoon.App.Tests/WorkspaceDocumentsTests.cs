@@ -890,6 +890,7 @@ public sealed class WorkspaceDocumentsOperationsTests
         await using var ctx = await GitChangesTestDbContext.CreateAsync();
         var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
         var handler = GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>());
+        var scannedAt = new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero).AddTicks(1234567);
         await handler.HandleAsync(new GitChangesSnapshotNotification
         {
             WorkspaceId = ctx.WorkspaceId,
@@ -899,7 +900,7 @@ public sealed class WorkspaceDocumentsOperationsTests
                 Version = 1,
                 BranchName = "main",
                 HeadCommit = "abc123",
-                ScannedAt = DateTimeOffset.UtcNow,
+                ScannedAt = scannedAt,
                 Changes =
                 [
                     new GitChangeEntry { Path = "docs/design.md", WorktreeChange = GitChangeKind.Modified },
@@ -925,11 +926,14 @@ public sealed class WorkspaceDocumentsOperationsTests
         Assert.Equal("graymoon-api", repository.RelativePrefix);
         Assert.True(repository.HasStoredStatus);
         Assert.Equal(["docs/RULES.MDC", "docs/design.md"], overlay.Changes.Select(c => c.RepositoryPath).Order(StringComparer.Ordinal));
+        // The Worker's time of the status, to the tick: it is compared with the start of a document scan.
+        Assert.Equal(scannedAt.UtcTicks, overlay.NewestStatusUtcTicks);
 
         // Another context of the same Workspace has no stored status: its files are "unknown", and it sees no change.
         var other = await operations.GetGitOverlayAsync(ctx.WorkspaceId, new WorkspaceFeatureContextId(contextId + 1000), CancellationToken.None);
         Assert.False(Assert.Single(other.Repositories).HasStoredStatus);
         Assert.Empty(other.Changes);
+        Assert.Null(other.NewestStatusUtcTicks);
     }
 
     [Fact]
