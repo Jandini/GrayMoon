@@ -345,10 +345,12 @@ public sealed class WorkspaceDocumentsLayoutTests
     /// <summary>The body of a member of the reading half of the page.</summary>
     private static string ReadingMember(string signature)
     {
-        var start = Reading.IndexOf(signature, StringComparison.Ordinal);
+        // The checkout has CRLF on Windows and LF on Linux.
+        var reading = Reading.ReplaceLineEndings("\n");
+        var start = reading.IndexOf(signature, StringComparison.Ordinal);
         Assert.True(start >= 0, $"Expected {signature} in WorkspaceDocuments.Reading.cs.");
-        var end = Reading.ReplaceLineEndings("\r\n").IndexOf("\r\n    }\r\n", start, StringComparison.Ordinal);
-        return Reading[start..end];
+        var end = reading.IndexOf("\n    }\n", start, StringComparison.Ordinal);
+        return reading[start..end];
     }
 
     /// <summary>A document that changes on disk is reloaded without the loading panel, and not at all when it reads the same.</summary>
