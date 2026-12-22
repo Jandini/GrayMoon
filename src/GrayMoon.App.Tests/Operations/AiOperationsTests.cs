@@ -31,6 +31,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"graymoon-ai-ops-{Guid.NewGuid():N}.db");
     private readonly ManualClock _clock = new();
+    private McpCiWaits _ciWaits = null!;
     private ServiceProvider _provider = null!;
     private IDbContextFactory<AppDbContext> _factory = null!;
     private OperationJournal _journal = null!;
@@ -49,6 +50,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         await using (var db = await _factory.CreateDbContextAsync())
             await db.Database.CreateSchemaAsync();
 
+        _ciWaits = new McpCiWaits(_clock);
         _journal = new OperationJournal(_factory, _clock, NullLogger<OperationJournal>.Instance);
         _holds = new OperationHoldStore(_factory, _clock, NullLogger<OperationHoldStore>.Instance);
         _approvals = new OperationApprovalStore(_factory, _holds, _clock);
@@ -69,7 +71,76 @@ public sealed class AiOperationsTests : IAsyncLifetime
     }
 
     private AiOperationsControls Controls() =>
-        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _factory);
+        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _ciWaits, _factory);
+
+    private static readonly McpCaller Waiter = new(7, "Example agent", McpCapabilities.Read);
+
+    private static OperationRepositoryProgress CiRow(string name, int passed = 0, int failed = 0, int running = 0) =>
+        OperationRepositoryProgress.Checks(name, null, "aaa", passed, failed, running);
+
+    /// <summary>
+    /// Regression (2026-12-22): an agent waited minutes for CI through gm_ci while GrayMoon showed no activity. The wait
+    /// is listed, lights the dot of its own Workspace as running, and is no operation.
+    /// </summary>
+    [Fact]
+    public async Task An_agents_CI_wait_is_listed_and_counts_as_running_in_its_Workspace_only()
+    {
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+
+        var call = _ciWaits.Begin(Waiter, WorkspaceId, ContextA.Value, [CiRow("web", running: 1), CiRow("api", passed: 1)]);
+
+        var view = await controls.LoadAsync();
+        var wait = Assert.Single(view.CiWaits);
+        Assert.Equal(("Example agent", WorkspaceId, ContextA.Value), (wait.ClientLabel, wait.WorkspaceId, wait.ContextId));
+        Assert.Equal((1, 2), (wait.Progress.Wait!.Found, wait.Progress.Wait.Needed));
+        Assert.Empty(view.Active);
+        Assert.Empty(view.Recent);
+        Assert.Equal((0, 1), (view.Attention(WorkspaceId).NeedsPerson, view.Attention(WorkspaceId).Running));
+        Assert.Equal(0, view.Attention(OtherWorkspaceId).Running);
+        Assert.Equal(1, changes);
+
+        // A poll that found nothing new makes no page read again.
+        call.Report([CiRow("web", running: 1)]);
+        Assert.Equal(1, changes);
+        call.Report([CiRow("web", passed: 1)]);
+        Assert.Equal(2, changes);
+
+        call.Dispose();
+        Assert.Equal(3, changes);
+        Assert.Empty((await controls.LoadAsync()).CiWaits);
+    }
+
+    [Fact]
+    public void Repeated_and_parallel_CI_waits_of_one_agent_share_an_entry_until_it_stops_asking()
+    {
+        var started = _clock.GetUtcNow();
+        var first = _ciWaits.Begin(Waiter, WorkspaceId, ContextA.Value, [CiRow("web", running: 1)]);
+        var parallel = _ciWaits.Begin(Waiter, WorkspaceId, ContextA.Value, [CiRow("api", running: 1)]);
+        Assert.Equal(2, Assert.Single(_ciWaits.List()).Progress.Repositories!.Count);
+        using (_ciWaits.Begin(Waiter, WorkspaceId, ContextB.Value, [CiRow("web", running: 1)]))
+        using (_ciWaits.Begin(Waiter with { GrantId = 8 }, WorkspaceId, ContextA.Value, [CiRow("web", running: 1)]))
+            Assert.Equal(3, _ciWaits.List().Count);
+
+        parallel.Dispose();
+        Assert.Single(_ciWaits.List());
+        first.ExpectNextCall();
+        first.Dispose();
+        first.Dispose();
+
+        // The next call comes within the grace and carries the entry on; the old timer no longer ends it.
+        _clock.Advance(McpCiWaits.NextCallGrace - TimeSpan.FromSeconds(1));
+        var next = _ciWaits.Begin(Waiter, WorkspaceId, ContextA.Value, [CiRow("web", running: 1)]);
+        _clock.Advance(McpCiWaits.NextCallGrace * 2);
+        Assert.Equal(started, Assert.Single(_ciWaits.List()).StartedAt);
+
+        next.ExpectNextCall();
+        next.Dispose();
+        Assert.Single(_ciWaits.List());
+        _clock.Advance(McpCiWaits.NextCallGrace);
+        Assert.Empty(_ciWaits.List());
+    }
 
     private static TaskCompletionSource Latch() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -439,7 +439,9 @@ public sealed class WorkspaceMergeOperations(
             var highestLevel = plan.Targets.Select(plan.WaveOf).Where(w => w is not null).Select(w => w!.Value).DefaultIfEmpty(level).Max();
             var waitStart = clock.GetUtcNow();
             var deadline = waitStart + _timing.ReadinessTimeout;
-            var checksProgress = new ChecksWaitProgress(progress, OperationStage.Level(level, highestLevel), waitStart, deadline);
+            // Without dependency levels there is one wave, so "Level 1 of 1" would say nothing: the report has no stage.
+            var stage = plan.UsesDependencyLevels ? OperationStage.Level(level, highestLevel) : null;
+            var checksProgress = new ChecksWaitProgress(progress, stage, waitStart, deadline);
             checksProgress.Seed(current.Select(t => (t.RepositoryName, t.PullRequestNumber, t.HeadCommit)));
             var notReady = await WaitUntilLevelReadyAsync(run.WorkspaceId, current, deadline, progress, checksProgress, cancellationToken);
             if (notReady.Count > 0)
@@ -796,7 +798,10 @@ public sealed class WorkspaceMergeOperations(
             case MergeChecksState.Failed:
                 checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, checks.Failed, checks.Running);
                 return new(false, $"CI failed on {Short(target.HeadCommit)} ({checks.Detail}).", null, true);
-            case MergeChecksState.Passed or MergeChecksState.NoChecks or MergeChecksState.NotGated:
+            case MergeChecksState.NoChecks or MergeChecksState.NotGated:
+                checksProgress.SetNoChecks(target.RepositoryName, target.PullRequestNumber, target.HeadCommit);
+                return new(true, null, null, true);
+            case MergeChecksState.Passed:
                 checksProgress.Update(target.RepositoryName, target.PullRequestNumber, target.HeadCommit, checks.Passed, 0, 0);
                 return new(true, null, null, true);
             case null:

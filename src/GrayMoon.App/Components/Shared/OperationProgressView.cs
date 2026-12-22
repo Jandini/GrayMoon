@@ -163,6 +163,7 @@ public static class OperationProgressView
         OperationRepositoryPhase.WaitingForChecks => "waiting for CI",
         OperationRepositoryPhase.ChecksPassed => "CI passed",
         OperationRepositoryPhase.ChecksFailed => "CI failed",
+        OperationRepositoryPhase.NoChecks => "no CI",
         OperationRepositoryPhase.Merging => "merging",
         OperationRepositoryPhase.Merged => "merged",
         OperationRepositoryPhase.Failed => "failed",

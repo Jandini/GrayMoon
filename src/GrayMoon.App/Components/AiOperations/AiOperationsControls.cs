@@ -21,6 +21,9 @@ public sealed record AiOperationsView(
     IReadOnlyDictionary<int, string> ContextNames,
     IReadOnlyDictionary<int, string> ClientNames)
 {
+    /// <summary>Agents waiting for CI through <c>gm_ci</c>: reads, so they are no operations and cannot be aborted.</summary>
+    public IReadOnlyList<McpCiWaitView> CiWaits { get; init; } = [];
+
     /// <summary>The name <see cref="ContextNames"/> gives a Workspace's own context (its main checkouts).</summary>
     public const string WorkspaceContextName = "Workspace";
 
@@ -33,7 +36,7 @@ public sealed record AiOperationsView(
     /// <summary>
     /// What the Agents navigation dot shows. <paramref name="workspaceId"/> limits it to one Workspace (the Workspace
     /// menu); null counts every Workspace (the main menu). Items that need a person are requests to approve, merge
-    /// authorizations to decide, holds to resume and operations to review after a restart. Running AI work needs
+    /// authorizations to decide, holds to resume and operations to review after a restart. Running AI work, a wait for CI included, needs
     /// no person and is counted apart.
     /// </summary>
     public AiOperationsAttention Attention(int? workspaceId)
@@ -46,7 +49,7 @@ public sealed record AiOperationsView(
             .Concat(NeedsReview.Select(r => r.Scope.WorkspaceId))
             .Where(InScope)
             .ToList();
-        var running = Active.Count(s => InScope(s.Scope.WorkspaceId));
+        var running = Active.Count(s => InScope(s.Scope.WorkspaceId)) + CiWaits.Count(w => InScope(w.WorkspaceId));
         var workspaces = needsPerson.Distinct()
             .Select(id => WorkspaceNames.TryGetValue(id, out var name) ? name : $"Workspace {id}")
             .Order(StringComparer.OrdinalIgnoreCase)
@@ -82,7 +85,7 @@ public sealed record AiOperationsAttention(int NeedsPerson, int Running, IReadOn
 /// Nothing here starts, retries or resumes AI work: Resume only releases a hold.
 /// <para>
 /// One instance per circuit. <see cref="Changed"/> is raised when an approval, authorization or hold changes and when
-/// an AI operation starts, changes execution state or settles; progress ticks do not raise it, so an open page or the
+/// an AI operation starts, changes execution state or settles, or an agent's wait for CI starts, changes or ends; progress ticks do not raise it, so an open page or the
 /// navigation count re-reads only on real changes.
 /// </para>
 /// </summary>
@@ -99,6 +102,7 @@ public sealed class AiOperationsControls : IDisposable
     private readonly OperationHoldStore _holds;
     private readonly OperationJournal _journal;
     private readonly McpGrantStore _grants;
+    private readonly McpCiWaits _ciWaits;
     private readonly ILogger<AiOperationsControls> _logger;
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly ConcurrentDictionary<OperationId, ExecutionState> _seen = new();
@@ -110,10 +114,12 @@ public sealed class AiOperationsControls : IDisposable
         OperationHoldStore holds,
         OperationJournal journal,
         McpGrantStore grants,
+        McpCiWaits ciWaits,
         IDbContextFactory<AppDbContext> dbContextFactory,
         ILogger<AiOperationsControls>? logger = null)
     {
         _grants = grants;
+        _ciWaits = ciWaits;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<AiOperationsControls>.Instance;
         _coordinator = coordinator;
         _approvals = approvals;
@@ -125,6 +131,7 @@ public sealed class AiOperationsControls : IDisposable
         _approvals.Changed += RaiseChanged;
         _authorizations.Changed += RaiseChanged;
         _holds.Changed += RaiseChanged;
+        _ciWaits.Changed += RaiseChanged;
     }
 
     /// <summary>Raised on a background thread; a component applies it inside <c>InvokeAsync</c>.</summary>
@@ -154,7 +161,7 @@ public sealed class AiOperationsControls : IDisposable
         foreach (var snapshot in active)
             _seen[snapshot.Id] = snapshot.State;
 
-        return new AiOperationsView(active, approvals, authorizations, holds, needsReview, recent, workspaceNames, contextNames, clientNames);
+        return new AiOperationsView(active, approvals, authorizations, holds, needsReview, recent, workspaceNames, contextNames, clientNames) { CiWaits = _ciWaits.List() };
     }
 
     /// <summary>
@@ -263,5 +270,6 @@ public sealed class AiOperationsControls : IDisposable
         _approvals.Changed -= RaiseChanged;
         _authorizations.Changed -= RaiseChanged;
         _holds.Changed -= RaiseChanged;
+        _ciWaits.Changed -= RaiseChanged;
     }
 }

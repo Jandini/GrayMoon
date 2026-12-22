@@ -231,7 +231,7 @@
                     </section>
                 }
 
-                @if (Tiles.Active.Count > 0)
+                @if (Tiles.Active.Count > 0 || Tiles.CiWaits.Count > 0)
                 {
                     <section aria-label="Running operations">
                         <div class="ai-ops-tiles">
@@ -280,6 +280,39 @@
                                     @* Always present and one line high, so the tile keeps its height whatever the report holds. *@
                                     <div class="ai-op-tile__fields">
                                         <ProgressFields Progress="report" />
+                                    </div>
+                                    <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
+                                </article>
+                            }
+
+                            @* An agent's gm_ci wait: only a read, so it has no Abort and leaves no row in Recent. *@
+                            @foreach (var wait in Tiles.CiWaits)
+                            {
+                                var waitScope = OperationScope.Context(wait.WorkspaceId, new WorkspaceFeatureContextId(wait.ContextId));
+                                <article class="ai-op-tile ai-op-tile--running" @key="(wait.GrantId, wait.ContextId)">
+                                    <div class="ai-op-tile__head">
+                                        <span class="ai-op-tile__icon">
+                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                        </span>
+                                        <div class="ai-op-tile__heading">
+                                            <div class="ai-op-tile__kind">Running</div>
+                                            <div class="ai-op-tile__title">Check CI</div>
+                                        </div>
+                                    </div>
+                                    <div class="ai-op-tile__meta">
+                                        @if (TilePlace(waitScope) is { } waitPlace)
+                                        {
+                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(waitScope)">@waitPlace</a></span>
+                                        }
+                                        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@wait.ClientLabel</span>
+                                        <span title="@FullTime(wait.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(wait.StartedAt)</span>
+                                        <span title="Waiting for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="wait.StartedAt" /></span>
+                                    </div>
+                                    <div class="ai-op-tile__progress-text" title="@string.Join('\n', OperationProgressView.RepositoryLines(wait.Progress))">
+                                        <span>@OperationProgressView.Message(wait.Progress)</span>
+                                    </div>
+                                    <div class="ai-op-tile__fields">
+                                        <ProgressFields Progress="wait.Progress" />
                                     </div>
                                     <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
                                 </article>
@@ -422,6 +455,7 @@
                 _tiles = view with
                 {
                     Active = view.Active.Where(o => o.Scope.WorkspaceId == WorkspaceId).ToList(),
+                    CiWaits = view.CiWaits.Where(w => w.WorkspaceId == WorkspaceId).ToList(),
                     Approvals = view.Approvals.Where(a => a.Scope.WorkspaceId == WorkspaceId).ToList(),
                     Authorizations = view.Authorizations.Where(a => a.WorkspaceId == WorkspaceId).ToList(),
                     Holds = view.Holds.Where(h => h.WorkspaceId == WorkspaceId).ToList(),
@@ -436,7 +470,7 @@
     private int DecisionCount => Tiles.Approvals.Count + Tiles.Authorizations.Count(a => a.State == MergeAuthorizationState.Pending);
 
     private bool HasAttention =>
-        Tiles.Active.Count > 0 || Tiles.Approvals.Count > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0;
+        Tiles.Active.Count > 0 || Tiles.CiWaits.Count > 0 || Tiles.Approvals.Count > 0 || Tiles.Authorizations.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0;
 
     /// <summary>The Where column is shown only on <c>/ai-operations</c>; inside a Workspace the grid shows only its own work.</summary>
     private bool ShowWhere => WorkspaceId <= 0;

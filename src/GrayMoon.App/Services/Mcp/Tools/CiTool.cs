@@ -38,6 +38,7 @@ public sealed class CiTool(
     IWorkspaceCiProviderResolver providers,
     IOptions<WorkspaceOptions> options,
     McpCiWait ciWait,
+    McpCiWaits ciWaits,
     ILogger<CiTool> logger,
     IWorkerSyncNotificationBarrier? syncNotifications = null) : IMcpTool
 {
@@ -94,19 +95,42 @@ public sealed class CiTool(
         // A read only repository is not the user's work; its CI is reported only when it is named.
         var rows = repositories.Where(r => ids is not null || !r.IsReadOnly).Select(Start).ToList();
         rows = await ReadAsync(provider, rows, _ => true, cancellationToken);
-        if (call.Arguments.BoolOrNull("wait") == true)
+        // Shown on the Agents page while it goes on, also while the logs of a failure are read below.
+        using var shown = call.Arguments.BoolOrNull("wait") == true && rows.Any(r => r.IsPending) && !rows.Any(r => r.IsFailed)
+            ? ciWaits.Begin(call.Caller, workspaceId, context.ContextId, Shown(rows))
+            : null;
+        if (shown is not null)
         {
             // The first failure ends the wait: it can be worked on while the others still run.
             while (rows.Any(r => r.IsPending) && !rows.Any(r => r.IsFailed) && Stopwatch.GetElapsedTime(started) + ciWait.Interval <= ciWait.Limit)
             {
                 await Task.Delay(ciWait.Interval, cancellationToken);
                 rows = await ReadAsync(provider, rows, r => r.IsPending, cancellationToken);
+                shown.Report(Shown(rows));
             }
+
+            if (rows.Any(r => r.IsPending) && !rows.Any(r => r.IsFailed))
+                shown.ExpectNextCall();
         }
 
         var failures = await FailuresAsync(provider, rows, cancellationToken);
         return Answer(context, provider.Kind, rows, failures);
     }
+
+    /// <summary>The rows CI answered for, as the Agents page counts them; one it did not answer for is left out.</summary>
+    private static IEnumerable<OperationRepositoryProgress> Shown(IEnumerable<Row> rows) =>
+        from row in rows
+        where row.Status is { State: not CiState.Unknown }
+        let runs = row.Status!.Runs
+        let phase = row.Status.State switch
+        {
+            CiState.None => OperationRepositoryPhase.NoChecks,
+            CiState.Passed or CiState.Skipped => OperationRepositoryPhase.ChecksPassed,
+            CiState.Failed or CiState.Cancelled => OperationRepositoryPhase.ChecksFailed,
+            _ => OperationRepositoryPhase.WaitingForChecks,
+        }
+        select new OperationRepositoryProgress(row.Repository.Name, phase, null, row.Query?.Commit,
+            runs.Count(r => r.State == CiState.Passed), runs.Count(r => r.State == CiState.Failed), runs.Count(r => CiStates.IsPending(r.State)));
 
     /// <summary>What is known before CI is asked: which commit to ask about, or why there is none.</summary>
     private static Row Start(McpRepositoryRow r)
