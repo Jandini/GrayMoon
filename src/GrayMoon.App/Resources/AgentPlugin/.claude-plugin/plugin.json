@@ -1,6 +1,6 @@
 {
   "name": "graymoon",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Seven GrayMoon skills for multi-repository workspace, feature, changes, CI, publishing, merging and recovery.",
   "author": {
     "name": "GrayMoon"

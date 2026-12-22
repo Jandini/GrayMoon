@@ -2,7 +2,7 @@
 name: graymoon-ci
 description: Check CI for the repositories of a GrayMoon Workspace or Feature in one call and find out why a build failed. Use after a push, or when the user asks whether CI, the build or the pipeline is green, or why it is red.
 metadata:
-  graymoon-bundle: "17"
+  graymoon-bundle: "18"
 ---
 # CI results
 
