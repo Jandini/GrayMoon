@@ -591,8 +591,8 @@
     /// for them yet, so the generic Active headline would be misleading ("hasn't been merged" implies
     /// one exists to merge).
     /// </summary>
-    private bool HasOutgoingCommitsWithoutPullRequest =>
-        _plan?.Repositories.Any(r => (r.AheadOfDefault ?? 0) > 0 && r.PullRequestNumber is null or 0) == true;
+    internal static bool HasCommitsWithoutPullRequest(RemoveFeaturePlan plan) =>
+        plan.Repositories.Any(r => r.HasOwnCommitsNotOnDefault && r.PullRequestNumber is null or 0);
 
     private bool AllPullRequestsMerged =>
         _plan?.Repositories.Any(r => r.PullRequestNumber is > 0) == true
@@ -603,7 +603,7 @@
     {
         get
         {
-            if (_plan?.Classification == RemoveFeatureClassification.Active && HasOutgoingCommitsWithoutPullRequest)
+            if (_plan?.Classification == RemoveFeatureClassification.Active && HasCommitsWithoutPullRequest(_plan))
                 return "Some repositories have commits that are not in a pull request yet.";
 
             // Completed only describes pull-request state (merged, or never opened). A Feature can be

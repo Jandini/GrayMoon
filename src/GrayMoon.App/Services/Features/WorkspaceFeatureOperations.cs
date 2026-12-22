@@ -703,7 +703,9 @@ public sealed partial class WorkspaceFeatureOperations(
                         WorktreeExists = disk.Exists,
                         WorktreeStatusUnknown = disk.StatusUnknown,
                         BranchName = state?.BranchName ?? (row.IsDetached ? null : info.FeatureName),
-                        HeadCommit = live.HeadCommit ?? state?.HeadCommit,
+                        // Without a Feature branch the live HEAD alone tells whether commits were added there
+                        // (IsUnchangedDetachedCheckout); the recorded commit must not stand in for it.
+                        HeadCommit = live.HeadCommit ?? (row.IsDetached ? null : state?.HeadCommit),
                         HasUncommittedChanges = live.HasUncommittedChanges,
                         HasStagedChanges = live.HasStagedChanges,
                         HasConflicts = live.HasConflicts,
@@ -718,6 +720,7 @@ public sealed partial class WorkspaceFeatureOperations(
                         LockReason = disk.LockReason,
                         Warning = ComposeRemoveWarning(row, live, disk),
                         IsReferenceSnapshot = row.IsReferenceSnapshot,
+                        IsPinnedToTag = row.PinnedTag != null,
                         BaseCommitSha = row.BaseCommitSha,
                         FeatureBranchName = featureBranchName,
                         CheckedOutBranch = checkedOutBranch,
