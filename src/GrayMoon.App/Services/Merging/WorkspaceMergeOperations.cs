@@ -28,6 +28,7 @@ public sealed record MergeTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 /// when the authorization is no longer active. When nothing is left to merge in the Workspace context, every other
 /// repository still on the merged branch returns to the default branch, lowest level first. With no pull request at
 /// all, the run is only that return: the branches are then the ones the repositories are on (<see cref="MergePlan.Branches"/>).
+/// In a Feature with nothing left to merge, <see cref="MergeRun.RemoveFeature"/> removes the Feature when nothing can be lost.
 /// <para>
 /// A Workspace without a dependency graph (the Basic profile, <see cref="MergePlan.UsesDependencyLevels"/> false) has no
 /// levels: every pull request merges in one wave, with no return before it and no Update and Push, under the same
@@ -359,6 +360,8 @@ public sealed class WorkspaceMergeOperations(
                 var done = merged == 0 ? "Nothing was left to merge." : $"{merged} pull requests were merged in {wave - 1} waves.";
                 if (wrapPlan is { Merge.IsWorkspaceContext: false })
                     return await FinishFeatureWrapAsync(wrapPlan, done, wave - 1);
+                if (!plan.IsWorkspaceContext && run.RemoveFeature)
+                    return await RemoveFinishedFeatureAsync(done, wave - 1);
                 if (!plan.IsWorkspaceContext || !run.ReturnToDefault)
                     return Stop(OperationOutcomeStatus.Succeeded, done, wave - 1);
                 return await ReturnTheRestAsync(plan, mergedBranches, done, wave - 1);
@@ -638,6 +641,13 @@ public sealed class WorkspaceMergeOperations(
                 }
             }
 
+            return await RemoveFinishedFeatureAsync(done, waves);
+        }
+
+        // The last step of a Feature's run, with or without the wrap: the approval of the merge covers the removal, which
+        // reads the Remove dialog's review now and keeps the whole Feature when anything could be lost.
+        async Task<MergeRunResult> RemoveFinishedFeatureAsync(string done, int waves)
+        {
             if (await run.CheckAuthorization(cancellationToken) is { } stopped)
                 return Stop(OperationOutcomeStatus.Blocked, $"{done} {stopped} The Feature was kept.", waves);
             progress.Report("Removing the Feature");

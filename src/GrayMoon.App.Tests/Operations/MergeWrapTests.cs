@@ -320,6 +320,66 @@ public sealed class MergeWrapEngineTests
         Assert.Contains(result.Targets, t => t.Message == "Kept: worktree locked.");
     }
 
+    private static async Task<MergeRunResult> MergeFeatureAsync(Fakes fakes, int maxWaves = 10, Func<string?>? authorization = null)
+    {
+        fakes.Repos[2] = fakes.Repos[2] with { PullRequestNumber = 12, PullRequestState = "open" };
+        var run = new MergeRun(WorkspaceId, FeatureContext, new HashSet<int> { 1, 2 }, TestMergeMethods.Methods([1, 2], MergeMethod.Squash), maxWaves, false,
+            _ => Task.FromResult(authorization?.Invoke()), RemoveFeature: true);
+        return await Engine(fakes).RunAsync(run, null, CancellationToken.None);
+    }
+
+    /// <summary>Regression (2026-12-22): a plain merge run of a Feature left the finished Feature for a person to remove.</summary>
+    [Fact]
+    public async Task A_complete_merge_of_a_feature_removes_it_last_without_touching_the_main_checkouts()
+    {
+        var fakes = new Fakes();
+
+        var result = await MergeFeatureAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
+        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "remove"], fakes.Log);
+        Assert.Contains("2 pull requests were merged in 2 waves. The Feature was removed.", result.Summary);
+    }
+
+    [Fact]
+    public async Task A_feature_merge_that_stops_with_a_pull_request_open_keeps_the_feature()
+    {
+        var fakes = new Fakes();
+
+        var result = await MergeFeatureAsync(fakes, maxWaves: 1);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.DoesNotContain("remove", fakes.Log);
+    }
+
+    [Fact]
+    public async Task A_feature_merge_whose_authorization_was_revoked_after_the_last_merge_keeps_the_feature()
+    {
+        var fakes = new Fakes();
+
+        var result = await MergeFeatureAsync(fakes, authorization: () => fakes.Log.Contains("merge 2") ? "A person revoked it." : null);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Contains("The Feature was kept", result.Summary);
+        Assert.DoesNotContain("remove", fakes.Log);
+    }
+
+    [Fact]
+    public async Task A_merged_feature_whose_removal_could_lose_work_is_kept_and_named()
+    {
+        var fakes = new Fakes
+        {
+            RemovalAnswer = new(false, "The Feature was kept, because removing it could lose work; a person removes it in GrayMoon.",
+                [new OperationTargetResult("example-core", OperationOutcomeStatus.Skipped, "Kept: uncommitted changes.")]),
+        };
+
+        var result = await MergeFeatureAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Contains("2 pull requests were merged", result.Summary);
+        Assert.Contains(result.Targets, t => t.Message == "Kept: uncommitted changes.");
+    }
+
     [Fact]
     public async Task The_main_checkouts_open_merge_and_return_to_default_without_pulling_or_removing_anything()
     {

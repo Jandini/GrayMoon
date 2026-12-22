@@ -11,7 +11,8 @@ namespace GrayMoon.Application.Merging;
 /// Every merge is checked again just before it (live head equal to the context's pushed head, a clean mergeable state)
 /// and sends the expected head to the provider. Nothing is bypassed.
 /// <para>
-/// In a Feature nothing is deleted; the finished Feature is removed afterwards. In the Workspace context (the main
+/// In a Feature the merges delete nothing; when nothing is left to merge, a run with
+/// <see cref="MergeRun.RemoveFeature"/> removes the finished Feature, only when nothing can be lost. In the Workspace context (the main
 /// checkouts) a merged producer's version is only known once its checkout is on the default branch, so every merged
 /// repository returns to the default branch right after its wave, and when nothing is left to merge every other
 /// repository still on the merged branch returns too. Before each wave's Update and Push, the repositories at or
@@ -192,6 +193,8 @@ public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targe
 /// <param name="CheckAuthorization">Null while the authorization is still active, else the reason it is not.</param>
 /// <param name="Wrap">The whole wrap (<see cref="WrapPlan"/>): open the missing pull requests first, in a Feature pull
 /// the main checkouts on the base after each wave, and the follow-up at the end.</param>
+/// <param name="RemoveFeature">A Feature: when nothing is left to merge, it is removed last, only when nothing can be lost.
+/// A wrap does this without it. Never set for a run that leaves pull requests open.</param>
 public sealed record MergeRun(
     int WorkspaceId,
     WorkspaceFeatureContextId ContextId,
@@ -200,7 +203,8 @@ public sealed record MergeRun(
     int MaxWaves,
     bool ReturnToDefault,
     Func<CancellationToken, Task<string?>> CheckAuthorization,
-    bool Wrap = false);
+    bool Wrap = false,
+    bool RemoveFeature = false);
 
 public sealed record MergeRunResult(
     OperationOutcomeStatus Status,
