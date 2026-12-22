@@ -42,6 +42,10 @@ public static class McpResult
     public static CallToolResult ApprovalRequested(string approvalId, object payload) =>
         Build($"approvalId={approvalId} state=awaiting_approval nextAction={Name(McpNextAction.AskUser)}", payload, isError: false);
 
+    /// <summary>The state of a work authorization: an answer, never a refusal, whatever the person decided.</summary>
+    public static CallToolResult Authorization(string authorizationId, string state, McpNextAction nextAction, object payload) =>
+        Build($"authorizationId={authorizationId} state={state} nextAction={Name(nextAction)}", payload, isError: false);
+
     /// <summary>The standard refusal for a Workspace that does not exist or is not open to agents. Never says which.</summary>
     public static CallToolResult WorkspaceNotFound(int workspaceId) =>
         Refused("WorkspaceNotFoundOrInaccessible", McpNextAction.ListWorkspaces,

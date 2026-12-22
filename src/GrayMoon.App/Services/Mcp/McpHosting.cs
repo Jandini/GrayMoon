@@ -66,6 +66,8 @@ public static class McpHosting
         services.AddScoped<IMcpTool, ReturnToDefaultTool>();
         services.AddScoped<IMcpTool, FeatureCreateTool>();
         services.AddScoped<IMcpTool, OperationTool>();
+        services.AddScoped<IMcpTool, AuthorizationTool>();
+        services.AddSingleton<McpEffectiveAccess>();
         services.AddSingleton<McpOperations>();
         return services;
     }

@@ -261,4 +261,41 @@ public static partial class Migrations
 
         logger?.LogDebug("MergeAuthorizations.PlanLines and Methods are present.");
     }
+
+    /// <summary>
+    /// Strict step 37: the work authorizations (<c>WorkAuthorizations</c>), what a grant may be given for one Feature
+    /// (<c>McpGrants.MaxCapabilities</c>, null for every existing grant: nothing more) and which authorization admitted an
+    /// operation (<c>OperationReceipts.AuthorizationId</c>). Idempotent. No try/catch: a failure reaches
+    /// <see cref="RunStrictStepAsync"/>, which rolls back.
+    /// </summary>
+    public static async Task MigrateWorkAuthorizationsAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        await ExecuteNonQueryAsync(conn, """
+            CREATE TABLE IF NOT EXISTS "WorkAuthorizations" (
+                "AuthorizationId" TEXT NOT NULL CONSTRAINT "PK_WorkAuthorizations" PRIMARY KEY,
+                "McpGrantId" INTEGER NOT NULL,
+                "WorkspaceId" INTEGER NOT NULL,
+                "ContextId" INTEGER NOT NULL,
+                "Capabilities" INTEGER NOT NULL,
+                "Note" TEXT NULL,
+                "RequestedHours" INTEGER NULL,
+                "State" INTEGER NOT NULL,
+                "RequestedAt" TEXT NOT NULL,
+                "DecidedAt" TEXT NULL,
+                "ExpiresAt" TEXT NOT NULL,
+                "LastUsedAt" TEXT NULL
+            )
+            """);
+        // A table made by an earlier development build has no RequestedHours column.
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkAuthorizations", "RequestedHours");
+        await ExecuteNonQueryAsync(conn, """CREATE INDEX IF NOT EXISTS "IX_WorkAuthorizations_State" ON "WorkAuthorizations" ("State")""");
+        await ExecuteNonQueryAsync(conn, """CREATE UNIQUE INDEX IF NOT EXISTS "IX_WorkAuthorizations_Open" ON "WorkAuthorizations" ("McpGrantId", "ContextId") WHERE "State" IN (0, 1)""");
+        await AddNullableIntegerColumnIfMissingAsync(conn, "McpGrants", "MaxCapabilities");
+        await AddNullableTextColumnIfMissingAsync(conn, "OperationReceipts", "AuthorizationId");
+        logger?.LogDebug("WorkAuthorizations, McpGrants.MaxCapabilities and OperationReceipts.AuthorizationId are present.");
+    }
 }

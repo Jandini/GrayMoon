@@ -69,6 +69,7 @@ public static partial class Migrations
         (34, "Shared and local read only projections", dbContext => MigrateLocalSettingsProjectionAsync(dbContext)),
         (35, "Merge authorization plan lines and methods", dbContext => MigrateMergeAuthorizationPlanAsync(dbContext)),
         (36, "Remove the Workspace agent skills switch", dbContext => MigrateRemovedAgentSkillsSwitchAsync(dbContext)),
+        (37, "Work authorizations", dbContext => MigrateWorkAuthorizationsAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

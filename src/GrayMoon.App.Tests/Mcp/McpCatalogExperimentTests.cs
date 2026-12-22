@@ -218,11 +218,16 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static readonly string[] Reads = ["gm_workspace_status", "gm_ci", "gm_operation"];
 
-    /// <summary>The whole catalogue by grant (2026-12-20), in its order, next to the number of tools of variants A and B.</summary>
-    private static readonly (string Label, int Before, string[] After)[] Expected =
+    /// <summary>
+    /// The whole catalogue by grant (2026-12-20), in its order, next to the number of tools of variants A and B; null for a
+    /// preset those snapshots do not have.
+    /// </summary>
+    private static readonly (string Label, int? Before, string[] After)[] Expected =
     [
         ("Read only", 17, Reads),
         ("Change local files", 28, ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
+        ("Change local files, and ask to merge or remove", null,
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
         ("Change and commit", 30,
             ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
         ("Commit and push", 34,
@@ -249,9 +254,11 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         foreach (var (label, before, after) in Expected)
         {
             var now = measured["catalog"]![label]!;
+            Assert.Equal(after, now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
+            if (before is null)
+                continue;
             Assert.Equal(before, a["catalog"]![label]!["tools"]!.GetValue<int>());
             Assert.Equal(before, b["catalog"]![label]!["tools"]!.GetValue<int>());
-            Assert.Equal(after, now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
             Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![label]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
             output.WriteLine($"{label}: tools {before} -> {after.Length}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");
         }

@@ -124,6 +124,22 @@
                                 @if (grant is not null && connection is { Ready: true })
                                 {
                                     <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant.Capabilities)</div>
+                                    @if (McpCeilingChoices(grant.Capabilities) is { Count: > 0 } ceilings)
+                                    {
+                                        <div class="d-flex flex-wrap align-items-center gap-2 mt-1">
+                                            <label class="settings-row__help settings-ai-client__label" for="mcpCeiling-@client.Id">With your approval, in one Feature at a time</label>
+                                            <select class="form-select settings-ai-client__permission" id="mcpCeiling-@client.Id" disabled="@mcpBusy"
+                                                    title="What @client.DisplayName may ask for in one Feature at a time"
+                                                    @key="McpCapabilityKey(grant)"
+                                                    @onchange="e => OnMcpCeilingChanged(client, grant, e)">
+                                                @foreach (var (max, label) in ceilings)
+                                                {
+                                                    <option value="@((int)max)" selected="@IsMcpCeiling(grant, max)">@label</option>
+                                                }
+                                            </select>
+                                        </div>
+                                        <div class="settings-row__help">@McpCeilingText(grant)</div>
+                                    }
                                 }
                                 @if (mcpBusyClientId == client.Id)
                                 {

@@ -21,6 +21,12 @@ public sealed class McpGrant
     /// <summary><see cref="GrayMoon.App.Services.Mcp.McpCapabilities"/> flags.</summary>
     public int Capabilities { get; set; }
 
+    /// <summary>
+    /// What a person may add to <see cref="Capabilities"/> for one Feature at a time with a work authorization: Commit, or
+    /// Commit and RemotePush. Null when nothing (the default).
+    /// </summary>
+    public int? MaxCapabilities { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     /// <summary>Set when the grant was revoked or replaced; a revoked grant authenticates nothing.</summary>

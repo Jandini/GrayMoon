@@ -69,10 +69,14 @@ public sealed class McpPush(
     IWorkspaceCapabilitiesResolver capabilities,
     IWorkerSyncNotificationBarrier? syncNotifications = null)
 {
+    /// <summary>The push of commits that exist; the tool is one for a client that may commit, so it needs both.</summary>
+    public static McpOperationStart StartOf(McpToolCall call, McpContextRef context) => McpMutationStarts.Start(
+        call, McpPushPlans.Push, McpMutationStarts.ScopeOf(context, McpPushPlans.Push), context, McpCapabilities.Commit | McpCapabilities.RemotePush);
+
     public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, IReadOnlyList<int>? selection, CancellationToken cancellationToken)
     {
         var synchronized = (await capabilities.GetAsync(context.Workspace.WorkspaceId, cancellationToken)).UsesDependencyAwarePush;
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpPushPlans.Push, McpMutationStarts.ScopeOf(context, McpPushPlans.Push)), async (op, ct) =>
+        return await operations.StartAsync(StartOf(call, context), async (op, ct) =>
         {
             if (syncNotifications is not null)
                 await syncNotifications.WaitForPendingAsync(context.Workspace.WorkspaceId, ct);

@@ -10,18 +10,31 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>What an MCP mutation tool asks the coordinator to start.</summary>
+/// <param name="ContextId">
+/// The context the work is for, also when it locks the whole Workspace; null only for work that has none (Create Feature).
+/// </param>
+/// <param name="Needed">What the caller must be allowed to do for this start, checked again at admission.</param>
+/// <param name="OwnApproval">
+/// The work waits for its own approval by a person (a merge, a reviewed return to default), so commit and push come from
+/// the grant's ceiling and no work authorization is needed or used.
+/// </param>
 public sealed record McpOperationStart(
     McpCaller Caller,
     OperationDescriptor Descriptor,
     OperationScope Scope,
     string? IdempotencyKey,
     string ArgumentsFingerprint,
-    TimeSpan Wait);
+    TimeSpan Wait,
+    int? ContextId,
+    McpCapabilities Needed,
+    bool OwnApproval = false);
 
 /// <summary>
 /// The one path every MCP mutation tool takes (coordinator contract section 4): the idempotency key is checked first, a
 /// retry with the same key and arguments gets the original operation's receipt (even when a person has since stopped AI
-/// work there), then the coordinator admits the work (hold, lock), and the call waits a bounded time for it to settle.
+/// work there or ended the authorization), then what the caller may do now is read from the database, then the coordinator
+/// admits the work (hold, lock), and the call waits a bounded time for it to settle. Work that relies on a work
+/// authorization starts only after its use was recorded while it was still approved.
 /// The request never owns the work: a dropped request or a timed-out wait changes nothing about the operation, and
 /// only <c>gm_operation</c> with <c>cancel</c> or a person cancels it. A wait needs no progress token, so it works for a client
 /// that sends none.
@@ -38,13 +51,22 @@ public sealed class McpOperations
     private readonly OperationJournal _journal;
     private readonly OperationHoldStore _holds;
     private readonly TimeProvider _timeProvider;
+    private readonly McpEffectiveAccess _effective;
+    private readonly WorkAuthorizationStore _authorizations;
     private readonly SemaphoreSlim _admission = new(1, 1);
 
     // Keys of operations admitted but maybe not journaled yet (the row is written when the work starts).
     private readonly ConcurrentDictionary<string, (OperationId Id, string Fingerprint)> _inFlight = new(StringComparer.Ordinal);
 
-    public McpOperations(OperationCoordinator coordinator, OperationJournal journal, OperationHoldStore holds, TimeProvider timeProvider)
+    /// <summary>The outcome of an operation whose authorization ended at admission. It keeps its key, so a replay reads this.</summary>
+    internal const string AuthorizationEndedText = "The work authorization ended before the work started. Nothing was changed. A retry needs a new idempotencyKey.";
+
+    public McpOperations(
+        OperationCoordinator coordinator, OperationJournal journal, OperationHoldStore holds, TimeProvider timeProvider,
+        McpEffectiveAccess effective, WorkAuthorizationStore authorizations)
     {
+        _effective = effective;
+        _authorizations = authorizations;
         _coordinator = coordinator;
         _journal = journal;
         _holds = holds;
@@ -85,6 +107,34 @@ public sealed class McpOperations
         return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, start.Wait, replayed: true, requestToken);
     }
 
+    /// <summary>
+    /// A tool's own check before it plans: null when the caller may do <paramref name="needed"/> in the start's context. A
+    /// client that is not opted in gets <paramref name="notAllowed"/>, the tool's refusal for a missing permission; an
+    /// opted-in one the answer of <see cref="RefuseUnlessAuthorizedAsync"/>.
+    /// </summary>
+    public async Task<CallToolResult?> RefuseUnlessAllowedAsync(
+        McpOperationStart start, McpCapabilities needed, string what, Func<CallToolResult> notAllowed, CancellationToken requestToken) =>
+        start.Caller.IsOptedIn ? await RefuseUnlessAuthorizedAsync(start, needed, what, requestToken)
+        : start.Caller.Has(needed) ? null
+        : notAllowed();
+
+    /// <summary>
+    /// The check of an opted-in client, which is listed a tool for what it may ask for; null for every other client, whose
+    /// permission for the tool the catalog checked. A retried operation gets its receipt, whatever became of its
+    /// authorization since; else the refusal says how to ask.
+    /// </summary>
+    public async Task<CallToolResult?> RefuseUnlessAuthorizedAsync(
+        McpOperationStart start, McpCapabilities needed, string what, CancellationToken requestToken)
+    {
+        if (!start.Caller.IsOptedIn)
+            return null;
+        var access = await _effective.ResolveAsync(start.Caller, start.Scope.WorkspaceId, start.ContextId, requestToken, start.OwnApproval);
+        if (access.Covers(needed))
+            return null;
+        return await ReplayAsync(start, requestToken)
+            ?? await _effective.RefuseAsync(access, needed, start.Scope.WorkspaceId, start.ContextId, what, requestToken);
+    }
+
     private static string? KeyOf(McpOperationStart start) =>
         start.IdempotencyKey is { } k ? $"{start.Caller.GrantId}|{start.Descriptor.Intent}|{k}" : null;
 
@@ -123,13 +173,40 @@ public sealed class McpOperations
             }
             else
             {
+                var access = await _effective.ResolveAsync(start.Caller, start.Scope.WorkspaceId, start.ContextId, requestToken, start.OwnApproval);
+                if (!access.Covers(start.Needed))
+                    return await RefuseStartAsync(start, access, requestToken);
+
+                var authorization = access.ReliesOn(start.Needed);
                 var request = new OperationRequest(start.Descriptor, start.Scope, Actor(start.Caller),
                     IdempotencyKey: start.IdempotencyKey, ArgumentsFingerprint: start.ArgumentsFingerprint);
-                var admission = _coordinator.TryAdmit(request, work);
+                var mayWork = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (authorization is null)
+                    mayWork.SetResult(true);
+                _coordinator.TryAdmit(
+                    request,
+                    async (op, ct) => await mayWork.Task
+                        ? await work(op, ct)
+                        : new OperationOutcomeReport(OperationOutcomeStatus.Blocked, AuthorizationEndedText),
+                    out var operation,
+                    out var admission,
+                    op =>
+                    {
+                        op.WorkContextId = start.ContextId;
+                        op.WorkAuthorizationId = authorization?.AuthorizationId;
+                    });
                 if (!admission.Admitted)
                     return Refusal(admission, start.Scope);
 
                 id = admission.Id!.Value;
+                if (authorization is not null && !await UseAsync(authorization, mayWork))
+                {
+                    await operation!.WhenCompleted;
+                    var now = await _effective.ResolveAsync(start.Caller, start.Scope.WorkspaceId, start.ContextId, requestToken);
+                    // Only the base: this start's authorization is gone, whatever else was approved in this moment.
+                    return await RefuseStartAsync(start, now with { Capabilities = now.Grant?.Capabilities ?? McpCapabilities.None }, requestToken, stopped: id);
+                }
+
                 if (key is not null && _coordinator.Get(id) is { State: not (ExecutionState.Settled or ExecutionState.RecoveryRequired) })
                     _inFlight[key] = (id, start.ArgumentsFingerprint);
             }
@@ -141,6 +218,33 @@ public sealed class McpOperations
 
         return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken, plan: replayed ? null : plan)
                ?? McpResult.Refused("OperationNotFound", McpNextAction.None, $"Operation {id} is no longer known.");
+    }
+
+    /// <summary>
+    /// Records the use and lets the waiting work go on, or not. The request's token plays no part: the operation is
+    /// admitted, so it always gets its answer, also when the use could not be recorded.
+    /// </summary>
+    private async Task<bool> UseAsync(WorkAuthorization authorization, TaskCompletionSource<bool> mayWork)
+    {
+        var used = false;
+        try
+        {
+            return used = await _authorizations.TryUseAsync(authorization.AuthorizationId, CancellationToken.None);
+        }
+        finally
+        {
+            mayWork.SetResult(used);
+        }
+    }
+
+    /// <summary>The refusal at admission. The tools check first, so this is what changed while the call was prepared.</summary>
+    /// <param name="stopped">The operation that was admitted and did no work, because its authorization ended in between.</param>
+    private async Task<CallToolResult> RefuseStartAsync(McpOperationStart start, McpEffective access, CancellationToken requestToken, OperationId? stopped = null)
+    {
+        if (start.Caller.IsOptedIn)
+            return await _effective.RefuseAsync(access, start.Needed, start.Scope.WorkspaceId, start.ContextId, "This operation", requestToken, stopped);
+        var missing = McpCapabilityPresets.MissingFor(start.Caller, start.Needed);
+        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool("This operation", missing), new { missing });
     }
 
     /// <summary>

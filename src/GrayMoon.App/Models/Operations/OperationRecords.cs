@@ -33,6 +33,9 @@ public sealed class OperationReceipt
     /// <summary>SHA-256 of the intent and the normalized arguments; a retry with the same key must match it.</summary>
     public string? ArgumentsFingerprint { get; set; }
 
+    /// <summary>The work authorization the operation was admitted by; null when the grant's own permissions covered it.</summary>
+    public string? AuthorizationId { get; set; }
+
     /// <summary><c>ExecutionState</c>.</summary>
     public int ExecutionState { get; set; }
 

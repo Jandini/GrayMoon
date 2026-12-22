@@ -245,6 +245,12 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
 
     internal string? ArgumentsFingerprint { get; set; }
 
+    /// <summary>The context an MCP operation works for, set at admission; also known when it locks the whole Workspace.</summary>
+    internal int? WorkContextId { get; set; }
+
+    /// <summary>The work authorization an MCP operation was admitted by, set at admission; journaled with the operation.</summary>
+    internal string? WorkAuthorizationId { get; set; }
+
     /// <summary>
     /// True when a Worker command of this operation was sent and its reply never came (connection lost, timeout, or a
     /// cancel after the send). A failure is then Unknown: the command may have run.

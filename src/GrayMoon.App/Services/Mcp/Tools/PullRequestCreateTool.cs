@@ -62,6 +62,9 @@ public sealed class PullRequestCreateTool(
         var (context, refusal) = await McpToolArguments.ResolveMutationContextAsync(access, call.Arguments, cancellationToken);
         if (refusal is not null)
             return refusal;
+        var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context!, Intent), context, McpCapabilities.RemotePush);
+        if (await operations.RefuseUnlessAuthorizedAsync(start, start.Needed, "Opening pull requests (it pushes)", cancellationToken) is { } notAuthorized)
+            return notAuthorized;
 
         var selection = call.Arguments.IntListOrNull("repositoryIds");
         if (call.Arguments.Has("repositoryId"))
@@ -116,7 +119,6 @@ public sealed class PullRequestCreateTool(
         if (scopePlan.Planned.Any(p => McpPullRequestOpener.NeedsPush(p.Repository)) && McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context!, Intent));
         return await operations.StartAsync(start, async (op, ct) =>
         {
             var (useTitle, useBody) = (title, givenBody);

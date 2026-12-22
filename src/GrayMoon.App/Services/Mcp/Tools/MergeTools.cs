@@ -150,15 +150,18 @@ internal static class McpMerge
                 $"GitHub did not answer which merge methods are allowed in {string.Join(", ", plan.Unknown)}. Nothing was requested; try again in a moment, and ask the user when it stays.");
     }
 
-    /// <summary>Merging, committing and pushing: the workflow needs every one of them.</summary>
+    /// <summary>
+    /// Merging, committing and pushing: the workflow needs every one of them. A person authorizes each run, so commit and
+    /// push may come from the grant's ceiling; the merge itself must be in its base (<see cref="McpEffectiveAccess.CoversWithOwnApproval"/>).
+    /// </summary>
     public const McpCapabilities Needed = McpCapabilities.Destructive | McpCapabilities.Commit | McpCapabilities.RemotePush;
 
     public static CallToolResult? RefuseWithoutCapabilities(McpCaller caller) =>
-        caller.Has(Needed)
+        McpEffectiveAccess.CoversWithOwnApproval(caller, Needed)
             ? null
             : McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                McpCapabilityPresets.MissingMessage("Merge (it merges, commits and pushes)", McpCapabilityPresets.MissingFor(caller, Needed)),
-                new { missing = McpCapabilityPresets.MissingFor(caller, Needed) });
+                McpCapabilityPresets.MissingMessageOfListedTool("Merge (it merges, commits and pushes)", McpCapabilityPresets.NamesOf(Needed & ~caller.Ceiling)),
+                new { missing = McpCapabilityPresets.NamesOf(Needed & ~caller.Ceiling) });
 
     /// <summary>The Feature's removal at the end of a run, as the person reads it before approving: the same in a merge and a wrap.</summary>
     public static string RemovalText(string where) =>
@@ -239,7 +242,7 @@ public sealed class MergeTool(
         if (await authorizations.CheckActiveAsync(authorizationId, cancellationToken) is { } inactive)
             return inactive;
         var grant = await grants.GetActiveAsync(grantId, cancellationToken);
-        if (grant is null || !grant.Has(McpMerge.Needed))
+        if (grant is null || !McpEffectiveAccess.CoversWithOwnApproval(grant, McpMerge.Needed))
             return "A person revoked or narrowed this client's access; nothing more is merged.";
         if (await access.GetAsync(workspaceId, cancellationToken) is null)
             return "The Workspace no longer lets AI agents use GrayMoon; nothing more is merged.";
@@ -279,7 +282,7 @@ public sealed class MergeTool(
         var requested = McpMerge.RequestedMethod(call.Arguments);
         var wrap = call.Arguments.BoolOrNull("wrap") == true;
         var dryRun = call.Arguments.BoolOrNull("dryRun") == true;
-        var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context!, wrap), McpMerge.ScopeOf(context!, wrap));
+        var start = McpMutationStarts.Start(call, McpMerge.IntentOf(context!, wrap), McpMerge.ScopeOf(context!, wrap), context, McpMerge.Needed, ownApproval: true);
         if (!dryRun)
         {
             // Before the plan: after the run ended, a plan made now would say there is nothing left to merge.

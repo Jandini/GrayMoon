@@ -8,6 +8,15 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// </summary>
 public sealed record McpAccessInfo(IReadOnlyList<string> Granted, IReadOnlyList<string>? NotGranted, string? Change)
 {
+    /// <summary>What the client may ask for with <c>gm_authorization</c> here. Only for an opted-in client; empty outside a Feature.</summary>
+    public IReadOnlyList<string>? Elevatable { get; init; }
+
+    /// <summary>The client's pending or approved work authorization of this Feature. Only for an opted-in client.</summary>
+    public McpAuthorizationInfo? Authorization { get; init; }
+
+    public McpAccessInfo With(McpElevation? elevation) =>
+        elevation is null ? this : this with { Elevatable = elevation.Elevatable, Authorization = elevation.Authorization };
+
     public static McpAccessInfo Of(McpCaller caller)
     {
         var all = McpCapabilities.Read | McpCapabilities.LocalMutation | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive;

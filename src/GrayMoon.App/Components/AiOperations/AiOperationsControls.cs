@@ -4,7 +4,9 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Operations;
+using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Operations;
+using GrayMoon.Application.Repositories.Policy;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Components.AiOperations;
@@ -24,6 +26,9 @@ public sealed record AiOperationsView(
     /// <summary>Agents waiting for CI through <c>gm_ci</c>: reads, so they are no operations and cannot be aborted.</summary>
     public IReadOnlyList<McpCiWaitView> CiWaits { get; init; } = [];
 
+    /// <summary>Requests to commit or push in one Feature for a time that wait for a person, then the approved ones.</summary>
+    public IReadOnlyList<WorkAuthorizationView> WorkAuthorizations { get; init; } = [];
+
     /// <summary>The name <see cref="ContextNames"/> gives a Workspace's own context (its main checkouts).</summary>
     public const string WorkspaceContextName = "Workspace";
 
@@ -35,8 +40,8 @@ public sealed record AiOperationsView(
 
     /// <summary>
     /// What the Agents navigation dot shows. <paramref name="workspaceId"/> limits it to one Workspace (the Workspace
-    /// menu); null counts every Workspace (the main menu). Items that need a person are requests to approve, merge
-    /// authorizations to decide, holds to resume and operations to review after a restart. Running AI work, a wait for CI included, needs
+    /// menu); null counts every Workspace (the main menu). Items that need a person are requests to approve, merge and
+    /// work authorizations to decide, holds to resume and operations to review after a restart. Running AI work, a wait for CI included, needs
     /// no person and is counted apart.
     /// </summary>
     public AiOperationsAttention Attention(int? workspaceId)
@@ -45,6 +50,7 @@ public sealed record AiOperationsView(
 
         var needsPerson = Approvals.Select(a => a.Scope.WorkspaceId)
             .Concat(Authorizations.Where(a => a.State == MergeAuthorizationState.Pending).Select(a => a.WorkspaceId))
+            .Concat(WorkAuthorizations.Where(w => w.IsPending).Select(w => w.Authorization.WorkspaceId))
             .Concat(Holds.Select(h => h.WorkspaceId))
             .Concat(NeedsReview.Select(r => r.Scope.WorkspaceId))
             .Where(InScope)
@@ -68,6 +74,15 @@ public sealed record AiOperationsView(
     }
 }
 
+/// <summary>A work authorization with the facts GrayMoon knows about its Feature; only the note comes from the agent.</summary>
+/// <param name="Branches">The branches the <paramref name="Repositories"/> are on: one, unless some were switched. Empty when not known.</param>
+/// <param name="Repositories">The Feature's repositories GrayMoon may commit to: never a read only one or one on a tag.</param>
+public sealed record WorkAuthorizationView(
+    WorkAuthorization Authorization, IReadOnlyList<string> Branches, IReadOnlyList<string> Repositories)
+{
+    public bool IsPending => Authorization.State == WorkAuthorizationState.Pending;
+}
+
 /// <summary>
 /// The Agents navigation dot's counts: <see cref="NeedsPerson"/> items wait for a person (solid dot), and
 /// <see cref="Running"/> AI operations only run (hollow dot). <see cref="NeedsPersonWorkspaces"/> names the
@@ -80,13 +95,14 @@ public sealed record AiOperationsAttention(int NeedsPerson, int Running, IReadOn
 
 /// <summary>
 /// The person's controls over AI work (plan 5.3): Abort, Resume, approve or deny one request, approve, deny or revoke
-/// a merge authorization, and mark a recovered operation reviewed. Every control is a trusted owner action in
+/// a merge or work authorization, and mark a recovered operation reviewed. Every control is a trusted owner action in
 /// this App and is the only caller of the human-only store methods (<c>HumanOnlyDecisionConventionTests</c>).
 /// Nothing here starts, retries or resumes AI work: Resume only releases a hold.
 /// <para>
 /// One instance per circuit. <see cref="Changed"/> is raised when an approval, authorization or hold changes and when
 /// an AI operation starts, changes execution state or settles, or an agent's wait for CI starts, changes or ends; progress ticks do not raise it, so an open page or the
-/// navigation count re-reads only on real changes.
+/// navigation count re-reads only on real changes. A work authorization that runs out changes no row, so it is also
+/// raised when the next one shown reaches its end.
 /// </para>
 /// </summary>
 public sealed class AiOperationsControls : IDisposable
@@ -103,6 +119,11 @@ public sealed class AiOperationsControls : IDisposable
     private readonly OperationJournal _journal;
     private readonly McpGrantStore _grants;
     private readonly McpCiWaits _ciWaits;
+    private readonly WorkAuthorizationStore? _workAuthorizations;
+    private readonly TimeProvider _timeProvider;
+    private readonly Lock _expiryGate = new();
+    private ITimer? _expiry;
+    private bool _disposed;
     private readonly ILogger<AiOperationsControls> _logger;
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly ConcurrentDictionary<OperationId, ExecutionState> _seen = new();
@@ -116,8 +137,12 @@ public sealed class AiOperationsControls : IDisposable
         McpGrantStore grants,
         McpCiWaits ciWaits,
         IDbContextFactory<AppDbContext> dbContextFactory,
-        ILogger<AiOperationsControls>? logger = null)
+        ILogger<AiOperationsControls>? logger = null,
+        WorkAuthorizationStore? workAuthorizations = null,
+        TimeProvider? timeProvider = null)
     {
+        _workAuthorizations = workAuthorizations;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _grants = grants;
         _ciWaits = ciWaits;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<AiOperationsControls>.Instance;
@@ -132,6 +157,8 @@ public sealed class AiOperationsControls : IDisposable
         _authorizations.Changed += RaiseChanged;
         _holds.Changed += RaiseChanged;
         _ciWaits.Changed += RaiseChanged;
+        if (_workAuthorizations is not null)
+            _workAuthorizations.Changed += RaiseChanged;
     }
 
     /// <summary>Raised on a background thread; a component applies it inside <c>InvokeAsync</c>.</summary>
@@ -157,11 +184,67 @@ public sealed class AiOperationsControls : IDisposable
             c => c.Kind == WorkspaceFeatureContextKind.Workspace ? AiOperationsView.WorkspaceContextName : c.Name ?? $"context {c.WorkspaceFeatureContextId}");
 
         var clientNames = (await _grants.ListActiveAsync(cancellationToken)).ToDictionary(g => g.GrantId, g => g.Name);
+        var workAuthorizations = await LoadWorkAuthorizationsAsync(db, cancellationToken);
+        ScheduleExpiry(workAuthorizations);
 
         foreach (var snapshot in active)
             _seen[snapshot.Id] = snapshot.State;
 
-        return new AiOperationsView(active, approvals, authorizations, holds, needsReview, recent, workspaceNames, contextNames, clientNames) { CiWaits = _ciWaits.List() };
+        return new AiOperationsView(active, approvals, authorizations, holds, needsReview, recent, workspaceNames, contextNames, clientNames)
+        {
+            CiWaits = _ciWaits.List(),
+            WorkAuthorizations = workAuthorizations,
+        };
+    }
+
+    private async Task<IReadOnlyList<WorkAuthorizationView>> LoadWorkAuthorizationsAsync(
+        AppDbContext db, CancellationToken cancellationToken)
+    {
+        if (_workAuthorizations is null)
+            return [];
+        List<WorkAuthorization> authorizations =
+            [.. await _workAuthorizations.ListPendingAsync(cancellationToken), .. await _workAuthorizations.ListApprovedAsync(cancellationToken)];
+        if (authorizations.Count == 0)
+            return [];
+
+        var contextIds = authorizations.Select(a => a.ContextId).Distinct().ToList();
+        var repositories = (await (
+                from row in db.WorkspaceFeatureRepositories.AsNoTracking()
+                where contextIds.Contains(row.WorkspaceFeatureContextId)
+                join link in db.WorkspaceRepositories on row.WorkspaceRepositoryId equals link.WorkspaceRepositoryId
+                from state in db.WorkspaceRepositoryContextStates
+                    .Where(s => s.WorkspaceFeatureContextId == row.WorkspaceFeatureContextId && s.WorkspaceRepositoryId == row.WorkspaceRepositoryId)
+                    .DefaultIfEmpty()
+                where RepositoryOperationPolicyExpressions.Allows(
+                    RepositoryOperation.Commit, state!.CheckedOutTag, link.Role, link.IsReference, row.IsReferenceSnapshot, link.Repository!.Archived)
+                select new { row.WorkspaceFeatureContextId, Name = link.Repository!.RepositoryName, state!.BranchName })
+            .ExpandRepositoryPolicy()
+            .ToListAsync(cancellationToken))
+            .ToLookup(r => r.WorkspaceFeatureContextId);
+
+        return authorizations.Select(a => new WorkAuthorizationView(
+            a,
+            repositories[a.ContextId].Select(r => r.BranchName).OfType<string>().Where(b => b.Length > 0)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase).ToList(),
+            repositories[a.ContextId].Select(r => r.Name).Order(StringComparer.OrdinalIgnoreCase).ToList())).ToList();
+    }
+
+    /// <summary>
+    /// Raises <see cref="Changed"/> when the first of <paramref name="shown"/> runs out. A timer that fires a moment early
+    /// finds the row still there and is set again, at least a second later.
+    /// </summary>
+    private void ScheduleExpiry(IReadOnlyList<WorkAuthorizationView> shown)
+    {
+        lock (_expiryGate)
+        {
+            _expiry?.Dispose();
+            _expiry = null;
+            if (_disposed || shown.Count == 0)
+                return;
+            var left = shown.Min(w => w.Authorization.ExpiresAt) - _timeProvider.GetUtcNow();
+            _expiry = _timeProvider.CreateTimer(
+                _ => RaiseChanged(), null, left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left, Timeout.InfiniteTimeSpan);
+        }
     }
 
     /// <summary>
@@ -190,9 +273,24 @@ public sealed class AiOperationsControls : IDisposable
     public Task<bool> RevokeMergeAsync(string authorizationId, CancellationToken cancellationToken = default) =>
         _authorizations.RevokeAsync(authorizationId, cancellationToken);
 
+    /// <summary>Lets the agent do what it asked for in that Feature, for <paramref name="lifetime"/> from now.</summary>
+    public Task<bool> ApproveWorkAsync(string authorizationId, TimeSpan lifetime, CancellationToken cancellationToken = default) =>
+        WorkAuthorizations.ApproveAsync(authorizationId, lifetime, cancellationToken);
+
+    /// <summary>Refuses the request. Unlike a denied merge it holds nothing: the agent goes on with what it may do anyway.</summary>
+    public Task<bool> DenyWorkAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+        WorkAuthorizations.DenyAsync(authorizationId, cancellationToken);
+
+    /// <summary>Ends an approved work authorization: nothing starts with it any more. What already runs goes on.</summary>
+    public Task<bool> RevokeWorkAsync(string authorizationId, CancellationToken cancellationToken = default) =>
+        WorkAuthorizations.RevokeAsync(authorizationId, cancellationToken);
+
+    private WorkAuthorizationStore WorkAuthorizations =>
+        _workAuthorizations ?? throw new InvalidOperationException("Work authorizations are not registered.");
+
     /// <summary>
-    /// Revokes a client's access (Settings, AI agents): its token is refused at once, its approved or running
-    /// merge authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
+    /// Revokes a client's access (Settings, AI agents): its token is refused at once, its open work
+    /// authorizations and its approved or running merge authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
     /// the client was allowed goes on after a person took the access away. Returns how many operations were asked to stop.
     /// </summary>
     public async Task<int> RevokeGrantAsync(int grantId, CancellationToken cancellationToken = default)
@@ -271,5 +369,13 @@ public sealed class AiOperationsControls : IDisposable
         _authorizations.Changed -= RaiseChanged;
         _holds.Changed -= RaiseChanged;
         _ciWaits.Changed -= RaiseChanged;
+        if (_workAuthorizations is not null)
+            _workAuthorizations.Changed -= RaiseChanged;
+        lock (_expiryGate)
+        {
+            _disposed = true;
+            _expiry?.Dispose();
+            _expiry = null;
+        }
     }
 }

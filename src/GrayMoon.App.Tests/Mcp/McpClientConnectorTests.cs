@@ -114,6 +114,22 @@ public sealed class McpClientConnectorTests
         Assert.Equal(McpCapabilities.Read, connected.Grant!.Capabilities);
     }
 
+    /// <summary>Regression: the new grant was made without the old one's ceiling, so reconnecting took the opt-in away.</summary>
+    [Fact]
+    public async Task Connecting_with_a_new_token_keeps_what_the_client_may_ask_for()
+    {
+        var (fixture, grants, desktop, connector) = await CreateAsync();
+        await using var _ = fixture;
+        const McpCapabilities push = McpCapabilities.Commit | McpCapabilities.RemotePush;
+        await grants.CreateAsync("codex", McpCapabilities.Default, maxCapabilities: push);
+        desktop.Registered.Add("codex");
+
+        var connected = await connector.ConnectAsync(McpClients.Codex);
+
+        Assert.True(connected.NewToken);
+        Assert.Equal((McpCapabilities.Default, (McpCapabilities?)push), (connected.Grant!.Capabilities, connected.Grant.MaxCapabilities));
+    }
+
     [Fact]
     public async Task A_failure_is_shown_and_never_ready()
     {

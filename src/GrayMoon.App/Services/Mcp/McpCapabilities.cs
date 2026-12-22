@@ -1,8 +1,9 @@
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>
-/// What an MCP grant may do. A tool is listed for a grant only when the grant has every capability the tool needs,
-/// and each call checks again. Stored as an integer on <see cref="Models.Mcp.McpGrant"/>.
+/// What an MCP grant may do. A tool is listed for a grant only when the grant has the capability the tool needs, or a
+/// person may add it for one Feature at a time (<see cref="McpCaller.Ceiling"/>); each call checks again what the grant
+/// may do there and now (<see cref="McpEffectiveAccess"/>). Stored as an integer on <see cref="Models.Mcp.McpGrant"/>.
 /// </summary>
 [Flags]
 public enum McpCapabilities
@@ -31,7 +32,7 @@ public enum McpCapabilities
 /// <summary>One choice of the Settings list of what an AI client may do. <paramref name="Description"/> says it in full.</summary>
 public sealed record McpCapabilityPreset(string Label, McpCapabilities Capabilities, string Description);
 
-/// <summary>The fixed steps a person picks from in Settings; each includes the one before.</summary>
+/// <summary>The fixed choices a person picks from in Settings.</summary>
 public static class McpCapabilityPresets
 {
     /// <summary>Where a person changes what a client may do. Every refusal for a missing permission names it.</summary>
@@ -43,6 +44,8 @@ public static class McpCapabilityPresets
             "Reads Workspaces, repositories, changes, documents and pull requests; changes nothing."),
         new("Change local files", McpCapabilities.Default,
             "Reads, and changes files on this computer: refresh, pull, Features, new branches. Never commits or pushes."),
+        new("Change local files, and ask to merge or remove", McpCapabilities.Default | McpCapabilities.Destructive,
+            "Reads, changes files on this computer, and asks to merge a pull request or to delete branches that may hold commits; each waits for your approval on the Agents page. Merging a whole Workspace or Feature needs commit and push too, at least with your approval."),
         new("Change and commit", McpCapabilities.Default | McpCapabilities.Commit,
             "Reads, changes files on this computer and commits, including dependency updates. Never pushes."),
         new("Commit and push", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush,
@@ -69,10 +72,24 @@ public static class McpCapabilityPresets
         NamesOf(needed & ~caller.Capabilities);
 
     /// <summary>
-    /// The one text of a refusal for a missing permission: what is missing and where a person changes it. It never
-    /// suggests another way to do the work.
+    /// The one text of a refusal for a tool that is not listed: what is missing and where a person changes it. It never
+    /// suggests another way to do the work. A tool that is listed and lacks a permission for this call answers
+    /// <see cref="MissingMessageOfListedTool"/>. An opted-in client, which is listed tools for what it may ask for, gets the
+    /// refusal of <see cref="McpEffectiveAccess.RefuseAsync"/> for a commit or push instead.
     /// </summary>
     public static string MissingMessage(string what, IReadOnlyList<string> missing) =>
         $"{what} needs the permission {string.Join(", ", missing)}, which this client does not have. Ask the user to change it in {SettingsPlace}; "
         + "the tool list shows it after the client reconnects. Do not do this work another way.";
+
+    /// <summary>
+    /// The refusal of a listed tool whose call needs a permission the client lacks: what is missing and which choice in
+    /// Settings gives it. A reconnect would change nothing, so it says nothing of one.
+    /// </summary>
+    public static string MissingMessageOfListedTool(string what, IReadOnlyList<string> missing)
+    {
+        var elevatable = missing.Intersect(NamesOf(McpCaller.Elevatable)).Any();
+        return $"{what} needs the permission {string.Join(", ", missing)}, which this client does not have. Ask the user to change it in {SettingsPlace}: Permissions"
+            + (elevatable ? ", or for commit and push also \"With your approval, in one Feature at a time\"" : string.Empty)
+            + ". Do not do this work another way.";
+    }
 }

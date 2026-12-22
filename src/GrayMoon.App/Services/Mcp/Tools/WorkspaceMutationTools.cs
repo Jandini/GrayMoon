@@ -35,13 +35,21 @@ internal static class McpMutationStarts
     public const string ContextPublishScopeReason =
         "Pushes, updates and merges only the context's own checkouts and writes that context's state; the shared rows it touches (remote branch rows, package registry matches, last sync time) are written the same way by the lock-free hook sync and Fetch.";
 
-    public static McpOperationStart Start(McpToolCall call, OperationDescriptor descriptor, OperationScope scope) => new(
+    /// <summary>The one place a start is made (<c>McpStartConventionTests</c>).</summary>
+    /// <param name="context">Null only for work that has no context yet; such a start can never commit or push beyond the base.</param>
+    /// <param name="needed">What the caller must be allowed to do for this start.</param>
+    /// <param name="ownApproval">The work waits for its own approval by a person, so it needs no work authorization.</param>
+    public static McpOperationStart Start(
+        McpToolCall call, OperationDescriptor descriptor, OperationScope scope, McpContextRef? context, McpCapabilities needed, bool ownApproval = false) => new(
         call.Caller,
         descriptor,
         scope,
         call.Arguments.StringOrNull("idempotencyKey"),
         McpOperations.Fingerprint(descriptor.Intent, call.Arguments.Raw),
-        McpOperations.WaitOf(call.Arguments));
+        McpOperations.WaitOf(call.Arguments),
+        context?.ContextId,
+        needed,
+        ownApproval);
 
     public static OperationScope ScopeOf(McpContextRef context, OperationDescriptor descriptor) =>
         descriptor.Structural
@@ -93,7 +101,7 @@ public sealed class WorkspaceRefreshTool(
 
         var pull = call.Arguments.BoolOrNull("pull") == true;
         var descriptor = pull ? McpWorkspaceIntents.Pull : McpWorkspaceIntents.Refresh;
-        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, McpCapabilities.LocalMutation), async (op, ct) =>
         {
             var (targets, refreshed) = await RefreshAsync(op, context!, repositoryIds, ct);
             var failed = targets.Count(t => t.Value.Status == OperationOutcomeStatus.Failed);
@@ -198,7 +206,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureCreate, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureCreate, OperationScope.Structural(workspaceId), context: null, McpCapabilities.LocalMutation), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();

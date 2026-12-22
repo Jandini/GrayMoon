@@ -42,6 +42,27 @@ public sealed class ServiceContainerConventionTests
         Assert.True(engine.CanWrap);
     }
 
+    /// <summary>
+    /// The store is an optional argument of these, for their own tests. Without it in the App, a person's cancel would end no
+    /// authorization and the Agents page would not hear of a revoked grant or a lowered ceiling, and nothing would fail.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(GrayMoon.App.Services.Jobs.OperationCoordinator))]
+    [InlineData(typeof(GrayMoon.App.Services.Mcp.McpGrantStore))]
+    [InlineData(typeof(GrayMoon.App.Components.AiOperations.AiOperationsControls))]
+    public async Task The_App_gives_the_work_authorizations_to_what_ends_them(Type service)
+    {
+        var builder = CreateValidatingBuilder();
+        GrayMoon.App.Services.Mcp.McpHosting.AddGrayMoonMcpCore(builder.Services);
+
+        await using var app = builder.Build();
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var store = app.Services.GetRequiredService<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        var captured = Assert.Single(service.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), field => field.FieldType == store.GetType());
+        Assert.Same(store, captured.GetValue(scope.ServiceProvider.GetRequiredService(service)));
+    }
+
     [Fact]
     public void A_singleton_that_injects_a_scoped_service_fails_the_container_build()
     {

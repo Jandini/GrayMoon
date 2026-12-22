@@ -18,18 +18,26 @@ public sealed class HumanOnlyDecisionConventionTests
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.ApproveAsync))!,
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.DenyAsync))!,
         typeof(MergeAuthorizationStore).GetMethod(nameof(MergeAuthorizationStore.RevokeAsync))!,
+        typeof(WorkAuthorizationStore).GetMethod(nameof(WorkAuthorizationStore.ApproveAsync))!,
+        typeof(WorkAuthorizationStore).GetMethod(nameof(WorkAuthorizationStore.DenyAsync))!,
+        typeof(WorkAuthorizationStore).GetMethod(nameof(WorkAuthorizationStore.RevokeAsync))!,
         // Marking an operation reviewed after a restart (the Agents page).
         typeof(OperationJournal).GetMethod(nameof(OperationJournal.ResolveRecoveryAsync))!,
         // Grant management (design: only in the Blazor UI).
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.CreateAsync))!,
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.RevokeAsync))!,
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.SetCapabilitiesAsync))!,
+        typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.SetCeilingAsync))!,
     ];
+
+    /// <summary>The revocation that goes with a person's cancel: no UI code calls it, and nothing but the cancel may.</summary>
+    private static readonly MethodBase RevokeForHumanCancel =
+        typeof(WorkAuthorizationStore).GetMethod(nameof(WorkAuthorizationStore.RevokeForHumanCancel), BindingFlags.Instance | BindingFlags.NonPublic)!;
 
     [Fact]
     public void Only_GrayMoon_UI_components_approve_deny_or_release_a_hold()
     {
-        var callers = FindCallers(typeof(Workspace).Assembly)
+        var callers = FindCallers(typeof(Workspace).Assembly, HumanOnly)
             .Where(c => !c.StartsWith("GrayMoon.App.Components.", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal)
             .ToList();
@@ -40,17 +48,23 @@ public sealed class HumanOnlyDecisionConventionTests
     }
 
     [Fact]
-    public void Scan_finds_a_call_in_plain_code()
+    public void Only_the_operation_coordinator_ends_a_work_authorization_because_a_person_cancelled()
     {
-        Assert.Contains(typeof(SampleApprover).FullName!, FindCallers(typeof(HumanOnlyDecisionConventionTests).Assembly));
+        Assert.Equal([typeof(GrayMoon.App.Services.Jobs.OperationCoordinator).FullName!], FindCallers(typeof(Workspace).Assembly, [RevokeForHumanCancel]));
     }
 
-    private static HashSet<string> FindCallers(Assembly assembly)
+    [Fact]
+    public void Scan_finds_a_call_in_plain_code()
+    {
+        Assert.Contains(typeof(SampleApprover).FullName!, FindCallers(typeof(HumanOnlyDecisionConventionTests).Assembly, HumanOnly));
+    }
+
+    private static HashSet<string> FindCallers(Assembly assembly, MethodBase[] methods)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (method, callee) in IlCallScanner.Calls(assembly))
         {
-            if (!HumanOnly.Any(h => h.Module == callee.Module && h.MetadataToken == callee.MetadataToken))
+            if (!methods.Any(h => h.Module == callee.Module && h.MetadataToken == callee.MetadataToken))
                 continue;
 
             var owner = method.DeclaringType!;

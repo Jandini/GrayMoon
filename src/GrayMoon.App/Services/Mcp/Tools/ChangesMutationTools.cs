@@ -77,14 +77,6 @@ internal static class McpChangesMutation
                 $"Not in this context: {string.Join(", ", missing)}. Nothing was changed.", new { repositoryIds = missing }));
     }
 
-    public static McpOperationStart Start(McpToolCall call, OperationDescriptor descriptor, McpContextRef context) => new(
-        call.Caller,
-        descriptor,
-        OperationScope.Context(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId)),
-        call.Arguments.StringOrNull("idempotencyKey"),
-        McpOperations.Fingerprint(descriptor.Intent, call.Arguments.Raw),
-        McpOperations.WaitOf(call.Arguments));
-
     /// <summary>
     /// Runs <paramref name="one"/> for each selection in turn inside the one admitted operation and reports every
     /// repository on its own. A cancel stops before the next repository; what was done stays reported as done.
@@ -166,15 +158,20 @@ public sealed class ChangesCommitTool(
         if (refusal is not null)
             return refusal;
         var explicitStageAll = call.Arguments.BoolOrNull("stageAll");
-        if (explicitStageAll == true && !call.Caller.Has(McpCapabilities.LocalMutation))
-            return MissingLocalChanges(call.Caller, "stageAll");
-
         var push = call.Arguments.BoolOrNull("push") == true;
-        if (push && !call.Caller.Has(McpCapabilities.RemotePush))
-        {
-            var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.RemotePush);
-            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage("Pushing the commit", missing) + " Nothing was committed.", new { missing });
-        }
+        var needed = push ? McpCapabilities.Commit | McpCapabilities.RemotePush : McpCapabilities.Commit;
+        var descriptor = push ? CommitAndPush : OperationDescriptors.ChangesCommit;
+        var start = McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, needed);
+        // The whole need of an opted-in client at once, so one refusal names all it has to ask for.
+        if (await operations.RefuseUnlessAuthorizedAsync(start, needed, push ? "Committing and pushing" : "Committing", cancellationToken) is { } notAuthorized)
+            return notAuthorized;
+        if (explicitStageAll == true && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.LocalMutation, "stageAll",
+                () => MissingLocalChanges(call.Caller, "stageAll"), cancellationToken) is { } mayNotStage)
+            return mayNotStage;
+
+        if (push && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.RemotePush, "Pushing the commit",
+                () => MissingPush(call.Caller), cancellationToken) is { } mayNotPush)
+            return mayNotPush;
 
         var (items, itemsRefusal) = McpChangesMutation.Items(call.Arguments);
         if (itemsRefusal is not null)
@@ -216,8 +213,10 @@ public sealed class ChangesCommitTool(
         }
 
         var stageAll = WorkspaceCommitModeHelper.StageAllFirst(mode);
-        if (stageAll && !call.Caller.Has(McpCapabilities.LocalMutation))
-            return MissingLocalChanges(call.Caller, "Committing every change (nothing is staged)");
+        const string everyChange = "Committing every change (nothing is staged)";
+        if (stageAll && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.LocalMutation, everyChange,
+                () => MissingLocalChanges(call.Caller, everyChange), cancellationToken) is { } mayNotStageEvery)
+            return mayNotStageEvery;
 
         var selections = new List<McpChangesMutation.Selection>();
         var itemById = items?.ToDictionary(i => i.Int("repositoryId"));
@@ -239,7 +238,7 @@ public sealed class ChangesCommitTool(
                 new { repositories = onDefault.Select(r => new { repositoryId = r.RepositoryId, name = r.Name, branch = r.DefaultBranch }) });
         }
 
-        return await operations.StartAsync(McpChangesMutation.Start(call, push ? CommitAndPush : OperationDescriptors.ChangesCommit, context), async (op, ct) =>
+        return await operations.StartAsync(stageAll ? start with { Needed = needed | McpCapabilities.LocalMutation } : start, async (op, ct) =>
         {
             await using var workScope = scopeFactory.CreateAsyncScope();
             var changes = workScope.ServiceProvider.GetRequiredService<IWorkspaceGitChangesOperations>();
@@ -340,9 +339,15 @@ public sealed class ChangesCommitTool(
         !string.IsNullOrWhiteSpace(row.DefaultBranch)
         && string.Equals(row.State?.BranchName, row.DefaultBranch, StringComparison.Ordinal);
 
+    private static CallToolResult MissingPush(McpCaller caller)
+    {
+        var missing = McpCapabilityPresets.MissingFor(caller, McpCapabilities.RemotePush);
+        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool("Pushing the commit", missing) + " Nothing was committed.", new { missing });
+    }
+
     private static CallToolResult MissingLocalChanges(McpCaller caller, string what)
     {
         var missing = McpCapabilityPresets.MissingFor(caller, McpCapabilities.LocalMutation);
-        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage(what, missing), new { missing });
+        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool(what, missing), new { missing });
     }
 }

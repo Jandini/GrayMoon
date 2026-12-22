@@ -27,6 +27,7 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
     public DbSet<GrayMoon.App.Models.Operations.OperationHoldRecord> OperationHolds => Set<GrayMoon.App.Models.Operations.OperationHoldRecord>();
     public DbSet<GrayMoon.App.Models.Operations.OperationApprovalRecord> OperationApprovals => Set<GrayMoon.App.Models.Operations.OperationApprovalRecord>();
     public DbSet<GrayMoon.App.Models.Operations.MergeAuthorizationRecord> MergeAuthorizations => Set<GrayMoon.App.Models.Operations.MergeAuthorizationRecord>();
+    public DbSet<GrayMoon.App.Models.Operations.WorkAuthorizationRecord> WorkAuthorizations => Set<GrayMoon.App.Models.Operations.WorkAuthorizationRecord>();
     public DbSet<WorkspaceGitRepositoryStatus> WorkspaceGitRepositoryStatuses => Set<WorkspaceGitRepositoryStatus>();
     public DbSet<WorkspaceGitChangeEntry> WorkspaceGitChangeEntries => Set<WorkspaceGitChangeEntry>();
     public DbSet<WorkspaceFeature> WorkspaceFeatures => Set<WorkspaceFeature>();
@@ -216,6 +217,7 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
             entity.HasIndex(r => r.OperationId).IsUnique();
             entity.Property(r => r.IdempotencyKey).HasMaxLength(100);
             entity.Property(r => r.ArgumentsFingerprint).HasMaxLength(64);
+            entity.Property(r => r.AuthorizationId).HasMaxLength(40);
             entity.HasIndex(r => new { r.McpGrantId, r.Intent, r.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL").HasDatabaseName("IX_OperationReceipts_Idempotency");
             entity.HasIndex(r => new { r.WorkspaceId, r.ContextId });
             entity.HasIndex(r => r.McpGrantId);
@@ -253,6 +255,17 @@ public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbCo
             entity.Property(a => a.PlanFingerprint).IsRequired().HasMaxLength(64);
             entity.Property(a => a.Summary).IsRequired().HasMaxLength(4000);
             entity.HasIndex(a => a.State);
+        });
+
+        modelBuilder.Entity<GrayMoon.App.Models.Operations.WorkAuthorizationRecord>(entity =>
+        {
+            entity.ToTable("WorkAuthorizations");
+            entity.HasKey(a => a.AuthorizationId);
+            entity.Property(a => a.AuthorizationId).HasMaxLength(40);
+            entity.Property(a => a.Note).HasMaxLength(500);
+            entity.HasIndex(a => a.State);
+            // Pending (0) or approved (1): at most one per grant and context, whatever two requests do at once.
+            entity.HasIndex(a => new { a.McpGrantId, a.ContextId }).IsUnique().HasFilter("\"State\" IN (0, 1)").HasDatabaseName("IX_WorkAuthorizations_Open");
         });
 
         modelBuilder.Entity<WorkspaceRepositoryLink>(entity =>

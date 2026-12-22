@@ -4,6 +4,7 @@ using ModelContextProtocol.Server;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>The fixed description of one MCP tool. The SDK never generates a schema or a result for it.</summary>
+/// <param name="OptedInOnly">Only for a client a person allowed more in one Feature at a time (<see cref="McpCaller.IsOptedIn"/>).</param>
 public sealed record McpToolDefinition(
     string Name,
     string Title,
@@ -13,8 +14,17 @@ public sealed record McpToolDefinition(
     bool ReadOnly,
     bool Destructive = false,
     bool Idempotent = true,
-    bool OpenWorld = false)
+    bool OpenWorld = false,
+    bool OptedInOnly = false)
 {
+    /// <summary>
+    /// Whether the tool is listed for this grant and may be called: it needs its capability in the grant's ceiling, and
+    /// with <see cref="OptedInOnly"/> also a ceiling above the base. A tool listed because of the ceiling still refuses a
+    /// call that needs more than the client may do in that context now.
+    /// </summary>
+    public bool IsAvailableTo(McpCaller caller) =>
+        (caller.Ceiling & Capability) == Capability && (!OptedInOnly || caller.IsOptedIn);
+
     public Tool ToProtocol() => new()
     {
         Name = Name,

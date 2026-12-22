@@ -26,7 +26,8 @@ public sealed record OperationReceiptView(
     string? CancelReason,
     DateTime? CancelRequestedAt,
     DateTime AcceptedAt,
-    DateTime? SettledAt);
+    DateTime? SettledAt,
+    string? AuthorizationId = null);
 
 /// <summary>
 /// The durable journal of AI (MCP) operations (coordinator contract, step C). The coordinator writes a row when an MCP
@@ -66,6 +67,7 @@ public sealed class OperationJournal(
             ActorLabel = Bound(operation.Actor.Label, 200)!,
             IdempotencyKey = operation.IdempotencyKey,
             ArgumentsFingerprint = operation.ArgumentsFingerprint,
+            AuthorizationId = operation.WorkAuthorizationId,
             ExecutionState = (int)ExecutionState.Running,
             AcceptedAt = operation.StartedAt.UtcDateTime,
         });
@@ -240,7 +242,8 @@ public sealed class OperationJournal(
         row.CancelReason,
         row.CancelRequestedAt,
         row.AcceptedAt,
-        row.SettledAt);
+        row.SettledAt,
+        row.AuthorizationId);
 
     private static string? SerializeTargets(IReadOnlyList<OperationTargetResult> targets) =>
         targets.Count == 0

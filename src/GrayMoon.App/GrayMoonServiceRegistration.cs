@@ -240,6 +240,8 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
         // Step E: the merge workflow, its steps over the existing services, and its authorizations.
         services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        // What a person lets one client commit and push in one Feature, for a time.
+        services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
         services.AddScoped<GrayMoon.App.Services.Merging.IMergeSteps, GrayMoon.App.Services.Merging.MergeSteps>();
         services.AddScoped<GrayMoon.Application.Merging.IWorkspaceMergeOperations, GrayMoon.App.Services.Merging.WorkspaceMergeOperations>();
         services.AddSingleton<OperationCoordinator>();

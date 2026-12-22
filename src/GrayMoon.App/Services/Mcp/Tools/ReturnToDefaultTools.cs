@@ -302,7 +302,7 @@ public sealed class ReturnToDefaultTool(
             {
                 var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.Destructive);
                 return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                    McpCapabilityPresets.MissingMessage("Returning repositories that need review", missing), new { missing });
+                    McpCapabilityPresets.MissingMessageOfListedTool("Returning repositories that need review", missing), new { missing });
             }
 
             if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, McpReturnToDefault.Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
@@ -315,7 +315,8 @@ public sealed class ReturnToDefaultTool(
         var deleteRemote = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         var scope = McpReturnToDefault.ScopeOf(context!);
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope, context,
+            approvalId is null ? McpCapabilities.LocalMutation : McpCapabilities.LocalMutation | McpCapabilities.Destructive, ownApproval: approvalId is not null), async (op, ct) =>
         {
             if (ids.Count == 0)
                 return OperationReportNoChange();

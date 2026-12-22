@@ -117,7 +117,7 @@ public sealed partial class McpSinglePullRequestMerge(
         }
 
         var workspaceId = context.Workspace.WorkspaceId;
-        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, scope), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, scope, context, McpCapabilities.Destructive, ownApproval: true), async (op, ct) =>
         {
             var use = await approvals.TryUseAsync(approvalId, call.Caller.GrantId, Intent.Intent, scope, arguments, evidence, ct);
             if (McpApprovalGate.BlockedUnlessGranted(use) is { } blocked)

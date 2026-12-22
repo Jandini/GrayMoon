@@ -87,15 +87,16 @@ public static class OperationDescriptors
 /// <remarks>
 /// Step C: an MCP operation is refused while a person's hold covers its scope; its journal row is written before its
 /// work can change anything (a failed write runs nothing) and settled before its lock is released; a person's cancel
-/// of it places the hold before the cancel is acknowledged. The journal and the holds are optional so the lock's own
-/// tests can run without a database.
+/// of it places the hold, and revokes the work authorization of its grant and context, before the cancel is acknowledged.
+/// The journal, the holds and the authorizations are optional so the lock's own tests can run without a database.
 /// </remarks>
 public sealed class OperationCoordinator(
     WorkspaceOperationRunner runner,
     TimeProvider timeProvider,
     ILogger<OperationCoordinator> logger,
     Operations.OperationJournal? journal = null,
-    Operations.OperationHoldStore? holds = null) : IOperationCoordinator, IWorkspaceOperationLock
+    Operations.OperationHoldStore? holds = null,
+    Operations.WorkAuthorizationStore? authorizations = null) : IOperationCoordinator, IWorkspaceOperationLock
 {
     internal const string JournalFailedText = "GrayMoon could not record this operation, so it did not run it.";
 
@@ -122,13 +123,15 @@ public sealed class OperationCoordinator(
     /// <summary>
     /// The App-side start: like <see cref="TryAdmit(OperationRequest, Func{IOperationContext, CancellationToken, Task{OperationOutcomeReport}})"/>,
     /// and hands back the operation so a page can attach its overlay. When refused, <paramref name="holder"/> is the
-    /// operation holding the lock, for display only.
+    /// operation holding the lock, for display only. <paramref name="configure"/> sets what is known of the operation
+    /// before its work or a cancel can run.
     /// </summary>
     internal bool TryAdmit(
         OperationRequest request,
         Func<WorkspaceOperation, CancellationToken, Task<OperationOutcomeReport?>> work,
         out WorkspaceOperation? holder,
-        out AdmissionResult result)
+        out AdmissionResult result,
+        Action<WorkspaceOperation>? configure = null)
     {
         EnsureSubscribed();
         var isAi = request.Actor.Origin == OperationOrigin.Mcp;
@@ -168,11 +171,12 @@ public sealed class OperationCoordinator(
             out var operation,
             configure: op =>
             {
-                op.BeforeCancel = PlaceHoldOnHumanCancel;
+                op.BeforeCancel = OnHumanCancel;
                 op.IdempotencyKey = request.IdempotencyKey;
                 op.ArgumentsFingerprint = request.ArgumentsFingerprint;
                 if (isAi && journal is { } jr)
                     op.BeforeRelease = jr.RecordSettledAsync;
+                configure?.Invoke(op);
             });
         holder = operation;
         if (started)
@@ -336,21 +340,35 @@ public sealed class OperationCoordinator(
 
     /// <summary>
     /// A person's cancel of AI work holds AI mutations in that scope (a context, or the Workspace for structural work)
-    /// before the cancel is acknowledged. A cancel by System (shutdown) or by the agent itself places no hold.
+    /// before the cancel is acknowledged, and ends the work authorization of the agent in the operation's context. A cancel
+    /// by System (shutdown) or by the agent itself does neither.
     /// </summary>
-    private void PlaceHoldOnHumanCancel(WorkspaceOperation operation, OperationActor by)
+    private void OnHumanCancel(WorkspaceOperation operation, OperationActor by)
     {
-        if (holds is null || operation.Actor.Origin != OperationOrigin.Mcp || by.Origin != OperationOrigin.Ui)
+        if (operation.Actor.Origin != OperationOrigin.Mcp || by.Origin != OperationOrigin.Ui)
             return;
 
         try
         {
-            holds.Place(operation.Scope, OperationHoldReason.UserAbort, operation.Id, by.Label);
+            holds?.Place(operation.Scope, OperationHoldReason.UserAbort, operation.Id, by.Label);
         }
         catch (Exception ex)
         {
             // The cancel itself must still happen; the failure is loud.
             logger.LogError(ex, "The AI hold for operation {OperationId} could not be written: {Message}", operation.Id, ex.Message);
+        }
+
+        if (authorizations is null || Operations.OperationJournal.GrantIdOf(operation.Actor) is not { } grantId
+            || (operation.WorkContextId ?? operation.ContextId?.Value) is not { } contextId)
+            return;
+
+        try
+        {
+            authorizations.RevokeForHumanCancel(grantId, contextId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The work authorization of operation {OperationId} could not be revoked: {Message}", operation.Id, ex.Message);
         }
     }
 

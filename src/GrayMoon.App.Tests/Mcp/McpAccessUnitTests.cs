@@ -243,6 +243,96 @@ public sealed class McpAccessUnitTests
         Assert.True(row.ReturnToDefault);
     }
 
+    // Step 37: a database of the release before work authorizations. Its grants get nothing more, its receipts stay.
+    [Fact]
+    public async Task A_version_36_database_gets_the_work_authorizations_and_keeps_its_grants_and_receipts()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        // A fresh database has everything: the step changes nothing.
+        await Migrations.MigrateWorkAuthorizationsAsync(db);
+        var fresh = await SchemaAsync(connection);
+        db.McpGrants.Add(new Models.Mcp.McpGrant { ClientId = "claude", Name = "kept", TokenHash = "hash", Capabilities = 3, CreatedAt = DateTime.UtcNow });
+        db.OperationReceipts.Add(new Models.Operations.OperationReceipt { OperationId = "op1", Intent = "changes.commit", WorkspaceId = 1, ActorLabel = "claude", AcceptedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await ExecuteAsync(connection, "DROP TABLE WorkAuthorizations;");
+        await ExecuteAsync(connection, "ALTER TABLE McpGrants DROP COLUMN MaxCapabilities;");
+        await ExecuteAsync(connection, "ALTER TABLE OperationReceipts DROP COLUMN AuthorizationId;");
+        await ExecuteAsync(connection, "PRAGMA user_version = 36;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal((long)Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
+        var grant = await db.McpGrants.AsNoTracking().SingleAsync();
+        Assert.Equal(("kept", 3, (int?)null), (grant.Name, grant.Capabilities, grant.MaxCapabilities));
+        Assert.Null((await db.OperationReceipts.AsNoTracking().SingleAsync()).AuthorizationId);
+        Assert.Empty(await db.WorkAuthorizations.ToListAsync());
+
+        // The migrated table has the columns and indexes of a fresh one, and running the step again changes nothing.
+        var migrated = await SchemaAsync(connection);
+        Assert.Equal(fresh, migrated);
+        await Migrations.MigrateWorkAuthorizationsAsync(db);
+        Assert.Equal(migrated, await SchemaAsync(connection));
+
+        static async Task<List<string>> SchemaAsync(SqliteConnection connection)
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT 'column ' || t.name || '.' || c.name || ' ' || c.type || ' ' || c."notnull" || ' ' || c.pk
+                FROM (SELECT 'WorkAuthorizations' AS name UNION SELECT 'McpGrants' UNION SELECT 'OperationReceipts') t, pragma_table_info(t.name) c
+                UNION SELECT 'index ' || i.name || ' ' || i."unique" || ' ' || i.partial FROM pragma_index_list('WorkAuthorizations') i
+                ORDER BY 1
+                """;
+            var lines = new List<string>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                lines.Add(reader.GetString(0));
+            return lines;
+        }
+    }
+
+    /// <summary>A development build made the table before it had the column; CREATE TABLE IF NOT EXISTS leaves such a table as it is.</summary>
+    [Fact]
+    public async Task A_version_36_database_with_an_older_work_authorizations_table_gets_the_requested_hours_and_keeps_its_rows()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        db.WorkAuthorizations.Add(new Models.Operations.WorkAuthorizationRecord
+        {
+            AuthorizationId = "wa_1", McpGrantId = 1, WorkspaceId = 1, ContextId = 2, Capabilities = 1, RequestedAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await ExecuteAsync(connection, "ALTER TABLE WorkAuthorizations DROP COLUMN RequestedHours;");
+        await ExecuteAsync(connection, "PRAGMA user_version = 36;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal(1, await ScalarAsync(connection, "SELECT COUNT(*) FROM pragma_table_info('WorkAuthorizations') WHERE name = 'RequestedHours' AND type = 'INTEGER' AND \"notnull\" = 0;"));
+        var row = await db.WorkAuthorizations.AsNoTracking().SingleAsync();
+        Assert.Equal(("wa_1", (int?)null), (row.AuthorizationId, row.RequestedHours));
+    }
+
+    [Fact]
+    public void The_principal_of_a_request_carries_the_ceiling_and_a_ceiling_adds_commit_and_push_only()
+    {
+        var caller = new McpCaller(4, "claude", McpCapabilities.Default, McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive);
+        Assert.Equal(caller, McpAccessMiddleware.FromPrincipal(McpAccessMiddleware.ToPrincipal(caller)));
+        Assert.Equal(McpCapabilities.Commit | McpCapabilities.RemotePush, caller.Extras);
+        Assert.True(caller.IsOptedIn);
+
+        var plain = new McpCaller(4, "claude", McpCapabilities.Default);
+        Assert.Equal(plain, McpAccessMiddleware.FromPrincipal(McpAccessMiddleware.ToPrincipal(plain)));
+        Assert.Equal((McpCapabilities.Default, false), (plain.Ceiling, plain.IsOptedIn));
+        // A ceiling the base already has adds nothing.
+        Assert.False((plain with { Capabilities = McpCapabilities.Default | McpCapabilities.Commit, MaxCapabilities = McpCapabilities.Commit }).IsOptedIn);
+    }
+
     private static Dictionary<string, JsonElement> Args(object value) =>
         JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(value))!;
 

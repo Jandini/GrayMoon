@@ -55,13 +55,15 @@ public sealed class WorkspacePrepareTool(
         if (askedUpdate == true && !profileUpdates)
             return McpResult.Refused("NotSupportedByProfile", McpNextAction.FixArguments, "This workspace's profile does not update dependencies. Omit updateDependencies.");
         var update = askedUpdate ?? profileUpdates;
-        if (update && !call.Caller.Has(McpCapabilities.Commit))
-        {
-            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                McpCapabilityPresets.MissingMessage("The dependency update of Prepare Workspace", ["commit"])
-                + " Nothing was changed. Pass updateDependencies: false only when the user wants the branches without the update.",
-                new { missing = new[] { "commit" } });
-        }
+        var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent), context,
+            update ? McpCapabilities.LocalMutation | McpCapabilities.Commit : McpCapabilities.LocalMutation);
+        const string updateText = "The dependency update of Prepare Workspace";
+        if (update && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.Commit, updateText,
+                () => McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
+                    McpCapabilityPresets.MissingMessageOfListedTool(updateText, ["commit"])
+                    + " Nothing was changed. Pass updateDependencies: false only when the user wants the branches without the update.",
+                    new { missing = new[] { "commit" } }), cancellationToken) is { } mayNotCommit)
+            return mayNotCommit;
 
         var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
         if (repositoryIds is { Count: 0 })
@@ -71,7 +73,7 @@ public sealed class WorkspacePrepareTool(
 
         var baseBranch = call.Arguments.StringOrNull("baseBranch")?.Trim() is { Length: > 0 } b ? b : "__default__";
         var commitMessage = call.Arguments.StringOrNull("commitMessage") is { } m && !string.IsNullOrWhiteSpace(m) ? m : null;
-        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
+        return await operations.StartAsync(start, async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             // Read under the lock. As in the dialog, a repository on a tag stays there unless the call names it.

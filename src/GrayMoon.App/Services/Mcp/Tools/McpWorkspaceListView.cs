@@ -9,7 +9,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// The Workspaces open to agents (<c>gm_workspace_status</c> without a Workspace), with the special Workspace context id,
 /// the repository count and the Feature count. Counts are aggregates; no repository row is loaded.
 /// </summary>
-public sealed class McpWorkspaceListView(McpWorkspaceAccess access, IDbContextFactory<AppDbContext> dbContextFactory)
+public sealed class McpWorkspaceListView(McpWorkspaceAccess access, IDbContextFactory<AppDbContext> dbContextFactory, McpEffectiveAccess effective)
 {
     public async Task<CallToolResult> ReadAsync(McpCaller caller, CancellationToken cancellationToken)
     {
@@ -39,7 +39,7 @@ public sealed class McpWorkspaceListView(McpWorkspaceAccess access, IDbContextFa
         return McpResult.Query(
             items.Count == 0 ? McpQueryState.EmptyScope : McpQueryState.Matches,
             McpCoverage.Complete,
-            new Payload(items.Count, items, McpAccessInfo.Of(caller)));
+            new Payload(items.Count, items, McpAccessInfo.Of(caller).With(await effective.DescribeAsync(caller, context: null, cancellationToken))));
     }
 
     private sealed record Payload(int Count, IReadOnlyList<Item> Workspaces, McpAccessInfo Access);
