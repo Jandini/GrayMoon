@@ -319,6 +319,55 @@ public sealed class AgentDecisionCardTests
         Assert.DoesNotContain("Merge example-core #7", html);
     }
 
+    /// <summary>
+    /// Regression (2026-12-24): after the authorization the tile of a merge run went on saying that it waits for a person.
+    /// The new progress comes from memory: the Workspace renamed meanwhile keeps its loaded name.
+    /// </summary>
+    [Fact]
+    public async Task The_running_tile_follows_the_progress_of_its_operation_without_a_database_read()
+    {
+        await using var f = await AgentDecisionTestContext.CreateAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<GrayMoon.App.Services.Jobs.WorkspaceOperation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(f.Operations.TryAdmit(
+            new OperationRequest(new OperationDescriptor("merge.run", OperationRisk.Local, Structural: false, "Merging..."),
+                OperationScope.Context(f.A.WorkspaceId, f.A.Feature), OperationActor.McpGrant(f.GrantId, AgentDecisionTestContext.Client)),
+            async (op, _) =>
+            {
+                op.ReportProgress("Waiting for a person to authorize the merge run");
+                entered.SetResult((GrayMoon.App.Services.Jobs.WorkspaceOperation)op);
+                await release.Task;
+                return OperationOutcomeReport.Succeeded();
+            },
+            out var operation,
+            out _));
+        var running = await entered.Task;
+        await using var page = new ComponentTestRenderer(f.Tab);
+        await page.RenderAsync<AiOperations>();
+        Assert.Contains("Waiting for a person to authorize the merge run", await page.HtmlAsync());
+        await f.RenameAsync(f.A, "renamed", "renamed-too");
+
+        running.ReportProgress("Wave 1: level 1, 2 pull requests");
+        f.Clock.Advance(TimeSpan.FromSeconds(1));
+
+        var html = await page.HtmlWhenAsync(h => h.Contains("Wave 1: level 1, 2 pull requests", StringComparison.Ordinal));
+        Assert.DoesNotContain("Waiting for a person", html);
+        Assert.Contains("test-ws / orders", html);
+        Assert.DoesNotContain("renamed", html);
+
+        var now = f.Clock.GetUtcNow();
+        running.ReportProgress(new GrayMoon.Application.OperationProgress("Waiting for packages")
+        {
+            Stage = new(GrayMoon.Application.OperationStageKind.Level, 2, 3),
+            Wait = new(GrayMoon.Application.OperationWaitReason.Packages, now, now + TimeSpan.FromMinutes(5), 3, 8),
+        });
+        f.Clock.Advance(TimeSpan.FromSeconds(1));
+        await page.HtmlWhenAsync(h => h.Contains("Found 3 of 8 packages", StringComparison.Ordinal) && h.Contains("Left", StringComparison.Ordinal));
+
+        release.SetResult();
+        await operation!.WhenCompleted;
+    }
+
     [Fact]
     public async Task A_card_counts_down_and_goes_when_its_request_lapses()
     {

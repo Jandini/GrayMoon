@@ -46,6 +46,7 @@ internal sealed class AgentDecisionTestContext : IAsyncDisposable
     public MergeAuthorizationStore Merges => _context.Resolve<MergeAuthorizationStore>();
     public WorkAuthorizationStore Work => _context.Resolve<WorkAuthorizationStore>();
     public OperationHoldStore Holds => _context.Resolve<OperationHoldStore>();
+    public Services.Jobs.OperationCoordinator Operations => _context.Resolve<Services.Jobs.OperationCoordinator>();
     public McpAccessState McpAccess => _context.Resolve<McpAccessState>();
     public AiOperationsControls Controls => Tab.GetRequiredService<AiOperationsControls>();
 
