@@ -12,7 +12,7 @@ namespace GrayMoon.App;
 /// <summary>
 /// Schema patches for databases created by an earlier build. EnsureCreated() only builds brand-new databases
 /// from the current model; every change made after GrayMoon's first shipped release (0.1.0) needs a patch here
-/// so existing installed databases come up to date too - see CLAUDE.md "Database schema" for the pattern.
+/// so existing installed databases come up to date too - see AGENTS.md "Database schema changes" for the pattern.
 ///
 /// Patches run in two modes, tracked with SQLite's <c>PRAGMA user_version</c>:
 /// - Step 1 ("legacy baseline", <see cref="LegacyBaselineVersion"/>) bundles every patch written before this

@@ -43,7 +43,7 @@ These are consequences of the idea, found in the current dialog (`Components/Fea
 - `src/GrayMoon.App/Components/Features/RemoveFeatureModal.razor` - start the check from `OnParametersSetAsync` after the summary, footer status, cancel on confirm, `CanConfirm`.
 - `src/GrayMoon.App/Components/Features/RemoveFeatureQuickDialog.cs` - `ReviewHint` goes, `BranchNote` is reworded.
 - `src/GrayMoon.App.Tests/RemoveFeatureSummaryTests.cs` - `Confirming_from_the_summary_removes_without_a_single_inspection` describes today's rule ("no inspection unless asked") and has to be replaced by: confirming before the check ends removes without a plan and stops the check.
-- `docs/architecture/05-user-capability-reference.md` and `01-product-model-and-user-workflows.md` (Remove Feature), `CLAUDE.md` ("Worktree Features": "InspectWorktree ... for the Remove dialog's Review details").
+- `docs/architecture/05-user-capability-reference.md` and `01-product-model-and-user-workflows.md` (Remove Feature), including the 05 text on `InspectWorktree` and Review details.
 - No Worker change, no schema change.
 
 ## Open questions

@@ -61,8 +61,8 @@ public enum BulkMergeRowStatus
 
 /// <summary>
 /// One row in <see cref="BulkMergePullRequestsModal"/>. A mutable class, not a record, because rows are
-/// updated live as the batch runs (snapshot load, then merge/sync progress) - per CLAUDE.md's exception for
-/// modal state that mutates mid-display. Mutated only from the page's SafeInvoke/InvokeAsync callbacks.
+/// updated live as the batch runs (snapshot load, then merge/sync progress) - per the exception for
+/// modal state that mutates mid-display (AGENTS.md "Coding conventions"). Mutated only from the page's SafeInvoke/InvokeAsync callbacks.
 /// </summary>
 public sealed class BulkMergePrRow
 {
