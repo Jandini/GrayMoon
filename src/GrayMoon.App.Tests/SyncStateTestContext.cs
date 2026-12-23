@@ -173,6 +173,26 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         return ctx;
     }
 
+    /// <summary>As <see cref="CreateAsync"/>, with a GitHub that answers every pull request lookup with "there is none".</summary>
+    public static Task<SyncStateTestContext> CreateWithoutPullRequestsAsync(Action<IServiceCollection>? configureServices = null) =>
+        CreateAsync("test-token", services =>
+        {
+            services.AddSingleton(new HttpClient(new NoPullRequestsGitHub()));
+            configureServices?.Invoke(services);
+        });
+
+    private sealed class NoPullRequestsGitHub : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var isList = request.RequestUri!.AbsolutePath.EndsWith("/pulls", StringComparison.Ordinal);
+            return Task.FromResult(new HttpResponseMessage(isList ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.NotFound)
+            {
+                Content = new StringContent(isList ? "[]" : "{}", System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
     private async Task SeedAsync(string? userToken)
     {
         await using var scope = _provider.CreateAsyncScope();

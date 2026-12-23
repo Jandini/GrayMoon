@@ -111,7 +111,7 @@ public static class McpReturnToDefault
     }
 
     public static IReadOnlyList<Entry> Classify(ReturnToDefaultPlan plan, bool deleteRemoteBranches) =>
-        plan.Repositories.Select(r => Classify(r, deleteRemoteBranches, plan.PullRequestRefreshFailed)).ToList();
+        plan.Repositories.Select(r => Classify(r, deleteRemoteBranches, r.PullRequestStateUnknown)).ToList();
 
     public static Entry Classify(ReturnToDefaultRepositoryPlan r, bool deleteRemoteBranches, bool pullRequestRefreshFailed)
     {

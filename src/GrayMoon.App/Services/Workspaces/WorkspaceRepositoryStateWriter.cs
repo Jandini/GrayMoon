@@ -570,12 +570,17 @@ public sealed class WorkspaceRepositoryStateWriter(
         CancellationToken cancellationToken)
     {
         var branchByRepositoryId = new Dictionary<int, string?>();
+        var branchChanged = new HashSet<int>();
         foreach (var (wr, state, previousBranch) in staged)
         {
             // Evicting the cached lookup is what forces a fresh GitHub call for a repository whose branch
             // changed, so the batched refresh below does not need a per-repository force flag.
             if (!string.Equals(previousBranch, state.BranchName, StringComparison.Ordinal))
+            {
                 pullRequestService.EvictCacheForRepository(wr.RepositoryId);
+                if (!Blank(previousBranch))
+                    branchChanged.Add(wr.RepositoryId);
+            }
 
             var branch = state.BranchName;
             var isOnDefault = !Blank(branch) && !Blank(wr.DefaultBranchName)
@@ -606,9 +611,9 @@ public sealed class WorkspaceRepositoryStateWriter(
             return;
 
         if (isSpecialWorkspace)
-            await pullRequestService.RefreshPullRequestsAsync(workspaceId, branchByRepositoryId.Keys.ToList(), force: false, cancellationToken);
+            await pullRequestService.RefreshPullRequestsAsync(workspaceId, branchByRepositoryId.Keys.ToList(), force: false, cancellationToken, branchChanged: branchChanged);
         else
-            await pullRequestService.RefreshContextPullRequestsAsync(workspaceId, contextId.Value, branchByRepositoryId, force: false, cancellationToken);
+            await pullRequestService.RefreshContextPullRequestsAsync(workspaceId, contextId.Value, branchByRepositoryId, force: false, cancellationToken, branchChanged: branchChanged);
     }
 
     /// <summary>Dominant project type for the repository: Service &gt; Package &gt; Executable &gt; Library &gt; Test.</summary>

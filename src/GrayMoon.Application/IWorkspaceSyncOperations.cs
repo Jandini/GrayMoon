@@ -119,6 +119,12 @@ public sealed record ReturnToDefaultRepositoryPlan(
     /// from the refresh of this analysis. Null when there is none or it is not known.
     /// </summary>
     public string? MergedPullRequestHeadSha { get; init; }
+
+    /// <summary>
+    /// The pull request refresh of this analysis got no answer for this repository. <see cref="PullRequestState"/> is then what
+    /// was stored earlier, and is no reason to discard commits.
+    /// </summary>
+    public bool PullRequestStateUnknown { get; init; }
 }
 
 /// <summary>Workspace-level Return-to-Default analysis produced by <see cref="IWorkspaceSyncOperations.AnalyzeReturnToDefaultAsync"/>.</summary>
@@ -165,7 +171,7 @@ public interface IWorkspaceSyncOperations
 
     /// <summary>
     /// Freshness + safety analysis for Return to Default. Fetch failure yields <see cref="ReturnToDefaultPlan.AnalysisFailed"/>.
-    /// PR refresh failure yields a plan with <see cref="ReturnToDefaultPlan.PullRequestRefreshFailed"/> and
+    /// PR refresh failure (<see cref="ReturnToDefaultRepositoryPlan.PullRequestStateUnknown"/>) for a repository whose return could lose commits yields a plan with <see cref="ReturnToDefaultPlan.PullRequestRefreshFailed"/> and
     /// <see cref="ReturnToDefaultPlan.CanProceedAutomatically"/> false (does not invent merged/closed).
     /// </summary>
     Task<ReturnToDefaultPlan> AnalyzeReturnToDefaultAsync(
@@ -189,7 +195,7 @@ public interface IWorkspaceSyncOperations
 
     /// <summary>
     /// Unattended Return to Default: analyze, require automatic eligibility, then execute with
-    /// documented unattended options (delete remote when upstream exists, force-delete local, do not close PRs).
+    /// documented unattended options (delete remote when upstream exists, force-delete local when GitHub answered, do not close PRs).
     /// Aborts the batch on the first blocking condition or execution failure.
     /// </summary>
     Task<UnattendedReturnToDefaultResult> ReturnToDefaultAsync(

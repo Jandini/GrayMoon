@@ -302,6 +302,7 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
     /// <summary>
     /// Fork-aware counterpart of <see cref="UpsertManyAsync"/>: writes both the pull request in the cloned repository and the one in its
     /// upstream repository on one factory context and one save. <see cref="BranchPullRequests.None"/> clears both slots and keeps the row.
+    /// With <see cref="BranchPullRequests.ParentUnknown"/> the stored upstream slot is left as it is.
     /// </summary>
     public async Task<bool> UpsertBranchPullRequestsManyAsync(
         IReadOnlyList<(int WorkspaceRepositoryId, BranchPullRequests Prs)> items,
@@ -331,7 +332,8 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     }
 
                     ApplyLegacy(row, prs.Own, now);
-                    ApplyParent(row, prs.Parent);
+                    if (!prs.ParentUnknown)
+                        ApplyParent(row, prs.Parent);
                 }
 
                 changed = HasBadgeChanges(dbContext);
@@ -341,7 +343,7 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
         return changed;
     }
 
-    /// <summary>Fork-aware counterpart of <see cref="UpsertContextManyAsync"/>. A <see cref="BranchPullRequests"/> with neither slot deletes the row.</summary>
+    /// <summary>Fork-aware counterpart of <see cref="UpsertContextManyAsync"/>. A <see cref="BranchPullRequests"/> with neither slot deletes the row, unless it is <see cref="BranchPullRequests.ParentUnknown"/> and the row holds an upstream pull request.</summary>
     public async Task<bool> UpsertContextBranchPullRequestsManyAsync(
         int contextId,
         IReadOnlyList<(int WorkspaceRepositoryId, BranchPullRequests Prs)> items,
@@ -364,7 +366,7 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                 foreach (var (workspaceRepositoryId, prs) in items)
                 {
                     byId.TryGetValue(workspaceRepositoryId, out var row);
-                    if (prs.Own == null && prs.Parent == null)
+                    if (prs.Own == null && prs.Parent == null && !(prs.ParentUnknown && row?.ParentPullRequestNumber != null))
                     {
                         if (row != null)
                         {
@@ -387,7 +389,8 @@ public sealed class WorkspacePullRequestRepository(IDbContextFactory<AppDbContex
                     }
 
                     ApplyContext(row, prs.Own, now);
-                    ApplyParent(row, prs.Parent);
+                    if (!prs.ParentUnknown)
+                        ApplyParent(row, prs.Parent);
                 }
 
                 changed = HasBadgeChanges(dbContext);

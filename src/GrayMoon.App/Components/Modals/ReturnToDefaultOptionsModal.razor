@@ -42,9 +42,13 @@
                                         {
                                             <span class="badge bg-secondary ms-1 sync-default-pr-badge">PR closed</span>
                                         }
-                                        @if (item.CommitsAhead > 0 && item.PrState is not "merged" and not "closed")
+                                        @if (item.PrStateUnknown)
                                         {
-                                            <span class="text-danger ms-2">@item.CommitsAhead commit@(item.CommitsAhead == 1 ? "" : "s") will be lost</span>
+                                            <span class="text-muted ms-2">GitHub did not answer about its PR</span>
+                                        }
+                                        @if (item.MayLoseCommits)
+                                        {
+                                            <span class="text-danger ms-2">@(item.CommitsAhead is { } count ? $"{count} commit{(count == 1 ? "" : "s")} will be lost" : "commits may be lost")</span>
                                         }
                                     </li>
                                 }
@@ -112,7 +116,7 @@
     private bool _isCountingDown => _countdownSecondsLeft > 0;
 
     private bool AnyCommitsWillBeLost =>
-        RepoItems.Any(r => r.CommitsAhead > 0 && r.PrState is not "merged" and not "closed");
+        RepoItems.Any(r => r.MayLoseCommits);
 
     protected override void OnParametersSet()
     {

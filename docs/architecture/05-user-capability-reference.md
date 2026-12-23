@@ -995,7 +995,7 @@ Single-repository (the yellow Return to {branch} button in the Branch dialog), l
 
 ### Unattended policy
 
-REST/post-merge flows call the same analysis first and abort safely when analysis/PR refresh is insufficient. The unattended policy deletes the remote branch only when there is an upstream, force-deletes the local branch and never closes PRs. Bulk merge uses the batch form (section 6); single-repository callers keep abort-all behavior (`ReturnToDefaultUnattendedAsync`). Both results name the repositories the policy left out (on a tag, read only) in `Skipped`, as `ExecuteReturnToDefaultAsync` does; the page shows them as information when there is no error and no warning to show.
+REST/post-merge flows call the same analysis first and abort safely when analysis/PR refresh is insufficient. The unattended policy deletes the remote branch only when there is an upstream, force-deletes the local branch and never closes PRs. When GitHub did not answer about the pull request, only a repository with nothing to lose returns, without force ("No answer is not 'no pull request'" in `04-runtime-communication-and-concurrency.md`). Bulk merge uses the batch form (section 6); single-repository callers keep abort-all behavior (`ReturnToDefaultUnattendedAsync`). Both results name the repositories the policy left out (on a tag, read only) in `Skipped`, as `ExecuteReturnToDefaultAsync` does; the page shows them as information when there is no error and no warning to show.
 
 ---
 

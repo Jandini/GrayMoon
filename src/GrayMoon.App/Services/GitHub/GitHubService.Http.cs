@@ -311,11 +311,13 @@ public sealed partial class GitHubService
         }
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        // Read before it is remembered: a body that cannot be read must not come back with every later 304.
+        var value = string.IsNullOrEmpty(body) ? default : JsonSerializer.Deserialize<T>(body, _jsonOptions);
         var etag = response.Headers.ETag?.Tag;
-        if (!string.IsNullOrWhiteSpace(etag))
+        if (!string.IsNullOrWhiteSpace(etag) && value is not null)
             _eTagCache.Set(cacheKey, etag, body);
 
-        return string.IsNullOrEmpty(body) ? default : JsonSerializer.Deserialize<T>(body, _jsonOptions);
+        return value;
     }
 
     private HttpRequestMessage CreatePostRequest(Connector connector, string requestUri, string? payload)

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
 using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests;
 
@@ -14,8 +15,15 @@ namespace GrayMoon.App.Tests;
 /// Renders a page as a circuit would (after-render included), reads its current HTML and clicks or changes its own
 /// elements. Child components named in <c>stubs</c> are left out. No browser, no CSS.
 /// </summary>
-internal sealed class ComponentTestRenderer(IServiceProvider services) : StaticHtmlRenderer(services, NullLoggerFactory.Instance)
+internal sealed class ComponentTestRenderer : StaticHtmlRenderer
 {
+    public ComponentTestRenderer(IServiceProvider services) : base(services, NullLoggerFactory.Instance)
+    {
+        // As in a circuit: without it a component that focuses its element after a render throws.
+        if (services.GetService(typeof(IJSRuntime)) is IJSRuntime js)
+            ElementReferenceContext = new WebElementReferenceContext(js);
+    }
+
     private Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent _root;
     private int _rootId;
 

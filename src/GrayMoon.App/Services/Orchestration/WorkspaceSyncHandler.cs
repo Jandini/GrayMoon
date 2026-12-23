@@ -200,16 +200,15 @@ public sealed partial class WorkspaceSyncHandler(
         if (fetchFailed)
             return ReturnToDefaultPlan.Failed(workspaceId, "Fetch failed. Return to default was aborted.");
 
-        var prRefreshFailed = false;
+        IReadOnlyDictionary<int, PullRequestRefreshOutcome>? prOutcomes = null;
         var mergedHeadShaByRepositoryId = new Dictionary<int, string?>();
         try
         {
-            await prService.RefreshPullRequestsAsync(workspaceId, ids, force: true, cancellationToken, mergedHeadShaByRepositoryId: mergedHeadShaByRepositoryId);
+            prOutcomes = await prService.RefreshPullRequestsAsync(workspaceId, ids, force: true, cancellationToken, mergedHeadShaByRepositoryId: mergedHeadShaByRepositoryId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "PR refresh failed during return-to-default analysis. WorkspaceId={WorkspaceId}", workspaceId);
-            prRefreshFailed = true;
         }
 
         var snapshots = await query.GetSnapshotsAsync(workspaceId, ids, contextId, isSpecialWorkspace, cancellationToken);
@@ -220,10 +219,11 @@ public sealed partial class WorkspaceSyncHandler(
             if (!snapshots.TryGetValue(repoId, out var dto))
                 return ReturnToDefaultPlan.Failed(workspaceId, "Repository state could not be read. Return to default was aborted.");
 
-            repoPlans.Add(ClassifyRepository(dto) with { MergedPullRequestHeadSha = mergedHeadShaByRepositoryId.GetValueOrDefault(repoId) });
+            var pullRequestStateUnknown = prOutcomes is null || prOutcomes.GetValueOrDefault(repoId) == PullRequestRefreshOutcome.Failed;
+            repoPlans.Add(ClassifyRepository(dto, pullRequestStateUnknown) with { MergedPullRequestHeadSha = mergedHeadShaByRepositoryId.GetValueOrDefault(repoId) });
         }
 
-        return BuildPlan(workspaceId, repoPlans, prRefreshFailed);
+        return BuildPlan(workspaceId, repoPlans, repoPlans.Any(NeedsPullRequestAnswer));
     }
 
     /// <summary>
@@ -449,14 +449,14 @@ public sealed partial class WorkspaceSyncHandler(
                         await using var repoScope = serviceScopeFactory.CreateAsyncScope();
                         var repoGit = repoScope.ServiceProvider.GetRequiredService<WorkspaceGitService>();
 
-                        // Unattended policy: delete remote when upstream exists; always allow force-delete local; never close PRs.
+                        // Unattended policy: delete remote when upstream exists; force-delete local when GitHub answered; never close PRs.
                         return await repoGit.ReturnToDefaultDirectAsync(
                             workspaceId,
                             contextId,
                             repo.RepositoryId,
                             repo.CurrentBranch!,
                             deleteRemoteBranch: repo.HasUpstream,
-                            allowForceDeleteLocalBranch: true,
+                            allowForceDeleteLocalBranch: !repo.PullRequestStateUnknown,
                             cancellationToken);
                     }
                     finally
@@ -500,9 +500,20 @@ public sealed partial class WorkspaceSyncHandler(
         }
     }
 
-    internal static ReturnToDefaultRepositoryPlan ClassifyRepository(WorkspaceRepositoryLinkListItemDto dto) =>
-        ClassifyRepositoryCore(dto) with
+    /// <summary>
+    /// GitHub did not answer for this repository and its return could lose commits. With a stored count of zero commits beyond
+    /// the default branch (<see cref="ReturnToDefaultRepositoryPlan.AheadOfDefaultIfKnown"/>) and nothing on the remote branch
+    /// that was not pulled there is nothing to lose, so the answer is not needed; the return then runs without force.
+    /// The agent's <c>McpReturnToDefault.Classify</c> reads the same facts the same way.
+    /// </summary>
+    private static bool NeedsPullRequestAnswer(ReturnToDefaultRepositoryPlan repo) =>
+        repo is { PullRequestStateUnknown: true, IsAlreadyOnDefault: false, IsOnTag: false }
+        && (repo.AheadOfDefaultIfKnown != 0 || (repo.HasUpstream && repo.IncomingCommits != 0));
+
+    internal static ReturnToDefaultRepositoryPlan ClassifyRepository(WorkspaceRepositoryLinkListItemDto dto, bool pullRequestStateUnknown = false) =>
+        ClassifyRepositoryCore(dto, pullRequestStateUnknown) with
         {
+            PullRequestStateUnknown = pullRequestStateUnknown,
             OutgoingCommits = dto.OutgoingCommits,
             IncomingCommits = dto.IncomingCommits,
             UncommittedChangedFileCount = dto.UncommittedChangedFileCount,
@@ -512,7 +523,7 @@ public sealed partial class WorkspaceSyncHandler(
             HasUpstreamIfKnown = dto.BranchHasUpstream,
         };
 
-    private static ReturnToDefaultRepositoryPlan ClassifyRepositoryCore(WorkspaceRepositoryLinkListItemDto dto)
+    private static ReturnToDefaultRepositoryPlan ClassifyRepositoryCore(WorkspaceRepositoryLinkListItemDto dto, bool pullRequestStateUnknown)
     {
         // The plan's IsOnTag is the policy's answer: the repository is left out of Return to Default.
         var decision = RepositoryOperationPolicy.Evaluate(
@@ -523,9 +534,11 @@ public sealed partial class WorkspaceSyncHandler(
                 || string.Equals(dto.BranchName, dto.DefaultBranchName, StringComparison.Ordinal));
 
         var ahead = dto.DefaultBranchAheadCommits ?? 0;
-        var prMergedOrClosed = dto.PullRequestMergedAt.HasValue
-            || string.Equals(dto.PullRequestState, "closed", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(dto.PullRequestState, "merged", StringComparison.OrdinalIgnoreCase);
+        // A stored state GitHub did not confirm does not make commits safe to discard.
+        var prMergedOrClosed = !pullRequestStateUnknown
+            && (dto.PullRequestMergedAt.HasValue
+                || string.Equals(dto.PullRequestState, "closed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(dto.PullRequestState, "merged", StringComparison.OrdinalIgnoreCase));
 
         var prState = NormalizePullRequestState(dto);
         var hasUpstream = dto.BranchHasUpstream == true;
@@ -570,8 +583,10 @@ public sealed partial class WorkspaceSyncHandler(
                 IsReference: decision.Reason == RepositoryOperationReason.Reference);
         }
 
-        var requiresExplicitDiscard = ahead > 0 && !prMergedOrClosed;
-        var canDiscardSafely = ahead == 0 || prMergedOrClosed;
+        // Without GitHub's answer a count that is not known is not read as zero.
+        var mayLoseCommits = ahead > 0 || (pullRequestStateUnknown && dto.DefaultBranchAheadCommits is null);
+        var requiresExplicitDiscard = mayLoseCommits && !prMergedOrClosed;
+        var canDiscardSafely = !requiresExplicitDiscard;
 
         return new ReturnToDefaultRepositoryPlan(
             dto.RepositoryId,

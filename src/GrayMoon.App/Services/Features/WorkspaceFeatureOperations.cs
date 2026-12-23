@@ -772,7 +772,7 @@ public sealed partial class WorkspaceFeatureOperations(
                 mergedHeadShaByRepositoryId);
             return (outcomes.Values.Any(o => o == PullRequestRefreshOutcome.Failed), mergedHeadShaByRepositoryId);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Pull request refresh failed for Feature remove analysis.");
             return (true, mergedHeadShaByRepositoryId);

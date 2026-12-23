@@ -352,6 +352,24 @@ public sealed class McpReturnToDefaultToolTests
         Assert.Equal(McpReturnToDefault.Kind.NeedsReview, entry.Kind);
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    [InlineData(null, false)]
+    public void A_repository_GitHub_did_not_answer_for_is_safe_only_with_nothing_beyond_the_default_branch(int? ahead, bool safe)
+    {
+        var unknown = Repo(1, "r", ahead, "merged", mergedHead: "aaaa") with { PullRequestStateUnknown = true, MergedPullRequestHeadSha = null };
+        var known = Repo(2, "s", 2, "merged", mergedHead: "aaaa");
+
+        var entries = McpReturnToDefault.Classify(PlanOf(1, unknown, known), deleteRemoteBranches: true);
+
+        Assert.Equal(safe ? McpReturnToDefault.Kind.Safe : McpReturnToDefault.Kind.NeedsReview, entries[0].Kind);
+        Assert.False(entries[0].PullRequestMerged);
+        Assert.Equal(!safe, entries[0].Force);
+        // One silent answer does not make the others unknown.
+        Assert.Equal(McpReturnToDefault.Kind.Safe, entries[1].Kind);
+    }
+
     [Fact]
     public void A_remote_branch_with_commits_not_pulled_is_not_deleted_without_review()
     {
