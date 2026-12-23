@@ -147,6 +147,10 @@ public sealed class McpFirstOrchestrationTests
         // "workspace" and "feature" in the user's words mean GrayMoon's, and the one place to start is named.
         Assert.Contains("\"workspace\" or \"feature\"", client.ServerInstructions);
         Assert.Contains("Start with gm_workspace_status, path=your working directory", client.ServerInstructions);
+        // An agent commits and pushes through the gm_ tools only (decided 2026-12-23).
+        Assert.Contains("never run git commit or git push yourself", client.ServerInstructions);
+        Assert.Contains("Commit, push, pull requests, CI results, merge and branches use gm_ tools.", client.ServerInstructions);
+        Assert.True(McpServerInstructions.Text.Length < 800, $"{McpServerInstructions.Text.Length} characters");
         Assert.All(McpServerInstructions.Text, c => Assert.True(c < 128));
     }
 

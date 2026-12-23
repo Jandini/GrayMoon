@@ -1445,7 +1445,7 @@ navigate to repository Actions
 bulk merge through Merge PRs... (section 6)
 ```
 
-PR check runs in the merge dialog come from source control, independent of the Workspace CI setting.
+PR check runs in the merge dialog come from source control, independent of the Workspace CI setting. A job that runs for the push and for the pull request counts as two checks; a re-run replaces the run it repeats, and when a workflow ran again for the same event and branch on the same commit (for example after the pull request was closed and reopened) only its newest run counts. When GitHub does not answer, the dialog says "Checks status unknown".
 
 ---
 

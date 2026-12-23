@@ -7,7 +7,10 @@ public enum ChecksState
     None,
     Passed,
     Failed,
-    Pending
+    Pending,
+
+    /// <summary>GitHub did not answer for the checks (or not for all of them): neither passed nor without checks.</summary>
+    Unknown
 }
 
 /// <summary>Aggregate check-run counts plus job URLs for the merge dialog's compact checks summary - never individual check names or logs.</summary>
@@ -17,9 +20,17 @@ public sealed class ChecksSummary
     public int Failed { get; init; }
     public int Pending { get; init; }
     public ChecksState State { get; init; } = ChecksState.None;
-    /// <summary>Latest-by-name check-run browser URLs (one per check), used to open each GitHub Actions job in its own tab.</summary>
+    /// <summary>Browser URLs of the counted check runs (the latest attempt per check suite and name), used to open each GitHub Actions job in its own tab.</summary>
     public IReadOnlyList<string> JobUrls { get; init; } = Array.Empty<string>();
+    /// <summary>
+    /// Workflow runs that are not completed although none of their jobs is open: just started, between two jobs, or left in
+    /// progress by GitHub for good. Named, so a person can cancel or re-run one a merge waits for in vain. Each counts as pending.
+    /// </summary>
+    public IReadOnlyList<ChecksWaitingRun> WaitingRuns { get; init; } = [];
 }
+
+/// <summary>A workflow run as a person knows it ("Test #1643") and its page.</summary>
+public sealed record ChecksWaitingRun(string Name, string Url);
 
 /// <summary>
 /// Fresh, on-demand snapshot of a pull request's mergeability assembled from live GitHub data (PR, reviews, check-runs,

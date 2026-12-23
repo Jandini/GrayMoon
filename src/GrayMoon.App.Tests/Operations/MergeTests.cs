@@ -84,8 +84,8 @@ public sealed class MergeEngineTests
         /// <summary>GitHub's mergeable state per repository (default clean).</summary>
         public Dictionary<int, string> MergeableStates { get; } = [];
 
-        /// <summary>The CI answers per repository, one per read; the last one repeats (default Passed).</summary>
-        public Dictionary<int, Queue<MergeChecksState>> Checks { get; } = [];
+        /// <summary>The CI answers per repository, one per read, null when GitHub does not answer; the last one repeats (default Passed).</summary>
+        public Dictionary<int, Queue<MergeChecksState?>> Checks { get; } = [];
 
         /// <summary>Repositories GitHub refuses to merge, with its message.</summary>
         public Dictionary<int, string> MergeRefusals { get; } = [];
@@ -95,10 +95,12 @@ public sealed class MergeEngineTests
 
         public Task<MergeChecks?> ReadChecksAsync(int workspaceId, int repositoryId, int number, string headSha, string? branch, CancellationToken cancellationToken)
         {
-            var state = MergeChecksState.Passed;
+            MergeChecksState? answer = MergeChecksState.Passed;
             if (Checks.TryGetValue(repositoryId, out var answers))
-                state = answers.Count > 1 ? answers.Dequeue() : answers.Peek();
-            Log.Add($"checks {repositoryId} {state}");
+                answer = answers.Count > 1 ? answers.Dequeue() : answers.Peek();
+            Log.Add($"checks {repositoryId} {answer?.ToString() ?? "unknown"}");
+            if (answer is not { } state)
+                return Task.FromResult<MergeChecks?>(null);
             var (passed, failed, running) = state switch { MergeChecksState.Pending => (0, 0, 1), MergeChecksState.Failed => (0, 1, 0), MergeChecksState.Passed => (1, 0, 0), _ => (0, 0, 0) };
             return Task.FromResult<MergeChecks?>(new(state, $"{passed} passed, {failed} failed, {running} running", passed, failed, running));
         }
@@ -854,8 +856,39 @@ public sealed class MergeEngineTests
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
         Assert.Empty(steps.Merges);
         Assert.Equal(start + TimeSpan.FromMinutes(1), clock.GetUtcNow());
-        Assert.Contains("not ready after 1 minutes", result.Targets.Single(t => t.Target == "example-core").Message);
+        // The reason is what the checks said last, which names a workflow run that never finishes.
+        Assert.Contains("not ready after 1 minutes: waiting for CI (0 passed, 0 failed, 1 running)", result.Targets.Single(t => t.Target == "example-core").Message);
         Assert.Contains("Nothing of the level was merged", result.Summary);
+    }
+
+    [Fact]
+    public async Task Checks_GitHub_did_not_answer_for_are_read_again_and_the_level_merges_when_they_passed()
+    {
+        var steps = new FakeSteps();
+        steps.Checks[1] = new([null, MergeChecksState.Passed]);
+        var clock = new ManualClock();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(1)));
+
+        await DriveAsync(engine.RunAsync(Run(maxWaves: 1), null, CancellationToken.None), clock);
+
+        Assert.Equal(["checks 1 unknown", "checks 1 Passed", "merge 1"], steps.Log.Where(l => l.StartsWith("checks", StringComparison.Ordinal) || l.StartsWith("merge", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Checks_GitHub_never_answers_for_block_the_level_at_its_deadline()
+    {
+        var steps = new FakeSteps();
+        steps.Checks[1] = new([(MergeChecksState?)null]);
+        var clock = new ManualClock();
+        var engine = new WorkspaceMergeOperations(steps, clock, NullLogger<WorkspaceMergeOperations>.Instance,
+            new MergeTiming(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(1)));
+
+        var result = await DriveAsync(engine.RunAsync(Run(maxWaves: 1), null, CancellationToken.None), clock);
+
+        Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
+        Assert.Empty(steps.Merges);
+        Assert.Contains("GitHub did not answer for the checks", result.Targets.Single(t => t.Target == "example-core").Message);
     }
 
     /// <summary>A required review makes GitHub report "blocked", but the person's token may override it: the merge is tried.</summary>

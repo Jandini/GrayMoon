@@ -93,6 +93,51 @@ public sealed class PullRequestBadgeBroadcastTests
         Assert.NotEmpty(Changes(ctx));
     }
 
+    /// <summary>
+    /// Regression (2026-12-23, pull request 659): the open Repositories page had asked GitHub before the pull request
+    /// existed. Its next poll ticks reused that answer and wrote it over the row the create had stored, so
+    /// <c>gm_merge</c> found no pull request ("NeedsPullRequest", then "659 -> none").
+    /// </summary>
+    [Fact]
+    public async Task A_page_poll_that_reuses_its_earlier_answer_keeps_the_pull_request_opened_since()
+    {
+        var provider = new FakeGitProvider { Answer = null };
+        await using var ctx = await CreateAsync(provider);
+        var feature = await SeedFeatureAsync(ctx);
+        // The page's own service (one per browser tab), which outlives the create that runs in another scope.
+        await using var page = ctx.CreateScope();
+        var service = page.ServiceProvider.GetRequiredService<WorkspacePullRequestService>();
+        async Task<PullRequestRefreshOutcome> PollAsync() => (await service.RefreshContextPullRequestsAsync(
+            ctx.WorkspaceId, feature.Value, new Dictionary<int, string?> { [ctx.RepositoryId] = FeatureBranch }, backgroundPoll: true))[ctx.RepositoryId];
+        Assert.Equal(PullRequestRefreshOutcome.Refreshed, await PollAsync());
+
+        provider.Answer = Pr(10, "open");
+        await CreateAsync(ctx, feature);
+        Assert.Equal(PullRequestRefreshOutcome.CacheHit, await PollAsync());
+
+        Assert.Equal(10, (await ReadFeatureRowAsync(ctx, feature))?.PullRequestNumber);
+        Assert.Equal([(ctx.WorkspaceId, feature.Value)], Changes(ctx));
+    }
+
+    /// <summary>A reused answer writes nothing, so an answer read for one context is not taken for a row of another.</summary>
+    [Fact]
+    public async Task A_context_asks_GitHub_itself_the_first_time_although_another_context_just_asked_for_the_same_branch()
+    {
+        var provider = new FakeGitProvider { Answer = Pr(10, "open") };
+        await using var ctx = await CreateAsync(provider);
+        var first = await SeedFeatureAsync(ctx);
+        var second = await SeedFeatureAsync(ctx, "feat-y");
+        await using var scope = ctx.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>();
+
+        foreach (var feature in new[] { first, second })
+        {
+            await service.RefreshContextPullRequestsAsync(
+                ctx.WorkspaceId, feature.Value, new Dictionary<int, string?> { [ctx.RepositoryId] = FeatureBranch }, backgroundPoll: true);
+            Assert.Equal(10, (await ReadFeatureRowAsync(ctx, feature))?.PullRequestNumber);
+        }
+    }
+
     [Fact]
     public async Task A_pull_request_opened_in_the_main_checkouts_is_stored_in_the_workspace_row_at_once()
     {
@@ -142,13 +187,13 @@ public sealed class PullRequestBadgeBroadcastTests
     }
 
     /// <summary>A Feature with the test repository checked out on <see cref="FeatureBranch"/>.</summary>
-    private static async Task<WorkspaceFeatureContextId> SeedFeatureAsync(SyncStateTestContext ctx)
+    private static async Task<WorkspaceFeatureContextId> SeedFeatureAsync(SyncStateTestContext ctx, string name = FeatureBranch)
     {
         await using var db = await ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
         var feature = new WorkspaceFeature
         {
             WorkspaceId = ctx.WorkspaceId,
-            Name = FeatureBranch,
+            Name = name,
             LifecycleState = WorkspaceFeatureLifecycleState.Ready,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
