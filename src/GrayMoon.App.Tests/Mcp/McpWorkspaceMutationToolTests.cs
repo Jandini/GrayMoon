@@ -99,14 +99,17 @@ public sealed class McpWorkspaceMutationToolTests
     private sealed class RecordingFeatureOperations : IWorkspaceFeatureOperations
     {
         public List<(bool? CreateCodeGraphIndex, bool WatchCodeGraphBuild, bool SelectAsWorkspaceContext)> Creates { get; } = [];
+        public List<ParentPublicationConsent?> Consents { get; } = [];
+        public CreateFeatureResult Result { get; init; } = new() { Success = true, ContextId = new WorkspaceFeatureContextId(99) };
 
         public Task<CreateFeatureResult> CreateFeatureAsync(
             int workspaceId, string featureName, WorkspaceFeatureBaseKindApplication baseKind, IProgress<OperationProgress>? progress = null,
             CancellationToken cancellationToken = default, bool? createCodeGraphIndex = null, bool watchCodeGraphBuild = true,
-            bool selectAsWorkspaceContext = true)
+            bool selectAsWorkspaceContext = true, ParentPublicationConsent? parentPublicationConsent = null)
         {
             Creates.Add((createCodeGraphIndex, watchCodeGraphBuild, selectAsWorkspaceContext));
-            return Task.FromResult(new CreateFeatureResult { Success = true, ContextId = new WorkspaceFeatureContextId(99) });
+            Consents.Add(parentPublicationConsent);
+            return Task.FromResult(Result);
         }
 
         public Task<RemoveFeatureSummary> GetRemoveFeatureSummaryAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
@@ -253,5 +256,79 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Equal(OperationOutcomeStatus.Partial, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = "NeedsRepair" }).Status);
         Assert.Equal(OperationOutcomeStatus.Cancelled, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = CreateFeatureResult.CancelledCondition }).Status);
         Assert.Equal(OperationOutcomeStatus.Succeeded, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Success = true }).Status);
+    }
+
+    [Fact]
+    public async Task Create_feature_publishes_parent_branches_without_asking_and_the_receipt_names_them()
+    {
+        var features = new RecordingFeatureOperations
+        {
+            Result = new CreateFeatureResult
+            {
+                Success = true,
+                ContextId = new WorkspaceFeatureContextId(99),
+                PublishedParentBranches = [new(1, "Core", "engineering", new string('a', 40)), new(2, "Site", "engineering", new string('b', 40))],
+            },
+        };
+        await using var server = await McpTestServer.StartAsync(s => s.AddScoped<IWorkspaceFeatureOperations>(_ => features));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_create", new { workspaceId, name = "login", waitMs = 15000 })).Payload;
+
+        Assert.Same(ParentPublicationConsent.All, Assert.Single(features.Consents));
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Contains("Published parent branch engineering in Core, Site", receipt.GetProperty("summary").GetString());
+    }
+
+    [Fact]
+    public void Create_feature_names_a_parent_branch_that_was_on_the_remote_when_the_push_arrived()
+    {
+        var report = GrayMoon.App.Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult
+        {
+            Success = true,
+            PublishedParentBranches = [new(1, "Core", "engineering", new string('a', 40))],
+            ParentBranchesFoundOnRemote = [new(2, "Site", "engineering", new string('b', 40))],
+        });
+
+        Assert.Contains("Published parent branch engineering in Core.", report.Message);
+        Assert.Contains("On GitHub now (published or already there): engineering in Site.", report.Message);
+    }
+
+    [Fact]
+    public void A_permission_that_may_create_a_Feature_does_not_promise_that_nothing_reaches_GitHub()
+    {
+        const string truth = "Creating a Feature can publish the name of its parent branch on GitHub.";
+        var limited = McpCapabilityPresets.All
+            .Where(p => p.Capabilities.HasFlag(McpCapabilities.LocalMutation) && p.Description.Contains("Never", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.Equal(["Change local files", "Change and commit"], limited.Select(p => p.Label));
+        Assert.All(limited, p => Assert.EndsWith(truth, p.Description));
+    }
+
+    [Theory]
+    [InlineData("ParentHasUnpushedCommits", OperationOutcomeStatus.Blocked)]
+    [InlineData("ParentPublicationRequired", OperationOutcomeStatus.Blocked)]
+    [InlineData("ParentPublicationFailed", OperationOutcomeStatus.Failed)]
+    public void Create_feature_reports_why_a_parent_branch_stopped_it(string condition, OperationOutcomeStatus expected)
+    {
+        var report = GrayMoon.App.Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Success = false, Condition = condition, Error = "engineering in Core (2 unpushed commits)" });
+
+        Assert.Equal(expected, report.Status);
+        Assert.Contains("engineering in Core (2 unpushed commits)", report.Message);
+    }
+
+    [Fact]
+    public async Task Create_feature_says_that_it_can_publish_a_branch()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var tool = (await client.ListToolsAsync()).Single(t => t.Name == "gm_feature_create");
+
+        Assert.DoesNotContain("Local only", tool.Description);
+        Assert.Contains("published", tool.Description);
+        Assert.True(tool.ProtocolTool.Annotations!.OpenWorldHint);
     }
 }

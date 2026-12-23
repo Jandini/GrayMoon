@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Abstractions;
@@ -549,6 +550,70 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
         logger.LogInformation("Git push completed in {ElapsedMs}ms for {RepoPath}. Args={Args}, Branch={Branch}", sw.ElapsedMilliseconds, repoPath, logArgs, branchName);
         return (true, null);
+    }
+
+    public async Task<(bool? OnOrigin, string? ErrorMessage)> IsBranchOnOriginAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return (null, "Invalid repository path");
+        if (!GitRefArgument.IsSafe(branchName))
+            return (null, GitRefArgument.NotValidMessage(branchName));
+
+        var remoteRef = $"refs/heads/{branchName}";
+        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(
+            GitRemoteOperation.LsRemote, ["ls-remote", "--heads", "--", "origin", remoteRef], repoPath, bearerToken, ct);
+        if (exitCode != 0)
+        {
+            logger.LogWarning(
+                "Git ls-remote for one branch failed for {RepoPath}. Branch={Branch}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}",
+                repoPath, branchName, exitCode, stdout, stderr);
+            return (null, GitRemoteAuth.WithAuthHint(CombineOutput(stdout, stderr)) ?? $"Git ls-remote failed (exit code {exitCode})");
+        }
+
+        // Git matches the end of the name, so "team/refs/heads/x" is listed for "refs/heads/x" too.
+        return ((stdout ?? "").Split('\n').Any(line => line.TrimEnd('\r').EndsWith($"\t{remoteRef}", StringComparison.Ordinal)), null);
+    }
+
+    public async Task<(string Verdict, string? ErrorMessage)> PublishBranchNameAsync(string repoPath, string branchName, string sha, string? bearerToken, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return (PublishBranchNameVerdicts.Failed, "Invalid repository path");
+        if (!GitRefArgument.IsSafe(branchName))
+            return (PublishBranchNameVerdicts.Failed, GitRefArgument.NotValidMessage(branchName));
+        if (!GitRefArgument.IsFullCommitId(sha))
+            return (PublishBranchNameVerdicts.Failed, "The commit to publish is not a full commit id.");
+
+        var remoteRef = $"refs/heads/{branchName}";
+        var sw = Stopwatch.StartNew();
+        // The empty lease means "only while this ref does not exist on the remote".
+        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(
+            GitRemoteOperation.Push,
+            ["push", "--porcelain", $"--force-with-lease={remoteRef}:", "--", "origin", $"{sha}:{remoteRef}"],
+            repoPath,
+            bearerToken,
+            ct);
+        sw.Stop();
+
+        // One line per ref: <flag> TAB <from>:<to> TAB <summary>. "=" is up to date, "!" is rejected.
+        var refLine = (stdout ?? "").Split('\n')
+            .Select(l => l.TrimEnd('\r').Split('\t'))
+            .FirstOrDefault(fields => fields.Length >= 2 && fields[1].EndsWith($":{remoteRef}", StringComparison.Ordinal));
+        if (exitCode == 0)
+        {
+            var alreadyThere = refLine is not null && refLine[0] == "=";
+            logger.LogInformation(
+                "Git publish of branch name completed in {ElapsedMs}ms for {RepoPath}. Branch={Branch}, Sha={Sha}, AlreadyThere={AlreadyThere}",
+                sw.ElapsedMilliseconds, repoPath, branchName, sha, alreadyThere);
+            return (alreadyThere ? PublishBranchNameVerdicts.AlreadyOnRemote : PublishBranchNameVerdicts.Published, null);
+        }
+
+        var combined = GitRemoteAuth.WithAuthHint(CombineOutput(stdout, stderr)) ?? $"Git push failed (exit code {exitCode})";
+        logger.LogError(
+            "Git publish of branch name failed in {ElapsedMs}ms for {RepoPath}. Branch={Branch}, Sha={Sha}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}",
+            sw.ElapsedMilliseconds, repoPath, branchName, sha, exitCode, stdout, stderr);
+        return refLine is not null && refLine[0] == "!" && IsForceWithLeaseRejected(string.Join('\t', refLine))
+            ? (PublishBranchNameVerdicts.RemoteChanged, $"The branch '{branchName}' was created on origin in the meantime.")
+            : (PublishBranchNameVerdicts.Failed, combined);
     }
 
     public async Task AbortMergeAsync(string repoPath, CancellationToken ct)

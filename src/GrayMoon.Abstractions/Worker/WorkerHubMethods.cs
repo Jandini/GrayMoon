@@ -41,6 +41,12 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: resolve current HEAD commit SHAs for named repositories (read-only, <c>git rev-parse HEAD</c> only).</summary>
     public const string GetHeadCommits = "GetHeadCommits";
 
+    /// <summary>
+    /// App → Worker: check whether a local branch has to be published on <c>origin</c>, and publish its name there at a
+    /// commit <c>origin</c> already has. Answers with one of <see cref="PublishBranchNameVerdicts"/>.
+    /// </summary>
+    public const string PublishBranchName = "PublishBranchName";
+
     /// <summary>App → Worker: for configured .csproj version files, resolve which PackageReference Include name each version-pattern line refers to (read-only, no file writes).</summary>
     public const string ResolveGeneratedPackageReferences = "ResolveGeneratedPackageReferences";
 

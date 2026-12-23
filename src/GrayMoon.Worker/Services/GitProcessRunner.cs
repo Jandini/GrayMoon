@@ -122,7 +122,7 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
     /// method applies authentication, the operation's resilience pipeline, and non-interactive behaviour, so no
     /// individual caller can forget or hand-roll auth.
     /// </summary>
-    internal async Task<GitRemoteResult> RunRemoteAsync(
+    internal Task<GitRemoteResult> RunRemoteAsync(
         GitRemoteOperation operation,
         string arguments,
         string workingDirectory,
@@ -130,6 +130,53 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         CancellationToken ct,
         Action? beforeAttempt = null,
         bool? mirrorFailureOutputAsStderr = null)
+        => RunRemoteCoreAsync(
+            operation,
+            bearerToken,
+            beforeAttempt,
+            (argumentToken, intent, c) => RunAsync(
+                "git",
+                argumentToken is null ? arguments : $"{GitRemoteAuth.BuildArgumentPrefix(argumentToken)} {arguments}",
+                workingDirectory,
+                c,
+                mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr,
+                intent: intent),
+            ct);
+
+    /// <summary>
+    /// The same entry point for a command that carries a ref or commit name: every argument is passed to git verbatim,
+    /// never as part of a command line string.
+    /// </summary>
+    internal Task<GitRemoteResult> RunRemoteAsync(
+        GitRemoteOperation operation,
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        string? bearerToken,
+        CancellationToken ct,
+        bool? mirrorFailureOutputAsStderr = null)
+        => RunRemoteCoreAsync(
+            operation,
+            bearerToken,
+            beforeAttempt: null,
+            (argumentToken, intent, c) => RunAsync(
+                "git",
+                argumentToken is null ? arguments : [.. GitRemoteAuth.BuildArgumentList(argumentToken), .. arguments],
+                workingDirectory,
+                null,
+                c,
+                intent,
+                mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr),
+            ct);
+
+    /// <param name="run">
+    /// Runs git once. Its first argument is the token when this git can only take it on the command line, else null.
+    /// </param>
+    private async Task<GitRemoteResult> RunRemoteCoreAsync(
+        GitRemoteOperation operation,
+        string? bearerToken,
+        Action? beforeAttempt,
+        Func<string?, GitLockIntent, CancellationToken, Task<(int ExitCode, string? Stdout, string? Stderr)>> run,
+        CancellationToken ct)
     {
         var pipeline = operation switch
         {
@@ -149,16 +196,15 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
 
         (int ExitCode, string? Stdout, string? Stderr) raw;
         if (string.IsNullOrWhiteSpace(bearerToken))
-            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await RunAsync("git", arguments, workingDirectory, c, mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr, intent: intent); }, ct);
+            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await run(null, intent, c); }, ct);
         else if (await SupportsEnvConfigAsync())
         {
             using var _ = new GitProcessEnvironmentScope(GitRemoteAuth.BuildEnvironment(bearerToken, GitRemoteAuth.ReadExistingConfigCount()));
-            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await RunAsync("git", arguments, workingDirectory, c, mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr, intent: intent); }, ct);
+            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await run(null, intent, c); }, ct);
         }
         else
         {
-            var authedArguments = $"{GitRemoteAuth.BuildArgumentPrefix(bearerToken)} {arguments}";
-            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await RunAsync("git", authedArguments, workingDirectory, c, mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr, intent: intent); }, ct);
+            raw = await pipeline.ExecuteAsync(async c => { beforeAttempt?.Invoke(); return await run(bearerToken, intent, c); }, ct);
         }
 
         // Stdout and stderr are redacted before any caller can log them. The authorization URL, when valid, is

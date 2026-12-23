@@ -28,5 +28,8 @@ public static class GitRefArgument
         return true;
     }
 
+    /// <summary>A full SHA-1 or SHA-256 commit id: no name, abbreviation, option or empty text that git could read as something else.</summary>
+    public static bool IsFullCommitId(string? value) => value is { Length: 40 or 64 } && value.All(char.IsAsciiHexDigit);
+
     public static string NotValidMessage(string? value) => $"'{value}' is not a valid branch name.";
 }

@@ -88,6 +88,69 @@ public sealed class GetHeadCommitsCommandTests : IDisposable
         Assert.Equal(7, _recorder.Calls.Count);
     }
     [Fact]
+    public async Task Reports_origin_and_the_branch_on_origin_without_another_git_process()
+    {
+        // Create Feature decides from this whether the parent branch may have to be published first.
+        var workspacePath = Path.Combine(_root, "ws");
+        var origin = Path.Combine(_root, "origin.git");
+        Directory.CreateDirectory(origin);
+        await RunGitAsync(origin, "init --bare");
+        foreach (var name in new[] { "Published", "LocalOnly", "Below", "NoOrigin", "Detached" })
+        {
+            var repoPath = Path.Combine(workspacePath, name);
+            Directory.CreateDirectory(repoPath);
+            await InitGitWithCommitAsync(repoPath);
+            await RunGitAsync(repoPath, "checkout -b work");
+            if (name == "NoOrigin")
+                continue;
+            await RunGitAsync(repoPath, $"remote add origin \"{origin}\"");
+            if (name == "Published")
+                await RunGitAsync(repoPath, "update-ref refs/remotes/origin/work HEAD");
+            // "origin/work/sub" is another branch: it neither publishes "work" nor collides with the new Feature.
+            if (name == "Below")
+                await RunGitAsync(repoPath, "update-ref refs/remotes/origin/work/sub HEAD");
+            if (name == "Detached")
+                await RunGitAsync(repoPath, "checkout --detach");
+        }
+
+        var response = await _command.ExecuteAsync(new GetHeadCommitsRequest
+        {
+            WorkspaceRoot = _root,
+            WorkspaceName = "ws",
+            RepositoryNames = ["Published", "LocalOnly", "Below", "NoOrigin", "Detached"],
+            CollisionBranchName = "feature-x",
+        });
+
+        Assert.Equal(
+            new Dictionary<string, bool> { ["Published"] = true, ["LocalOnly"] = true, ["Below"] = true, ["NoOrigin"] = false },
+            response.HasOrigin);
+        Assert.Equal(
+            new Dictionary<string, bool> { ["Published"] = true, ["LocalOnly"] = false, ["Below"] = false, ["NoOrigin"] = false },
+            response.BranchTrackedOnOrigin);
+        Assert.Empty(response.BranchCollisions!);
+        // HEAD + refs for each of the four on a branch; HEAD + describe + refs for the detached one.
+        Assert.Equal(11, _recorder.Calls.Count);
+    }
+    [Fact]
+    public async Task A_branch_on_origin_with_the_new_name_still_collides_when_the_current_branch_is_asked_for_too()
+    {
+        var repoPath = Path.Combine(_root, "ws", "Repo");
+        Directory.CreateDirectory(repoPath);
+        await InitGitWithCommitAsync(repoPath);
+        await RunGitAsync(repoPath, "checkout -b team");
+        await RunGitAsync(repoPath, "update-ref refs/remotes/origin/team/login HEAD");
+
+        var response = await _command.ExecuteAsync(new GetHeadCommitsRequest
+        {
+            WorkspaceRoot = _root,
+            WorkspaceName = "ws",
+            RepositoryNames = ["Repo"],
+            CollisionBranchName = "team/login",
+        });
+
+        Assert.Equal(["origin/team/login", "team"], response.BranchCollisions!["Repo"]);
+    }
+    [Fact]
     public async Task Unborn_repository_omits_commit()
     {
         var workspaceName = "ws";

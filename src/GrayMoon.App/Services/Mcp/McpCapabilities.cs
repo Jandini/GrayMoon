@@ -13,7 +13,10 @@ public enum McpCapabilities
     /// <summary>Read tools: workspace, repository, changes, documents, pull request and operation state.</summary>
     Read = 1,
 
-    /// <summary>Local changes that commit nothing and reach no remote: refresh, pull, feature create, prepare a branch.</summary>
+    /// <summary>
+    /// Local changes that commit nothing and push no commits: refresh, pull, feature create, prepare a branch. Creating a
+    /// Feature can publish the name of its parent branch on the remote, at a commit the remote already has.
+    /// </summary>
     LocalMutation = 2,
 
     /// <summary>Commit: staged changes, and the commits a dependency update makes.</summary>
@@ -43,11 +46,11 @@ public static class McpCapabilityPresets
         new("Read only", McpCapabilities.Read,
             "Reads Workspaces, repositories, changes, documents and pull requests; changes nothing."),
         new("Change local files", McpCapabilities.Default,
-            "Reads, and changes files on this computer: refresh, pull, Features, new branches. Never commits or pushes."),
+            "Reads, and changes files on this computer: refresh, pull, Features, new branches. Never commits or pushes your changes. Creating a Feature can publish the name of its parent branch on GitHub."),
         new("Change local files, and ask to merge or remove", McpCapabilities.Default | McpCapabilities.Destructive,
             "Reads, changes files on this computer, and asks to merge a pull request or to delete branches that may hold commits; each waits for your approval on the Agents page. Merging a whole Workspace or Feature needs commit and push too, at least with your approval."),
         new("Change and commit", McpCapabilities.Default | McpCapabilities.Commit,
-            "Reads, changes files on this computer and commits, including dependency updates. Never pushes."),
+            "Reads, changes files on this computer and commits, including dependency updates. Never pushes your commits. Creating a Feature can publish the name of its parent branch on GitHub."),
         new("Commit and push", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush,
             "Reads, changes files, commits, pushes, runs Update and Push and opens pull requests."),
         new("Commit, push and ask to merge", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive,

@@ -15,6 +15,9 @@ public interface IWorkspaceFeatureOperations
     /// <paramref name="selectAsWorkspaceContext"/> true (the New Feature dialog) stores the new Feature as the
     /// Workspace's selected context, so the next page opened without <c>?context=</c> shows it. <c>gm_feature_create</c>
     /// passes false: a Feature an AI agent creates never changes the context the person has selected.
+    /// <paramref name="parentPublicationConsent"/> says whether a parent branch that is not on the remote may be
+    /// published by name first; without it a later pull request of the Feature would have no base branch. Null refuses
+    /// with <see cref="CreateFeatureResult.ParentPublicationRequiredCondition"/> and the list, before anything changes.
     /// </summary>
     Task<CreateFeatureResult> CreateFeatureAsync(
         int workspaceId,
@@ -24,7 +27,8 @@ public interface IWorkspaceFeatureOperations
         CancellationToken cancellationToken = default,
         bool? createCodeGraphIndex = null,
         bool watchCodeGraphBuild = true,
-        bool selectAsWorkspaceContext = true);
+        bool selectAsWorkspaceContext = true,
+        ParentPublicationConsent? parentPublicationConsent = null);
 
     /// <summary>
     /// What the Remove Feature dialog shows when it opens: stored facts only, with no Worker command and no pull
@@ -86,13 +90,32 @@ public enum WorkspaceFeatureBaseKindApplication
     CurrentWorkspace = 0
 }
 
-public sealed class CreateFeatureResult
+public sealed record CreateFeatureResult
 {
     /// <summary>
     /// <see cref="Condition"/> when the user pressed Abort before the Feature was saved: nothing was created, and
     /// <see cref="Error"/> holds the text to show. An Abort after the Feature was saved is <c>NeedsRepair</c>.
     /// </summary>
     public const string CancelledCondition = "Cancelled";
+
+    /// <summary>
+    /// <see cref="Condition"/> when parent branches have to be published and the call carried no consent for them:
+    /// <see cref="ParentPublications"/> lists them. Nothing was published or created.
+    /// </summary>
+    public const string ParentPublicationRequiredCondition = "ParentPublicationRequired";
+
+    /// <summary>
+    /// <see cref="Condition"/> when a parent branch that is not on the remote has commits no remote branch has:
+    /// <see cref="ParentProblems"/> lists them. Nothing was published or created.
+    /// </summary>
+    public const string ParentHasUnpushedCommitsCondition = "ParentHasUnpushedCommits";
+
+    /// <summary>
+    /// <see cref="Condition"/> when a parent branch could not be checked or published. No Feature was created;
+    /// <see cref="PublishedParentBranches"/> lists what was published before, <see cref="ParentBranchesFoundOnRemote"/>
+    /// what the push found there already. Both stay on the remote.
+    /// </summary>
+    public const string ParentPublicationFailedCondition = "ParentPublicationFailed";
 
     public bool Success { get; init; }
     public string? Error { get; init; }
@@ -106,6 +129,17 @@ public sealed class CreateFeatureResult
     public IReadOnlyList<CreateFeatureBranchCollision>? BranchCollisions { get; init; }
     /// <summary>Total Workspace repositories considered when checking collisions; null when not a BranchExists failure.</summary>
     public int? TotalRepositoryCount { get; init; }
+    /// <summary>The parent branches that wait for consent (<see cref="ParentPublicationRequiredCondition"/>).</summary>
+    public IReadOnlyList<ParentBranchPublication> ParentPublications { get; init; } = [];
+    /// <summary>The parent branches this Create published, whatever its outcome. They are never taken back.</summary>
+    public IReadOnlyList<ParentBranchPublication> PublishedParentBranches { get; init; } = [];
+    /// <summary>
+    /// The parent branches that had to be published and were on the remote, at that commit, when the push arrived: an
+    /// earlier attempt whose answer was lost made them, or somebody else did. They are never taken back either.
+    /// </summary>
+    public IReadOnlyList<ParentBranchPublication> ParentBranchesFoundOnRemote { get; init; } = [];
+    /// <summary>The parent branches that stopped Create, with the reason of each.</summary>
+    public IReadOnlyList<ParentBranchProblem> ParentProblems { get; init; } = [];
 }
 
 /// <summary>One repository where the requested Feature branch name already exists (E5).</summary>

@@ -74,6 +74,55 @@ public sealed class GitRemoteAuthTests
             prefix);
     }
 
+    [Fact]
+    public void BuildArgumentList_carries_the_same_options_one_argument_each()
+    {
+        var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:tok"));
+
+        Assert.Equal(
+            ["-c", "core.askpass=true", "-c", "credential.helper=", "-c", $"http.extraHeader=Authorization: Basic {base64}"],
+            GitRemoteAuth.BuildArgumentList("tok"));
+    }
+
+    [Fact]
+    public async Task The_token_of_the_argument_list_form_reaches_neither_the_log_nor_the_overlay()
+    {
+        // An older git takes the token as an argument. The command line shown for it is joined from the list, without quotes.
+        const string token = "ghp_secretToken123";
+        var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + token));
+        string[] arguments = [.. GitRemoteAuth.BuildArgumentList(token), "push", "--porcelain", "--", "origin", "main"];
+
+        var log = new CollectingLogger();
+        var overlay = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var previous = CommandLineStreamAmbient.Current.Value;
+        CommandLineStreamAmbient.Current.Value = e => overlay.Enqueue(e.Text);
+        try
+        {
+            await new CommandLineService(log, Options.Create(new ProcessExecutionOptions())).RunAsync("git", arguments, Path.GetTempPath());
+        }
+        finally
+        {
+            CommandLineStreamAmbient.Current.Value = previous;
+        }
+
+        Assert.Contains(overlay, line => line.Contains("push --porcelain -- origin main", StringComparison.Ordinal));
+        Assert.Contains(log.Lines, line => line.Contains("push --porcelain -- origin main", StringComparison.Ordinal));
+        string[] shown = [LogSafe.ForLog(string.Join(' ', arguments)), .. overlay, .. log.Lines];
+        Assert.All(shown, line => Assert.False(line.Contains(base64, StringComparison.Ordinal) || line.Contains(token, StringComparison.Ordinal), line));
+    }
+
+    private sealed class CollectingLogger : Microsoft.Extensions.Logging.ILogger<CommandLineService>
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Lines { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Enqueue(formatter(state, exception));
+    }
+
     [Theory]
     [InlineData("fatal: Authentication failed for 'https://github.com/o/r.git/'")]
     [InlineData("fatal: could not read Username for 'https://github.com': terminal prompts disabled")]
