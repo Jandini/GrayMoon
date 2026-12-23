@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for AI coding agents working in this repository, in addition to `CLAUDE.md`.
+Rules for AI coding agents working in this repository. How the code works today is described in `docs/architecture/`.
 
 ## Start here
 
@@ -752,7 +752,7 @@ In addition to "Database schema changes":
 When a document describes behavior the code does not have (single-instance
 activation, idle polling tier), fix the code or the document in the same
 change and say which. Do not describe intended behavior as current in
-`docs/architecture/` or in `CLAUDE.md`. When an open item in
+`docs/architecture/` or in this file. When an open item in
 `docs/todo/defects/` is fixed, delete its note and update the index there.
 
 ## Buttons and short action labels never word-wrap

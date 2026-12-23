@@ -1,6 +1,6 @@
 # A Feature cannot open pull requests when its parent branch was never published
 
-Status: open, found 2026-12-23. To fix before unattended agent work is tried.
+Status: open, found 2026-12-23. The fix was decided on 2026-12-23 and is not built. To fix before unattended agent work is tried.
 
 ## What happened
 
@@ -17,12 +17,29 @@ So the agent had to stop and the person pushed the two branches by hand. The loc
 
 An unattended run stops here every time a repository's working branch was never pushed. That is the normal state of a repository that joined the Workspace after the working branch was created, or that has had no change on it yet.
 
-## Not decided
+## Decided fix (Matt, 2026-12-23)
 
-Where the fix belongs and what it may do. Options seen so far, none chosen:
+Create Feature publishes the parent branch when it is not on GitHub yet, **by name only**: the branch appears on GitHub and no new commits are uploaded.
 
-- Create Feature (or the first push of a Feature) publishes the parent branch when it is not on the remote.
-- `gm_pull_request_create` publishes the parent when the local parent has no commits the remote default branch lacks.
-- Create Feature refuses, or warns, when a parent is not published, so the person fixes it before any work starts.
+- **An agent creates the Feature** (`gm_feature_create`): GrayMoon publishes the parent and reports it in the receipt.
+- **A person creates the Feature**: the dialog has one extra click, "Publish and create", and only when a publication is needed.
+- **A repository with no remote**: the rule does not apply.
+- **The MCP contract version is not raised.**
 
-Open questions: what happens when the unpublished parent holds local commits of its own; whether the person's approval of the Feature's work covers publishing the parent.
+### Where it is built
+
+| Place | Today | Change |
+|---|---|---|
+| `WorkspaceFeatureOperations.CreateFeatureCoreAsync` (App) | Reads HEAD of every repository from the Worker and stores the parent branch per repository; does not look whether the parent is on the remote | Publishes the parent of each repository that needs it |
+| `GetHeadCommitsCommand` (Worker) | Returns commit, branch, tag and the refs that collide with the new Feature's name | Also returns the facts this decision needs: whether the branch is on the remote, and whether publishing it would upload commits |
+| `SetUpstreamBranch` (Worker command, `SetUpstreamBranchCommand`) | Runs `git push -u origin <branch>` and pushes whatever the branch points at. Its request has no expected commit | Takes the expected commit SHA and refuses when the branch has moved, so that nothing but the checked commit is published |
+| `CreateFeatureModal.razor` | One button, "New Feature" | "Publish and create" when a publication is needed |
+| `FeatureCreateTool` (`Services/Mcp/Tools/WorkspaceMutationTools.cs`) | Its description ends with "Local only." | The text and the receipt say that an unpublished parent is published |
+| Skill `graymoon-publish` | "`ParentBranchNotPublished`: ask the user to push that branch." | The line is changed in GrayMoon.Skills and ships through the `release-skills` procedure, never by editing the copy in `Resources/AgentPlugin` |
+
+Only a repository that gets a Feature branch is concerned. A repository on a tag and a read only one have no parent branch recorded.
+
+### Still open
+
+- **A parent with commits of its own that are not on GitHub.** Publishing it would upload them, which "by name only" excludes. Whether Create Feature then refuses, or creates the Feature and says that the parent is unpublished, is not decided.
+- **Permission.** `gm_feature_create` needs only the permission for local changes (`McpCapabilities.LocalMutation`). Publishing a branch name is a push. Whether that permission is enough is to be settled in the specification.

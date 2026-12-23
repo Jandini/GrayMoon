@@ -1105,7 +1105,7 @@ Edited in `CustomDependenciesModal`, stored through `WorkspaceRepositoryCustomDe
 
 ## 19. Versions page
 
-Available in every profile.
+Available in every profile. The page is the component `WorkspaceVersions` at `/workspaces/{id}/versions`. It was called Files before; the old address `/workspaces/{id}/files` still opens it (`WorkspaceVersionsRouteTests`).
 
 ### User can
 
@@ -1145,7 +1145,7 @@ Drift detection ignores them.
 ### Implementation
 
 ```text
-WorkspaceFiles
+WorkspaceVersions page
 IWorkspaceFileOperations
 WorkspaceFileSearchService
 WorkspaceFileVersionService
