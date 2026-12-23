@@ -9,4 +9,4 @@
 - Secrets, allowlists and origin checks are required by default.
 - A fix ships with a regression test that fails on the old code.
 - These and the other defect-prevention rules are in `AGENTS.md` ("Rules from the 2026-11-10 code review").
-- Full coding conventions and architecture notes: `CLAUDE.md` and `AGENTS.md` in the repository root, and `docs/architecture/` (the only docs folder; update it in the same change as the behavior it describes).
+- Full coding conventions: `AGENTS.md` in the repository root. How the code works: `docs/architecture/` (update it in the same change as the behavior it describes).

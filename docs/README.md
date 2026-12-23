@@ -30,7 +30,7 @@ Desktop documents live in the sibling repository: `GrayMoon.Desktop/docs/archite
 
 ## Other documents that make claims about the code
 
-- `README.md`, `CLAUDE.md`, `AGENTS.md` in this repository, and the workspace-level `README`-style files (`CLAUDE.md`, `AGENTS.md`).
+- `README.md` and `AGENTS.md` in this repository, and the workspace-level `AGENTS.md`. The `CLAUDE.md` next to each `AGENTS.md` only imports it.
 - `GrayMoon.Desktop/README.md` and `GrayMoon.Desktop/HISTORY.md` (`## Recent GrayMoon changes`).
 - The wiki checkout `GrayMoon.wiki/` (user guide).
 

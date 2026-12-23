@@ -678,7 +678,7 @@ HasSelfFileVersionToken
 
 The repository grid reads these values directly.
 
-How the level is calculated (`WorkspaceProjectRepository.DependencyStats.cs`): a topological sort of the repositories (Kahn's algorithm: take every repository without open dependencies, give it the current level, remove its edges, go on with the next level). Level 1 has no dependencies. When a cycle leaves repositories over, no repository gets a level. The edges are merged before the sort (`BuildRepoDependencyEdgeSetsAsync`): project `PackageReference` entries, generated packages, repository tokens of version files (`{repositoryname}`) and the user's custom dependencies.
+How the level is calculated (`WorkspaceProjectRepository.DependencyStats.cs`): a topological sort of the repositories (Kahn's algorithm: take every repository without open dependencies, give it the current level, remove its edges, go on with the next level). Level 1 has no dependencies. When a cycle leaves repositories over, no repository gets a level. The edges are merged before the sort (`BuildRepoDependencyEdgeSetsAsync`): project `PackageReference` entries, generated packages, repository tokens of version files (`{@repository}`, `{@repository:branch}`, `{@repository:commit}`) and the user's custom dependencies.
 
 The Workspace-role repository takes part, but it is always stored as the top level (highest source level + 1), and an edge that points at it is dropped (`IsEdgeIntoWorkspaceRole`), so it never closes a cycle and is updated and pushed last.
 
@@ -732,7 +732,7 @@ NotCheckedReason
 
 Unique: `WorkspaceFeatureContextId + RepositoryId + FilePath + TokenName`.
 
-This table supports diagnostics and dependency badge computation.
+This table supports diagnostics and dependency badge computation. Every check deletes the rows of its context and writes them again.
 
 A row is either a token that was compared and is out of date (`CurrentValue`, `ExpectedValue`), or a token the check could not compare (`NotCheckedReason` set, the values null). There are two such cases: a `{@Repo:commit}` token of a repository whose HEAD commit the context has not stored, and a `{@Repo}` token of a repository without a version (GitVersion failed) in a Workspace that uses repository versioning. A version that is still being calculated for a new Feature (`GitVersionPending`) is not reported, and neither is a `{@Repo:branch}` token of a repository without a branch: a tag pin or a read only snapshot has none on purpose, and a badge for it could never be cleared. A token that was not checked counts in `OutOfDateFileRepos` like an out-of-date one, so the file never looks up to date; the badge tooltip shows "not checked" and the reason.
 
@@ -753,7 +753,7 @@ Update, Update and Push, Prepare Workspace     the commits version files name ar
 
 A notification or response without a state snapshot is not applied: a hook notification without `State` is logged and ignored, a pull that reports none writes only the sync status, and a successful Return to Default without one is reported as a failure. `RefreshRepositoryVersion` fails for a folder that is not there. What still cannot be detected is a HEAD moved with no hook GrayMoon hears (`git reset`, a rebase, a foreign `core.hooksPath`, a notification lost while the Worker was disconnected): the badge compares with the old commit until the next hook, Sync or Update.
 
-`WorkspaceFile` and `WorkspaceFileVersionConfig` are shared by all contexts of a Workspace. Per-context file presence (`IsMissingOnDisk`, `LastCheckedAt`) is stored in `WorkspaceFileContextStates`.
+`WorkspaceFile` and `WorkspaceFileVersionConfig` are shared by all contexts of a Workspace. Per-context file presence (`IsMissingOnDisk`, `LastCheckedAt`) is stored in `WorkspaceFileContextStates`. A file that is missing in a context is left out of the badge counters and of the version update there.
 
 ---
 

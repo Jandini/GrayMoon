@@ -28,4 +28,4 @@ This folder contains rules and instructions for Cursor when working on this repo
 
 The rule for the "Recent GrayMoon changes" list in the Desktop `HISTORY.md` is in the workspace root (`.cursor/rules/update-desktop-history.mdc`); `AGENTS.md` has a summary.
 
-The same conventions are described in more detail in `CLAUDE.md` and `AGENTS.md` in the repository root. The architecture (current state only) is in `docs/architecture/`; update the relevant file there in the same change as the behavior.
+The same conventions are described in more detail in `AGENTS.md` in the repository root. The architecture (current state only) is in `docs/architecture/`; update the relevant file there in the same change as the behavior.

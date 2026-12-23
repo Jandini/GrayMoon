@@ -168,7 +168,7 @@ GrayMoon's differentiating workflows are:
 
 ## Documentation policy going forward
 
-This folder is a **current-state reference**, not a historical archive. The repository README is the developer entry point, `CLAUDE.md` and `AGENTS.md` hold build commands and coding rules, and `docs/todo/` holds proposals that are not built yet.
+This folder is a **current-state reference**, not a historical archive. The repository README is the developer entry point, `AGENTS.md` holds build commands and coding rules (`CLAUDE.md` only imports it), and `docs/todo/` holds proposals that are not built yet.
 
 When functionality changes:
 
@@ -176,6 +176,6 @@ When functionality changes:
 - do not add design, prompt, plan, review or analysis documents anywhere under `docs/` (or the workspace root);
 - record still-open problems in the "Known gaps" section of the relevant document (06 section 24 collects the cross-cutting ones), and remove them when fixed;
 - write current behavior only - no "was", "used to", PR numbers or plan unit ids;
-- cite these documents by file name from code comments, `CLAUDE.md` and `AGENTS.md`.
+- cite these documents by file name from code comments and `AGENTS.md`.
 
 The goal is one coherent description of what GrayMoon is now.
