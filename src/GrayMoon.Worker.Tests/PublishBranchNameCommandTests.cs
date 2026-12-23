@@ -271,12 +271,15 @@ public sealed class PublishBranchNameCommandTests : IDisposable
     public async Task A_push_the_remote_declines_fails_and_is_not_taken_for_a_changed_remote()
     {
         var repo = CloneOnLocalBranch();
-        File.WriteAllText(Path.Combine(Origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'branch names need a prefix' >&2\nexit 1\n");
+        // A setting, not a hook: git on Linux ignores a hook file without the executable bit, and the push would succeed.
+        Git(Origin, "config receive.hideRefs refs/heads/engineering");
 
         var response = await RunAsync(publish: true, Head(repo));
 
         Assert.Equal((false, PublishBranchNameVerdicts.Failed), (response.Success, response.Verdict));
-        Assert.Contains("branch names need a prefix", response.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("remote rejected", response.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("deny updating a hidden ref", response.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(["refs/heads/main"], OriginBranches());
     }
 
     [Fact]
