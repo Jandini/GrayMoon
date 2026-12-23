@@ -355,6 +355,8 @@ public sealed class MergeTool(
                     });
                 }
 
+                // The plan is read again before the run reports its first step; until then nothing waits for a person any more.
+                op.ReportProgress("Authorized; checking the plan again...");
                 await using var services = scopeFactory.CreateAsyncScope();
                 var merging = services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>();
                 string? notPlannable;

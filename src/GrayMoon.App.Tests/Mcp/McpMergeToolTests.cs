@@ -270,6 +270,28 @@ public sealed class McpMergeToolTests
         Assert.Empty(f.Runs);
     }
 
+    /// <summary>
+    /// Regression (2026-12-24): between the authorization and the first report of the run, the operation still said that
+    /// it waits for a person, on the Agents page and in every receipt.
+    /// </summary>
+    [Fact]
+    public async Task An_authorized_run_no_longer_says_that_it_waits_for_a_person()
+    {
+        string? whenRunStarts = null;
+        await using var f = await StartAsync(beforeWave: fixture =>
+        {
+            whenRunStarts = Assert.Single(fixture.Server.Services.GetRequiredService<GrayMoon.App.Services.Jobs.OperationCoordinator>().ListAllActive()).Progress;
+            return Task.CompletedTask;
+        });
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Everything));
+
+        var receipt = await StartRunAsync(client, new { workspaceId = f.WorkspaceId, contextId = f.FeatureId, waitMs = 0 });
+        Assert.True(await f.Store.ApproveAsync((await f.PendingAsync()).AuthorizationId));
+
+        await f.SettledAsync(client, receipt);
+        Assert.Equal("Authorized; checking the plan again...", whenRunStarts);
+    }
+
     [Fact]
     public async Task A_denial_while_the_run_waits_ends_it_with_nothing_merged()
     {

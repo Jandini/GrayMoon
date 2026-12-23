@@ -412,48 +412,136 @@ public sealed class AiOperationsTests : IAsyncLifetime
         await otherOperation.WhenCompleted;
     }
 
+    /// <summary>
+    /// Changed makes every reader load from the database, so progress never raises it. Progress has its own event, which
+    /// comes at most once per interval, and the snapshots are read again from memory.
+    /// </summary>
     [Fact]
-    public async Task The_controls_raise_Changed_on_state_changes_but_not_on_progress()
+    public async Task The_controls_raise_Changed_on_state_changes_and_only_ProgressChanged_on_progress()
     {
         using var controls = Controls();
         var changes = 0;
+        var progress = 0;
         controls.Changed += () => Interlocked.Increment(ref changes);
+        controls.ProgressChanged += () => Interlocked.Increment(ref progress);
         var release = Latch();
-        var progressed = Latch();
-        var entered = Latch();
-        var reported = Latch();
-        _coordinator.TryAdmit(
-            new OperationRequest(Pull, OperationScope.Context(WorkspaceId, ContextA), Agent),
-            async (op, ct) =>
-            {
-                entered.SetResult();
-                await progressed.Task;
-                op.ReportProgress("Half way");
-                op.ReportProgress("Nearly");
-                reported.SetResult();
-                await release.Task;
-                return OperationOutcomeReport.Succeeded();
-            },
-            out var operation,
-            out _);
-        await entered.Task;
+        var operation = await StartAgentWorkAsync(release);
         await controls.LoadAsync();
         var afterStart = Volatile.Read(ref changes);
 
-        var ticks = 0;
-        _coordinator.Changed += _ => Interlocked.Increment(ref ticks);
-        progressed.SetResult();
-        await reported.Task;
-        Assert.Equal(2, Volatile.Read(ref ticks));
+        operation.ReportProgress("Half way");
+        operation.ReportProgress("Nearly");
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        Assert.Equal(1, Volatile.Read(ref progress));
         Assert.Equal(afterStart, Volatile.Read(ref changes));
 
         release.SetResult();
-        await operation!.WhenCompleted;
+        await operation.WhenCompleted;
         Assert.True(Volatile.Read(ref changes) > afterStart);
 
         var before = Volatile.Read(ref changes);
         await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
         Assert.Equal(before + 1, Volatile.Read(ref changes));
+    }
+
+    /// <summary>
+    /// Regression (2026-12-24): the tile of an authorized merge run said "Waiting for a person to authorize the merge run"
+    /// until the run ended, because progress in the same execution state never reached the page.
+    /// </summary>
+    [Fact]
+    public async Task New_progress_reaches_a_loaded_view_without_a_state_change()
+    {
+        using var controls = Controls();
+        var progress = 0;
+        controls.ProgressChanged += () => progress++;
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+        operation.ReportProgress("Waiting for a person to authorize the merge run");
+        var view = await controls.LoadAsync();
+        Assert.Equal("Waiting for a person to authorize the merge run", Assert.Single(view.Active).Progress);
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        progress = 0;
+
+        operation.ReportProgress("Wave 1: level 1, 2 pull requests");
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+
+        Assert.Equal(1, progress);
+        var current = controls.WithCurrentProgress(view);
+        Assert.Equal("Wave 1: level 1, 2 pull requests", Assert.Single(current.Active).Progress);
+        // Nothing new: the same view, so the page renders nothing.
+        Assert.Same(current, controls.WithCurrentProgress(current));
+
+        // One that settled stays as it was shown until Changed has the page read again.
+        release.SetResult();
+        await operation.WhenCompleted;
+        Assert.Same(current, controls.WithCurrentProgress(current));
+    }
+
+    /// <summary>A load reads the operations first and the database after, so what it returns can already be old.</summary>
+    [Fact]
+    public async Task Progress_reported_during_a_load_is_not_lost_to_the_older_snapshot_of_that_load()
+    {
+        using var controls = Controls();
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+        operation.ReportProgress("Waiting");
+        var (reached, goOn) = _slowRead.HoldNext();
+        var load = controls.LoadAsync();
+        await reached;
+        operation.ReportProgress("Wave 1");
+        goOn();
+
+        var view = await load;
+
+        Assert.Equal("Waiting", Assert.Single(view.Active).Progress);
+        Assert.Equal("Wave 1", Assert.Single(controls.WithCurrentProgress(view).Active).Progress);
+        release.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    [Fact]
+    public async Task A_burst_of_progress_is_announced_once_per_interval_and_never_after_dispose()
+    {
+        var controls = Controls();
+        var progress = 0;
+        controls.ProgressChanged += () => progress++;
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+
+        // 50 reports, one every 100 ms: 5 seconds.
+        for (var i = 0; i < 50; i++)
+        {
+            operation.ReportProgress($"Step {i}");
+            _clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        Assert.InRange(progress, 4, 5);
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        var afterBurst = progress;
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(afterBurst, progress);
+
+        operation.ReportProgress("Last");
+        controls.Dispose();
+        Assert.Null(_clock.NextTimerDelay);
+        operation.ReportProgress("After dispose");
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(afterBurst, progress);
+        release.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    /// <summary>The Agents page only: the dot and the corner cards show no progress, so they never listen to it.</summary>
+    [Fact]
+    public void Only_the_Agents_page_listens_to_progress()
+    {
+        var root = GrayMoon.App.Tests.Conventions.ConventionSource.AppDirectory;
+        var listeners = Directory.EnumerateFiles(Path.Combine(root, "Components"), "*.razor*", SearchOption.AllDirectories)
+            .Where(file => File.ReadAllText(file).Contains("ProgressChanged +=", StringComparison.Ordinal))
+            .Select(file => Path.GetFileName(file));
+
+        Assert.Equal(["AiOperations.razor"], listeners);
+        Assert.Contains("Controls.ProgressChanged -= OnProgressChanged;", File.ReadAllText(Path.Combine(root, "Components", "Pages", "AiOperations.razor")));
     }
 
     [Fact]

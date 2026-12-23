@@ -121,8 +121,9 @@ public sealed record AiOperationsAttention(int NeedsPerson, int Running, IReadOn
 /// Nothing here starts, retries or resumes AI work: Resume only releases a hold.
 /// <para>
 /// One instance per circuit. <see cref="Changed"/> is raised when an approval, authorization or hold changes and when
-/// an AI operation starts, changes execution state or settles, or an agent's wait for CI starts, changes or ends; progress ticks do not raise it, so an open page or the
-/// navigation count re-reads only on real changes. A work authorization that runs out changes no row, so it is also
+/// an AI operation starts, changes execution state or settles, or an agent's wait for CI starts, changes or ends. Its
+/// readers load from the database, so progress does not raise it: <see cref="ProgressChanged"/> does, and only the
+/// Agents page listens to that. A work authorization that runs out changes no row, so it is also
 /// raised when the next one loaded reaches its end; the same holds for a one-time approval and a merge authorization.
 /// </para>
 /// </summary>
@@ -132,6 +133,11 @@ public sealed class AiOperationsControls : IDisposable
     internal const string AbortReason = "Aborted by a person in GrayMoon.";
     internal const string RevokedReason = "A person revoked this client's access in GrayMoon.";
     private const int RecentLimit = 50;
+
+    /// <summary>
+    /// The rate limit of <see cref="ProgressChanged"/>: a run can report many times a second, and a person reads one text.
+    /// </summary>
+    internal static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>How long after a failed read a passed end is announced again.</summary>
     private static readonly TimeSpan FailedReadDelay = TimeSpan.FromSeconds(10);
@@ -150,6 +156,9 @@ public sealed class AiOperationsControls : IDisposable
     private int _loads;
     private int _expiryLoad;
     private bool _expiryRan;
+    private readonly Lock _progressGate = new();
+    private readonly ITimer _progress;
+    private bool _progressDue;
     private bool _disposed;
     private readonly ILogger<AiOperationsControls> _logger;
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
@@ -179,6 +188,7 @@ public sealed class AiOperationsControls : IDisposable
         _holds = holds;
         _journal = journal;
         _dbContextFactory = dbContextFactory;
+        _progress = _timeProvider.CreateTimer(_ => OnProgressDue(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _coordinator.Changed += OnOperationChanged;
         _approvals.Changed += RaiseChanged;
         _authorizations.Changed += RaiseChanged;
@@ -190,6 +200,25 @@ public sealed class AiOperationsControls : IDisposable
 
     /// <summary>Raised on a background thread; a component applies it inside <c>InvokeAsync</c>.</summary>
     public event Action? Changed;
+
+    /// <summary>
+    /// Raised on a background thread at most once per <see cref="ProgressInterval"/> while running AI operations report
+    /// progress. A subscriber applies <see cref="WithCurrentProgress"/> to what it shows; there is nothing to load.
+    /// </summary>
+    public event Action? ProgressChanged;
+
+    /// <summary>
+    /// <paramref name="view"/> with the running operations as they are now, from memory. Which operations it lists stays
+    /// as loaded: one that started or settled raises <see cref="Changed"/>. The same instance when nothing is new.
+    /// A load reads the operations before the database, so a loaded view needs this too before it is shown.
+    /// </summary>
+    public AiOperationsView WithCurrentProgress(AiOperationsView view)
+    {
+        var active = view.Active
+            .Select(shown => _coordinator.Get(shown.Id) is { } now && !now.State.IsFinished() && now.Sequence != shown.Sequence ? now : shown)
+            .ToList();
+        return active.SequenceEqual(view.Active, ReferenceEqualityComparer.Instance) ? view : view with { Active = active };
+    }
 
     public async Task<AiOperationsView> LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -413,19 +442,53 @@ public sealed class AiOperationsControls : IDisposable
         }
 
         if (_seen.TryGetValue(snapshot.Id, out var previous) && previous == snapshot.State)
+        {
+            OnProgress();
             return;
+        }
+
         _seen[snapshot.Id] = snapshot.State;
         RaiseChanged();
     }
+
+    /// <summary>The first report starts the interval; the ones that follow within it are announced together at its end.</summary>
+    private void OnProgress()
+    {
+        // The dot and the corner cards have controls in every tab; without an open Agents page nobody shows progress.
+        if (ProgressChanged is null)
+            return;
+        lock (_progressGate)
+        {
+            if (_disposed || _progressDue)
+                return;
+            _progressDue = true;
+            _progress.Change(ProgressInterval, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnProgressDue()
+    {
+        lock (_progressGate)
+        {
+            if (_disposed)
+                return;
+            // Before the subscribers read, so a report that comes while they do starts the next interval.
+            _progressDue = false;
+        }
+
+        Raise(ProgressChanged);
+    }
+
+    private void RaiseChanged() => Raise(Changed);
 
     /// <summary>
     /// Calls each subscriber on its own. The stores and the coordinator raise their events inside a write (an approval
     /// use, a hold, an operation settling), so a subscriber that throws, such as a component of a closed tab, must
     /// never reach them.
     /// </summary>
-    private void RaiseChanged()
+    private void Raise(Action? handlers)
     {
-        if (Changed is not { } handlers)
+        if (handlers is null)
             return;
         foreach (var handler in handlers.GetInvocationList().Cast<Action>())
         {
@@ -450,10 +513,12 @@ public sealed class AiOperationsControls : IDisposable
         if (_workAuthorizations is not null)
             _workAuthorizations.Changed -= RaiseChanged;
         lock (_expiryGate)
+        lock (_progressGate)
         {
             _disposed = true;
             _expiry?.Dispose();
             _expiry = null;
+            _progress.Dispose();
         }
     }
 }

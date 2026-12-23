@@ -434,6 +434,7 @@
     protected override async Task OnInitializedAsync()
     {
         Controls.Changed += OnControlsChanged;
+        Controls.ProgressChanged += OnProgressChanged;
         if (await ContextNavigation.TryResolveForPageAsync(WorkspaceId, ContextQuery) is { } info)
             SelectContext(info);
         await ReloadAsync();
@@ -480,6 +481,31 @@
         }
     }
 
+    private void OnProgressChanged()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(ShowProgress);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>The running tiles' progress, from memory; nothing is loaded.</summary>
+    private void ShowProgress()
+    {
+        if (_disposed)
+            return;
+        var current = Controls.WithCurrentProgress(view);
+        if (ReferenceEquals(current, view))
+            return;
+        view = current;
+        StateHasChanged();
+    }
+
     /// <summary>Reads on the dispatcher's await, applies only the newest read.</summary>
     private async Task ReloadAsync()
     {
@@ -490,7 +516,8 @@
             if (_disposed || reload != _reloads)
                 return;
             TrackFresh(next.Recent);
-            view = next;
+            // Progress reported while the database was read is newer than what the load found.
+            view = Controls.WithCurrentProgress(next);
             loadError = null;
             loaded = true;
         }
@@ -641,5 +668,6 @@
     {
         _disposed = true;
         Controls.Changed -= OnControlsChanged;
+        Controls.ProgressChanged -= OnProgressChanged;
     }
 }
