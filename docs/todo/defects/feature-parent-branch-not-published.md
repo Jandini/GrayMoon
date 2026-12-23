@@ -23,6 +23,8 @@ Create Feature publishes the parent branch when it is not on GitHub yet, **by na
 
 - **An agent creates the Feature** (`gm_feature_create`): GrayMoon publishes the parent and reports it in the receipt.
 - **A person creates the Feature**: the dialog has one extra click, "Publish and create", and only when a publication is needed.
+- **A parent with commits of its own that are not on GitHub**: Create Feature refuses and names the branch and the number of unpushed commits. It neither publishes them nor creates the Feature.
+- **Permission**: publishing the parent by name is covered by the permission to create a Feature (`McpCapabilities.LocalMutation`), and the receipt reports it. A work authorization belongs to a Feature and cannot exist before the Feature does.
 - **A repository with no remote**: the rule does not apply.
 - **The MCP contract version is not raised.**
 
@@ -30,7 +32,7 @@ Create Feature publishes the parent branch when it is not on GitHub yet, **by na
 
 | Place | Today | Change |
 |---|---|---|
-| `WorkspaceFeatureOperations.CreateFeatureCoreAsync` (App) | Reads HEAD of every repository from the Worker and stores the parent branch per repository; does not look whether the parent is on the remote | Publishes the parent of each repository that needs it |
+| `WorkspaceFeatureOperations.CreateFeatureCoreAsync` (App) | Reads HEAD of every repository from the Worker and stores the parent branch per repository; does not look whether the parent is on the remote | Publishes the parent of each repository that needs it; refuses before anything is created when a parent has unpushed commits |
 | `GetHeadCommitsCommand` (Worker) | Returns commit, branch, tag and the refs that collide with the new Feature's name | Also returns the facts this decision needs: whether the branch is on the remote, and whether publishing it would upload commits |
 | `SetUpstreamBranch` (Worker command, `SetUpstreamBranchCommand`) | Runs `git push -u origin <branch>` and pushes whatever the branch points at. Its request has no expected commit | Takes the expected commit SHA and refuses when the branch has moved, so that nothing but the checked commit is published |
 | `CreateFeatureModal.razor` | One button, "New Feature" | "Publish and create" when a publication is needed |
@@ -38,8 +40,3 @@ Create Feature publishes the parent branch when it is not on GitHub yet, **by na
 | Skill `graymoon-publish` | "`ParentBranchNotPublished`: ask the user to push that branch." | The line is changed in GrayMoon.Skills and ships through the `release-skills` procedure, never by editing the copy in `Resources/AgentPlugin` |
 
 Only a repository that gets a Feature branch is concerned. A repository on a tag and a read only one have no parent branch recorded.
-
-### Still open
-
-- **A parent with commits of its own that are not on GitHub.** Publishing it would upload them, which "by name only" excludes. Whether Create Feature then refuses, or creates the Feature and says that the parent is unpublished, is not decided.
-- **Permission.** `gm_feature_create` needs only the permission for local changes (`McpCapabilities.LocalMutation`). Publishing a branch name is a push. Whether that permission is enough is to be settled in the specification.

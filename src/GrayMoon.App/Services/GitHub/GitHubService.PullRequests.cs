@@ -359,13 +359,60 @@ public sealed partial class GitHubService
         }
     }
 
-    /// <summary>Gets check-run summary via GET /repos/{owner}/{repo}/commits/{ref}/check-runs, ETag-conditional so repeat calls (dialog re-open, in-dialog poll refresh) come back as a cheap 304 when checks haven't changed. Returns null on API error - callers must treat checks as unknown, not as passing.</summary>
-    public async Task<GitHubCheckRunsResponse?> GetCheckRunsForRefAsync(
-        Connector connector,
-        string owner,
-        string repo,
-        string sha,
-        CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Gets the check runs of a commit via GET /repos/{owner}/{repo}/commits/{ref}/check-runs (every page, ETag-conditional, so
+    /// a repeated read comes back as a cheap 304). Returns null on API error and when the list could not be read whole -
+    /// callers must treat checks as unknown, not as passing.
+    /// </summary>
+    public Task<List<GitHubCheckRunDto>?> GetCheckRunsForRefAsync(
+        Connector connector, string owner, string repo, string sha, CancellationToken cancellationToken = default) =>
+        ReadCommitListAsync<GitHubCheckRunsResponse, GitHubCheckRunDto>(
+            connector, owner, repo, sha, $"commits/{sha}/check-runs?per_page={CommitListPerPage}",
+            r => r.TotalCount, r => r.CheckRuns, r => r.Id, cancellationToken);
+
+    /// <summary>
+    /// Gets the workflow runs whose head is a commit, from two lists as <see cref="GetWorkflowRunsForBranchAsync"/> does and for
+    /// the same reason: a filtered list (<c>?head_sha=</c>, every page) gets a new run minutes late, the repository's newest runs
+    /// have it at once but only the last <see cref="RecentRunsPerPage"/>. A run in both is taken from the newest runs. Null when
+    /// either list is unknown, never "no workflow runs". <paramref name="sha"/> is the full SHA.
+    /// </summary>
+    public async Task<List<GitHubWorkflowRunDto>?> GetWorkflowRunsForCommitAsync(
+        Connector connector, string owner, string repo, string sha, CancellationToken cancellationToken = default)
+    {
+        var ofCommitTask = ReadCommitListAsync<GitHubWorkflowRunsResponse, GitHubWorkflowRunDto>(
+            connector, owner, repo, sha, $"actions/runs?head_sha={sha}&per_page={CommitListPerPage}",
+            r => r.TotalCount, r => r.WorkflowRuns, r => r.Id, cancellationToken);
+        var recentTask = ReadRecentAsync();
+        await Task.WhenAll(ofCommitTask, recentTask);
+        if (await ofCommitTask is not { } ofCommit || await recentTask is not { } recent)
+            return null;
+
+        return [.. recent.Where(r => string.Equals(r.HeadSha, sha, StringComparison.OrdinalIgnoreCase)).Concat(ofCommit).DistinctBy(r => r.Id)];
+
+        async Task<List<GitHubWorkflowRunDto>?> ReadRecentAsync()
+        {
+            try
+            {
+                return (await GetRecentRunsAsync(connector, owner, repo, cancellationToken, skipRateLimitRetry: true))?.WorkflowRuns;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogDebug(ex, "GitHub API newest workflow runs failed. Owner={Owner}, Repo={Repo}", owner, repo);
+                return null;
+            }
+        }
+    }
+    private const int CommitListPerPage = 100;
+
+    /// <summary>
+    /// Reads every page of a list; a page that is not full is the last one. Null when a page failed, when the list changed
+    /// between two pages (another total, or an item seen twice), and when fewer items came than <c>total_count</c> names:
+    /// an item was then missed. GitHub's total counts what the request lists (measured 2026-12-23), not every attempt.
+    /// </summary>
+    private async Task<List<TItem>?> ReadCommitListAsync<TResponse, TItem>(
+        Connector connector, string owner, string repo, string sha, string path,
+        Func<TResponse, int> totalOf, Func<TResponse, List<TItem>> itemsOf, Func<TItem, long> idOf, CancellationToken cancellationToken)
+        where TResponse : class
     {
         if (string.IsNullOrWhiteSpace(owner))
             throw new ArgumentException("Owner is required.", nameof(owner));
@@ -376,15 +423,40 @@ public sealed partial class GitHubService
 
         EnsureConnectorConfigured(connector);
 
-        var requestUri = $"repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100";
-
+        var requestUri = $"repos/{owner}/{repo}/{path}";
         try
         {
-            return await GetETaggedAsync<GitHubCheckRunsResponse>(connector, requestUri, cancellationToken, skipRateLimitRetry: true);
+            var all = new List<TItem>();
+            var seen = new HashSet<long>();
+            int? total = null;
+            for (var page = 1; ; page++)
+            {
+                var response = await GetETaggedAsync<TResponse>(
+                    connector, page == 1 ? requestUri : $"{requestUri}&page={page}", cancellationToken, skipRateLimitRetry: true);
+                if (response is null)
+                    return null;
+
+                var items = itemsOf(response);
+                total ??= totalOf(response);
+                if (totalOf(response) != total || !items.All(item => seen.Add(idOf(item))))
+                {
+                    _logger.LogDebug("GitHub API list changed while it was read. Url={Url}, Page={Page}", requestUri, page);
+                    return null;
+                }
+
+                all.AddRange(items);
+                if (items.Count < CommitListPerPage)
+                {
+                    if (all.Count >= total)
+                        return all;
+                    _logger.LogDebug("GitHub API list is not whole. Url={Url}, Read={Read}, Total={Total}", requestUri, all.Count, total);
+                    return null;
+                }
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogDebug(ex, "GitHub API get check-runs failed. Owner={Owner}, Repo={Repo}, Sha={Sha}", owner, repo, sha);
+            _logger.LogDebug(ex, "GitHub API list of a commit failed. Url={Url}", requestUri);
             return null;
         }
     }

@@ -793,8 +793,8 @@
         {
             ChecksState.Passed => $"{checks.Passed} successful check{(checks.Passed == 1 ? "" : "s")}",
             ChecksState.Failed => $"{checks.Failed} failing, {checks.Passed} successful check{(checks.Passed == 1 ? "" : "s")}",
-            ChecksState.Pending => $"{checks.Pending} check{(checks.Pending == 1 ? "" : "s")} still running",
-            _ => string.Empty
+            ChecksState.Pending => $"{checks.Pending} check{(checks.Pending == 1 ? "" : "s")} still running{(checks.WaitingRuns.Count == 0 ? "" : $": {string.Join(", ", checks.WaitingRuns.Select(r => r.Name))}")}",
+            _ => "GitHub did not answer for the checks."
         };
     }
 

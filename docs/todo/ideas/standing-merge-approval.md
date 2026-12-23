@@ -30,7 +30,9 @@ The person's review moves to the pull request of the story branch into the defau
 14. **Storage.** The App database on this computer only, never `graymoon.json` or `graymoon.local.json`: it is one person's consent.
 15. **What the person sees afterwards.** The journal on the Agents page, with each automatic run marked as such and showing what it checked. No new summary page.
 16. **Wrap.** A wrap of a Feature is covered whole: the pull requests it opens, its merges, and the Update and Push of the main checkouts on the working branch. Its last step, the removal of the Feature, runs only when the removal switch is on; otherwise the Feature is kept and the receipt says so.
-17. **Paths that always wait for a person** (2026-12-23). A pull request that changes one of these is never merged under the standing approval; its repository is held for a person, as in decision 4: `.github/`, the check scripts, `.claude/settings.json`, `.cursor/hooks.json`, `.codex/` and the managed `.engineering/` policies. `AGENTS.md` and `CLAUDE.md` are not on this list.
+17. **Paths that always wait for a person** (2026-12-23). A pull request that changes one of these is never merged under the standing approval; its repository is held for a person, as in decision 4: `.github/`, the check scripts, `.claude/settings.json`, `.cursor/hooks.json`, `.codex/`, the managed `.engineering/` policies and `.engineering/guard/`. `AGENTS.md` and `CLAUDE.md` are not on this list.
+
+**Before it is switched on** (2026-12-23): either `ci-guard` is active on GitHub, or the path list of decision 17 is built into GrayMoon, whichever comes first (D33 in `docs/engineering/work-items/engineering-infrastructure/decisions.md` of the workspace repository).
 
 Following from these, not decided separately:
 

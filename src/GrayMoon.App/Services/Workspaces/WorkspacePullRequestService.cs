@@ -73,16 +73,22 @@ public sealed class WorkspacePullRequestService(
     // background poll of the Repositories page does not use this window: it asks GitHub again only when the
     // row's PullRequestPollSchedule interval has passed (IsFresh).
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(3);
-    private readonly ConcurrentDictionary<(int RepoId, string Branch), (BranchPullRequests? Result, DateTime FetchedAt)> _cache = new();
+    // The last answer per branch, with the context whose row it was stored in (null for the Workspace's own rows). A reused
+    // answer is never written: this service lives as long as a browser tab, so another scope (an MCP tool, a merge run, a
+    // sync) can have stored something newer since.
+    private readonly ConcurrentDictionary<(int RepoId, string Branch), (BranchPullRequests? Result, int? ContextId, DateTime FetchedAt)> _cache = new();
 
     private int MaxConcurrency => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
 
     /// <summary>
     /// True when the last answer for a branch is still used instead of asking GitHub again. A failed lookup is remembered as
-    /// a null result, so the poll does not ask a GitHub that is down again on every tick.
+    /// a null result, so the poll does not ask a GitHub that is down again on every tick. That holds for every context; an
+    /// answer holds only for the context it was stored in, because a reused one is not written to another context's row.
     /// </summary>
-    private static bool IsFresh((BranchPullRequests? Result, DateTime FetchedAt) cached, bool backgroundPoll)
+    private static bool IsFresh((BranchPullRequests? Result, int? ContextId, DateTime FetchedAt) cached, int? contextId, bool backgroundPoll)
     {
+        if (cached.Result is not null && cached.ContextId != contextId)
+            return false;
         var age = DateTime.UtcNow - cached.FetchedAt;
         return backgroundPoll ? !PullRequestPollSchedule.IsDue(cached.Result ?? BranchPullRequests.None, age) : age < CacheTtl;
     }
@@ -158,7 +164,7 @@ public sealed class WorkspacePullRequestService(
             var cacheKey = (wr.RepositoryId, branch);
             try
             {
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, contextId: null, backgroundPoll))
                 {
                     logger.LogTrace("PR cache hit for repo {RepositoryId}, branch {Branch}", wr.RepositoryId, branch);
                     return (Wr: wr, Prs: BranchPullRequests.None, Outcome: cached.Result is null ? PullRequestRefreshOutcome.Failed : PullRequestRefreshOutcome.CacheHit);
@@ -179,12 +185,12 @@ public sealed class WorkspacePullRequestService(
                 // fall back so post-merge return-to-default still sees MergedAt and does not abort as "not safe".
                 var prs = await FindBranchPullRequestsAsync(
                     wr.Repository!, branch, wr.PullRequest?.PullRequestNumber, wr.PullRequest?.ParentPullRequestNumber, cancellationToken);
-                _cache[cacheKey] = (prs, DateTime.UtcNow);
+                _cache[cacheKey] = (prs, null, DateTime.UtcNow);
                 return (Wr: wr, Prs: prs, Outcome: PullRequestRefreshOutcome.Refreshed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _cache[cacheKey] = (null, DateTime.UtcNow);
+                _cache[cacheKey] = (null, null, DateTime.UtcNow);
                 logger.LogWarning(ex, "RefreshPullRequest failed. WorkspaceId={WorkspaceId}, RepositoryId={RepositoryId}", workspaceId, wr.RepositoryId);
                 return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.Failed);
             }
@@ -303,7 +309,7 @@ public sealed class WorkspacePullRequestService(
             var cacheKey = (wr.RepositoryId, branch);
             try
             {
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, contextId, backgroundPoll))
                     return (Wr: wr, Prs: cached.Result ?? BranchPullRequests.None, Outcome: cached.Result is null ? PullRequestRefreshOutcome.Failed : PullRequestRefreshOutcome.CacheHit);
 
                 var connectorName = wr.Repository!.Connector?.ConnectorName;
@@ -314,12 +320,12 @@ public sealed class WorkspacePullRequestService(
                 }
 
                 var prs = await FindBranchPullRequestsAsync(wr.Repository!, branch, null, null, cancellationToken);
-                _cache[cacheKey] = (prs, DateTime.UtcNow);
+                _cache[cacheKey] = (prs, contextId, DateTime.UtcNow);
                 return (Wr: wr, Prs: prs, Outcome: PullRequestRefreshOutcome.Refreshed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _cache[cacheKey] = (null, DateTime.UtcNow);
+                _cache[cacheKey] = (null, contextId, DateTime.UtcNow);
                 logger.LogWarning(ex, "RefreshContextPullRequest failed. WorkspaceId={WorkspaceId}, ContextId={ContextId}, RepositoryId={RepositoryId}", workspaceId, contextId, wr.RepositoryId);
                 return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.Failed);
             }
@@ -336,12 +342,11 @@ public sealed class WorkspacePullRequestService(
             var moved = branchChanged?.Contains(result.Wr.RepositoryId) == true;
             if (result.Outcome == PullRequestRefreshOutcome.Failed && moved)
                 mutations.Add((result.Wr.WorkspaceRepositoryId, BranchPullRequests.None));
-            // Cache hits still persist into this context's own projection (unlike the special
-            // Workspace RefreshPullRequestsAsync above): a cache warmed by one context must still be
-            // written into a different context's row the first time that context asks for it.
+            // A reused answer is not written: the row was stored with it, or holds something newer (a pull request opened since).
+            if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
+                mutations.Add((result.Wr.WorkspaceRepositoryId, moved ? result.Prs with { ParentUnknown = false } : result.Prs));
             if (result.Outcome is PullRequestRefreshOutcome.Refreshed or PullRequestRefreshOutcome.CacheHit)
             {
-                mutations.Add((result.Wr.WorkspaceRepositoryId, moved ? result.Prs with { ParentUnknown = false } : result.Prs));
                 // The merged head commit comes from the pull request GrayMoon can act on: the cloned repository's own one.
                 if (mergedHeadShaByRepositoryId != null
                     && result.Prs.Own?.IsMerged == true
