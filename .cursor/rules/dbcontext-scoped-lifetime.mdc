@@ -53,4 +53,5 @@ instance can stay broken/disposed for the rest of the tab's lifetime.
 A model change in `AppDbContext` also needs a guarded, idempotent
 `Migrate*Async` method appended to `Migrations.StrictSteps` with the next free
 version number (SQLite `user_version`, one transaction per step). Never edit,
-renumber or delete a shipped step. See "Database schema" in `CLAUDE.md`.
+renumber or delete a shipped step. See "Database schema
+changes" in `AGENTS.md`.

@@ -120,7 +120,9 @@ IWorkspaceSomethingOperations
         +- endpoint calls
 ```
 
-The endpoint should be thin. Pages and endpoints must not resolve `WorkspaceGitService`, orchestrators or `IGitChangesWorkerClient` directly (see `GrayMoon/CLAUDE.md` "Application facades and workspace lock" for the allowed leftovers).
+The endpoint should be thin. Pages and endpoints must not resolve `WorkspaceGitService`, orchestrators or `IGitChangesWorkerClient` directly (see `GrayMoon/AGENTS.md` "UI and API use application facades" for the allowed leftovers).
+
+REST endpoints are registered in one place: `Program.cs` calls `ApiEndpointRegistration.MapApiEndpoints()` (`src/GrayMoon.App/Api`), which calls one static extension method per feature (`MapWorkspaceEndpoints()`, `MapConnectorEndpoints()`, ... in `Api/Endpoints`). Add a new group there; do not scatter `app.Map*` calls.
 
 REST endpoints resolve the special Workspace context (`GetOrCreateSpecialWorkspaceContextIdAsync`); no endpoint maps `IWorkspaceFeatureOperations`. A new endpoint that should act on a Feature needs an explicit context parameter, not an implicit one.
 
@@ -389,6 +391,13 @@ separate read/diff Worker pools
 
 Ignore rules have a single predicate: `IGitIgnoreSession.IsExcluded(path, GitPathKind)` (LibGit2Sharp; tracked paths are never excluded). No `git check-ignore`, no fail-open, no swallow-to-empty, no CLI fallback; a discovery failure means "not probed", never `[]`. Staging never uses `git add -f`.
 
+### Git Changes and Monaco rules
+
+- **Change detection is driven by the Worker's watchers, never polled from the browser.** Opening or reloading the page reads the stored projection and never triggers a scan. (The scan that can run when a Workspace is opened after nobody had it open belongs to the layout, `WorkspaceGitChangesActivation`, not to the page.)
+- **The browser never receives a snapshot payload.** The App stores the snapshot and broadcasts a small signal; the page reads the projection again through `WorkspaceGitChangesReadService`.
+- **Every Git Changes write to SQLite goes through `WorkspaceGitChangesWriteQueue`**, the snapshot of a stage, unstage or commit too. There is no separate optimistic UI state.
+- **Monaco's CSS must survive enhanced navigation.** Keep the restore of the injected `<head>` nodes in `GitDiffViewer.razor.js` (`trackHeadInjections`, `restoreHeadInjectionsIfMissing`, `ensureEnhancedLoadListenerAttached`), both the call in `init()` and the `enhancedload` listener. `data-permanent` does not replace it, and turning enhanced navigation off for a link is not a fix. Why is in 05, "Monaco diff viewer".
+
 ---
 
 ## 12A. Documents changes
@@ -401,6 +410,13 @@ Ignore rules have a single predicate: `IGitIgnoreSession.IsExcluded(path, GitPat
 - Heavy in-memory work of the page (merge, filter, sort, tree) runs in `Task.Run` on captured values and is assigned on the dispatcher after a version and generation check. Keep it that way: the catalog can hold 200,000 rows.
 - The Worker opens SQLite connections with pooling off and closes them before a command returns. A connection kept open would block Remove Feature.
 - The Worker is Native AOT: SQL goes through `Microsoft.Data.Sqlite` commands with parameters; no ORM, no reflection-based mapping.
+
+### Documents page rules
+
+- **Never reload the open document through `ShowAsync` / `setHtml`.** They flash and lose the reader's place. New content of the open document goes through `updateHtml` of `MarkdownDiffViewer.razor.js` (`UpdateHtmlAsync`), which replaces only the changed blocks.
+- **Every Documents command of the Worker takes a shared `IRepositoryAccess` lease and keeps no connection open**, so a removal is never blocked.
+- **The App database stores nothing about documents.**
+- **The page calls only `IWorkspaceDocumentsOperations`** for data.
 
 ---
 
@@ -419,6 +435,18 @@ reload persisted state
 ```
 
 Context-aware events (`ContextRepositorySynced`, `ContextSynced`, `ContextGitChangesUpdated`) carry the context id; legacy events are for the special Workspace. If a new event can fire very frequently, plan backpressure/debounce.
+
+---
+
+## 13A. GitHub polling rules
+
+- **The rate-limit pause lives in `IGitHubRateLimitTracker` (singleton, keyed by connector name), never in a field of a service.** Push resolves its own `GhaWorkflowLiveFeedService` from another DI scope, so a field would not be shared with the terminals on the page. Through the tracker a 429 hit by one poller pauses every poller of that connector.
+- **`GitHubService.GetWorkflowRunsForBranchAsync` (the run status) is never cached.** Only what does not change from tick to tick is: the workflow list, `workflow_dispatch` support and the length of a finished run.
+- **Never read the `?branch=` or the `?head_sha=` run list alone for current state.** GitHub adds a new run to a filtered list only minutes later (issue 560). Merge it with the repository's latest runs of every branch.
+- **Pick the newest run with `GitHubWorkflowRunRecency.NewestFirst` (`created_at`), never by `updated_at`**, which GitHub rewrites on old runs.
+- **The end time of a finished run is never `updated_at`.** It is `run_started_at` plus the run's length from the timing endpoint. Only a run that is still going uses `updated_at`.
+- **A new GitHub poll follows the poll-schedule rule** (issue 567): it does not ask about every row on every tick, its rate depends on what can change soon, and it is bounded for a large Workspace. A 304 is free against the hourly quota but counts toward the secondary limit. Examples: `PullRequestPollSchedule`, `WorkspaceActionsPollSchedule`. See "GitHub polling and the call rate" in `04-runtime-communication-and-concurrency.md`.
+- **An empty run list of a repository with active workflows is read again, up to 2 more times, before it counts as "none"** (`GetBranchRunsConfirmingEmptyAsync`): GitHub sometimes answers 200 with zero runs for a branch that has runs.
 
 ---
 
@@ -442,7 +470,7 @@ Lock scopes (`IWorkspaceOperationLock`, implemented by `OperationCoordinator` ov
 - `TryStartContext` locks one context and is refused while the Workspace is structurally busy. A page job takes a context lock through `BackgroundJobService.StartWorkspaceJob` with a descriptor from `OperationDescriptors` and the context captured at queue time (Git Changes), or through a `WorkspaceJobKeys.ContextOverlayKey` job key. Never call the runner's start methods: `OperationStartConventionTests` fails.
 - Remove Feature takes no lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
 
-Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/CLAUDE.md` "Background job system"). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
+Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/AGENTS.md` "Blazor page jobs: page state only on the dispatcher", rule 4). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
 
 Service lifetime rules:
 
@@ -545,6 +573,23 @@ Adapter rules:
 - The answer is strict JSON parsed by `AiGeneratedTextParser`; one provider call per click, never partial results.
 - Cursor only: a nonzero process exit may return `success` with optional `AiGenerationWarning` (`ProviderExitedAfterResult`) when stdout has a verified `type=result` / `subtype=success` / `is_error=false` envelope and extractable JSON. The App still validates the commit/PR shape before accepting the warning. Do not recover timeout, cancel, start failure, truncation, Claude or Codex this way. Correlated Worker logs use `OperationId` and `CompletionClassification`; anomaly-only Cursor launcher file snapshots must never fail the generation.
 
+### AI text generation rules
+
+- **Each adapter switches the CLI's tools off and runs in an empty temp folder.** Cursor Agent cannot switch them off, so it runs in its read-only ask mode.
+- **Use only CLI options verified against the installed CLI.**
+- **A run never writes into `graymoon.json`.** The provider and model it used are recorded in `graymoon.local.json` only (`RecordAiProviderInUseAsync`), only when neither file names a model, and an entry that names a model is never changed.
+- **The pinned provider is never written to `graymoon.json`.** It is `Workspaces.PinnedAiProviderId`, for this machine only.
+
+---
+
+## 15C. CodeGraph rules
+
+- **`SyncDefinitionToDiskAsync` maintains `codegraph.json` only for the shared switch in `graymoon.json`, never for this computer's override** (`"codegraph"` in `graymoon.local.json`). The managed `.gitignore` section does not depend on either switch: it always lists `/.codegraph/`.
+- **An index build for a Feature does write `codegraph.json`, in the Workspace root and in the Feature root, without looking at the shared switch** (`FeatureCodeGraphService.InitializeAsync`): Create Feature when an index was asked for, whatever the switch; Repair Feature when the effective switch is on, which this computer's override can do. Whether the write in the Workspace root is wanted is open (`docs/todo/defects/codegraph-index-build-writes-config-in-main-checkout.md`).
+- **Every CodeGraph failure is logged only and never fails the Feature operation.** This is a deliberate exception to "Failures, cancellation and waiting" rule 1 in `AGENTS.md` (an outcome is always reported): the index is an optional tool, and a Feature must be created, repaired and removed the same way without it. The log entry is still required.
+- **A process id from a `.codegraph` pid file is killed only while it is still a `node` process that started before the pid file was written.** Otherwise the id was reused by another program.
+- **`HostPrerequisiteIds.CodeGraph` is never required by a Workspace profile.**
+
 ---
 
 ## 16. Remote credentials
@@ -603,6 +648,11 @@ When adding UI:
 Use the shared filter-expression implementation.
 
 Do not create page-specific mini query languages unless the page truly needs an additional field predicate.
+
+### Filter box rules
+
+- **Change the script and the parser together.** `wwwroot/js/filterSearchInput.js` has its own copy of the grammar of `FilterSearchExpression`; `FilterSearchInputScriptTests` holds the two to each other.
+- **Never render the input's value or the colored text from the component.** The browser owns the box while the user types, and a late render would overwrite what was typed. See "The filter box" in `05-user-capability-reference.md`.
 
 ---
 
@@ -836,7 +886,7 @@ Security (open review findings):
 Behavior:
 
 - **REST and Features.** REST acts only on the special Workspace; there are no Feature endpoints and no endpoint uses `IWorkspaceFeatureOperations`.
-- **Hooks are never removed** when a repository leaves a Workspace or the Workspace is deleted; renamed foreign hooks (`<hook>.replaced-by-graymoon`) stop running.
+- **Foreign hooks do not run while GrayMoon manages a repository.** They are renamed to `<hook>.replaced-by-graymoon` and renamed back when the folder leaves GrayMoon (section 20G).
 - **Large tag lists.** The branch inventory's unique index `(WorkspaceRepositoryId, BranchName, IsRemote)` has no `IsTag`, so a tag and a local branch with the same name collide; `SwitchBranchModal` renders every tag without virtualization.
 - **Bulk branch dialog.** `BranchModal` shows no branch occupancy; `WorkspaceBranchHandler.CheckoutBranchForWorkspaceAsync` skips held repositories but fails open (`OccupancyCheckDegraded`) when occupancy cannot be read.
 - **Git lock scope.** `GitProcessRunner` serializes git per working-tree path, so a Workspace checkout and its Feature worktrees do not share a lock; ref updates in the shared common git dir rely on git's own `*.lock` files.

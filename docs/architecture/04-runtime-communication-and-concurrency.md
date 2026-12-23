@@ -195,6 +195,10 @@ repair-feature               WorkspaceFeatureOperations (Feature Status Retry)
 rollback-feature             WorkspaceFeatureOperations (Feature Status Roll back)
 remove-external-worktree     WorkspaceExternalWorktreeOperations
 enable-workspace-repository  WorkspaceRepositoryOperations
+disable-workspace-repository, remove-workspace, remove-workspace-repositories
+                             WorkspaceRepositoryOperations (folders are detached first)
+codegraph-init               WorkspaceCodeGraphActivation (watching an index build from Workspace settings)
+local-settings-reconcile     WorkspaceManifestService (reading graymoon.local.json again, skipped while busy)
 reference-mode               WorkspaceReferenceOperations (read only on / off for one or all repositories, and the default)
 legacy TryStart              treated as structural; also REST WorkspaceCommandHttp.RunExclusiveAsync
 ```
@@ -235,7 +239,7 @@ A pull runs with hooks off, so no merge hook reports what it brought in. `Commit
 
 These run without any Workspace or context lock, so Sync and every other operation keep working:
 
-- **Remove Feature.** The dialog opens from stored facts (no Worker command); the live inspection of every repository runs only on "Review details". Confirming the dialog enqueues into `FeatureRemovalQueue` (hosted `BackgroundService`, unbounded channel, `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 concurrent removals, the rest FIFO, one pending entry per context). `RemoveFeatureAsync` takes no Workspace lock and does not refresh the Workspace. The queue runs `IWorkspaceRemoteRefresh.RunAsync` to its end before it calls `RemoveFeatureAsync`, so the Workspace shows that it is behind when the user creates the next Feature, and the refresh does not run beside the removal it belongs to; the departing page does not start it. The refresh is a remote-only observation, not a Sync: `WorkspaceGitService.QuickFetchAsync` sends one `FetchCommits` per Workspace repository (git fetch with pruning and tags, then one in-process read of the local refs, so the fetch is its only git process) and stores, through `WorkspaceRepositoryStateWriter`, only what a fetch can change: incoming and outgoing commit counts, default-branch behind and ahead counts, the upstream flag, the tag rows and the local and remote branch rows (pruned branches go). It sends no `SyncRepository`, runs no GitVersion, project discovery, file-version check or dependency recompute, does not read HEAD or the working tree again, and takes no Workspace lock, because nothing it writes says what is checked out (Create Feature is not blocked by it). A repository whose fetch fails keeps its stored values and is logged. Removals of one Workspace that arrive while a refresh is running share that refresh. A refresh that fails is logged and the removal goes on. What the full Sync used to repair here, a checkout that moved without GrayMoon seeing it, is now repaired by Create Feature itself (the `StoredStateCheck` stage of section 5C); a checkout whose files changed without a commit and without a watcher event waits for the periodic audit or an explicit Sync. A Sync of every Workspace repository beside the removal of every worktree made the removal take 160 to 225 s against 93 s alone (logs of 2026-11-25). The outcome is raised through `IFeatureRemovalQueue.Completed`; `Toast.razor` in every open tab turns it into a toast (the queue is a singleton and cannot hold the per-circuit `IToastService`).
+- **Remove Feature.** The dialog opens from stored facts (no Worker command); the live inspection of every repository runs only on "Review details". Confirming the dialog enqueues into `FeatureRemovalQueue` (hosted `BackgroundService`, unbounded channel, `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 concurrent removals, the rest FIFO, one pending entry per context). `RemoveFeatureAsync` takes no Workspace lock and does not refresh the Workspace. The queue runs `IWorkspaceRemoteRefresh.RunAsync` to its end before it calls `RemoveFeatureAsync`, so the Workspace shows that it is behind when the user creates the next Feature, and the refresh does not run beside the removal it belongs to; the departing page does not start it. The refresh is a remote-only observation, not a Sync: `WorkspaceGitService.QuickFetchAsync` sends one `FetchCommits` per Workspace repository (git fetch with pruning and tags, then one in-process read of the local refs, so the fetch is its only git process) and stores, through `WorkspaceRepositoryStateWriter`, only what a fetch can change: incoming and outgoing commit counts, default-branch behind and ahead counts, the upstream flag, the tag rows and the local and remote branch rows (pruned branches go). It sends no `SyncRepository`, runs no GitVersion, project discovery, file-version check or dependency recompute, does not read HEAD or the working tree again, and takes no Workspace lock, because nothing it writes says what is checked out (Create Feature is not blocked by it). A repository whose fetch fails keeps its stored values and is logged. Removals of one Workspace that arrive while a refresh is running share that refresh. A refresh that fails is logged and the removal goes on. What the full Sync used to repair here, a checkout that moved without GrayMoon seeing it, is now repaired by Create Feature itself (the `StoredStateCheck` stage of section 5C); a checkout whose files changed without a commit and without a watcher event waits for the periodic audit or an explicit Sync. A Sync of every Workspace repository beside the removal of every worktree made the removal take 160 to 225 s against 93 s alone (logs of 2026-11-25). The outcome is raised through `IFeatureRemovalQueue.Completed`; `MessageCorner.razor` in every open tab turns it into a toast (the queue is a singleton and cannot hold the per-circuit `IToastService`).
 - **Feature reconciliation** (`WorkspaceFeatureReconciler`, section 5E). Skips every Workspace that `IsWorkspaceStructurallyBusy`.
 - **Pending-delete sweep** (`FeatureFolderCleanupService`, section 5D). Skips while `IsWorkspaceStructurallyBusy`; a background removal does not stop it, because the sweep excludes Features that still exist.
 
@@ -294,6 +298,19 @@ Readers:
 - The loading overlay (`LoadingOverlay.Progress`, given by `BackgroundJobOverlay` from the job handle) does not show those fields. It turns a structured report into its own text (`OperationProgressView.OverlayMessage`): the message line (a package wait says "Waiting for 3 packages..." or "Found 1 of 3 packages", a CI wait "Waiting for CI in 2 repositories"), the time left as mm:ss while the wait has a deadline, and "Level n" for a level stage. It splits that text, or a plain message, with `LoadingOverlay.ParseOverlayMessage`, and while the wait has a deadline it re-renders every second from a `TimeProvider` timer.
 - The Repositories navigation dot's tooltip is one line (`OperationProgressView.OneLine`): the same message, level and CI results, without the clocks.
 - `gm_operation` and every receipt carry a `progress` object (`McpReceiptProgress`): `message` (one line), `stage {kind, number, of}`, `wait {reason, since, deadline, found, needed}` and `repositories[] {name, phase, pullRequestNumber, sha, passed, failed, running}`. Absent parts are left out; a settled operation has no `progress`.
+
+### 4B. Job terminal, queue state and the overlay
+
+- **State.** A `BackgroundJobHandle` is `Running`, then `Completed`, `Faulted` or `Aborted`. `BackgroundJobService` belongs to the circuit; closing the tab ends its jobs, navigation does not.
+- **Terminal.** Each job owns a `JobTerminalBuffer` with the last 800 lines. `TerminalSinkContext` is an `AsyncLocal` that names the buffer of the running work: `WorkerBridge.SendCommandAsync` reads `TerminalSinkContext.Current` and appends every `CommandOutput` line of the command to it, so no service passes the buffer along. `BackgroundJobService` and `WorkspaceOperationRunner` set it with `TerminalSinkContext.Use(...)` around the `Task.Run` body. `TerminalSinkContext.Suppress()` keeps file or diff content out of the log.
+- **Queue state.** `WorkerQueueStateService` (singleton) holds what the Worker reports with `ReportQueueStatus`: the total and the count per Workspace, cleared on disconnect. `GetTotalPendingCount()` feeds the Worker badge and `LoadingOverlay`; `HasWorkspaceJobsPending(workspaceId)` answers for one Workspace (no page calls it today).
+- **Which overlay shows.** `BackgroundJobOverlay` looks up the job on every navigation and job change (`FindOverlayJob`): first the key of the path plus `?context=`, then the bare path. The key is the exact URL path, so a job started on Repositories is visible only on the Repositories URL and not on Changes, and the other way round. That is intentional.
+- **Stacking.** `LoadingOverlay` covers the page region only, below the top bar and right of the sidebar. `--z-loading-overlay` (1200, `app.css`) is above dialogs (`--z-modal` 1055, stacked ones 1074 to 1085) and below toasts and the message corner. Dialogs that are not centered open below the top bar; `--modal-vh` is the height such a dialog may use.
+- **Git Changes.** The page starts its jobs with its own `PageJobKey` (`WorkspaceGitChanges.JobHelper.cs`) and its scans with `ScanJobKey`, which no overlay matches. The first load of the page (`StartInitialLoadJob`) is not a job despite its name: it reads the stored projection inline, so no overlay shows.
+
+**A job that outlives its page.** `Dispose()` of a page runs when the user navigates away; the job goes on. If its body then calls a page method that touches something `Dispose` released, that method throws `ObjectDisposedException`, the job body rethrows, and `StartJob` marks the job `Faulted`: everything that was still to do is lost, for example the push of an Update and Push. Page methods that a job calls therefore check `_disposed` first and tolerate that exception (`ReloadWorkspaceDataAfterCancelAsync`). `DebouncedQueryLoader` throws once disposed; `_reloadGate` of the Repositories page is not disposed on purpose, so a reload in flight can still release it.
+
+**Enhanced navigation stays on.** `data-enhance-nav="false"` on a link makes it a full page load, which ends the circuit with every job in it. The Changes link had it once, to hide the Monaco CSS problem (05, "Monaco diff viewer"), and opening Changes silently ended running Repositories jobs. No link has it now.
 
 ---
 
@@ -491,11 +508,11 @@ It compares paths only, so a drifted branch stays Ready. Any Worker failure (`Li
 
 ### 5F. CodeGraph background build
 
-Optional (`FeatureCodeGraphService`). `"codegraph": true` in the Workspace definition is the workspace-wide switch for maintaining `codegraph.json` and the managed `.gitignore` entry, and for Repair. Create follows the New Feature checkbox instead.
+Optional (`FeatureCodeGraphService`). `"codegraph": true` in the Workspace definition is the workspace-wide switch for maintaining `codegraph.json`, and for Repair. The managed `.gitignore` section lists `/.codegraph/` whatever the switch says. Create follows the New Feature checkbox instead.
 
 - At the end of Create Feature, only when the dialog asked for an index, `InitCodeGraph` makes the Worker's `CodeGraphCli` start `codegraph init -v` in the Feature root in the background (its own full build; up to 1 h). The build outlives the App's command timeout. The same init runs at the end of Repair Feature only when the switch is on.
-- The operation then watches it with repeated `WatchCodeGraphInit` calls, each following the build for at most 60 s (`CodeGraphCli.WatchWait`) and replaying the buffered output from a line offset into the overlay terminal. The watch runs inside `IWorkspaceLockedOperation.RunBackgroundableAsync`, so the overlay shows Background instead of Abort; Background stops only the watch, the build continues and the operation (and its structural lock) completes. Create watches only when it asked for the index, and that watch does not require the switch.
-- At the start of Remove / Roll back Feature, before any worktree goes, `UninitCodeGraph` always runs: it stops a running build and the CodeGraph processes named in `.codegraph` pid files (only while still a `node` process started before its pid file), runs `codegraph uninit`, and deletes `.codegraph` when that fails. Both delete the whole folder, so afterwards the Worker puts back the files of `.codegraph` that Git tracks there (`CodeGraphCli.RestoreTrackedIndexFilesAsync`: `git ls-files -- .codegraph`, then `git checkout -- .codegraph`; a Workspace repository can have `.codegraph/.gitignore` committed). The checkout is then as Git has it, and the re-check before the root worktree is removed does not find a repository that "changed since the check". When the files cannot be put back the outcome is still `Removed`, with a message the App logs as a warning. A Feature with no index returns `NotInitialized`.
+- The operation then watches it with repeated `WatchCodeGraphInit` calls, each following the build for at most 60 s (`CodeGraphCli.WatchWait`) and replaying the buffered output from a line offset into the overlay terminal. The watch runs inside `IWorkspaceLockedOperation.RunBackgroundableAsync`, so the overlay shows Background instead of Abort; Background stops only the watch, the build continues and the operation (and its structural lock) completes. Create watches only when it asked for the index, and that watch does not require the switch. `gm_feature_create` passes `watchCodeGraphBuild: false`, so its operation ends when the Feature is ready.
+- At the start of Remove / Roll back Feature, before any worktree goes, `UninitCodeGraph` always runs: it stops a running build and the CodeGraph processes named in the `.codegraph` pid files `daemon.pid`, `writer.pid`, `rebuild.pid` and `codegraph.lock` (only while still a `node` process started before its pid file), runs `codegraph uninit`, and deletes `.codegraph` when that fails. Both delete the whole folder, so afterwards the Worker puts back the files of `.codegraph` that Git tracks there (`CodeGraphCli.RestoreTrackedIndexFilesAsync`: `git ls-files -- .codegraph`, then `git checkout -- .codegraph`; a Workspace repository can have `.codegraph/.gitignore` committed). The checkout is then as Git has it, and the re-check before the root worktree is removed does not find a repository that "changed since the check". When the files cannot be put back the outcome is still `Removed`, with a message the App logs as a warning. A Feature with no index returns `NotInitialized`.
 - Every CodeGraph failure is logged only and never fails the Feature operation.
 
 ---
@@ -557,6 +574,8 @@ sequenceDiagram
 ```
 
 Hook notification failure must not break the Git operation that triggered the hook: the script posts with `curl -s --connect-timeout 1 --max-time 2 ... || true`. The payload is `repositoryId`, `workspaceId`, `repositoryPath`.
+
+On the Worker such a post becomes an `INotifyJob` (repository, Workspace, path and `NotifyHookKind`; no request id). `HookSyncDispatcher` routes it by hook kind, and the result goes to the App as `SyncCommand`.
 
 Hook scripts are context-agnostic and never embed capabilities. Hook-driven Worker commands resolve the Workspace profile through `IWorkspaceCapabilityProvider`: a per-Workspace cache warmed by inbound App commands, then `GET /workspaces/{workspaceId}/capabilities` with the Worker secret, else full enrichment (that fallback is never cached and hook sync never fails for it). A profile save does not invalidate the cache; the next App command re-warms it.
 
@@ -799,7 +818,7 @@ Filesystem activity does not immediately run unlimited Git status processes.
 
 It marks the repository dirty.
 
-`GitStatusRefreshCoordinator` debounces and coalesces events, then performs a bounded scan. While a refresh suppression scope is open for the repository, it only records the event (section 9A).
+`GitStatusRefreshCoordinator` debounces and coalesces events, then performs a bounded scan. Each repository is `Clean`, `Dirty`, `Refreshing` or `RefreshingAndDirty` (an event arrived during the scan), so at most one scan and one follow-up run per repository, and at most `GitChangesOptions.MaxParallelRepositoryOperations` (8) scans run at a time. While a refresh suppression scope is open for the repository, it only records the event (section 9A).
 
 ### Snapshot push
 
@@ -908,6 +927,8 @@ persist snapshot
 notify page
 ```
 
+On the Worker, `StageGitChanges`, `UnstageGitChanges` and `CommitGitChanges` validate every path with `GitRepositoryPathValidator` and then run `git add`, `git restore --staged` and `git commit -F -` (`GitCliRepositoryGitChangesService`). A long path list goes through stdin (`--pathspec-from-file=-`, `GitPathspecStdinWriter`) on git 2.25 or newer, else in batches of arguments, because of the Windows command-line limit. The resulting snapshot takes the same write queue as a watcher's.
+
 ---
 
 ## 13. Snapshot versioning
@@ -970,6 +991,26 @@ refreshes targeted repositories
 ```
 
 Dispatch/rerun operations account for GitHub eventual consistency by retrying until the new run becomes visible or the attempt budget is exhausted.
+
+### Live feed of a running workflow
+
+`GhaWorkflowLiveFeedService` (scoped) reads the jobs and steps of one run (`GetWorkflowRunJobsAsync`), compares each step's status with the last poll and hands the changes to the step board of `GhaWorkflowLiveTerminal` or, during a push, to the overlay terminal (`GitHubActionsPushRunWatch`). Each answer names the delay to the next poll:
+
+```text
+4 s    a job or step is running, queued or waiting
+8 s    GitHub has not assigned jobs yet, or the poll failed
+15 s   nothing is active
+```
+
+Pollers of the same run within 2 s share one GitHub call (`IGhaLiveFeedJobsCache`, singleton).
+
+The rate-limit pause is in `IGitHubRateLimitTracker`, a singleton keyed by connector name. The service cannot keep it in a field: it is scoped, and a push resolves its own instance from a separate DI scope for each poll. Through the tracker, a 429 hit by any poller pauses all of them for that connector.
+
+### What a status read caches
+
+`GitHubActionsService.GetWorkflowStatusesForBranchAsync` keeps in `IMemoryCache` only what does not change from tick to tick: the workflow list (5 minutes), whether a workflow file supports `workflow_dispatch` (12 hours, per connector, owner, repository, workflow id and path) and the length of a finished run attempt (12 hours). The runs themselves (`GetWorkflowRunsForBranchAsync`) are read on every call: the repository's latest 100 runs of every branch, merged by run id with the branch's own list, because the filtered list gets a new run minutes late (issue 560).
+
+GitHub sometimes answers with HTTP 200 and no runs for a branch that has runs. When the repository has active workflows, `GetBranchRunsConfirmingEmptyAsync` reads an empty list up to 2 more times (after 400 ms and 800 ms) before it accepts "none". Issue 567 is the reason for the poll schedules in section 14.
 
 ---
 

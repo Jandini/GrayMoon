@@ -411,7 +411,7 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 
 - `Serialize`: System.Text.Json, camelCase, indented; connectors sorted by `url`, repositories by `name`, versionFiles by `repository` then `path` (all ordinal ignore-case); LF line endings plus a trailing newline. Optional sections are omitted when null.
 - `TryParse` (case-insensitive) fails on: empty content, invalid JSON, newer schema, a missing `workspace` object, an invalid tag pin, a versionFile without `repository` or `path`, an `ai` provider entry without `provider` or `providers` that is not a list. A leftover `workspace.name` is ignored.
-- `ai`: unknown and duplicate providers are kept in the file and checked when used (a duplicate or an unsafe model disables that provider with a message; an unknown id shows a notice). Feature contexts read `ai` from the special Workspace's file.
+- `ai` (read into `WorkspaceManifestAi`): unknown and duplicate providers are kept in the file and checked when used (a duplicate or an unsafe model disables that provider with a message; an unknown id shows a notice). Feature contexts read `ai` from the special Workspace's file.
 - URL identity (`GrayMoon.Common/Git/RepositoryUrlIdentity`): `NormalizeConnectorUrl` lowercases scheme and host, drops the default port, a trailing slash and `/api/v3`; `NormalizeRepositoryUrl` turns https, http, ssh and scp forms into `https://host/owner/repo` (lower host, no `.git`). The connector URL is `RepositoryUrlHelper.GetWebRootFromConnectorApiBase(ApiBaseUrl)`.
 
 ### Tag pins
@@ -434,7 +434,7 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 - The shared `mcp` is read and kept, but no GrayMoon page writes it. `GetMcpSettingAsync` reads graymoon.json and graymoon.local.json and stores the effective value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call; a local file that cannot be trusted stores false (fail closed). `GetMcpSwitchAsync` returns that effective value (false without a Workspace repository); a shared read that fails leaves the copy as it was. The files stay the switch: a value pulled from the remote takes effect when Settings next reads it. `SetMcpLocalAsync` writes only graymoon.local.json.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles` and keeps the entries of repositories not linked here (`WithUnlinkedEntriesAsync`). The Versions page calls it after a configuration save, a configured file's removal and Keep GrayMoon's version. It takes the hash of the content the caller compared (`CheckVersionFilesAsync`) and writes with `ExpectedSha256`, so a file that changed since then is not overwritten.
-- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never writes a tracked file. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
+- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never makes this sync write `codegraph.json`. An index build for a Feature is separate: Create Feature (when an index was asked for) and Repair Feature (effective switch on) write `codegraph.json` in the Workspace root and the Feature root whatever the shared switch says. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
 - Managed `.gitignore` (`ManagedGitIgnoreSection`): between `# <graymoon-repositories>` and `# </graymoon-repositories>`, one `/<Name>/` per Source (sorted) plus `/.codegraph/` and `/graymoon.local.json`, always, so no personal preference changes the shared `.gitignore`; lines outside the markers are preserved byte for byte; CRLF is kept when the file already uses it, else LF; a start marker with no end marker gets a new section appended.
 - `codegraph.json` (`CodeGraphConfigFile`): GrayMoon owns only `include` (`Name/` per Source); other properties are kept; a file whose root is not a JSON object is never overwritten.
 - Adopting an existing root that already is this repository leaves `.gitignore` and `graymoon.json` untouched (a rewrite would drop entries not yet imported).
@@ -510,8 +510,9 @@ revision         ReferenceRevisionRecorder: a repository read only by a local ov
                  repositories[].referenceRevision of the local file; one read only for the team records into graymoon.json
 ai               ReadAiAsync merges both; an untrusted local file fails the read. RecordAiProviderInUseAsync writes only the
                  local file, and only when the effective entry does not name a model
-codegraph        GetCodeGraphSwitchAsync is effective (Create / Repair Feature, Workspace settings); codegraph.json and
-                 .gitignore follow only the shared switch. On this computer with no codegraph.json: setup is required
+codegraph        GetCodeGraphSwitchAsync is effective (Create / Repair Feature, Workspace settings); the definition sync
+                 writes codegraph.json only for the shared switch, but an index build of Create / Repair Feature
+                 writes it whatever that switch says; .gitignore always lists /.codegraph/. On this computer with no codegraph.json: setup is required
 mcp              McpEnabled is effective and fails closed; McpWorkspaceSetup.SetLocalAsync writes graymoon.local.json
                  and the context files; AI tools are connected per Windows user, outside the Workspace
 drift            compares graymoon.json with the shared projection only; local problems are not drift
@@ -649,6 +650,8 @@ These are merged with implicit relationships discovered from project references 
 
 The UI prevents circular dependency choices and distinguishes user-declared edges from implicit locked edges.
 
+`WorkspaceRepositoryCustomDependencyRepository` reads and writes the rows; the user edits them in `CustomDependenciesModal`.
+
 ---
 
 ## 9. Dependency-level projection
@@ -674,6 +677,12 @@ HasSelfFileVersionToken
 ```
 
 The repository grid reads these values directly.
+
+How the level is calculated (`WorkspaceProjectRepository.DependencyStats.cs`): a topological sort of the repositories (Kahn's algorithm: take every repository without open dependencies, give it the current level, remove its edges, go on with the next level). Level 1 has no dependencies. When a cycle leaves repositories over, no repository gets a level. The edges are merged before the sort (`BuildRepoDependencyEdgeSetsAsync`): project `PackageReference` entries, generated packages, repository tokens of version files (`{repositoryname}`) and the user's custom dependencies.
+
+The Workspace-role repository takes part, but it is always stored as the top level (highest source level + 1), and an edge that points at it is dropped (`IsEdgeIntoWorkspaceRole`), so it never closes a cycle and is updated and pushed last.
+
+The levels drive the grouping of the grid, the order of the synchronized push and the dependency update. `ImplicitReferencedRepoIdsBySource` gives the implicit references of one repository split into `FromProject`, `FromFile` and `FromPackage`, so the interface can say where an edge comes from.
 
 A batch recomputation must operate on a complete snapshot after all repository changes in the batch have been persisted.
 
@@ -727,7 +736,7 @@ This table supports diagnostics and dependency badge computation.
 
 A row is either a token that was compared and is out of date (`CurrentValue`, `ExpectedValue`), or a token the check could not compare (`NotCheckedReason` set, the values null). There are two such cases: a `{@Repo:commit}` token of a repository whose HEAD commit the context has not stored, and a `{@Repo}` token of a repository without a version (GitVersion failed) in a Workspace that uses repository versioning. A version that is still being calculated for a new Feature (`GitVersionPending`) is not reported, and neither is a `{@Repo:branch}` token of a repository without a branch: a tag pin or a read only snapshot has none on purpose, and a badge for it could never be cleared. A token that was not checked counts in `OutOfDateFileRepos` like an out-of-date one, so the file never looks up to date; the badge tooltip shows "not checked" and the reason.
 
-The check (`WorkspaceFileVersionService.CheckAndPersistFileVersionStatusAsync`) takes every expected value from the context's stored state: the effective version, `BranchName` and `HeadCommit` of `WorkspaceRepositoryContextStates`. It makes no `GetHeadCommits` call. Every configured file is sent to the Worker, also one whose tokens all have no value (with nothing to compare), so its missing-on-disk state is refreshed by every check; a file the Worker reports missing has no "not checked" rows. A Feature never reads the Workspace's row or the link for a value. Only the update (`UpdateAllVersionsAsync`), whose value is written into a file and committed, reads the commit from the checkout.
+The check (`WorkspaceFileVersionService.CheckAndPersistFileVersionStatusAsync`) takes every expected value from the context's stored state: the effective version, `BranchName` and `HeadCommit` of `WorkspaceRepositoryContextStates`. It makes no `GetHeadCommits` call. Every configured file is sent to the Worker, also one whose tokens all have no value (with nothing to compare), so its missing-on-disk state is refreshed by every check; a file the Worker reports missing has no "not checked" rows. A Feature never reads the Workspace's row or the link for a value. Only the update (`UpdateAllVersionsAsync`), whose value is written into a file and committed, reads the commit from the checkout. `DependencyUpdateOrchestrator` reads the commits its tokens name once at its start (`ReadLiveCommitTokenHeadsAsync`), stores them through `WorkspaceRepositoryStateWriter.WriteHeadCommitsAsync` and stops when one cannot be read.
 
 `HeadCommit` is written with replace semantics whenever a snapshot probed identity (`WorkspaceRepositoryStateWriter.ApplyIdentity`): a blank commit clears it. Every path that moves HEAD stores the new one:
 

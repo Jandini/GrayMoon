@@ -1099,6 +1099,8 @@ custom edges editable
 
 `WorkspaceRepositoryCustomDependencies`
 
+Edited in `CustomDependenciesModal`, stored through `WorkspaceRepositoryCustomDependencyRepository`. The edges are merged with those of projects, packages and version files before the dependency levels are calculated (03, section 9).
+
 ---
 
 ## 19. Versions page
@@ -1235,6 +1237,18 @@ GitChangesSnapshotPushHandler
 Worker Git Changes commands
 Monaco integration
 ```
+
+### Monaco diff viewer
+
+Monaco is vendored under `src/GrayMoon.App/wwwroot/monaco/`. `App.razor` loads only its AMD loader (`monaco/vs/loader.js`); the editor itself is loaded by the first diff viewer. `GitDiffViewer.razor` with `GitDiffViewer.razor.js` holds one editor per component instance through its own JavaScript module (`IJSObjectReference`), so each editor is created, updated and disposed on its own; `MarkdownDiffViewer` and the Documents page use the same module pattern, the rest of the App uses global `window.*` scripts. `MonacoLanguageMapper` (Common, called by the Worker's diff) maps a file name to Monaco's language id.
+
+**Its CSS and enhanced navigation.** Monaco adds its own `<link>` and `<style>` tags to `<head>` at run time (`editor.main.css`, theme colors, token colors of each language). No server response contains them, and Blazor's enhanced navigation makes `<head>` equal to the server's markup on every navigation, so it deletes them. `data-permanent` does not help: it only stops two different nodes from being matched, and these nodes have no counterpart at all. Without the CSS the syntax colors are gone, scrolling and layout break, and Monaco's hidden `textarea.inputarea` shows as a small resizable box. Monaco does not add the CSS again, because `ensureMonacoLoaded()` loads it only once.
+
+The fix is in `GitDiffViewer.razor.js`:
+
+- `trackHeadInjections` records, with a `MutationObserver`, every node in `<head>` that carries Monaco's signature (not those of other libraries);
+- `restoreHeadInjectionsIfMissing` appends the recorded nodes that are no longer connected; `init()` calls it on every mount;
+- `ensureEnhancedLoadListenerAttached` also calls it on Blazor's `enhancedload` event, once for the module and not per editor. This covers a click on the link of the page that is already open: that is an enhanced navigation too and removes the CSS, but the component is not created again, so `init()` does not run.
 
 ### Inventory and tree (current behavior)
 
@@ -1491,6 +1505,10 @@ Adaptive by page/browser activity.
 
 Repository hook sync can trigger targeted refresh.
 
+### Logs of a run
+
+"Open logs" (`GhaLogsModal`) reads the logs when the dialog opens and does not poll: one `GetWorkflowRunJobsAsync` call for the jobs, then one `GetJobLogsAsync` call per job for its full text, in parallel up to `MaxParallelOperations`. The first job shows as soon as its log arrives; the others follow in job order. Reopening the dialog drops a load that is still running.
+
 ---
 
 ## 27. Pending action notifications
@@ -1521,6 +1539,10 @@ Worker command output can be streamed into a terminal-style area. Commands are g
 
 Operations remain process-wide even if the initiating page is disposed.
 
+### Terminal styles
+
+The global terminal styles are in `wwwroot/css/loading-overlay.css`; a line's color comes from its class: `--out` (yellow), `--err` (red), `--cmd` (gray). The live terminal in an Actions row (`GhaWorkflowLiveTerminal`) is a fixed board of 8 lines without scrolling, under a header with the caption and a progress bar (`actions-gha-terminal__caption`, `actions-gha-terminal__progress`, `actions-gha-terminal__scroll` in `GhaWorkflowLiveTerminal.razor.css`). Its colors are set in `loading-overlay.css` with long selectors and `!important`, because the running row's own `td { color }` rule would win otherwise.
+
 ---
 
 ## 29. Search/filter language
@@ -1539,6 +1561,8 @@ field filters such as repo:
 ```
 
 Pages may layer domain-specific predicates over the shared parser.
+
+`and` binds tighter than `or`, and a space means `and`: `a b or c` is `(a and b) or c`. A query with a syntax error is not refused: it falls back to matching every word (split at spaces, all must match), so the user still sees results. Each grid has its own static matcher class (`WorkspacePackageSearchMatcher`, `ConnectorSearchMatcher`, `DocumentSearchMatcher`, ...) that says which fields exist and how a term matches a row.
 
 Limits: a query is at most 1000 characters (`FilterSearchExpression.MaxQueryLength`, the box's `maxlength`) and parentheses nest at most 64 deep (`MaxNestingDepth`); deeper nesting is a syntax error, like a missing `)`.
 
@@ -1701,7 +1725,7 @@ after Review details (live: one InspectWorktree per repository and one pull requ
   Remove Feature is enabled when every shown confirmation is ticked; green only when the live details are safe
 ```
 
-`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
+`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details (`RemoveFeatureOptions.AnalyzedPlan`) showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
 
 An AI agent can remove a Feature only through `gm_merge`, and only after a person authorized it on the Agents page: at the end of a complete merge or wrap, or, when no pull request is open and pushed, as a run that only removes the Feature (the card says Remove Feature and whether pushed branches are deleted on the remote). It never discards, unlocks or forces anything: a Feature whose removal could lose work is kept, the agent gets each repository with its risks, and a person removes it here.
 
@@ -2034,7 +2058,7 @@ AiGeneratedTextParser       strict JSON check in the App; the result is never pa
                             attached to AiGenerationResult only after this validation succeeds
 ```
 
-All three Worker commands run on the main pool. The App never runs git or an AI CLI.
+All three Worker commands run on the AI pool (04, section 2). The App never runs git or an AI CLI.
 
 ### Implementation
 

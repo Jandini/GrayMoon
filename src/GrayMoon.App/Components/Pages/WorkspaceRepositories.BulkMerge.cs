@@ -831,7 +831,7 @@ public sealed partial class WorkspaceRepositories
     }
 
     /// <summary>
-    /// Mutable class (not a record) per CLAUDE.md's exception for modal state that mutates mid-display - dozens
+    /// Mutable class (not a record) per the AGENTS.md "Coding conventions" exception for modal state that mutates mid-display - dozens
     /// of rows independently updated by background work. Rows are only ever mutated inside SafeInvoke/InvokeAsync
     /// callbacks, never directly from a worker task.
     /// </summary>
