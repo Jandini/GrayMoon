@@ -23,6 +23,7 @@ Classification (must / should / optional) and the order of work for all of these
 
 | Note | Idea | Status |
 |---|---|---|
+| [standing-merge-approval](ideas/standing-merge-approval.md) | A person gives a Workspace a standing approval, so that an AI client's merge of a Feature into a working (non-default) branch of the Workspace runs without an approval of its own, and optionally removes the Feature afterwards. Merges into a default branch are never covered. | Proposal, sixteen decisions taken 2026-12-23; next step is a specification |
 | [desktop-release-from-graymoon-payload](ideas/desktop-release-from-graymoon-payload.md) | Cut a Desktop release from about 18-20 to about 10 minutes (estimate): GrayMoon's Test workflow publishes the App and the tested Worker on its free public runners, beside the tests, and Desktop tests and publishes its own exe at the same time, then verifies, signs and packs. | Design ready; first step is to measure two publish times |
 | [share-workspace-settings](ideas/share-workspace-settings.md) | Lock and CodeGraph become one switch each for this computer; one "Share these settings..." action replaces their team buttons. | Proposal, waiting for approval |
 | [mcp-workspace-level-tools](ideas/mcp-workspace-level-tools.md) | "Create workspace PR" as one GrayMoon operation for the whole context (GrayMoon selects the repositories, the agent writes one title and description), and an MCP catalog focused on batch operations. | Partly built: seven tools removed; one decision open |
