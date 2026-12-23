@@ -3,7 +3,7 @@ using System.Text;
 namespace GrayMoon.App.Components.Shared;
 
 /// <summary>
-/// One labeled value of a progress report, such as <c>Level</c> "5 of 7" or <c>CI</c> "3 of 10 done". The label is
+/// One labeled value of a progress report, such as <c>Level</c> "5 of 7" or <c>CI</c> "3 passed". The label is
 /// styled apart from its value and never joined to it with a colon. <see cref="Alert"/> is a part of the value shown in
 /// the error color (", 1 failed"); <see cref="Tooltip"/> carries details that must not grow the surface, such as one
 /// line per repository.
@@ -22,11 +22,10 @@ public static class OperationProgressView
     public const string WaveLabel = "Wave";
     public const string TimeLeftLabel = "Left";
     public const string ChecksLabel = "CI";
-    public const string PackagesLabel = "Packages";
 
     /// <summary>
-    /// The labeled fields in display order: stage, time left, CI. A package wait's counts are in the message
-    /// (<see cref="Message"/>), and how long the operation runs is beside its start time, so the row fits the tile.
+    /// The labeled fields in display order: stage, time left, CI results. What a wait still waits for is in the message
+    /// (<see cref="Message"/>); CI is there only once a repository has a result. How long the operation runs is beside its start time, so the row fits the tile.
     /// </summary>
     public static IReadOnlyList<ProgressField> Fields(OperationProgress? progress, DateTimeOffset now)
     {
@@ -41,8 +40,8 @@ public static class OperationProgressView
         {
             if (wait.Deadline is { } deadline)
                 fields.Add(new ProgressField(TimeLeftLabel, Duration(deadline - now)));
-            if (wait.Reason != OperationWaitReason.Packages && CountField(progress, wait) is { } count)
-                fields.Add(count);
+            if (ChecksField(progress, wait) is { } checks)
+                fields.Add(checks);
         }
 
         return fields;
@@ -50,7 +49,7 @@ public static class OperationProgressView
 
     /// <summary>
     /// The report as the loading overlay's text, in the overlay's own layout: the message line (a package wait says
-    /// "Waiting for 3 packages..." or "Found 1 of 3 packages"), then the time left as mm:ss while the wait has a
+    /// "Waiting for 3 packages..." or "Found 1 of 3 packages", a CI wait "Waiting for CI in 2 repositories"), then the time left as mm:ss while the wait has a
     /// deadline, then "Level n". The labeled fields of <see cref="Fields"/> are for the Agents tile, not the overlay.
     /// </summary>
     public static string OverlayMessage(OperationProgress progress, DateTimeOffset now)
@@ -68,7 +67,10 @@ public static class OperationProgressView
         return string.Join('\n', lines);
     }
 
-    /// <summary>The message line of the tile and the overlay: a package wait says how many packages it waits for or found.</summary>
+    /// <summary>
+    /// The message line of every reader: a package wait says how many packages it waits for or found, a CI wait in how
+    /// many repositories CI has not finished. The CI count goes down, so it never reads as finished work.
+    /// </summary>
     public static string Message(OperationProgress progress)
     {
         if (progress.Wait is { Reason: OperationWaitReason.Packages, Needed: { } needed } wait && needed > 0)
@@ -78,6 +80,9 @@ public static class OperationProgressView
             return found == 0 ? $"Waiting for {needed} {noun}..." : $"Found {found} of {needed} {noun}";
         }
 
+        if (progress.Wait is { Reason: OperationWaitReason.Checks, Needed: { } all } checks && all - (checks.Found ?? 0) is > 0 and var remaining)
+            return $"{progress.Message.Trim()} in {remaining} {(remaining == 1 ? "repository" : "repositories")}";
+
         return progress.Message.Trim();
     }
 
@@ -85,18 +90,19 @@ public static class OperationProgressView
     public static bool HasClock(OperationProgress? progress) => progress?.Wait is not null;
 
     /// <summary>
-    /// The report as one line for a tooltip that cannot re-render: the message, then the stage and the counts. The
+    /// The report as one line for a tooltip that cannot re-render: the message, then the stage and the CI results. The
     /// clocks are left out, because a tooltip would show them stale.
     /// </summary>
     public static string OneLine(OperationProgress progress)
     {
         var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(progress.Message))
-            parts.Add(string.Join(' ', progress.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
+        var message = Message(progress);
+        if (message.Length > 0)
+            parts.Add(string.Join(' ', message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
         if (progress.Stage is { } stage)
             parts.Add(Text(StageField(stage)));
-        if (progress.Wait is { } wait && CountField(progress, wait) is { } count)
-            parts.Add(Text(count));
+        if (progress.Wait is { } wait && ChecksField(progress, wait) is { } checks)
+            parts.Add(Text(checks));
         return string.Join(" | ", parts);
     }
 
@@ -135,22 +141,22 @@ public static class OperationProgressView
     private static ProgressField StageField(OperationStage stage)
         => new(stage.Kind == OperationStageKind.Wave ? WaveLabel : LevelLabel, stage.Of is { } of ? $"{stage.Number} of {of}" : $"{stage.Number}");
 
-    private static ProgressField? CountField(OperationProgress progress, OperationWait wait)
+    /// <summary>The repositories whose CI passed or failed; null while there is no result, so no zero is shown.</summary>
+    private static ProgressField? ChecksField(OperationProgress progress, OperationWait wait)
     {
-        if (wait.Needed is not { } needed || needed <= 0)
+        if (wait.Reason != OperationWaitReason.Checks || progress.Repositories is not { } rows)
             return null;
 
-        var found = wait.Found ?? 0;
-        if (wait.Reason == OperationWaitReason.Packages)
-            return new ProgressField(PackagesLabel, $"{found} of {needed} found");
+        var failed = rows.Count(row => row.ChecksFailed);
+        var passed = rows.Count(row => row.ChecksDone && !row.ChecksFailed);
+        if (passed + failed == 0)
+            return null;
 
-        var failed = progress.Repositories?.Count(row => row.ChecksFailed) ?? 0;
-        var details = RepositoryLines(progress);
         return new ProgressField(
             ChecksLabel,
-            $"{found} of {needed} done",
-            failed > 0 ? $", {failed} failed" : null,
-            details.Count > 0 ? string.Join('\n', details) : null);
+            passed > 0 ? $"{passed} passed" : string.Empty,
+            failed == 0 ? null : passed > 0 ? $", {failed} failed" : $"{failed} failed",
+            string.Join('\n', RepositoryLines(progress)));
     }
 
     private static string Text(ProgressField field) => $"{field.Label} {field.Value}{field.Alert}";

@@ -898,7 +898,7 @@
     /// </summary>
     internal static string TileTooltip(OperationSnapshot operation, OperationProgress? report, bool cancelling)
     {
-        var text = report?.Message is { Length: > 0 } message ? message : ProgressText(operation, cancelling);
+        var text = report is not null && OperationProgressView.Message(report) is { Length: > 0 } message ? message : ProgressText(operation, cancelling);
         var repositories = OperationProgressView.RepositoryLines(report);
         return repositories.Count == 0 ? text : text + "\n" + string.Join('\n', repositories);
     }
