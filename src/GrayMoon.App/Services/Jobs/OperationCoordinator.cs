@@ -394,8 +394,11 @@ public sealed class OperationCoordinator(
     /// <summary>Keeps the newest settled operations readable by id (the journal keeps them for good from step C).</summary>
     private void MarkSettled(WorkspaceOperation operation)
     {
+        // Kept before it is taken out, so Find always knows it: the lock is already released, and a waiter that is told
+        // "unknown" here would answer with the state it read before.
+        var added = _settled.TryAdd(operation.Id, operation);
         _active.TryRemove(operation.Id, out _);
-        if (!_settled.TryAdd(operation.Id, operation))
+        if (!added)
             return;
         _settledOrder.Enqueue(operation);
         while (_settledOrder.Count > SettledKept && _settledOrder.TryDequeue(out var old))
