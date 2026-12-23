@@ -165,7 +165,7 @@ public sealed class OperationProgressStructureTests
             fields.Take(2));
         var ci = fields[2];
         Assert.Equal("CI", ci.Label);
-        Assert.Equal("2 of 3 done", ci.Value);
+        Assert.Equal("1 passed", ci.Value);
         Assert.Equal(", 1 failed", ci.Alert);
         Assert.All(fields, field => Assert.DoesNotContain(":", field.Label));
         Assert.DoesNotContain(fields, field => field.Value.Contains("Waiting for CI", StringComparison.Ordinal));
@@ -184,7 +184,7 @@ public sealed class OperationProgressStructureTests
         var snapshot = NewOperationWith(report).ToSnapshot();
         var tooltip = AiOperations.TileTooltip(snapshot, snapshot.ProgressDetail, cancelling: false);
         Assert.Equal(
-            "Waiting for CI\n"
+            "Waiting for CI in 1 repository\n"
             + "GrayMoon #12 - CI passed (3 passed, 0 failed, 0 running) 89e731a0f046c0ffee89e731a0f046c0ffee1234\n"
             + "GrayMoon.Desktop #7 - CI failed (1 passed, 1 failed, 0 running) 0123456789abcdef0123456789abcdef01234567\n"
             + "GrayMoon.Release #3 - waiting for CI (0 passed, 0 failed, 2 running)",
@@ -211,7 +211,7 @@ public sealed class OperationProgressStructureTests
         Assert.Equal("Pushing 2 repositories...\nLevel 5", OperationProgressView.OverlayMessage(pushing, Since));
 
         var overlay = OperationProgressView.OverlayMessage(CiReport(), Since.AddSeconds(65));
-        Assert.Equal("Waiting for CI\n04:12\nLevel 5", overlay);
+        Assert.Equal("Waiting for CI in 1 repository\n04:12\nLevel 5", overlay);
         Assert.DoesNotContain("Waited", overlay, StringComparison.Ordinal);
         Assert.DoesNotContain("Time left", overlay, StringComparison.Ordinal);
     }
@@ -232,13 +232,40 @@ public sealed class OperationProgressStructureTests
         Assert.Equal([new ProgressField("Level", "5 of 7"), new ProgressField("Left", "3:55")], OperationProgressView.Fields(wait, Since.AddSeconds(65)));
         Assert.Equal("Waiting for 8 packages...", OperationProgressView.Message(wait));
         Assert.Equal("Found 3 of 8 packages", OperationProgressView.Message(wait with { Wait = wait.Wait! with { Found = 3 } }));
-        Assert.Equal("Waiting for CI", OperationProgressView.Message(CiReport()));
+        Assert.Equal("Waiting for CI in 1 repository", OperationProgressView.Message(CiReport()));
+        Assert.Equal("Found 3 of 8 packages | Level 5 of 7", OperationProgressView.OneLine(wait with { Wait = wait.Wait! with { Found = 3 } }));
+    }
+
+    /// <summary>
+    /// Regression (2026-12-23): the tile said "CI 0 of 1 done", which reads as if one were done. The message says in how
+    /// many repositories CI is still awaited, and the CI field is there only once a repository has a result.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 0, "Waiting for CI in 1 repository", null, null)]
+    [InlineData(3, 0, 0, "Waiting for CI in 3 repositories", null, null)]
+    [InlineData(2, 1, 0, "Waiting for CI in 2 repositories", "1 passed", null)]
+    [InlineData(1, 1, 1, "Waiting for CI in 1 repository", "1 passed", ", 1 failed")]
+    [InlineData(2, 0, 1, "Waiting for CI in 2 repositories", "", "1 failed")]
+    [InlineData(0, 2, 0, "Waiting for CI", "2 passed", null)]
+    public void A_CI_wait_says_what_is_left_and_shows_only_results(int waiting, int passed, int failed, string message, string? value, string? alert)
+    {
+        var rows = Enumerable.Range(0, waiting).Select(i => OperationRepositoryProgress.Checks($"W{i}", null, null, 0, 0, 1))
+            .Concat(Enumerable.Range(0, passed).Select(i => OperationRepositoryProgress.Checks($"P{i}", null, null, 1, 0, 0)))
+            .Concat(Enumerable.Range(0, failed).Select(i => OperationRepositoryProgress.Checks($"F{i}", null, null, 0, 1, 0)))
+            .Append(new OperationRepositoryProgress("NoCi", OperationRepositoryPhase.NoChecks))
+            .ToList();
+        var report = OperationProgress.WaitingForChecks(null, Since, null, rows);
+
+        Assert.Equal(message, OperationProgressView.Message(report));
+        var ci = OperationProgressView.Fields(report, Since).SingleOrDefault(field => field.Label == "CI");
+        Assert.Equal(value, ci?.Value);
+        Assert.Equal(alert, ci?.Alert);
     }
 
     [Fact]
     public void The_navigation_tooltip_is_one_line()
     {
-        Assert.Equal("Waiting for CI | Level 5 of 7 | CI 2 of 3 done, 1 failed", OperationProgressView.OneLine(CiReport()));
+        Assert.Equal("Waiting for CI in 1 repository | Level 5 of 7 | CI 1 passed, 1 failed", OperationProgressView.OneLine(CiReport()));
         Assert.Equal("Waiting for packages... 04:32 Level 5", OperationProgressView.OneLine(new OperationProgress("Waiting for packages...\n04:32\nLevel 5")));
     }
 
