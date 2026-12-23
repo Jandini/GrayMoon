@@ -1,0 +1,133 @@
+@inherits AgentRequestTileBase
+@using GrayMoon.App.Services.Operations
+@using GrayMoon.Application.Features
+@using GrayMoon.Application.Operations
+
+@* Commit and push in one Feature for a time: a request to decide, or an approved one to revoke. What it says comes from
+   GrayMoon; the agent's own note is apart and labelled. The Agents page and, while it is pending, the corner cards
+   (AgentDecisionCards) show this same tile. *@
+@{
+    var asked = Work.Authorization;
+    var workScope = OperationScope.Context(asked.WorkspaceId, new WorkspaceFeatureContextId(asked.ContextId));
+}
+<article class="ai-op-tile @(Work.IsPending ? "ai-op-tile--decide" : "ai-op-tile--allowed")">
+    <div class="ai-op-tile__head">
+        <span class="ai-op-tile__icon"><i class="bi @(Work.IsPending ? "bi-hand-index-thumb" : "bi-shield-check")" aria-hidden="true"></i></span>
+        <div class="ai-op-tile__heading">
+            <div class="ai-op-tile__kind">@(Work.IsPending ? "Waiting for your decision" : "Approved")</div>
+            <div class="ai-op-tile__title">@AgentRequestText.Title(asked)</div>
+        </div>
+        @if (!Work.IsPending)
+        {
+            <div class="ai-op-tile__actions">
+                <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@Busy"
+                        title="Nothing more starts with it; an operation that already runs goes on"
+                        @onclick="() => DecideAsync(() => Controls.RevokeWorkAsync(asked.AuthorizationId))">Revoke</button>
+            </div>
+        }
+    </div>
+    <div class="ai-op-tile__meta">
+        @if (Place(workScope) is { } workPlace)
+        {
+            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@AgentRequestText.ContextHref(workScope)">@workPlace</a></span>
+        }
+        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@View.ClientName(asked.GrantId)</span>
+        @if (Work.IsPending)
+        {
+            <span title="@AgentRequestText.FullTime(asked.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @AgentRequestText.ShortTime(asked.RequestedAt)</span>
+        }
+        <span title="@AgentRequestText.FullTime(asked.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>@(Work.IsPending ? "waits until" : "allowed until") @AgentRequestText.ShortTime(asked.ExpiresAt)</span>
+        @if (asked.LastUsedAt is { } lastUsed)
+        {
+            <span title="@AgentRequestText.FullTime(lastUsed)"><i class="bi bi-clock-history" aria-hidden="true"></i>last used @AgentRequestText.ShortTime(lastUsed)</span>
+        }
+        else if (!Work.IsPending)
+        {
+            <span><i class="bi bi-clock-history" aria-hidden="true"></i>not used yet</span>
+        }
+    </div>
+    @if (Work.IsPending)
+    {
+        <pre class="ai-op-tile__summary gm-thin-scrollbar">@Facts()</pre>
+        @if (asked.Note is { } note)
+        {
+            <p class="ai-op-tile__note">Note written by the agent; GrayMoon did not check it:</p>
+            <pre class="ai-op-tile__summary gm-thin-scrollbar">@note</pre>
+        }
+    }
+    else
+    {
+        <details class="ai-op-tile__approved">
+            <summary>What you approved</summary>
+            <pre class="ai-op-tile__summary gm-thin-scrollbar">@Facts()</pre>
+        </details>
+    }
+    @if (Work.IsPending)
+    {
+        <p class="ai-op-tile__note">Approving allows this in this Feature only, as often as the agent needs, until the time you choose runs out; you can revoke it at any time. It allows no merge. Deny refuses only this request; other AI work goes on.</p>
+        <div class="ai-op-tile__footer">
+            @if (Confirming)
+            {
+                <span class="ai-op-tile__confirm">Allow this for @LifetimeText(Lifetime)?</span>
+                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => Confirming = false">Cancel</button>
+                <button type="button" class="btn btn-danger text-nowrap" disabled="@Busy" @onclick="() => DecideAsync(() => Controls.ApproveWorkAsync(asked.AuthorizationId, Lifetime))">Yes, approve</button>
+            }
+            else
+            {
+                <label class="ai-op-tile__confirm d-flex align-items-center gap-2 text-nowrap">
+                    Allow for
+                    <select class="form-select form-select-sm w-auto" disabled="@Busy" @onchange="e => ChooseLifetime(e)">
+                        @foreach (var lifetime in LifetimeChoices(asked.SuggestedLifetime))
+                        {
+                            <option value="@((int)lifetime.TotalHours)" selected="@(lifetime == Lifetime)">@LifetimeText(lifetime)</option>
+                        }
+                    </select>
+                </label>
+                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" title="Refuses only this request; other AI work goes on" @onclick="() => DecideAsync(() => Controls.DenyWorkAsync(asked.AuthorizationId))">Deny</button>
+                <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => Confirming = true">Approve...</button>
+            }
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public WorkAuthorizationView Work { get; set; } = null!;
+
+    /// <summary>The time the person chose for this request; null until then, and the suggested time counts.</summary>
+    private TimeSpan? _chosen;
+
+    private static readonly TimeSpan[] CommonLifetimes =
+        [WorkAuthorizationStore.MinLifetime, TimeSpan.FromHours(2), TimeSpan.FromHours(4), WorkAuthorizationStore.DefaultLifetime,
+            TimeSpan.FromDays(1), TimeSpan.FromDays(3), WorkAuthorizationStore.MaxLifetime];
+
+    /// <summary>The usual times, and the one the agent asked for when it is another.</summary>
+    internal static IReadOnlyList<TimeSpan> LifetimeChoices(TimeSpan suggested) => CommonLifetimes.Append(suggested).Distinct().Order().ToList();
+
+    internal static string LifetimeText(TimeSpan lifetime)
+    {
+        var (count, unit) = lifetime.TotalHours < 24 ? ((int)lifetime.TotalHours, "hour") : ((int)lifetime.TotalDays, "day");
+        return count == 1 ? $"1 {unit}" : $"{count} {unit}s";
+    }
+
+    private TimeSpan Lifetime => _chosen ?? Work.Authorization.SuggestedLifetime;
+
+    private void ChooseLifetime(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var hours) && LifetimeChoices(Work.Authorization.SuggestedLifetime).Contains(TimeSpan.FromHours(hours)))
+            _chosen = TimeSpan.FromHours(hours);
+    }
+
+    /// <summary>What the request is about, from GrayMoon's own state. The agent's note is never part of it.</summary>
+    private string Facts()
+    {
+        var asked = Work.Authorization;
+        var workspace = View.WorkspaceNames.TryGetValue(asked.WorkspaceId, out var name) ? name : $"Workspace {asked.WorkspaceId}";
+        var feature = View.ContextNames.TryGetValue(asked.ContextId, out var context) ? context : $"context {asked.ContextId}";
+        return string.Join('\n',
+            "Operations: " + (AgentRequestText.AllowsPush(asked) ? "commit, push and open pull requests" : "commit, including dependency updates"),
+            "Workspace: " + workspace,
+            "Feature: " + feature,
+            (Work.Branches.Count > 1 ? "Branches: " : "Branch: ") + (Work.Branches.Count == 0 ? "not known yet" : string.Join(", ", Work.Branches)),
+            $"Repositories ({Work.Repositories.Count}): " + (Work.Repositories.Count == 0 ? "none GrayMoon may commit to" : string.Join(", ", Work.Repositories)));
+    }
+}

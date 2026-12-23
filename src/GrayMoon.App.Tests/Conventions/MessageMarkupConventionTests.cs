@@ -15,6 +15,7 @@ public sealed class MessageMarkupConventionTests
         "Components/Shared/Callout.razor",
         "Components/Shared/MessageCorner.razor",
         "Components/Shared/WorkerCard.razor",
+        "Components/AiOperations/AgentDecisionCards.razor",
     ];
 
     private static IEnumerable<string> ComponentFiles() =>
@@ -96,14 +97,14 @@ public sealed class MessageMarkupConventionTests
     }
 
     [Fact]
-    public void The_corner_holds_the_toasts_the_workspace_actions_and_the_worker_card()
+    public void The_corner_holds_the_toasts_the_workspace_actions_the_agent_requests_and_the_worker_card()
     {
         var layout = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Layout", "MainLayout.razor"));
 
         var corner = Regex.Match(layout, "<div class=\"gm-corner\">(.*?)</div>", RegexOptions.Singleline);
         Assert.True(corner.Success);
         var parts = Regex.Matches(corner.Groups[1].Value, "<(\\w+) />").Select(m => m.Groups[1].Value).ToList();
-        Assert.Equal(["MessageCorner", "WorkspaceActionNotificationPanel", "WorkerCard"], parts);
+        Assert.Equal(["MessageCorner", "WorkspaceActionNotificationPanel", "AgentDecisionCards", "WorkerCard"], parts);
         Assert.False(File.Exists(Path.Combine(ConventionSource.AppDirectory, "Components", "Shared", "Toast.razor")));
     }
 }

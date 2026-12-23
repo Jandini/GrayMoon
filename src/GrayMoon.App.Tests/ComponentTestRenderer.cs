@@ -12,8 +12,8 @@ namespace GrayMoon.App.Tests;
 #pragma warning disable BL0006
 
 /// <summary>
-/// Renders a page as a circuit would (after-render included), reads its current HTML and clicks or changes its own
-/// elements. Child components named in <c>stubs</c> are left out. No browser, no CSS.
+/// Renders a page as a circuit would (after-render included), reads its current HTML and clicks or changes its elements,
+/// those of its child components included. Child components named in <c>stubs</c> are left out. No browser, no CSS.
 /// </summary>
 internal sealed class ComponentTestRenderer : StaticHtmlRenderer
 {
@@ -66,6 +66,10 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     public Task ClickAsync(string buttonText) =>
         DispatchAsync("onclick", (name, _, text) => name == "button" && text == buttonText, new MouseEventArgs());
 
+    /// <summary>Clicks the one button with this <c>aria-label</c> (an icon button has no text).</summary>
+    public Task ClickLabelledAsync(string label) =>
+        DispatchAsync("onclick", (name, attributes, _) => name == "button" && attributes.GetValueOrDefault("aria-label") as string == label, new MouseEventArgs());
+
     public Task SelectAsync(Func<IReadOnlyDictionary<string, object?>, bool> select, string value) =>
         DispatchAsync("onchange", (name, attributes, _) => name == "select" && select(attributes), new ChangeEventArgs { Value = value });
 
@@ -76,14 +80,22 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
             await DispatchEventAsync(handler, null, args);
         });
 
-    /// <summary>The one element of the page itself that matches; two or none is a mistake in the test.</summary>
+    /// <summary>The one element of the page or its child components that matches; two or none is a mistake in the test.</summary>
     private ulong FindHandler(string eventName, Func<string, IReadOnlyDictionary<string, object?>, string, bool> matches)
     {
-        var frames = GetCurrentRenderTreeFrames(_rootId);
         var found = new List<ulong>();
+        FindHandlers(_rootId, eventName, matches, found);
+        return Assert.Single(found);
+    }
+
+    private void FindHandlers(int componentId, string eventName, Func<string, IReadOnlyDictionary<string, object?>, string, bool> matches, List<ulong> found)
+    {
+        var frames = GetCurrentRenderTreeFrames(componentId);
         for (var i = 0; i < frames.Count; i++)
         {
             ref var element = ref frames.Array[i];
+            if (element.FrameType == RenderTreeFrameType.Component)
+                FindHandlers(element.ComponentId, eventName, matches, found);
             if (element.FrameType != RenderTreeFrameType.Element)
                 continue;
 
@@ -113,8 +125,6 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
             if (handler != 0 && matches(element.ElementName, attributes, text.ToString().Trim()))
                 found.Add(handler);
         }
-
-        return Assert.Single(found);
     }
 
     protected override IComponent ResolveComponentForRenderMode(

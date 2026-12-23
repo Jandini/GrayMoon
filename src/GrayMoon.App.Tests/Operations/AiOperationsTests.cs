@@ -31,6 +31,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"graymoon-ai-ops-{Guid.NewGuid():N}.db");
     private readonly ManualClock _clock = new();
+    private readonly SlowWorkspaceRead _slowRead = new();
     private McpCiWaits _ciWaits = null!;
     private ServiceProvider _provider = null!;
     private IDbContextFactory<AppDbContext> _factory = null!;
@@ -44,7 +45,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         var services = new ServiceCollection();
-        services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}"));
+        services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}").AddInterceptors(_slowRead));
         _provider = services.BuildServiceProvider();
         _factory = _provider.GetRequiredService<IDbContextFactory<AppDbContext>>();
         await using (var db = await _factory.CreateDbContextAsync())
@@ -71,7 +72,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
     }
 
     private AiOperationsControls Controls() =>
-        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _ciWaits, _factory);
+        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _ciWaits, _factory, timeProvider: _clock);
 
     private static readonly McpCaller Waiter = new(7, "Example agent", McpCapabilities.Read);
 
@@ -493,5 +494,128 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.Equal(OperationOutcomeStatus.Unknown, view.Recent.Single(r => r.Id == receipt.Id).Outcome);
         release.SetResult();
         await operation.WhenCompleted;
+    }
+
+    /// <summary>
+    /// A request that lapses changes no row. Only work authorizations had a timer, so the dot kept counting a one-time
+    /// approval or a merge request that nobody could decide any more, until something else changed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_one_time_approval_or_merge_request_that_lapses_raises_Changed(bool merge)
+    {
+        if (merge)
+            await RequestMergeAsync(WorkspaceId, ContextA);
+        else
+            await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        Assert.Equal(1, (await controls.LoadAsync()).Attention(null).NeedsPerson);
+
+        _clock.Advance(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        Assert.Equal(0, changes);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, changes);
+        Assert.Equal(0, (await controls.LoadAsync()).Attention(null).NeedsPerson);
+    }
+
+    /// <summary>The dot, the cards and the page load at the same time: a load that began before a request must not take away its timer.</summary>
+    [Fact]
+    public async Task A_load_that_began_earlier_and_ends_later_keeps_the_timer_of_the_newer_one()
+    {
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        var (reached, release) = _slowRead.HoldNext();
+        var earlier = controls.LoadAsync();
+        await reached;
+        await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        Assert.Single((await controls.LoadAsync()).Approvals);
+        release();
+        Assert.Empty((await earlier).Approvals);
+        Assert.Equal(1, changes);
+
+        _clock.Advance(OperationApprovalStore.DefaultLifetime);
+
+        Assert.Equal(2, changes);
+    }
+
+    /// <summary>The timer runs once: when the read it leads to fails, the lapsed request must still leave the page and the dot.</summary>
+    [Fact]
+    public async Task A_load_that_fails_after_a_request_lapsed_does_not_lose_the_timer()
+    {
+        await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        await controls.LoadAsync();
+        _clock.Advance(OperationApprovalStore.DefaultLifetime);
+        Assert.Equal(1, changes);
+
+        _slowRead.FailNext = true;
+        await Assert.ThrowsAsync<IOException>(() => controls.LoadAsync());
+        _clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(2, changes);
+        Assert.Empty((await controls.LoadAsync()).Approvals);
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(2, changes);
+
+        // A failed read while no end has passed keeps the timer it has and adds none.
+        _slowRead.FailNext = true;
+        await Assert.ThrowsAsync<IOException>(() => controls.LoadAsync());
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(2, changes);
+    }
+
+    /// <summary>Holds one read of the Workspaces table until the test lets it go on, or fails it.</summary>
+    private sealed class SlowWorkspaceRead : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private TaskCompletionSource? _reached;
+        private TaskCompletionSource? _release;
+
+        public bool FailNext { get; set; }
+
+        public (Task Reached, Action Release) HoldNext()
+        {
+            (_release, _reached) = (Latch(), Latch());
+            return (_reached.Task, _release.SetResult);
+        }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (FailNext && command.CommandText.Contains("FROM \"Workspaces\"", StringComparison.Ordinal))
+            {
+                FailNext = false;
+                throw new IOException("The database could not be read");
+            }
+
+            if (command.CommandText.Contains("FROM \"Workspaces\"", StringComparison.Ordinal) && Interlocked.Exchange(ref _reached, null) is { } reached)
+            {
+                reached.SetResult();
+                await _release!.Task;
+            }
+
+            return result;
+        }
+    }
+
+    private Task<MergeAuthorization> RequestMergeAsync(int workspaceId, WorkspaceFeatureContextId context) =>
+        _authorizations.RequestAsync(1, workspaceId, context, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
+
+    /// <summary>What waits for the person is red like the other dots; only running AI work keeps its own (blue, hollow) look.</summary>
+    [Fact]
+    public void The_dot_for_something_that_waits_is_the_plain_red_dot()
+    {
+        Assert.Equal("nav-notification-dot", AiOperationsNotificationDot.Determine(new AiOperationsAttention(1, 1, []), WorkspaceId)?.CssClass);
+        Assert.Equal("nav-notification-dot nav-notification-dot--ai-running", AiOperationsNotificationDot.Determine(new AiOperationsAttention(0, 1, []), WorkspaceId)?.CssClass);
+        var css = File.ReadAllText(Path.Combine(GrayMoon.App.Tests.Conventions.ConventionSource.AppDirectory, "Components", "Layout", "NavMenu.razor.css"));
+        Assert.DoesNotContain("nav-notification-dot--ai {", css);
+        Assert.Contains("nav-notification-dot--ai-running {", css);
     }
 }

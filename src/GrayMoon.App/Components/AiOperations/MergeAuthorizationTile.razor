@@ -1,0 +1,84 @@
+@inherits AgentRequestTileBase
+@using GrayMoon.App.Services.Operations
+
+@* A merge authorization: a request to decide, or an approved one to revoke. The Agents page and, while it is pending,
+   the corner cards (AgentDecisionCards) show this same tile. *@
+@{
+    var pending = Authorization.State == MergeAuthorizationState.Pending;
+}
+<article class="ai-op-tile @(pending ? "ai-op-tile--decide" : "ai-op-tile--allowed")">
+    <div class="ai-op-tile__head">
+        <span class="ai-op-tile__icon"><i class="bi @(pending ? "bi-diagram-3" : "bi-shield-check")" aria-hidden="true"></i></span>
+        <div class="ai-op-tile__heading">
+            <div class="ai-op-tile__kind">@(pending ? "Waiting for your decision" : (Authorization.OnlyRemovesFeature ? "Removal " : "Merge ") + StateText(Authorization.State))</div>
+            <div class="ai-op-tile__title">@AgentRequestText.Title(Authorization, View)</div>
+        </div>
+        @if (!pending)
+        {
+            <div class="ai-op-tile__actions">
+                <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@Busy"
+                        title="@StopsBefore"
+                        @onclick="() => DecideAsync(() => Controls.RevokeMergeAsync(Authorization.AuthorizationId))">Revoke</button>
+            </div>
+        }
+    </div>
+    <div class="ai-op-tile__meta">
+        @if (Place(Authorization.WorkspaceId, Authorization.ContextId) is { } authorizationPlace)
+        {
+            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@authorizationPlace</span>
+        }
+        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@View.ClientName(Authorization.GrantId)</span>
+        @if (pending)
+        {
+            <span title="@AgentRequestText.FullTime(Authorization.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @AgentRequestText.ShortTime(Authorization.RequestedAt)</span>
+        }
+        <span title="@AgentRequestText.FullTime(Authorization.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>@(pending ? "waits until" : "allowed until") @AgentRequestText.ShortTime(Authorization.ExpiresAt)</span>
+    </div>
+    @if (string.IsNullOrWhiteSpace(Authorization.Summary)) { }
+    else if (pending)
+    {
+        <pre class="ai-op-tile__summary gm-thin-scrollbar">@Authorization.Summary</pre>
+    }
+    else
+    {
+        @* Approved: the person has read it; it stays one line until opened, with Revoke in the header. *@
+        <details class="ai-op-tile__approved">
+            <summary title="@("Revoking: " + StopsBefore)">What you approved</summary>
+            <pre class="ai-op-tile__summary gm-thin-scrollbar">@Authorization.Summary</pre>
+        </details>
+    }
+    @if (pending)
+    {
+        <p class="ai-op-tile__note">@(Authorization.OnlyRemovesFeature
+            ? "Approving allows this one removal; nothing is merged."
+            : $"Approving allows one run of up to {Authorization.MaxWaves} waves for 4 hours; you can revoke it at any time.")</p>
+        <div class="ai-op-tile__footer">
+            @if (Confirming)
+            {
+                <span class="ai-op-tile__confirm">@(Authorization.OnlyRemovesFeature ? "Remove this Feature?" : "Approve this merge?")</span>
+                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => Confirming = false">Cancel</button>
+                <button type="button" class="btn btn-danger text-nowrap" disabled="@Busy" @onclick="() => DecideAsync(() => Controls.ApproveMergeAsync(Authorization.AuthorizationId))">Yes, approve</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" title="AI work in this Feature stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyMergeAsync(Authorization.AuthorizationId))">Deny</button>
+                <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => Confirming = true">Approve...</button>
+            }
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public MergeAuthorization Authorization { get; set; } = null!;
+
+    private string StopsBefore =>
+        Authorization.OnlyRemovesFeature ? "Stops the run if the removal has not started" : "Stops the run before its next merge";
+
+    private static string StateText(MergeAuthorizationState state) => state switch
+    {
+        MergeAuthorizationState.Pending => "waiting",
+        MergeAuthorizationState.Approved => "approved",
+        MergeAuthorizationState.Running => "running",
+        _ => state.ToString().ToLowerInvariant(),
+    };
+}

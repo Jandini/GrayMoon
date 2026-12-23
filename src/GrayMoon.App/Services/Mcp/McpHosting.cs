@@ -30,6 +30,10 @@ public static class McpHosting
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
+        services.AddScoped<GrayMoon.App.Components.AiOperations.ClosedAgentDecisionCards>();
+        // Desktop: one Windows notification per new request that waits for a person (the hub reports the connection).
+        services.AddSingleton<GrayMoon.App.Services.Operations.AgentDecisionDesktopNotifier>();
+        services.AddHostedService(static provider => provider.GetRequiredService<GrayMoon.App.Services.Operations.AgentDecisionDesktopNotifier>());
         services.AddSingleton<McpFailedAttemptLimiter>();
         services.AddScoped<McpWorkspaceAccess>();
         services.AddScoped<McpPathContexts>();
