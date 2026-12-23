@@ -185,7 +185,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. Local only.",
+        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. A parent branch missing on GitHub is published by name, without commits.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
@@ -193,7 +193,8 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
-        Idempotent: false);
+        Idempotent: false,
+        OpenWorld: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -216,7 +217,9 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             // become the Workspace's selected context: only a Feature the person creates in the UI does.
             var result = await features.CreateFeatureAsync(
                 workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
-                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false);
+                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false,
+                // The permission to create a Feature covers the name of its parent branch; the receipt says what was published.
+                parentPublicationConsent: ParentPublicationConsent.All);
             return ToReport(result);
         }, cancellationToken);
     }
@@ -225,11 +228,21 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     {
         var context = result.ContextId is { } id ? $" Context {id.Value}." : string.Empty;
         if (result.Success)
-            return OperationOutcomeReport.Succeeded("Feature created." + context);
+        {
+            var published = result.PublishedParentBranches.Count == 0
+                ? string.Empty
+                : $" Published parent branch {ParentBranchPublication.Describe(result.PublishedParentBranches)}.";
+            var foundThere = result.ParentBranchesFoundOnRemote.Count == 0
+                ? string.Empty
+                : $" On GitHub now (published or already there): {ParentBranchPublication.Describe(result.ParentBranchesFoundOnRemote)}.";
+            return OperationOutcomeReport.Succeeded("Feature created." + context + published + foundThere);
+        }
 
         return result.Condition switch
         {
             CreateFeatureResult.CancelledCondition => new OperationOutcomeReport(OperationOutcomeStatus.Cancelled, result.Error ?? "Cancelled before anything was saved."),
+            CreateFeatureResult.ParentHasUnpushedCommitsCondition or CreateFeatureResult.ParentPublicationRequiredCondition =>
+                new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Error ?? result.Condition),
             "NeedsRepair" => new OperationOutcomeReport(OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created; a person repairs the Feature in GrayMoon.") + context),
             "BranchExists" => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                 "The branch already exists in: " + string.Join(", ", (result.BranchCollisions ?? []).Take(20).Select(c => c.RepositoryName)) + ". Ask the user."),

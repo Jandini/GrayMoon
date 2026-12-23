@@ -111,23 +111,38 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
     }
 
     public async Task<IReadOnlyList<string>> FindBranchCollisionsAsync(string repoPath, string branchName, CancellationToken ct)
+        => (await ReadFeatureStartRefsAsync(repoPath, branchName, currentBranch: null, ct)).Collisions;
+
+    public async Task<FeatureStartRefs> ReadFeatureStartRefsAsync(string repoPath, string newBranch, string? currentBranch, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
-            return [];
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(newBranch))
+            return FeatureStartRefs.None;
 
-        var name = branchName.Trim();
-        var (exitCode, stdout, _) = await runner.RunAsync(
-            "git",
-            ["for-each-ref", "--format=%(refname:short)", $"refs/heads/{name}", $"refs/remotes/*/{name}"],
-            repoPath,
-            null,
-            ct);
+        var name = newBranch.Trim();
+        var trackingRef = string.IsNullOrWhiteSpace(currentBranch) ? null : $"refs/remotes/origin/{currentBranch.Trim()}";
+        List<string> arguments = ["for-each-ref", "--format=%(refname)%09%(refname:short)", $"refs/heads/{name}", $"refs/remotes/*/{name}"];
+        if (trackingRef is not null)
+            arguments.Add(trackingRef);
+        var (exitCode, stdout, _) = await runner.RunAsync("git", arguments, repoPath, null, ct);
         if (exitCode != 0)
-            return [];
+            return FeatureStartRefs.None;
 
-        var collisions = (stdout ?? "")
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
+        // A pattern also lists the refs below its name ("origin/team" lists "origin/team/login"), and git lists a ref once
+        // whichever patterns it matches. What only the current branch's pattern asked for is not a collision.
+        static bool IsAtOrBelow(string refName, string pattern) =>
+            refName.StartsWith(pattern, StringComparison.Ordinal) && (refName.Length == pattern.Length || refName[pattern.Length] == '/');
+
+        var collisions = new List<string>();
+        var tracked = false;
+        foreach (var line in (stdout ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var fields = line.Split('\t');
+            if (fields.Length != 2)
+                continue;
+            tracked |= string.Equals(fields[0], trackingRef, StringComparison.Ordinal);
+            if (trackingRef is null || !IsAtOrBelow(fields[0], trackingRef) || IsAtOrBelow(fields[0], $"refs/remotes/origin/{name}"))
+                collisions.Add(fields[1]);
+        }
 
         // Git cannot hold "team" and "team/login" as local branches at once, so an existing local branch named like a
         // folder-path prefix of the new name blocks it too. The pattern above only finds names below the new one.
@@ -151,7 +166,22 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
                 collisions.Add(ancestor);
         }
 
-        return collisions;
+        return new FeatureStartRefs(collisions, tracked);
+    }
+
+    public async Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(sha))
+            return null;
+
+        // --end-of-options would also end --not and --remotes, so the commit id itself is checked by the caller.
+        var (exitCode, stdout, stderr) = await RunGitReadAsync(
+            ["rev-list", "--count", sha.Trim(), "--not", "--remotes=origin"], repoPath, ct);
+        if (exitCode == 0 && int.TryParse((stdout ?? "").Trim(), out var count))
+            return count;
+
+        logger.LogError("Git rev-list against origin failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", repoPath, exitCode, stderr);
+        return null;
     }
 
     public async Task<string?> RevParseAsync(string repoPath, string rev, CancellationToken ct)

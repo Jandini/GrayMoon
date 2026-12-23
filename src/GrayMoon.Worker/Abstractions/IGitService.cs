@@ -48,6 +48,18 @@ public interface IGitService
     Task<(bool Success, bool LocalChangesBlock, string? ErrorMessage)> PullFastForwardOnlyAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false);
     /// <summary>Pushes to origin. When setTracking is true, uses -u so the branch is upstreamed even when there are no commits to push. Returns (success, errorMessage).</summary>
     Task<(bool Success, string? ErrorMessage)> PushAsync(string repoPath, string branchName, string? bearerToken, bool setTracking = false, CancellationToken ct = default);
+    /// <summary>
+    /// Asks origin itself whether it has a branch of that name, at whatever commit. Null, with a message, when origin did
+    /// not answer.
+    /// </summary>
+    Task<(bool? OnOrigin, string? ErrorMessage)> IsBranchOnOriginAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct);
+    /// <summary>
+    /// Creates <paramref name="branchName"/> on origin at exactly <paramref name="sha"/>, only while origin has no branch
+    /// of that name (an empty lease). Returns <c>Published</c>, <c>AlreadyOnRemote</c> (it is there at that very commit),
+    /// <c>RemoteChanged</c> or <c>Failed</c> (<see cref="GrayMoon.Abstractions.Worker.PublishBranchNameVerdicts"/>) and,
+    /// for the last two, a message. No upstream is configured. The caller has made sure that origin has the commit.
+    /// </summary>
+    Task<(string Verdict, string? ErrorMessage)> PublishBranchNameAsync(string repoPath, string branchName, string sha, string? bearerToken, CancellationToken ct);
     /// <summary>Aborts a merge in progress.</summary>
     Task AbortMergeAsync(string repoPath, CancellationToken ct);
     /// <summary>

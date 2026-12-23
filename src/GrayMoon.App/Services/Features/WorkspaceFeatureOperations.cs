@@ -54,7 +54,8 @@ public sealed partial class WorkspaceFeatureOperations(
         CancellationToken cancellationToken = default,
         bool? createCodeGraphIndex = null,
         bool watchCodeGraphBuild = true,
-        bool selectAsWorkspaceContext = true)
+        bool selectAsWorkspaceContext = true,
+        ParentPublicationConsent? parentPublicationConsent = null)
     {
         var name = (featureName ?? string.Empty).Trim();
         var validationError = FeatureNameValidator.Validate(name);
@@ -65,6 +66,7 @@ public sealed partial class WorkspaceFeatureOperations(
             return FailCreate("UnsupportedBaseKind", "Only Current Workspace base is supported.");
 
         var tcs = new TaskCompletionSource<CreateFeatureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var publicationLog = new ParentPublicationLog();
         var overlayKey = WorkspaceJobKeys.RepositoriesOverlayKey(workspaceId);
         var started = operationLock.TryStartStructural(
             workspaceId,
@@ -80,7 +82,9 @@ public sealed partial class WorkspaceFeatureOperations(
                     var overlayProgress = BindOverlayProgress(op, progress);
                     var indexCodeGraph = createCodeGraphIndex ?? await ShouldIndexCodeGraphByDefaultAsync(workspaceId, linked.Token);
                     var result = await CreateFeatureCoreAsync(
-                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph, selectAsWorkspaceContext);
+                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph, selectAsWorkspaceContext,
+                        parentPublicationConsent, publicationLog);
+                    result = publicationLog.Complete(result);
                     logger.FeatureOperationFinished(
                         "Create", workspaceId, result.WorkspaceFeatureId, result.ContextId?.Value, name, startedAt,
                         result.Success ? "Succeeded" : result.Condition ?? "Failed", result.Error);
@@ -96,14 +100,14 @@ public sealed partial class WorkspaceFeatureOperations(
                     // An Abort after the commit never gets here; CreateFeatureCoreAsync returns NeedsRepair for it.
                     logger.LogInformation("Feature Create was cancelled. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", workspaceId, name);
                     logger.FeatureOperationFinished("Create", workspaceId, null, null, name, startedAt, CreateFeatureResult.CancelledCondition, null);
-                    tcs.TrySetResult(FailCreate(CreateFeatureResult.CancelledCondition, "New feature was cancelled."));
+                    tcs.TrySetResult(publicationLog.Complete(FailCreate(CreateFeatureResult.CancelledCondition, "New feature was cancelled.")));
                     throw;
                 }
                 catch (Exception ex)
                 {
                     logger.LogWarning(ex, "Feature Create threw. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", workspaceId, name);
                     logger.FeatureOperationFinished("Create", workspaceId, null, null, name, startedAt, "Exception", ex.Message);
-                    tcs.TrySetResult(FailCreate("Exception", ex.Message));
+                    tcs.TrySetResult(publicationLog.Complete(FailCreate("Exception", ex.Message)));
                     throw;
                 }
             },
@@ -117,7 +121,17 @@ public sealed partial class WorkspaceFeatureOperations(
             return FailCreate("WorkspaceBusy", "A Workspace structural operation is already running.");
         }
 
-        var created = await tcs.Task.WaitAsync(cancellationToken);
+        CreateFeatureResult created;
+        try
+        {
+            created = await tcs.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (publicationLog.PushesStarted)
+        {
+            // The work stops on the same token. Its result names what is on the remote now, which an exception would lose.
+            created = await tcs.Task;
+        }
+
         await operation.WhenCompleted;
         return created;
     }
@@ -128,7 +142,9 @@ public sealed partial class WorkspaceFeatureOperations(
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken,
         bool createCodeGraphIndex,
-        bool selectAsWorkspaceContext)
+        bool selectAsWorkspaceContext,
+        ParentPublicationConsent? parentPublicationConsent,
+        ParentPublicationLog publicationLog)
     {
         var stageStart = Stopwatch.GetTimestamp();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -248,6 +264,15 @@ public sealed partial class WorkspaceFeatureOperations(
             throw new InvalidOperationException(
                 "Feature storage root is not configured. Set it on the Settings page (or connect the Worker so the host user profile can be used as the default).");
         var featureRootPath = WorkerPath.Combine(workspace.ManagedFeatureStorageRoot, name);
+
+        // The last step before the first row: every other refusal comes before anything is published on the remote.
+        var parentPublication = await PublishParentBranchesAsync(
+            workspaceId, specialContextId, links, snapshot, parentPublicationConsent, publicationLog, progress, cancellationToken);
+        stageStart = logger.FeatureStageFinished(
+            "Create", workspaceId, name, "ParentPublication", stageStart,
+            $"Published={publicationLog.Published.Count} Condition={parentPublication?.Condition ?? "None"}");
+        if (parentPublication is not null)
+            return parentPublication;
 
         var now = DateTime.UtcNow;
         var feature = new WorkspaceFeature
@@ -2320,17 +2345,13 @@ public sealed partial class WorkspaceFeatureOperations(
         return rows.ToDictionary(x => x.RepositoryId, x => x.ParentBranchName);
     }
 
-    private async Task<(Dictionary<string, string> Commits, Dictionary<string, string> Branches, Dictionary<string, string> Tags, Dictionary<string, List<string>> BranchCollisions)> GetHeadSnapshotAsync(
+    private async Task<HeadSnapshot> GetHeadSnapshotAsync(
         Workspace workspace,
         IReadOnlyList<string> repositoryNames,
         string? workspaceRepositoryName,
         string collisionBranchName,
         CancellationToken cancellationToken)
     {
-        var emptyCommits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var emptyBranches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var emptyTags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var emptyCollisions = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var root = await workspaceService.GetRootPathForWorkspaceAsync(workspace, cancellationToken);
         var response = await workerBridge.SendCommandAsync(
             WorkerHubMethods.GetHeadCommits,
@@ -2345,15 +2366,17 @@ public sealed partial class WorkspaceFeatureOperations(
             },
             cancellationToken);
 
-        if (!response.Success)
-            return (emptyCommits, emptyBranches, emptyTags, emptyCollisions);
-
-        var payload = WorkerResponseJson.DeserializeWorkerResponse<GetHeadCommitsWorkerResponse>(response.Data);
-        return (
-            payload?.Commits ?? emptyCommits,
-            payload?.Branches ?? emptyBranches,
-            payload?.Tags ?? emptyTags,
-            payload?.BranchCollisions ?? emptyCollisions);
+        // Without an answer there is no commit either, and the caller stops on that.
+        var payload = response.Success
+            ? WorkerResponseJson.DeserializeWorkerResponse<GetHeadCommitsWorkerResponse>(response.Data)
+            : null;
+        return new HeadSnapshot(
+            payload?.Commits ?? [],
+            payload?.Branches ?? [],
+            payload?.Tags ?? [],
+            payload?.BranchCollisions ?? [],
+            payload?.HasOrigin ?? [],
+            payload?.BranchTrackedOnOrigin ?? []);
     }
 
     private async Task EnsureManagedFeatureStorageRootAsync(Workspace workspace, CancellationToken cancellationToken)
@@ -2441,6 +2464,12 @@ public sealed partial class WorkspaceFeatureOperations(
 
         [JsonPropertyName("branchCollisions")]
         public Dictionary<string, List<string>>? BranchCollisions { get; set; }
+
+        [JsonPropertyName("hasOrigin")]
+        public Dictionary<string, bool>? HasOrigin { get; set; }
+
+        [JsonPropertyName("branchTrackedOnOrigin")]
+        public Dictionary<string, bool>? BranchTrackedOnOrigin { get; set; }
     }
 
     private sealed class CreateGitWorktreeWorkerResponse

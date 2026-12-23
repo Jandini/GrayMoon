@@ -33,6 +33,19 @@ public interface IGitRepositoryReader
     /// </summary>
     Task<IReadOnlyList<string>> FindBranchCollisionsAsync(string repoPath, string branchName, CancellationToken ct);
 
+    /// <summary>
+    /// <see cref="FindBranchCollisionsAsync"/> for the branch a new Feature gets, and in the same git process whether
+    /// <paramref name="currentBranch"/> has a remote-tracking ref on origin. False when it has none or the
+    /// repository cannot be read. No network: a branch published elsewhere since the last fetch counts as not there.
+    /// </summary>
+    Task<FeatureStartRefs> ReadFeatureStartRefsAsync(string repoPath, string newBranch, string? currentBranch, CancellationToken ct);
+
+    /// <summary>
+    /// How many commits reachable from <paramref name="sha"/> no remote-tracking branch of origin has, or null when git
+    /// could not tell. Use after a fetch.
+    /// </summary>
+    Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct);
+
     /// <summary>Returns the full SHA for <paramref name="rev"/> (e.g. <c>origin/main</c>), or null on failure.</summary>
     Task<string?> RevParseAsync(string repoPath, string rev, CancellationToken ct);
 
