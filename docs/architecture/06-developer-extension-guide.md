@@ -1,6 +1,6 @@
 # 06 - Developer Extension Guide
 
-Rules for changing GrayMoon without breaking its invariants. Every rule names the code that enforces it or the reference implementation to copy. Coding conventions (CRLF, ASCII hyphen, `sealed`, primary constructors, Worker DTO shape) live in `GrayMoon/CLAUDE.md`; DbContext and Feature-context rules also live in `GrayMoon/AGENTS.md` and `.cursor/rules/feature-context-scoping.mdc`. This document does not replace them.
+Rules for changing GrayMoon without breaking its invariants. Every rule names the code that enforces it or the reference implementation to copy. Coding conventions (CRLF, ASCII hyphen, `sealed`, primary constructors, Worker DTO shape) live in `GrayMoon/AGENTS.md`, "Coding conventions"; DbContext and Feature-context rules also live in `GrayMoon/AGENTS.md` and `.cursor/rules/feature-context-scoping.mdc`. This document does not replace them.
 
 ## 1. Start by locating the ownership boundary
 
@@ -844,7 +844,7 @@ After broad Workspace changes, run all three test projects. Manual smoke list fo
 
 ## 22. Code conventions
 
-Repository coding conventions are defined in `GrayMoon/CLAUDE.md` and `GrayMoon/AGENTS.md`.
+Repository coding conventions are defined in `GrayMoon/AGENTS.md`, "Coding conventions".
 
 Important examples include:
 

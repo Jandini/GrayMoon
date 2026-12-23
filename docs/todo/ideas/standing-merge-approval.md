@@ -1,6 +1,6 @@
 # Standing merge approval for a Workspace
 
-Status: proposal, sixteen decisions taken with Matt on 2026-12-23, nothing built. No decision is open; the four differences from the merge run as built need a look at the code before a specification is written.
+Status: proposal, seventeen decisions taken with Matt on 2026-12-23, nothing built. No decision is open; the four differences from the merge run as built need a look at the code before a specification is written.
 
 ## Problem
 
@@ -30,6 +30,7 @@ The person's review moves to the pull request of the story branch into the defau
 14. **Storage.** The App database on this computer only, never `graymoon.json` or `graymoon.local.json`: it is one person's consent.
 15. **What the person sees afterwards.** The journal on the Agents page, with each automatic run marked as such and showing what it checked. No new summary page.
 16. **Wrap.** A wrap of a Feature is covered whole: the pull requests it opens, its merges, and the Update and Push of the main checkouts on the working branch. Its last step, the removal of the Feature, runs only when the removal switch is on; otherwise the Feature is kept and the receipt says so.
+17. **Paths that always wait for a person** (2026-12-23). A pull request that changes one of these is never merged under the standing approval; its repository is held for a person, as in decision 4: `.github/`, the check scripts, `.claude/settings.json`, `.cursor/hooks.json`, `.codex/` and the managed `.engineering/` policies. `AGENTS.md` and `CLAUDE.md` are not on this list.
 
 Following from these, not decided separately:
 
@@ -50,7 +51,7 @@ Found by reading `docs/architecture/02-system-architecture.md` (the merge workfl
 
 1. **Level or dependency edge.** The run merges one dependency level per wave and stops when a wave does not merge completely. Decision 5 is per dependency edge inside the Feature, and decision 4 lets a run finish with repositories left for a person. The engine needs a way to leave a held repository and its dependents out of the automatic part without calling the run failed.
 2. **A commit without check runs.** Today such a commit "counts as without CI" and the run merges it, because a person approved the run. Under the standing approval it is held (decision 7). The run under a person's own approval is unchanged.
-3. **The approved plan.** After a person's approval the plan is made again and compared line by line with the stored one (`ChangedSinceReview`). An automatic run has no reviewed plan. It plans under the lock and checks decisions 2 to 7 against that plan; what it checked is recorded on the receipt.
+3. **The approved plan.** After a person's approval the plan is made again and compared line by line with the stored one (`ChangedSinceReview`). An automatic run has no reviewed plan. It plans under the lock and checks decisions 2 to 7 and 17 against that plan; what it checked is recorded on the receipt.
 4. **Base of the pull request.** In a Feature a pull request merges into the Feature's recorded parent, else the default branch. Decision 2 names both the main checkout's branch and the pull request's base; the wrap already requires the main checkout to be on that base (`BaseCheckoutProblem`), a plain merge run does not.
 
 ## Not in scope
