@@ -36,6 +36,7 @@ public sealed partial class WorkspaceFeatureOperations(
     IGitChangesAuditScheduler gitChangesAuditScheduler,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IOptions<WorkspaceOptions> workspaceOptions,
+    GrayMoon.App.Services.Operations.RemovedContextApprovals removedContextApprovals,
     ILogger<WorkspaceFeatureOperations> logger,
     FeatureFinalizationCoordinator? finalizationCoordinator = null,
     FeatureCodeGraphService? codeGraph = null,
@@ -821,27 +822,30 @@ public sealed partial class WorkspaceFeatureOperations(
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        // Deletes every row for this context, including any already-Removed row from an earlier
-        // partial remove - the whole Feature is gone now. Nothing is tracked by this DbContext, so removing
-        // the context below cannot cascade-delete these rows a second time.
-        await db.WorkspaceFeatureRepositories
-            .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value)
-            .ExecuteDeleteAsync(cancellationToken);
+        await removedContextApprovals.DeleteFeatureAsync(db, info.WorkspaceId, featureContextId, async () =>
+        {
+            // Deletes every row for this context, including any already-Removed row from an earlier
+            // partial remove - the whole Feature is gone now. Nothing is tracked by this DbContext, so removing
+            // the context below cannot cascade-delete these rows a second time.
+            await db.WorkspaceFeatureRepositories
+                .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value)
+                .ExecuteDeleteAsync(cancellationToken);
 
-        var context = await db.WorkspaceFeatureContexts
-            .FirstAsync(c => c.WorkspaceFeatureContextId == featureContextId.Value, cancellationToken);
-        var feature = await db.WorkspaceFeatures
-            .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
+            var context = await db.WorkspaceFeatureContexts
+                .FirstAsync(c => c.WorkspaceFeatureContextId == featureContextId.Value, cancellationToken);
+            var feature = await db.WorkspaceFeatures
+                .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
 
-        // Feature-context-scoped data (WorkspaceProjects, their dependencies, file-line statuses) is
-        // owned solely by this context and must be dropped with it. Never run this for the special
-        // Workspace context: those rows are shared and have no context id to isolate them.
-        if (context.Kind == WorkspaceFeatureContextKind.Feature)
-            await DeleteContextScopedProjectDataAsync(db, featureContextId.Value, cancellationToken);
+            // Feature-context-scoped data (WorkspaceProjects, their dependencies, file-line statuses) is
+            // owned solely by this context and must be dropped with it. Never run this for the special
+            // Workspace context: those rows are shared and have no context id to isolate them.
+            if (context.Kind == WorkspaceFeatureContextKind.Feature)
+                await DeleteContextScopedProjectDataAsync(db, featureContextId.Value, cancellationToken);
 
-        db.WorkspaceFeatureContexts.Remove(context);
-        db.WorkspaceFeatures.Remove(feature);
-        await db.SaveChangesAsync(cancellationToken);
+            db.WorkspaceFeatureContexts.Remove(context);
+            db.WorkspaceFeatures.Remove(feature);
+            await db.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
 
         // The context is gone: what was remembered about the order of its reports goes with it.
         stateFreshness?.ForgetContext(featureContextId);
@@ -1971,20 +1975,23 @@ public sealed partial class WorkspaceFeatureOperations(
         if (selected?.Value == featureContextId.Value)
             await selectedContextService.SetSelectedAsync(info.WorkspaceId, special, cancellationToken);
 
-        await db.WorkspaceFeatureRepositories
-            .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value)
-            .ExecuteDeleteAsync(cancellationToken);
-        foreach (var row in rows)
-            db.Entry(row).State = EntityState.Detached;
+        await removedContextApprovals.DeleteFeatureAsync(db, info.WorkspaceId, featureContextId, async () =>
+        {
+            await db.WorkspaceFeatureRepositories
+                .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value)
+                .ExecuteDeleteAsync(cancellationToken);
+            foreach (var row in rows)
+                db.Entry(row).State = EntityState.Detached;
 
-        await DeleteContextScopedProjectDataAsync(db, featureContextId.Value, cancellationToken);
-        var contextRow = await db.WorkspaceFeatureContexts
-            .FirstAsync(c => c.WorkspaceFeatureContextId == featureContextId.Value, cancellationToken);
-        var featureRow = await db.WorkspaceFeatures
-            .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
-        db.WorkspaceFeatureContexts.Remove(contextRow);
-        db.WorkspaceFeatures.Remove(featureRow);
-        await db.SaveChangesAsync(cancellationToken);
+            await DeleteContextScopedProjectDataAsync(db, featureContextId.Value, cancellationToken);
+            var contextRow = await db.WorkspaceFeatureContexts
+                .FirstAsync(c => c.WorkspaceFeatureContextId == featureContextId.Value, cancellationToken);
+            var featureRow = await db.WorkspaceFeatures
+                .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
+            db.WorkspaceFeatureContexts.Remove(contextRow);
+            db.WorkspaceFeatures.Remove(featureRow);
+            await db.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
 
         // Every worktree is unregistered and the Feature's rows are gone. The Worker deletes the Feature root only
         // when it is empty, so a file that is not part of any worktree (codegraph.json, .codegraph) would leave the

@@ -88,6 +88,7 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        builder.Services.AddSingleton<GrayMoon.App.Services.Operations.RemovedContextApprovals>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Jobs.OperationCoordinator>();
         // The MCP core announces requests to GrayMoon.Desktop through its hub.
         builder.Services.AddSignalR();

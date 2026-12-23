@@ -156,6 +156,9 @@ public sealed class WorkspaceFeatureRepairTests
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
         ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
 
+        var stores = AgentApprovalStores.Of(ctx.Resolve<IServiceProvider>());
+        var asked = await stores.AskAsync(ctx.WorkspaceId, featureContextId.Value);
+
         await using var scope = ctx.CreateScope();
         var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
         var result = await ops.RollbackFeatureAsync(featureContextId);
@@ -163,6 +166,9 @@ public sealed class WorkspaceFeatureRepairTests
         Assert.True(result.Success, result.Error);
         Assert.Equal(2, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.RemoveGitWorktree));
         Assert.Equal(2, ctx.WorkerBridge.Calls.Count(c => c.Command == "DeleteBranch"));
+        // What an agent was allowed in the Feature ends with it.
+        Assert.Equal(AgentApprovalStores.Ended, await stores.StatesAsync(asked));
+        Assert.Equal(["work", "merge", "one-time"], stores.Announced);
 
         await using var read = ctx.CreateScope();
         var db = read.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -246,8 +252,11 @@ public sealed class WorkspaceFeatureRepairTests
 
         await using var scope = ctx.CreateScope();
         var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var stores = AgentApprovalStores.Of(ctx.Resolve<IServiceProvider>());
+        var asked = await stores.AskAsync(ctx.WorkspaceId, featureContextId.Value);
         var result = await ops.RollbackFeatureAsync(featureContextId);
 
+        Assert.Equal(AgentApprovalStores.AsAsked, await stores.StatesAsync(asked));
         Assert.False(result.Success);
         Assert.Contains("uncommitted", result.Error ?? "", StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);

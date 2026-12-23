@@ -242,6 +242,8 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
         // What a person lets one client commit and push in one Feature, for a time.
         services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        // Ends what was asked or approved in a Feature or Workspace together with the deletion of its rows.
+        services.AddSingleton<GrayMoon.App.Services.Operations.RemovedContextApprovals>();
         services.AddScoped<GrayMoon.App.Services.Merging.IMergeSteps, GrayMoon.App.Services.Merging.MergeSteps>();
         services.AddScoped<GrayMoon.Application.Merging.IWorkspaceMergeOperations, GrayMoon.App.Services.Merging.WorkspaceMergeOperations>();
         services.AddSingleton<OperationCoordinator>();

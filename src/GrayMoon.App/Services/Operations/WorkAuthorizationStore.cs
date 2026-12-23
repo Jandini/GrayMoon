@@ -18,7 +18,7 @@ public enum WorkAuthorizationState
     Expired = 3,
     Revoked = 4,
 
-    /// <summary>The agent gave it back (<c>gm_authorization</c> release).</summary>
+    /// <summary>The agent gave it back (<c>gm_authorization</c> release), or its Feature was removed (<see cref="RemovedContextApprovals"/>).</summary>
     Closed = 5,
 }
 
@@ -81,7 +81,7 @@ public sealed class WorkAuthorizationStore(
     private const int Approved = (int)WorkAuthorizationState.Approved;
 
     /// <summary>
-    /// Raised after an authorization is requested, decided, used, released or revoked (the Agents page re-reads). The change
+    /// Raised after an authorization is requested, decided, used, released, revoked or ended with its Feature (the Agents page re-reads). The change
     /// is stored by then, so a subscriber that throws is logged and changes neither the result nor the other subscribers.
     /// </summary>
     public event Action? Changed;
@@ -290,7 +290,18 @@ public sealed class WorkAuthorizationStore(
                 .SetProperty(a => a.DecidedAt, now), cancellationToken);
     }
 
-    /// <summary>For <see cref="McpGrantStore"/>, once its transaction revoked rows with <see cref="RevokeRowsOfGrantAsync"/>.</summary>
+    /// <summary>
+    /// GrayMoon closes the open rows of a removed Feature, or of a whole removed Workspace when <paramref name="contextId"/>
+    /// is null, inside the caller's transaction. Nobody decided anything, so <c>DecidedAt</c> stays. Returns how many. Only
+    /// for <see cref="RemovedContextApprovals"/>.
+    /// </summary>
+    internal static Task<int> CloseRowsOfRemovedAsync(AppDbContext db, int workspaceId, int? contextId, DateTime now, CancellationToken cancellationToken) =>
+        db.WorkAuthorizations
+            .Where(a => a.WorkspaceId == workspaceId && (contextId == null || a.ContextId == contextId)
+                && (a.State == Pending || a.State == Approved) && a.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.State, (int)WorkAuthorizationState.Closed), cancellationToken);
+
+    /// <summary>For a caller whose own transaction changed rows (<see cref="RevokeRowsOfGrantAsync"/>, <see cref="CloseRowsOfRemovedAsync"/>), once it is committed.</summary>
     internal void NotifyChanged() => RaiseChanged();
 
     private void RaiseChanged()

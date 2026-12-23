@@ -304,6 +304,35 @@ public sealed class McpWorkAuthorizationTests
         Assert.Equal(f.Server.Clock.GetUtcNow(), (await f.Store.GetAsync(id))!.LastUsedAt);
     }
 
+    /// <summary>The agent of a removed Feature learns that its authorization is closed, also while it waits for a decision.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_authorization_of_a_removed_Feature_reads_closed_and_commits_nothing(bool approved)
+    {
+        await using var f = await StartAsync();
+        var (client, grantId) = await f.ConnectAsync();
+        await using var owned = client;
+        var id = approved
+            ? await f.ApprovedAsync(grantId)
+            : (await f.Store.RequestAsync(grantId, f.WorkspaceId, new WorkspaceFeatureContextId(f.FeatureId), Push, null, null)).Authorization.AuthorizationId;
+        var waiting = approved ? null : Call(client, "gm_authorization", new { action = "get", authorizationId = id, waitMs = 15000 });
+
+        await using (var db = await f.Server.CreateDbAsync())
+        {
+            await f.Server.Services.GetRequiredService<RemovedContextApprovals>().DeleteFeatureAsync(
+                db, f.WorkspaceId, new WorkspaceFeatureContextId(f.FeatureId),
+                () => db.WorkspaceFeatureContexts.Where(c => c.WorkspaceFeatureContextId == f.FeatureId).ExecuteDeleteAsync(), CancellationToken.None);
+        }
+
+        var payload = McpResultReader.Read(await (waiting ?? Call(client, "gm_authorization", new { action = "get", authorizationId = id })).WaitAsync(TimeSpan.FromSeconds(20))).Payload;
+        Assert.Equal(("closed", "none"), (payload.GetProperty("state").GetString(), payload.GetProperty("nextAction").GetString()));
+        Assert.True((await Call(client, "gm_changes_commit", f.Commit())).IsError);
+        Assert.Empty(f.Changes);
+        Assert.Null(await f.Store.FindOpenAsync(grantId, f.FeatureId));
+        Assert.False(await f.Store.TryUseAsync(id));
+    }
+
     [Fact]
     public async Task Work_the_client_may_do_anyway_uses_no_authorization()
     {

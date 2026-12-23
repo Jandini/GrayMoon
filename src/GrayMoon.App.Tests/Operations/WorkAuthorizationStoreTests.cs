@@ -406,6 +406,41 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
         Assert.Null(await _store.FindOpenAsync(grant.GrantId, Feature.Value));
     }
 
+    /// <summary>A removed Feature closes the open rows of every grant there; one that ended before keeps how it ended.</summary>
+    [Fact]
+    public async Task A_removed_Feature_closes_its_open_authorizations_and_no_others()
+    {
+        var expired = await RequestAsync();
+        _clock.Advance(WorkAuthorizationStore.RequestLifetime);
+        var revoked = await RequestAsync();
+        Assert.True(await _store.ApproveAsync(revoked.AuthorizationId, TimeSpan.FromHours(1)));
+        Assert.True(await _store.RevokeAsync(revoked.AuthorizationId));
+        var approved = await RequestAsync();
+        Assert.True(await _store.ApproveAsync(approved.AuthorizationId, TimeSpan.FromHours(1)));
+        var pending = await RequestAsync(grantId: 2);
+        var otherFeature = await RequestAsync(context: OtherFeature);
+        var holds = new OperationHoldStore(_factory, _clock, NullLogger<OperationHoldStore>.Instance);
+        var removed = new RemovedContextApprovals(_store, new MergeAuthorizationStore(_factory, holds, _clock), new OperationApprovalStore(_factory, holds, _clock),
+            _clock, NullLogger<RemovedContextApprovals>.Instance);
+        var before = _changes;
+
+        await using (var db = await _factory.CreateDbContextAsync())
+            await removed.DeleteFeatureAsync(db, WorkspaceId, Feature, () => Task.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(WorkAuthorizationState.Closed, await StateAsync(approved));
+        Assert.Equal(WorkAuthorizationState.Closed, await StateAsync(pending));
+        Assert.Equal(WorkAuthorizationState.Expired, await StateAsync(expired));
+        Assert.Equal(WorkAuthorizationState.Revoked, await StateAsync(revoked));
+        Assert.Equal(WorkAuthorizationState.Pending, await StateAsync(otherFeature));
+        Assert.Equal(before + 1, _changes);
+        Assert.False(await _store.ApproveAsync(pending.AuthorizationId, TimeSpan.FromHours(1)));
+
+        // Nothing is open any more: nobody is told again.
+        await using (var db = await _factory.CreateDbContextAsync())
+            await removed.DeleteFeatureAsync(db, WorkspaceId, Feature, () => Task.CompletedTask, CancellationToken.None);
+        Assert.Equal(before + 1, _changes);
+    }
+
     /// <summary>
     /// A person's cancel ends the authorization of exactly the operation's grant and context, also when the operation locks
     /// the whole Workspace. The agent's own cancel ends nothing.

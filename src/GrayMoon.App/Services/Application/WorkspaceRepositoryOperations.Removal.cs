@@ -334,7 +334,7 @@ public sealed partial class WorkspaceRepositoryOperations
             return;
 
         db.Workspaces.Remove(workspace);
-        await db.SaveChangesAsync();
+        await removedContextApprovals.DeleteWorkspaceAsync(db, workspaceId, () => db.SaveChangesAsync());
     }
 
     /// <summary>

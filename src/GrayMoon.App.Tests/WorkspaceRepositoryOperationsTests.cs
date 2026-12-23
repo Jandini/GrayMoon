@@ -1029,6 +1029,9 @@ internal sealed class OperationsFixture : IAsyncDisposable
 
     public WorkspaceRepositoryOperations Operations { get; }
 
+    /// <summary>What agents asked for, in the same database.</summary>
+    public AgentApprovalStores Approvals { get; }
+
     private OperationsFixture(ManifestTestFixture seed)
     {
         _seed = seed;
@@ -1046,6 +1049,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
             new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance),
             NullLogger<AppWorkspaceRepository>.Instance);
 
+        Approvals = new AgentApprovalStores(seed.Factory);
         Operations = new WorkspaceRepositoryOperations(
             seed.Factory,
             seed.Bridge,
@@ -1066,6 +1070,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
                 new FakeFeatureContextResolver(),
                 MonitoringPause,
                 NullLogger<WorkspaceRepositoryDetacher>.Instance),
+            Approvals.Removed,
             NullLogger<WorkspaceRepositoryOperations>.Instance);
     }
 

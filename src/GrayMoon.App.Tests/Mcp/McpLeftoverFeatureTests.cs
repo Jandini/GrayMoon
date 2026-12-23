@@ -7,6 +7,7 @@ using GrayMoon.App.Tests.Operations;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Merging;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -137,13 +138,18 @@ public sealed class McpLeftoverFeatureTests
     {
         public List<(WorkspaceFeatureContextId Context, RemoveFeatureOptions Options)> Queued { get; } = [];
 
+        /// <summary>Runs as the removal itself, before it reports that it is done.</summary>
+        public Func<Task>? OnRemove { get; set; }
+
         public event Action<FeatureRemovalCompleted>? Completed;
 
-        public Task<bool> TryEnqueueAsync(WorkspaceFeatureContextId featureContextId, RemoveFeatureOptions options, CancellationToken cancellationToken = default)
+        public async Task<bool> TryEnqueueAsync(WorkspaceFeatureContextId featureContextId, RemoveFeatureOptions options, CancellationToken cancellationToken = default)
         {
             Queued.Add((featureContextId, options));
+            if (OnRemove is { } remove)
+                await remove();
             Completed?.Invoke(new FeatureRemovalCompleted(1, featureContextId, Branch, new OperationResult(true)));
-            return Task.FromResult(true);
+            return true;
         }
 
         public bool IsPending(WorkspaceFeatureContextId featureContextId) => false;
@@ -351,6 +357,39 @@ public sealed class McpLeftoverFeatureTests
         // Nothing was merged, updated, pushed or returned.
         Assert.All(f.Steps.Calls, c => Assert.Equal("LoadAsync", c));
         Assert.Equal(MergeAuthorizationState.Closed, (await f.Store.GetAsync(asked.AuthorizationId))!.State);
+    }
+
+    /// <summary>
+    /// The deletion of the Feature ends what else was allowed there, and leaves the authorization of the run that asked for
+    /// it: that one is still running, and the run closes it when it ends.
+    /// </summary>
+    [Fact]
+    public async Task The_run_that_removes_its_own_Feature_keeps_its_authorization_until_it_ends()
+    {
+        await using var f = await StartAsync();
+        await using var client = await f.ConnectAsync();
+        var work = f.Server.Services.GetRequiredService<WorkAuthorizationStore>();
+        var context = new WorkspaceFeatureContextId(f.FeatureId);
+        var other = (await work.RequestAsync(99, f.WorkspaceId, context, McpCapabilities.Commit, null, null)).Authorization.AuthorizationId;
+        Assert.True(await work.ApproveAsync(other, WorkAuthorizationStore.DefaultLifetime));
+        var (_, receipt) = await f.MergeAsync(client);
+        var asked = await f.PendingAsync();
+        MergeAuthorizationState? afterRemoval = null;
+        f.Removals.OnRemove = async () =>
+        {
+            await using var db = await f.Server.CreateDbAsync();
+            await f.Server.Services.GetRequiredService<RemovedContextApprovals>().DeleteFeatureAsync(db, f.WorkspaceId, context,
+                () => db.WorkspaceFeatureContexts.Where(c => c.WorkspaceFeatureContextId == f.FeatureId).ExecuteDeleteAsync(), CancellationToken.None);
+            afterRemoval = (await f.Store.GetAsync(asked.AuthorizationId))!.State;
+        };
+
+        Assert.True(await f.Store.ApproveAsync(asked.AuthorizationId));
+        var settled = await f.SettledAsync(client, receipt);
+
+        Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
+        Assert.Equal(MergeAuthorizationState.Running, afterRemoval);
+        Assert.Equal(MergeAuthorizationState.Closed, (await f.Store.GetAsync(asked.AuthorizationId))!.State);
+        Assert.Equal(WorkAuthorizationState.Closed, (await work.GetAsync(other))!.State);
     }
 
     [Fact]
