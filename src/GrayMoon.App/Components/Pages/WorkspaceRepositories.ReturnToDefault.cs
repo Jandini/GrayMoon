@@ -63,7 +63,9 @@ public sealed partial class WorkspaceRepositories
                         .Where(r => !r.IsAlreadyOnDefault && r.RequiresExplicitDiscardConfirmation)
                         .ToList();
                     foreach (var r in blocked)
-                        SafeInvoke(() => ToastService.Show($"{r.RepositoryName}: skipped return to default (commits ahead of default, PR not merged)."));
+                        SafeInvoke(() => ToastService.Show(r.PullRequestStateUnknown
+                            ? $"{r.RepositoryName}: skipped return to default ({(r.AheadOfDefaultIfKnown is null ? "commits ahead of default not known" : "commits ahead of default")}, and GitHub did not answer about its PR)."
+                            : $"{r.RepositoryName}: skipped return to default (commits ahead of default, PR not merged)."));
 
                     var safeRepos = plan.Repositories
                         .Where(r => !r.IsAlreadyOnDefault && !r.IsOnTag && !r.RequiresExplicitDiscardConfirmation)
@@ -83,12 +85,7 @@ public sealed partial class WorkspaceRepositories
 
                     // Level dialog historically omitted ahead counts (safe set only), so countdown stays off.
                     var repoItems = safeRepos
-                        .Select(r => new ReturnToDefaultRepoItem(
-                            r.RepositoryName,
-                            r.CurrentBranch ?? "",
-                            r.RemoteBranchCanBeDeleted,
-                            PrState: null,
-                            CommitsAhead: 0))
+                        .Select(r => ReturnToDefaultRepoItem.From(r) with { PrState = null, CommitsAhead = 0 })
                         .ToList();
                     var safeRepoIds = safeRepos.Select(r => r.RepositoryId).ToList();
 
@@ -179,7 +176,9 @@ public sealed partial class WorkspaceRepositories
                 // Single-repo policy: skip when ahead without merged/closed PR (do not offer the destructive dialog).
                 if (repo.RequiresExplicitDiscardConfirmation)
                 {
-                    SafeInvoke(() => ToastService.Show("Skipped return to default: commits ahead of default branch and PR is not merged."));
+                    SafeInvoke(() => ToastService.Show(repo.PullRequestStateUnknown
+                        ? $"Skipped return to default: commits ahead of default branch{(repo.AheadOfDefaultIfKnown is null ? " not known" : "")}, and GitHub did not answer about its PR."
+                        : "Skipped return to default: commits ahead of default branch and PR is not merged."));
                     return;
                 }
             }
@@ -203,7 +202,7 @@ public sealed partial class WorkspaceRepositories
                     if (_disposed) return;
                     ShowReturnToDefaultOptions(
                         "This will checkout the default branch, remove the current branch locally, and pull the latest.",
-                        [new ReturnToDefaultRepoItem(repositoryName!, branchName, repo.RemoteBranchCanBeDeleted, repo.PullRequestState, repo.CommitsAheadOfDefault)],
+                        [ReturnToDefaultRepoItem.From(repo) with { BranchName = branchName }],
                         (deleteRemote, allowForce) => ReturnToDefaultSingleRepoAfterCheckAsync(
                             repositoryId,
                             repositoryName,
@@ -220,7 +219,7 @@ public sealed partial class WorkspaceRepositories
             job.ReportProgress(ReturningToDefaultMessage(defaultBranch));
             try
             {
-                await ExecuteReturnToDefaultSingleRepoCoreAsync(jobContextId, job, ct, repositoryId, deleteRemoteBranch: false, allowForceDeleteLocalBranch: true);
+                await ExecuteReturnToDefaultSingleRepoCoreAsync(jobContextId, job, ct, repositoryId, deleteRemoteBranch: false, allowForceDeleteLocalBranch: !repo.PullRequestStateUnknown);
             }
             catch (OperationCanceledException)
             {
@@ -472,12 +471,7 @@ public sealed partial class WorkspaceRepositories
                     }
 
                     var repoItems = actionable
-                        .Select(r => new ReturnToDefaultRepoItem(
-                            r.RepositoryName,
-                            r.CurrentBranch ?? "",
-                            r.RemoteBranchCanBeDeleted,
-                            r.PullRequestState,
-                            r.CommitsAheadOfDefault))
+                        .Select(ReturnToDefaultRepoItem.From)
                         .ToList();
                     var repoIds = actionable.Select(r => r.RepositoryId).ToList();
 

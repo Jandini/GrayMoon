@@ -52,10 +52,15 @@ public sealed class MergeEngineTests
             LiveHeads[id] = Repos[id].HeadCommit!;
         }
 
+        /// <summary>When set, the real return step runs instead of the fake one.</summary>
+        public MergeSteps? RealReturn { get; init; }
+
         /// <summary>The Workspace context's return: safe repositories check out main; the others stay as they are.</summary>
         public Task<MergeReturnResult> ReturnToDefaultAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
             Log.Add($"return {string.Join(",", repositoryIds.OrderBy(id => id))}");
+            if (RealReturn is not null)
+                return RealReturn.ReturnToDefaultAsync(workspaceId, contextId, repositoryIds, progress, cancellationToken);
             var outcomes = new List<MergeReturnOutcome>();
             foreach (var id in repositoryIds)
             {
@@ -492,6 +497,28 @@ public sealed class MergeEngineTests
         Assert.Equal(OperationOutcomeStatus.Blocked, core.Status);
         Assert.Contains("uncommitted changes", core.Message);
         Assert.Equal("feature-one", steps.Repos[1].BranchName);
+    }
+
+    [Fact]
+    public async Task A_return_after_a_wave_that_GitHub_did_not_answer_for_stops_the_run_and_is_not_tried_again()
+    {
+        const string noAnswer = "Could not refresh pull request state. Return to default was aborted.";
+        var (sync, returns) = GrayMoon.App.Tests.Mcp.McpFake<IWorkspaceSyncOperations>.Create(new()
+        {
+            ["ReturnToDefaultBatchAsync"] = args => Task.FromResult(new UnattendedReturnToDefaultBatchResult(
+                [.. ((IReadOnlyList<int>)args[2]!).Select(id => new UnattendedReturnToDefaultRepositoryResult(
+                    id, false, noAnswer, UnattendedReturnFailureStage.PullRequestRefresh, false, false))], false, true, null)),
+        });
+        var steps = new FakeSteps { IsFeature = false, RealReturn = new MergeSteps(null!, null!, null!, sync, null!, null!, null!) };
+
+        var result = await Engine(steps).RunAsync(Run(), null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal([1], steps.Merges.Select(m => m.Repo));
+        Assert.Equal(["ReturnToDefaultBatchAsync"], returns.Calls);
+        var core = result.Targets.Single(t => t.Target == "example-core");
+        Assert.Equal(OperationOutcomeStatus.Blocked, core.Status);
+        Assert.Contains(noAnswer, core.Message);
+        Assert.Contains("Nothing more is merged", result.Summary);
     }
 
     [Fact]

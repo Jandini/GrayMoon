@@ -8,16 +8,15 @@ using Microsoft.Extensions.DependencyInjection;
 namespace GrayMoon.App.Tests;
 
 /// <summary>
-/// Characterisation tests for PR refresh. The connector in the harness carries no token, so
-/// <c>GitHubPullRequestService</c> short-circuits to "no PR" without any network call - which is
-/// exactly the path that must persist a cleared row rather than leaving a stale badge behind.
+/// Characterisation tests for PR refresh. GitHub answering that there is no pull request must persist a cleared
+/// row rather than leaving a stale badge behind (no answer: <see cref="PullRequestLookupFailureTests"/>).
 /// </summary>
 public sealed class WorkspacePullRequestServiceTests
 {
     [Fact]
     public async Task Refresh_persists_a_row_for_a_repository_with_no_pull_request()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await using var scope = ctx.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>();
 
@@ -31,7 +30,7 @@ public sealed class WorkspacePullRequestServiceTests
     [Fact]
     public async Task Persisted_lookup_reports_no_pull_request_for_a_cleared_row()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await using var scope = ctx.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>();
 

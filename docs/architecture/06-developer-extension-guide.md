@@ -739,7 +739,7 @@ Also: batch mutations and call `SaveChanges` once (never in a loop); keep `Works
 
 ## 20F. Git provider seam
 
-Provider-specific hosting behavior (fork parent, pull request lookup across fork and upstream) sits behind `IGitProvider`, resolved per connector with `IGitProviderResolver` (same pattern as `WorkspaceCiProviderResolver`; `NoGitProvider` for unsupported connectors). Add GitLab or Azure DevOps by implementing `IGitProvider`, registering it in the resolver and DI, and extending repository sync to fill `IsFork` / `ParentCloneUrl`. Persistence, composition (`PullRequestInfo.Compose`) and UI stay provider-neutral. Own-repository-only actions (merge, close, edit, review) must guard on `IsInParentRepository`.
+Provider-specific hosting behavior (fork parent, pull request lookup across fork and upstream) sits behind `IGitProvider`, resolved per connector with `IGitProviderResolver` (same pattern as `WorkspaceCiProviderResolver`; `NoGitProvider` for unsupported connectors). A provider returns null only when the host answered that there is no pull request, and throws when it did not answer: null clears the stored pull request. Add GitLab or Azure DevOps by implementing `IGitProvider`, registering it in the resolver and DI, and extending repository sync to fill `IsFork` / `ParentCloneUrl`. Persistence, composition (`PullRequestInfo.Compose`) and UI stay provider-neutral. Own-repository-only actions (merge, close, edit, review) must guard on `IsInParentRepository`.
 
 ## 20G. Ending GrayMoon's management of a folder
 

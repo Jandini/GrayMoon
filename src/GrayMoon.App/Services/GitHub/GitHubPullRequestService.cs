@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using GrayMoon.App.Models;
 using Microsoft.Extensions.Options;
 
@@ -11,7 +12,7 @@ public sealed class GitHubPullRequestService(
 {
     private int MaxConcurrency => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
 
-    /// <summary>Fetches PR info for the given repo and branch using the repo's connector. Returns null when not GitHub, connector invalid, or no PR.</summary>
+    /// <summary>Fetches PR info for the given repo and branch using the repo's connector. Returns null when not GitHub or no PR; throws when GitHub did not answer or could not be asked.</summary>
     public Task<PullRequestInfo?> GetPullRequestForBranchAsync(Repository repository, Connector? connector, string? branchName, CancellationToken cancellationToken = default)
     {
         if (repository == null)
@@ -23,56 +24,50 @@ public sealed class GitHubPullRequestService(
     /// Fetches the pull request for <paramref name="branchName"/> that lives in <paramref name="targetCloneUrl"/>'s repository,
     /// where the branch itself lives in <paramref name="headCloneUrl"/>'s repository. Both URLs are the same for the cloned repository
     /// itself; for a fork's upstream, target is the parent and head is the fork.
+    /// Throws when GitHub did not answer, or could not be asked (no connector, no token, a clone URL that is not GitHub's), so the
+    /// caller can tell that from "there is no pull request". A connector of another type has no pull requests: null.
     /// </summary>
     public async Task<PullRequestInfo?> GetPullRequestForBranchAsync(Connector? connector, string? targetCloneUrl, string? headCloneUrl, string? branchName, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(branchName))
             return null;
-        if (connector == null || connector.ConnectorType != ConnectorType.GitHub || string.IsNullOrWhiteSpace(connector.UserToken))
+        if (connector is { ConnectorType: not ConnectorType.GitHub })
             return null;
-        if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(targetCloneUrl, out var owner, out var repo) || owner == null || repo == null)
-            return null;
-        if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(headCloneUrl, out var headOwner, out _) || headOwner == null)
+        var (owner, repo) = RequireGitHubRepository(connector, targetCloneUrl);
+        var (headOwner, _) = RequireGitHubRepository(connector, headCloneUrl);
+
+        var dto = await gitHubService.GetPullRequestForBranchAsync(connector, owner, repo, headOwner, branchName, cancellationToken);
+        if (dto == null)
             return null;
 
-        try
+        var mergeable = dto.Mergeable;
+        var mergeableState = dto.MergeableState;
+        var changedFiles = dto.ChangedFiles;
+
+        var headSha = dto.Head?.Sha;
+        if (string.Equals(dto.State, "open", StringComparison.OrdinalIgnoreCase) &&
+            (mergeable == null || string.Equals(mergeableState, "unknown", StringComparison.OrdinalIgnoreCase)))
         {
-            var dto = await gitHubService.GetPullRequestForBranchAsync(connector, owner, repo, headOwner, branchName, cancellationToken);
-            if (dto == null)
-                return null;
-
-            var mergeable = dto.Mergeable;
-            var mergeableState = dto.MergeableState;
-            var changedFiles = dto.ChangedFiles;
-
-            var headSha = dto.Head?.Sha;
-            if (string.Equals(dto.State, "open", StringComparison.OrdinalIgnoreCase) &&
-                (mergeable == null || string.Equals(mergeableState, "unknown", StringComparison.OrdinalIgnoreCase)))
+            // The list already answered that the pull request is open. When this read fails, only its mergeability stays unknown.
+            var fullPr = await gitHubService.GetPullRequestByNumberAsync(connector, owner, repo, dto.Number, cancellationToken);
+            if (fullPr != null)
             {
-                var fullPr = await gitHubService.GetPullRequestByNumberAsync(connector, owner, repo, dto.Number, cancellationToken);
-                if (fullPr != null)
-                {
-                    mergeable = fullPr.Mergeable;
-                    mergeableState = fullPr.MergeableState;
-                    changedFiles = fullPr.ChangedFiles ?? changedFiles;
-                    if (!string.IsNullOrWhiteSpace(fullPr.Head?.Sha))
-                        headSha = fullPr.Head.Sha;
-                }
+                mergeable = fullPr.Mergeable;
+                mergeableState = fullPr.MergeableState;
+                changedFiles = fullPr.ChangedFiles ?? changedFiles;
+                if (!string.IsNullOrWhiteSpace(fullPr.Head?.Sha))
+                    headSha = fullPr.Head.Sha;
             }
+        }
 
-            return Map(dto, mergeable, mergeableState, changedFiles, headSha);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "GetPullRequestForBranch failed. Repo={Repo}/{Owner}, Branch={Branch}", repo, owner, branchName);
-            return null;
-        }
+        return Map(dto, mergeable, mergeableState, changedFiles, headSha);
     }
 
     /// <summary>
     /// Fetches a pull request by number. When <paramref name="headBranch"/> is set, returns null unless the PR's
     /// head ref is that branch, so a leftover merged PR from a previous branch cannot be attributed to the current one.
     /// Used after merge when GitHub has already deleted the head branch and the list-by-head lookup comes back empty.
+    /// A number GitHub does not know (404) is null too; every other failure throws.
     /// </summary>
     public Task<PullRequestInfo?> GetPullRequestByNumberAsync(
         Repository repository,
@@ -96,29 +91,30 @@ public sealed class GitHubPullRequestService(
     {
         if (prNumber <= 0)
             return null;
-        if (connector == null || connector.ConnectorType != ConnectorType.GitHub || string.IsNullOrWhiteSpace(connector.UserToken))
+        if (connector is { ConnectorType: not ConnectorType.GitHub })
             return null;
-        if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(targetCloneUrl, out var owner, out var repo) || owner == null || repo == null)
+        var (owner, repo) = RequireGitHubRepository(connector, targetCloneUrl);
+
+        var dto = await gitHubService.FindPullRequestByNumberAsync(connector, owner, repo, prNumber, cancellationToken);
+        if (dto == null)
             return null;
 
-        try
-        {
-            var dto = await gitHubService.GetPullRequestByNumberAsync(connector, owner, repo, prNumber, cancellationToken);
-            if (dto == null)
-                return null;
-
-            if (!string.IsNullOrWhiteSpace(headBranch)
-                && !string.IsNullOrWhiteSpace(dto.Head?.Ref)
-                && !string.Equals(dto.Head.Ref, headBranch, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            return Map(dto, dto.Mergeable, dto.MergeableState, dto.ChangedFiles, dto.Head?.Sha);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "GetPullRequestByNumber failed. Repo={Repo}/{Owner}, PrNumber={PrNumber}", repo, owner, prNumber);
+        if (!string.IsNullOrWhiteSpace(headBranch)
+            && !string.IsNullOrWhiteSpace(dto.Head?.Ref)
+            && !string.Equals(dto.Head.Ref, headBranch, StringComparison.OrdinalIgnoreCase))
             return null;
-        }
+
+        return Map(dto, dto.Mergeable, dto.MergeableState, dto.ChangedFiles, dto.Head?.Sha);
+    }
+
+    /// <summary>The owner and repository to ask GitHub about; throws when it cannot be asked. The token is checked by <see cref="GitHubService"/>.</summary>
+    private static (string Owner, string Repo) RequireGitHubRepository([NotNull] Connector? connector, string? cloneUrl)
+    {
+        if (connector == null)
+            throw new InvalidOperationException("The repository has no connector, so GitHub cannot be asked about its pull requests.");
+        if (!RepositoryUrlHelper.TryParseGitHubOwnerRepo(cloneUrl, out var owner, out var repo) || owner == null || repo == null)
+            throw new InvalidOperationException("Could not resolve the GitHub owner/repository from the clone URL.");
+        return (owner, repo);
     }
 
     private static PullRequestInfo Map(GitHubPullRequestDto dto, bool? mergeable, string? mergeableState, int? changedFiles, string? headSha) => new()
@@ -153,7 +149,7 @@ public sealed class GitHubPullRequestService(
         }
     }
 
-    /// <summary>Fetches PR info for all workspace repo links in parallel (bounded concurrency). Returns a dictionary keyed by RepositoryId.</summary>
+    /// <summary>Fetches PR info for all workspace repo links in parallel (bounded concurrency). Returns a dictionary keyed by RepositoryId. Throws when a lookup failed.</summary>
     public async Task<IReadOnlyDictionary<int, PullRequestInfo?>> GetPullRequestsForWorkspaceAsync(
         IEnumerable<WorkspaceRepositoryLink> links,
         CancellationToken cancellationToken = default)

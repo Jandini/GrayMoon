@@ -143,7 +143,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Analyze_already_on_default_reports_skipped()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk());
         await ctx.MutateLinkAsync(link =>
         {
@@ -167,9 +167,9 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Analyze_ahead_without_safe_pr_is_not_automatic()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk());
-        // Seed leaves ahead=4; PR refresh without a token clears any PR row, so analysis must not treat cleanup as automatic.
+        // Seed leaves ahead=4; GitHub answers that there is no pull request, so analysis must not treat cleanup as automatic.
         var handler = CreateHandler(ctx);
         var plan = await handler.AnalyzeReturnToDefaultAsync(
             ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync(), [ctx.RepositoryId], null, CancellationToken.None);
@@ -184,7 +184,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Analyze_tag_is_skipped_and_does_not_block_automatic_cleanup()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", new BranchesResponse
         {
             Success = true,
@@ -216,7 +216,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Analyze_fetch_failure_fails_safely()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         // No RefreshBranches canned response â†’ worker reports failure â†’ analysis fails.
         var handler = CreateHandler(ctx);
         var plan = await handler.AnalyzeReturnToDefaultAsync(
@@ -230,7 +230,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Unattended_aborts_when_ahead_without_safe_pr()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk());
 
         var handler = CreateHandler(ctx);
@@ -245,7 +245,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Unattended_leaves_tag_checkout_untouched()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", new BranchesResponse
         {
             Success = true,
@@ -275,7 +275,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Unattended_succeeds_when_already_on_default()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", new BranchesResponse
         {
             Success = true,
@@ -307,7 +307,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Execute_deletes_remote_only_when_option_requests_it()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("ReturnToDefaultBranch", new ReturnToDefaultBranchResponse
         {
             Success = true,
@@ -371,7 +371,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Execute_does_not_request_remote_delete_when_no_upstream()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("ReturnToDefaultBranch", new ReturnToDefaultBranchResponse
         {
             Success = true,
@@ -413,7 +413,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Unattended_eligible_repo_executes_with_force_local_and_remote_when_upstream()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk(hasUpstream: true));
         ctx.WorkerBridge.Respond("ReturnToDefaultBranch", new ReturnToDefaultBranchResponse
         {
@@ -452,7 +452,7 @@ public sealed class ReturnToDefaultAnalyzeTests
     [Fact]
     public async Task Multi_repo_plan_represents_per_repository_safety()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         int secondRepoId;
         await using (var scope = ctx.CreateScope())
         {

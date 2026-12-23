@@ -36,7 +36,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(DetachedRepositories))]
     public async Task Untouched_detached_repository_ahead_of_default_is_no_risk(bool readOnly, string? tag)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect());
 
@@ -59,7 +59,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(DetachedRepositories))]
     public async Task Merge_run_removes_a_Feature_with_an_untouched_detached_repository(bool readOnly, string? tag)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect());
 
@@ -73,7 +73,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(DetachedRepositories))]
     public async Task Commits_made_on_the_detached_HEAD_still_keep_the_Feature(bool readOnly, string? tag)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: "def456", aheadOfDefault: 4));
 
@@ -90,7 +90,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(DetachedRepositories))]
     public async Task A_HEAD_the_Worker_did_not_report_is_not_taken_from_the_database(bool readOnly, string? tag)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: null));
 
@@ -104,7 +104,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(DetachedRepositories))]
     public async Task An_unknown_count_on_a_changed_detached_repository_keeps_the_Feature(bool readOnly, string? tag)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: "def456", aheadOfDefault: null));
 
@@ -121,7 +121,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [InlineData(false, null, FeatureName, "commits not on the default branch could not be counted")]
     public async Task An_unknown_count_is_a_risk_only_where_a_commit_could_have_been_added(bool readOnly, string? tag, string? branch, string? risk)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(branch: branch, aheadOfDefault: null));
 
@@ -136,7 +136,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [Fact]
     public async Task Known_safe_limit_a_repository_moved_to_another_tag_in_the_Feature_still_keeps_it()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly: false, tag: "0.33.0");
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: "def456"));
 
@@ -154,7 +154,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [InlineData("ABC1230000000000000000000000000000000000", "abc1230000000000000000000000000000000000", true)]
     public async Task Only_the_same_full_commit_counts_as_unchanged(string baseSha, string headSha, bool unchanged)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly: true, tag: "0.32.0-aot.3", baseSha);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(headSha: headSha));
 
@@ -168,7 +168,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [Fact]
     public async Task The_removal_a_merge_run_queues_for_an_unchanged_tag_pinned_repository_forces_nothing_and_deletes_no_branch()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly: false, tag: "0.32.0-aot.3");
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect());
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true, headSha = BaseSha });
@@ -254,11 +254,11 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     }
 
     /// <summary>A Feature with a squash-merged repository whose branch is at <paramref name="tip"/> ("def456" was merged) and a read only one on a tag.</summary>
-    internal static async Task<RealFeature> MergedFeatureAsync(string tip)
+    internal static async Task<RealFeature> MergedFeatureAsync(string tip, HttpMessageHandler? gitHub = null)
     {
         var ctx = await SyncStateTestContext.CreateAsync(
             userToken: "test-token",
-            configureServices: services => services.AddSingleton(new HttpClient(new MergedPullRequestGitHub())));
+            configureServices: services => services.AddSingleton(new HttpClient(gitHub ?? new MergedPullRequestGitHub())));
         var contextId = await SeedAsync(ctx, readOnly: true, tag: "0.32.0-aot.3");
         var mergedPath = await AddMergedRepositoryAsync(ctx, contextId);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args =>
@@ -300,7 +300,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [MemberData(nameof(OtherRisks))]
     public async Task Every_other_risk_of_a_detached_repository_still_keeps_the_Feature(bool readOnly, string? tag, string state, string expected)
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly, tag);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, state switch
         {
@@ -323,7 +323,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [Fact]
     public async Task An_untouched_writable_repository_on_its_Feature_branch_is_no_risk_and_the_Feature_is_queued()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly: false, tag: null);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(branch: FeatureName, aheadOfDefault: 0, featureBranchSha: BaseSha));
 
@@ -339,7 +339,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
     [Fact]
     public async Task A_writable_repository_with_commits_not_on_default_still_keeps_the_Feature()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var contextId = await SeedAsync(ctx, readOnly: false, tag: null);
         // Its HEAD is the commit it was created at: for a writable repository that changes nothing.
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Inspect(branch: FeatureName));

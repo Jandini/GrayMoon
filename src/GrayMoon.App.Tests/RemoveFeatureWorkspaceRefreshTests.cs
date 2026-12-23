@@ -93,7 +93,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Remove_keeps_Workspace_on_non_default_branch_and_does_not_refresh_it()
     {
         // A: Workspace on topic-A, default main - removal must not return to default or refresh.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx, parentBranchName: "topic-A");
 
         await ctx.MutateLinkAsync(link =>
@@ -137,7 +137,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Workspace_remote_refresh_fetches_and_stores_what_the_fetch_changes_without_a_Sync()
     {
         // Merged upstream commits: the Workspace must show it is behind once the step has run, from a fetch alone.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await ctx.MutateLinkAsync(link =>
         {
             link.BranchName = "topic-A";
@@ -200,7 +200,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task An_explicit_Sync_after_the_remote_refresh_changes_no_remote_observation()
     {
         // The explicit Sync is the oracle: what the fetch-only step stored about the remote is what a Sync stores.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await ctx.MutateLinkAsync(link =>
         {
             link.BranchName = "topic-A";
@@ -267,7 +267,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task A_repository_whose_fetch_fails_keeps_its_stored_counts_and_does_not_fail_the_refresh()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await ctx.MutateLinkAsync(link =>
         {
             link.IncomingCommits = 4;
@@ -289,7 +289,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Removals_that_arrive_together_share_one_remote_refresh()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var letFetchFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ctx.WorkerBridge.RespondAsync("FetchCommits", async (_, ct) =>
@@ -315,7 +315,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Departure, queue and the removal itself: zero SyncRepository, and no GitVersion, project or file-version
         // command for the Workspace. The one step before the removal is the fetch.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
@@ -410,7 +410,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Remove_does_not_checkout_ParentBranchName_or_default_when_Workspace_differs()
     {
         // B: ParentBranchName=develop, current Workspace=hotfix/foo - neither develop nor main checked out.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx, parentBranchName: "develop");
 
         await ctx.MutateLinkAsync(link =>
@@ -455,7 +455,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Remove_succeeds_when_ParentBranchName_no_longer_exists()
     {
         // C: ParentBranchName=old-topic (deleted); Workspace on main - no recreate/checkout of old-topic.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx, parentBranchName: "old-topic");
 
         await ctx.MutateLinkAsync(link =>
@@ -498,7 +498,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Remove_when_Workspace_already_on_default_does_not_refresh_or_return_to_default()
     {
         // D: Already on default - removal neither refreshes nor takes a special default-branch path.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx, parentBranchName: "main");
 
         await ctx.MutateLinkAsync(link =>
@@ -542,7 +542,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Remove_when_worktree_delete_fails_does_not_report_success_or_refresh_workspace()
     {
         // E: Worktree deletion failure -> NeedsRepair; no branch delete; no post-success refresh.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -578,7 +578,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Remove_cleans_all_repositories_and_issues_per_repo_worker_commands()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -610,7 +610,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // The deletes run in the main checkouts. With hooks on, each one queued a sync notification carrying the main
         // checkout's state, and that backlog later overwrote the result of a pull the user ran in the Workspace.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -637,7 +637,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Remove_partial_worktree_failure_still_cleans_successful_repos_and_keeps_Feature()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -683,7 +683,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_dirty_Feature_worktree_is_not_automatically_safe()
     {
         // F
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var plan = await AssertAnalyzeNotAutomaticallySafeAsync(ctx, CleanInspectWorktree(isDirty: true, unstagedCount: 1));
         Assert.True(plan.HasUncommittedChanges);
         Assert.False(plan.HasStagedChanges);
@@ -694,7 +694,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_staged_Feature_worktree_is_not_automatically_safe()
     {
         // G
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var plan = await AssertAnalyzeNotAutomaticallySafeAsync(ctx, CleanInspectWorktree(isDirty: true, stagedCount: 1));
         Assert.False(plan.HasUncommittedChanges);
         Assert.True(plan.HasStagedChanges);
@@ -705,7 +705,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_conflicted_Feature_worktree_is_not_automatically_safe()
     {
         // H
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var plan = await AssertAnalyzeNotAutomaticallySafeAsync(ctx, CleanInspectWorktree(isDirty: true, conflictCount: 1));
         Assert.True(plan.HasConflicts);
     }
@@ -714,7 +714,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_unfinished_rebase_in_a_clean_worktree_is_not_automatically_safe()
     {
         // A rebase can be stopped with nothing changed in the working tree; removing the worktree would drop it.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var plan = await AssertAnalyzeNotAutomaticallySafeAsync(ctx, CleanInspectWorktree(hasOperationInProgress: true));
         Assert.True(plan.HasConflicts);
         Assert.False(plan.HasUncommittedChanges);
@@ -725,7 +725,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // The analysis asked for GetGitChangeStatus besides InspectWorktree: git status twice per repository, on a
         // machine where a git process costs over a second (logs of 2026-11-25).
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -743,7 +743,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_status_failure_is_not_automatically_safe()
     {
         // I
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree(isDirty: null));
@@ -764,7 +764,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // The inspection did not say whether the worktree is dirty: not automatically safe, but the dirty flags stay
         // false so the dialog shows no discard checkbox and enables Remove. The server must not demand authorization.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree(isDirty: null));
@@ -788,7 +788,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_clean_completed_Feature_is_automatically_safe()
     {
         // J
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -812,7 +812,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Docker / disconnected-Worker: InspectWorktree cannot be reached, so the repository is
         // Unknown, not Missing - it must not be treated as automatically safe to remove.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.IsWorkerConnected = false;
@@ -846,7 +846,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_Feature_worktree_missing_per_Worker_is_shown_as_missing_not_unknown()
     {
         // Fake Worker says missing: existing behaviour (Missing, not Unknown) is kept.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree(exists: false, isDirty: null));
@@ -867,7 +867,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Docker topology: the App never reads this path from local disk, so a path under a
         // nonexistent drive on the test machine must still be reported exactly as the Worker says.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"Z:\nope\does-not-exist\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree(exists: true, isDirty: true, unstagedCount: 1));
@@ -887,7 +887,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Analyze_after_permission_denied_keeps_merged_feature_automatically_safe_when_live_clean()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         const string locked = "error: failed to delete 'features/mime-magic-only/EDX1': Permission denied";
@@ -947,7 +947,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Analyze_fresh_Feature_with_no_PR_is_completed_and_automatically_safe_when_clean()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await using (var scope = ctx.CreateScope())
@@ -987,7 +987,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
         // Never pushed: the Worker reports no upstream and a null ahead-of-upstream count.
         // That null means "no remote", not an unknown count, so a clean finished Feature is safe
         // and the Remove button is green.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await using (var scope = ctx.CreateScope())
@@ -1029,7 +1029,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // F-9/U-18: live commits ahead of the default branch with no pull request yet must not be
         // treated as "Completed, never opened" - the branch is pushed and awaiting review.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedFeatureWithWorktreeNoPrAsync(ctx, worktreePath);
 
@@ -1052,7 +1052,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // An older Worker (or a repo InspectWorktree could not compute an ahead-of-upstream count
         // for) reports null, not zero - null must never be treated as "nothing pending".
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1075,7 +1075,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
         // Worker-compatibility: a Worker older than this unit's App only sends exists/isDirty for
         // InspectWorktree. The App must still deserialize that response (ignoring the fields it does
         // not have) and treat the missing ahead counts as unknown, not zero.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1099,7 +1099,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_pull_request_refresh_failure_is_not_automatically_safe()
     {
         // Offline / rate-limited GitHub must make PR state Unknown, not "no pull request".
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1125,7 +1125,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // D3 gate fix: PullRequestStatusUnknown makes IsAutomaticallySafe false, but no discard/force/
         // unlock checkbox applies. The dialog enables Remove; the server must not demand authorization.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1157,7 +1157,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Null EffectiveOutgoingCommits (older Worker / unknown ahead-of-upstream) is not automatically
         // safe, but no discard/force checkbox applies when AheadOfDefault is also unknown/zero.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1183,7 +1183,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Abandoned (closed without merge) is never automatically safe. When the worktree is clean and
         // AheadOfDefault is 0, no checkbox is shown; Remove must still succeed without authorization.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
@@ -1242,7 +1242,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // The removal does not inspect first. It asks for a removal without force; the Worker keeps the folder and
         // says why from the worktree's own status, and the result carries that reason and the consent it would need.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ => new WorkerCommandResponse(
@@ -1273,7 +1273,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Branch deletion is its own decision. The folder goes; the branch with commits that are not merged stays
         // and is reported as kept, and nothing is force-deleted.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedFeatureWithWorktreeNoPrAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
@@ -1303,7 +1303,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     [Fact]
     public async Task Remove_force_deletes_a_squash_merged_branch_when_the_tip_is_the_merged_commit()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
@@ -1328,7 +1328,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
         // The reviewed details show a merged pull request whose head is another commit than the local tip: the
         // local branch has commits the pull request never merged. Without the force consent it is deleted only if
         // git itself calls it merged, and git does not.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
@@ -1380,7 +1380,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // The worktree has been switched to "side" in a terminal; the Feature branch itself still has
         // 2 commits not on default. The analysis must judge the Feature branch, not "side".
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedFeatureWithWorktreeNoPrAsync(ctx, worktreePath);
 
@@ -1416,7 +1416,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     public async Task Analyze_drift_with_merged_Feature_branch_is_still_automatically_safe()
     {
         // Drifted to "side", but the Feature branch's own pull request is merged, so it is still safe.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1450,7 +1450,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // An older Worker does not know about featureBranch at all: the facts are Unknown, never
         // treated as zero, and the force-delete checkbox must not be offered for this repository.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
@@ -1480,7 +1480,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
     {
         // Characterization (A4 step 0): a repository that has not drifted (checked out on its own
         // Feature branch) must classify and judge safety exactly as it did before this unit.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var worktreePath = @"C:\gm-test-root\.graymoon\test-ws\features\feat-refresh\graymoon-api";
         var featureContextId = await SeedMergedFeatureWithWorktreeAsync(ctx, worktreePath);
 
