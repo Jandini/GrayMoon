@@ -1,0 +1,175 @@
+@implements IDisposable
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using GrayMoon.App.Services.Mcp
+@inject AiOperationsControls Controls
+@inject ClosedAgentDecisionCards Closed
+@inject McpAccessState McpAccess
+@inject MessageCornerService Corner
+@inject NavigationManager Navigation
+@inject TimeProvider Time
+@inject ILogger<AgentDecisionCards> Logger
+
+@* What an agent waits for, in the bottom-right corner of every page and for every Workspace: one card per request to
+   decide. Closed up it says what is asked; opened it is the same tile as on the Agents page, and is decided here. A
+   closed card stays away until the tab is reloaded; the request stays on the Agents page and the red dot stays.
+   An Agents page that lists the request shows its tile, so the card is hidden there and back on the next page. *@
+@{
+    var now = Time.GetUtcNow();
+    var cards = Cards(now);
+    _shown = cards.Count;
+}
+@if (cards.Count > 0)
+{
+    <div class="gm-corner__part agent-decision-cards" role="region" aria-label="Agent requests waiting for you">
+        @foreach (var card in cards)
+        {
+            var open = _open.Contains(card.Id);
+            <div @key="card.Id" class="gm-callout gm-callout--warning gm-callout--actions-below" role="@(open ? "group" : "alert")">
+                <div class="gm-callout__body">
+                    <div class="gm-callout__title">@card.Title <span class="gm-callout__meta">@card.TimeLeft(now)</span></div>
+                    @if (!open)
+                    {
+                        <div class="gm-callout__text">@card.Place - @card.Client</div>
+                    }
+                </div>
+                <button type="button" class="gm-callout__close" aria-label="Close" title="Close; the request stays on the Agents page" @onclick="() => Closed.Close(card.Id)">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+                @if (open)
+                {
+                    <div class="agent-decision-cards__request">
+                        @if (card.Approval is { } approval)
+                        {
+                            <ApprovalRequestTile Approval="approval" View="_view" OnDecided="ReloadAsync" />
+                        }
+                        else if (card.Merge is { } merge)
+                        {
+                            <MergeAuthorizationTile Authorization="merge" View="_view" OnDecided="ReloadAsync" />
+                        }
+                        else if (card.Work is { } work)
+                        {
+                            <WorkAuthorizationTile Work="work" View="_view" OnDecided="ReloadAsync" />
+                        }
+                    </div>
+                }
+                <div class="gm-callout__actions">
+                    @if (open)
+                    {
+                        <button type="button" class="gm-callout__btn" aria-expanded="true" @onclick="() => _open.Remove(card.Id)">Show less</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="gm-callout__btn gm-callout__btn--primary" aria-expanded="false" @onclick="() => _open.Add(card.Id)">Review request</button>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>How often "12 min left" is written again. A request that lapses goes at once, through Changed.</summary>
+    private static readonly TimeSpan TimeLeftRefresh = TimeSpan.FromSeconds(30);
+
+    private readonly HashSet<string> _open = new(StringComparer.Ordinal);
+    private AiOperationsView _view = AiOperationsView.Empty;
+    private ITimer? _clock;
+    private int _reloads;
+    private int _shown;
+    private bool _disposed;
+
+    /// <summary>None while MCP is off, like the Agents entry in the menu.</summary>
+    private IReadOnlyList<AgentDecisionCard> Cards(DateTimeOffset now)
+    {
+        if (!McpAccess.Enabled)
+            return [];
+        var path = new Uri(Navigation.Uri).AbsolutePath;
+        return AgentDecisionCard.Project(_view, now).Where(card => !Closed.Contains(card.Id) && !IsListedOnPage(path, card.WorkspaceId)).ToList();
+    }
+
+    /// <summary>
+    /// The page at <paramref name="path"/> is an Agents page (<c>AiOperations.razor</c>) that lists the requests of this
+    /// Workspace: <c>/ai-operations</c> lists every Workspace's, <c>/workspaces/{id}/ai-operations</c> only its own.
+    /// </summary>
+    private static bool IsListedOnPage(string path, int workspaceId)
+    {
+        var page = path.TrimEnd('/');
+        return string.Equals(page, "/ai-operations", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(page, $"/workspaces/{workspaceId}/ai-operations", StringComparison.OrdinalIgnoreCase);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Controls.Changed += OnChanged;
+        McpAccess.Changed += OnChanged;
+        Navigation.LocationChanged += OnLocationChanged;
+        _clock = Time.CreateTimer(_ => OnTimeLeftDue(), null, TimeLeftRefresh, TimeLeftRefresh);
+        await ReloadAsync();
+    }
+
+    // The cards never fold behind "N more"; the corner counts them.
+    protected override void OnAfterRender(bool firstRender) => Corner.SetFixedCount("agent-decisions", _shown);
+
+    private void OnChanged() => OnDispatcher(ReloadAsync);
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => OnDispatcher(() =>
+    {
+        if (!_disposed)
+            StateHasChanged();
+        return Task.CompletedTask;
+    });
+
+    private void OnTimeLeftDue() => OnDispatcher(() =>
+    {
+        if (!_disposed && _shown > 0)
+            StateHasChanged();
+        return Task.CompletedTask;
+    });
+
+    private void OnDispatcher(Func<Task> work)
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _ = InvokeAsync(work);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>Reads what waits, applies only the newest read.</summary>
+    private async Task ReloadAsync()
+    {
+        if (_disposed)
+            return;
+        var reload = ++_reloads;
+        try
+        {
+            var next = await Controls.LoadAsync();
+            if (_disposed || reload != _reloads)
+                return;
+            _view = next;
+            var pending = AgentDecisionCard.Project(next, Time.GetUtcNow()).Select(card => card.Id).ToList();
+            Closed.KeepOnly(pending);
+            _open.IntersectWith(pending);
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "The agent requests that wait for a person could not be read");
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _clock?.Dispose();
+        Controls.Changed -= OnChanged;
+        McpAccess.Changed -= OnChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
+        // The corner outlives this component and keeps the last count.
+        Corner.SetFixedCount("agent-decisions", 0);
+    }
+}

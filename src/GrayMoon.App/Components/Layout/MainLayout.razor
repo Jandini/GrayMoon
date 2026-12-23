@@ -1,6 +1,7 @@
 @inherits LayoutComponentBase
 @implements IDisposable
 @using System.Reflection
+@using GrayMoon.App.Components.AiOperations
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Repositories
 @using GrayMoon.App.Services
@@ -13,10 +14,11 @@
 @inject DesktopTopBarState DesktopTopBar
 
 @* The bottom-right message corner (css/messages.css): toasts and operation results, the Workspace action cards,
-   and the Worker card lowest. Each part is its own interactive component inside one static column. *@
+   the agent requests to decide, and the Worker card lowest. Each part is its own interactive component inside one static column. *@
 <div class="gm-corner">
     <MessageCorner />
     <WorkspaceActionNotificationPanel />
+    <AgentDecisionCards />
     <WorkerCard />
 </div>
 <DesktopTopBarSync />

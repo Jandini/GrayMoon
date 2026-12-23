@@ -123,16 +123,13 @@
         pointer-events: none;
     }
 
-    /* Repositories: an operation is running (RepositoriesNotificationDot). Changes and Home stay red; AI is blue. */
+    /* Repositories: an operation is running (RepositoriesNotificationDot). Changes, Home and an Agents request that
+       waits for the person stay red. */
     .nav-item ::deep .nav-notification-dot--running {
         background-color: var(--warning);
     }
 
-    /* Agents: something waits for the person (AiOperationsNotificationDot). */
-    .nav-item ::deep .nav-notification-dot--ai {
-        background-color: var(--info);
-    }
-
+    /* Agents: AI work only runs (AiOperationsNotificationDot): a hollow blue ring. */
     .nav-item ::deep .nav-notification-dot--ai-running {
         background: var(--bg-card);
         box-shadow: inset 0 0 0 2px var(--info);

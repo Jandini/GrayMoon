@@ -1,0 +1,44 @@
+@inherits AgentRequestTileBase
+@using GrayMoon.Application.Operations
+
+@* A one-time approval an agent waits for. The Agents page and the corner cards (AgentDecisionCards) show this same tile. *@
+<article class="ai-op-tile ai-op-tile--decide">
+    <div class="ai-op-tile__head">
+        <span class="ai-op-tile__icon"><i class="bi bi-hand-index-thumb" aria-hidden="true"></i></span>
+        <div class="ai-op-tile__heading">
+            <div class="ai-op-tile__kind">Waiting for your decision</div>
+            <div class="ai-op-tile__title">@AgentRequestText.Title(Approval)</div>
+        </div>
+    </div>
+    <div class="ai-op-tile__meta">
+        @if (Place(Approval.Scope) is { } approvalPlace)
+        {
+            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@AgentRequestText.ContextHref(Approval.Scope)">@approvalPlace</a></span>
+        }
+        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@View.ClientName(Approval.GrantId)</span>
+        <span title="@AgentRequestText.FullTime(Approval.RequestedAt)"><i class="bi bi-clock" aria-hidden="true"></i>asked @AgentRequestText.ShortTime(Approval.RequestedAt)</span>
+        <span title="@AgentRequestText.FullTime(Approval.ExpiresAt)"><i class="bi bi-hourglass-split" aria-hidden="true"></i>waits until @AgentRequestText.ShortTime(Approval.ExpiresAt)</span>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(Approval.Summary))
+    {
+        <pre class="ai-op-tile__summary gm-thin-scrollbar">@Approval.Summary</pre>
+    }
+    <p class="ai-op-tile__note">Approving allows this exact request once; if anything it shows changes first, nothing runs. Deny stops AI work in this scope until you resume it.</p>
+    <div class="ai-op-tile__footer">
+        @if (Confirming)
+        {
+            <span class="ai-op-tile__confirm">Approve this request?</span>
+            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => Confirming = false">Cancel</button>
+            <button type="button" class="btn btn-danger text-nowrap" disabled="@Busy" @onclick="() => DecideAsync(() => Controls.ApproveAsync(Approval.ApprovalId))">Yes, approve</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" title="AI work in this scope stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyAsync(Approval.ApprovalId))">Deny</button>
+            <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => Confirming = true">Approve...</button>
+        }
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public OperationApproval Approval { get; set; } = null!;
+}

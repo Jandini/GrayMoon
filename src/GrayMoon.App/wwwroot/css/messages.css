@@ -1,8 +1,8 @@
 /* GrayMoon messages: one family in three places.
    - Callout (.gm-callout): a card inside a dialog or a page body. Bold summary, gray detail.
    - Page strip (.gm-callout--strip in .gm-strips): one line above a grid, for states that last until fixed.
-   - Corner (.gm-corner): the bottom-right stack of toasts, operation results, Workspace action cards and the
-     Worker card. At most three items show; older results fold into an "N more" line.
+   - Corner (.gm-corner): the bottom-right stack of toasts, operation results, Workspace action cards, agent
+     requests to decide and the Worker card. At most three items show; older results fold into an "N more" line.
    Flat cards without icons: an even tint of the severity colour and its border carry the severity.
    The unavailable-page state (.gm-moon) is the crescent moon empty state. */
 
@@ -311,12 +311,14 @@
     gap: 0.5rem;
     width: 28rem;
     max-width: calc(100vw - 2.5rem);
+    max-height: calc(100vh - var(--topbar-height) - 2.5rem);
     pointer-events: none;
 }
 
 /* The corner's parts are separate interactive components; each renders its items into this column. */
 .gm-corner__part {
     display: flex;
+    flex-shrink: 0;
     flex-direction: column;
     gap: 0.5rem;
 }

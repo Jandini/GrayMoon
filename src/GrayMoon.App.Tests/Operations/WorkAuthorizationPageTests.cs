@@ -168,7 +168,7 @@ public sealed class WorkAuthorizationPageTests
         Assert.DoesNotContain("Note written by the agent", html);
         Assert.Equal(["3 hours"], ComponentTestRenderer.SelectedOptions(html));
         Assert.Equal(["1 hour", "2 hours", "3 hours", "4 hours", "8 hours", "1 day", "3 days", "7 days"],
-            AiOperations.LifetimeChoices(TimeSpan.FromHours(3)).Select(AiOperations.LifetimeText));
+            WorkAuthorizationTile.LifetimeChoices(TimeSpan.FromHours(3)).Select(WorkAuthorizationTile.LifetimeText));
     }
 
     [Fact]

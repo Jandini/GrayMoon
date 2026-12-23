@@ -67,10 +67,31 @@ public sealed record AiOperationsView(
 
     public string ScopeName(int workspaceId, int? contextId)
     {
+        var (workspace, context) = ScopeNames(workspaceId, contextId);
+        return context is null ? workspace : $"{workspace} / {context}";
+    }
+
+    /// <summary>The names <see cref="ScopeName(int, int?)"/> joins; no context name for work in the whole Workspace.</summary>
+    public (string Workspace, string? Context) ScopeNames(int workspaceId, int? contextId)
+    {
         var workspace = WorkspaceNames.TryGetValue(workspaceId, out var name) ? name : $"Workspace {workspaceId}";
         if (contextId is not { } id)
-            return workspace;
-        return ContextNames.TryGetValue(id, out var context) ? $"{workspace} / {context}" : $"{workspace} / context {id}";
+            return (workspace, null);
+        return (workspace, ContextNames.TryGetValue(id, out var context) ? context : $"context {id}");
+    }
+
+    /// <summary>
+    /// Where a tile's work is, on the page of <paramref name="pageWorkspaceId"/>. Outside that Workspace (0 on
+    /// <c>/ai-operations</c> and in the corner cards) the Workspace and Feature; inside it only the Feature, and nothing
+    /// for work in the Workspace itself or Workspace-wide (the page's header already names the Workspace).
+    /// </summary>
+    public string? PlaceSeenFrom(int pageWorkspaceId, int workspaceId, int? contextId)
+    {
+        if (pageWorkspaceId <= 0 || workspaceId != pageWorkspaceId)
+            return ScopeName(workspaceId, contextId);
+        if (contextId is not { } id || !ContextNames.TryGetValue(id, out var name) || name == WorkspaceContextName)
+            return null;
+        return name;
     }
 }
 
@@ -102,7 +123,7 @@ public sealed record AiOperationsAttention(int NeedsPerson, int Running, IReadOn
 /// One instance per circuit. <see cref="Changed"/> is raised when an approval, authorization or hold changes and when
 /// an AI operation starts, changes execution state or settles, or an agent's wait for CI starts, changes or ends; progress ticks do not raise it, so an open page or the
 /// navigation count re-reads only on real changes. A work authorization that runs out changes no row, so it is also
-/// raised when the next one shown reaches its end.
+/// raised when the next one loaded reaches its end; the same holds for a one-time approval and a merge authorization.
 /// </para>
 /// </summary>
 public sealed class AiOperationsControls : IDisposable
@@ -111,6 +132,9 @@ public sealed class AiOperationsControls : IDisposable
     internal const string AbortReason = "Aborted by a person in GrayMoon.";
     internal const string RevokedReason = "A person revoked this client's access in GrayMoon.";
     private const int RecentLimit = 50;
+
+    /// <summary>How long after a failed read a passed end is announced again.</summary>
+    private static readonly TimeSpan FailedReadDelay = TimeSpan.FromSeconds(10);
 
     private readonly OperationCoordinator _coordinator;
     private readonly OperationApprovalStore _approvals;
@@ -123,6 +147,9 @@ public sealed class AiOperationsControls : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly Lock _expiryGate = new();
     private ITimer? _expiry;
+    private int _loads;
+    private int _expiryLoad;
+    private bool _expiryRan;
     private bool _disposed;
     private readonly ILogger<AiOperationsControls> _logger;
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
@@ -166,6 +193,20 @@ public sealed class AiOperationsControls : IDisposable
 
     public async Task<AiOperationsView> LoadAsync(CancellationToken cancellationToken = default)
     {
+        var load = Interlocked.Increment(ref _loads);
+        try
+        {
+            return await LoadAsync(load, cancellationToken);
+        }
+        catch
+        {
+            KeepExpiry();
+            throw;
+        }
+    }
+
+    private async Task<AiOperationsView> LoadAsync(int load, CancellationToken cancellationToken)
+    {
         var active = _coordinator.ListAllActive().Where(s => s.Actor.Origin == OperationOrigin.Mcp).ToList();
         var approvals = await _approvals.ListPendingAsync(cancellationToken);
         var authorizations = await _authorizations.ListOpenAsync(cancellationToken);
@@ -185,7 +226,12 @@ public sealed class AiOperationsControls : IDisposable
 
         var clientNames = (await _grants.ListActiveAsync(cancellationToken)).ToDictionary(g => g.GrantId, g => g.Name);
         var workAuthorizations = await LoadWorkAuthorizationsAsync(db, cancellationToken);
-        ScheduleExpiry(workAuthorizations);
+        ScheduleExpiry(load,
+        [
+            .. approvals.Select(a => a.ExpiresAt),
+            .. authorizations.Select(a => a.ExpiresAt),
+            .. workAuthorizations.Select(w => w.Authorization.ExpiresAt),
+        ]);
 
         foreach (var snapshot in active)
             _seen[snapshot.Id] = snapshot.State;
@@ -230,21 +276,53 @@ public sealed class AiOperationsControls : IDisposable
     }
 
     /// <summary>
-    /// Raises <see cref="Changed"/> when the first of <paramref name="shown"/> runs out. A timer that fires a moment early
-    /// finds the row still there and is set again, at least a second later.
+    /// Raises <see cref="Changed"/> at the first of <paramref name="ends"/>, the ends of the requests and authorizations a
+    /// load found. A timer that fires a moment early finds the row still there and is set again, at least a second later.
+    /// The components of a tab load at the same time, so a load that began before the last one that set the timer
+    /// (<paramref name="load"/> is lower) knows less and leaves the timer alone.
     /// </summary>
-    private void ScheduleExpiry(IReadOnlyList<WorkAuthorizationView> shown)
+    private void ScheduleExpiry(int load, IReadOnlyList<DateTimeOffset> ends)
     {
         lock (_expiryGate)
         {
+            if (load < _expiryLoad)
+                return;
+            _expiryLoad = load;
+            _expiryRan = false;
             _expiry?.Dispose();
             _expiry = null;
-            if (_disposed || shown.Count == 0)
+            if (_disposed || ends.Count == 0)
                 return;
-            var left = shown.Min(w => w.Authorization.ExpiresAt) - _timeProvider.GetUtcNow();
-            _expiry = _timeProvider.CreateTimer(
-                _ => RaiseChanged(), null, left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left, Timeout.InfiniteTimeSpan);
+            var left = ends.Min() - _timeProvider.GetUtcNow();
+            StartExpiry(left < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : left);
         }
+    }
+
+    /// <summary>
+    /// A load failed. The timer runs once and only a load sets the next one, so when it already ran, the end it stood for
+    /// would never be seen: it is set again. A timer that still runs is left alone.
+    /// </summary>
+    private void KeepExpiry()
+    {
+        lock (_expiryGate)
+        {
+            if (_disposed || !_expiryRan)
+                return;
+            _expiryRan = false;
+            _expiry?.Dispose();
+            StartExpiry(FailedReadDelay);
+        }
+    }
+
+    /// <summary>Called inside <see cref="_expiryGate"/>.</summary>
+    private void StartExpiry(TimeSpan delay) =>
+        _expiry = _timeProvider.CreateTimer(_ => OnExpiry(), null, delay, Timeout.InfiniteTimeSpan);
+
+    private void OnExpiry()
+    {
+        lock (_expiryGate)
+            _expiryRan = true;
+        RaiseChanged();
     }
 
     /// <summary>

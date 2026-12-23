@@ -473,7 +473,7 @@ public sealed class McpFirstOrchestrationTests
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         // The Agents page names the operation as the Repositories page does, not by its intent.
-        Assert.Equal("Update and Push", Components.Pages.AiOperations.IntentName(Services.Mcp.Tools.McpUpdateAndPush.Intent.Intent));
+        Assert.Equal("Update and Push", Components.AiOperations.AgentRequestText.IntentName(Services.Mcp.Tools.McpUpdateAndPush.Intent.Intent));
         Assert.Equal(["GetDefaultBranchReviewAsync", "ExecuteAsync"], fake.Calls);
         var start = Assert.IsType<StartUpdateAndPush>(command);
         Assert.Equal((contextId, 2, "mcp"), (start.ContextId.Value, start.MaxLevel, start.Origin));
