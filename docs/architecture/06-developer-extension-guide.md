@@ -651,6 +651,7 @@ Do not create page-specific mini query languages unless the page truly needs an 
 
 ### Filter box rules
 
+- **One matcher per kind of row.** A page passes its rows and the query to a static class `<Name>SearchMatcher` in `GrayMoon.App/Services/Ui` (for example `WorkspacePackageSearchMatcher`), which decides what a word and a field such as `registry:` match. The query itself is evaluated by the shared `FilterSearchMatcher` or `FilterSearchExpression` in `GrayMoon.Common/Search`. There is no common matcher interface.
 - **Change the script and the parser together.** `wwwroot/js/filterSearchInput.js` has its own copy of the grammar of `FilterSearchExpression`; `FilterSearchInputScriptTests` holds the two to each other.
 - **Never render the input's value or the colored text from the component.** The browser owns the box while the user types, and a late render would overwrite what was typed. See "The filter box" in `05-user-capability-reference.md`.
 

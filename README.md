@@ -69,7 +69,7 @@ Without it a page opened under another name loads but cannot connect (the log ha
 
 The [wiki](https://github.com/Jandini/GrayMoon/wiki) is the guide: [Home](https://github.com/Jandini/GrayMoon/wiki), [Getting Started](https://github.com/Jandini/GrayMoon/wiki/Getting-Started), [AI commit and pull request text](https://github.com/Jandini/GrayMoon/wiki/AI-Commit-and-Pull-Request-Text), [Library Update](https://github.com/Jandini/GrayMoon/wiki/Feature-Walkthrough-Library-Update), and [Tape Density](https://github.com/Jandini/GrayMoon/wiki/Feature-Walkthrough-Tape-Density).
 
-[docs/architecture](docs/architecture/README.md) describes the current behavior. Build commands and coding rules are in [CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md).
+[docs/architecture](docs/architecture/README.md) describes the current behavior. Build commands and coding rules are in [AGENTS.md](AGENTS.md).
 
 ## License
 
