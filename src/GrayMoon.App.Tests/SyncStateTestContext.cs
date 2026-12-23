@@ -113,6 +113,11 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
         services.AddSingleton<WorkspaceOperationRunner>();
         services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        services.AddSingleton<GrayMoon.App.Services.Operations.RemovedContextApprovals>();
         services.AddSingleton<OperationCoordinator>();
         services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());
         services.AddSingleton<IWorkspaceRemoteRefresh, WorkspaceRemoteRefresh>();

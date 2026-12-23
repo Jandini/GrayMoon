@@ -191,6 +191,20 @@ public sealed class OperationApprovalStore(
         return ApprovalUseResult.Granted;
     }
 
+    /// <summary>
+    /// GrayMoon expires the pending and the approved, not yet used rows of a removed Feature, or of a whole removed Workspace
+    /// when <paramref name="contextId"/> is null, inside the caller's transaction: nobody can be asked about them or use them
+    /// any more, and nobody denied them. Returns how many. Only for <see cref="RemovedContextApprovals"/>.
+    /// </summary>
+    internal static Task<int> ExpireRowsOfRemovedAsync(AppDbContext db, int workspaceId, int? contextId, DateTime now, CancellationToken cancellationToken) =>
+        db.OperationApprovals
+            .Where(a => a.WorkspaceId == workspaceId && (contextId == null || a.ContextId == contextId)
+                && (a.State == (int)ApprovalState.Pending || a.State == (int)ApprovalState.Approved) && a.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.State, (int)ApprovalState.Expired), cancellationToken);
+
+    /// <summary>For <see cref="RemovedContextApprovals"/>, once the transaction of <see cref="ExpireRowsOfRemovedAsync"/> is committed.</summary>
+    internal void NotifyChanged() => Changed?.Invoke();
+
     private async Task<bool> DecideAsync(string approvalId, ApprovalState decision, string? placedBy, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

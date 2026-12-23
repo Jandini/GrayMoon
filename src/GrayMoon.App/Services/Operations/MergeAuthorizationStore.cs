@@ -18,7 +18,7 @@ public enum MergeAuthorizationState
     /// <summary>A run started with it; it stays active for that run until it ends, expires or is revoked.</summary>
     Running,
 
-    /// <summary>The run ended. Never used again.</summary>
+    /// <summary>The run ended, or the Feature was removed before one started (<see cref="RemovedContextApprovals"/>). Never used again.</summary>
     Closed,
 }
 
@@ -281,6 +281,23 @@ public sealed class MergeAuthorizationStore(
                 .SetProperty(a => a.ClosedAt, now), cancellationToken);
         Changed?.Invoke();
     }
+
+    /// <summary>
+    /// GrayMoon closes the pending and approved rows of a removed Feature, or of a whole removed Workspace when
+    /// <paramref name="contextId"/> is null, inside the caller's transaction. A running one belongs to its run, which can be
+    /// the one that removes the Feature and closes it at its end (<see cref="CloseAsync"/>). Returns how many. Only for
+    /// <see cref="RemovedContextApprovals"/>.
+    /// </summary>
+    internal static Task<int> CloseRowsOfRemovedAsync(AppDbContext db, int workspaceId, int? contextId, DateTime now, CancellationToken cancellationToken) =>
+        db.MergeAuthorizations
+            .Where(a => a.WorkspaceId == workspaceId && (contextId == null || a.ContextId == contextId)
+                && (a.State == (int)MergeAuthorizationState.Pending || a.State == (int)MergeAuthorizationState.Approved) && a.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.State, (int)MergeAuthorizationState.Closed)
+                .SetProperty(a => a.ClosedAt, now), cancellationToken);
+
+    /// <summary>For <see cref="RemovedContextApprovals"/>, once the transaction of <see cref="CloseRowsOfRemovedAsync"/> is committed.</summary>
+    internal void NotifyChanged() => Changed?.Invoke();
 
     private DateTime Now => timeProvider.GetUtcNow().UtcDateTime;
 

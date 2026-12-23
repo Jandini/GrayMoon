@@ -3,6 +3,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Mcp;
+using GrayMoon.App.Services.Operations;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
@@ -73,6 +74,7 @@ public sealed class McpWorkspaceMutationToolTests
             sp.GetRequiredService<IWorkerBridge>(),
             null!, null!, null!, null!, null!,
             Options.Create(new WorkspaceOptions()),
+            sp.GetRequiredService<RemovedContextApprovals>(),
             NullLogger<WorkspaceFeatureOperations>.Instance));
 
     [Fact]

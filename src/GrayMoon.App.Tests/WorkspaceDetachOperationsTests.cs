@@ -54,6 +54,30 @@ public sealed class WorkspaceDetachOperationsTests
         await fixture.AssertNoWorkspaceAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Remove_ends_what_was_asked_or_approved_in_the_workspace_unless_it_failed(bool fails)
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        var asked = await fixture.Approvals.AskAsync(workspace.WorkspaceId, 5);
+        var elsewhere = await fixture.Approvals.AskAsync(workspace.WorkspaceId + 1, 6);
+        fixture.Bridge.Handler = (command, args) => DetachScript.Answer(command, args);
+        if (fails)
+        {
+            await using var db = new AppDbContext(fixture.Seed.Options);
+            await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER keep_workspace BEFORE DELETE ON Workspaces BEGIN SELECT RAISE(ABORT, 'kept by the test'); END;");
+        }
+
+        var result = await fixture.Operations.RemoveWorkspaceAsync(workspace.WorkspaceId);
+
+        Assert.Equal(!fails, result.Success);
+        Assert.Equal(fails ? AgentApprovalStores.AsAsked : AgentApprovalStores.Ended, await fixture.Approvals.StatesAsync(asked));
+        Assert.Equal(AgentApprovalStores.AsAsked, await fixture.Approvals.StatesAsync(elsewhere));
+        Assert.Equal(fails ? [] : ["work", "merge", "one-time"], fixture.Approvals.Announced);
+    }
+
     [Fact]
     public async Task Remove_with_a_repository_that_cannot_be_cleaned_deletes_nothing_and_names_the_file()
     {
@@ -425,10 +449,23 @@ public sealed class WorkspaceDetachOperationsTests
         fixture.UseDefinition(OperationsDefinition.Basic());
         // The clone works, then the definition read after it is invalid: the Workspace repository link exists.
         fixture.Bridge.RespondWithFile("{ \"version\": 1 }");
+        AskedInContext? asked = null;
+        var answer = fixture.Bridge.Handler;
+        fixture.Bridge.Handler = (command, args) =>
+        {
+            if (command == Detach)
+            {
+                using var db = new AppDbContext(fixture.Seed.Options);
+                asked = fixture.Approvals.AskAsync(db.Workspaces.Single().WorkspaceId, 5).GetAwaiter().GetResult();
+            }
+
+            return answer(command, args);
+        };
 
         var result = await fixture.Operations.RestoreFromRepositoryAsync(root.RepositoryId, "restored");
 
         Assert.False(result.Success);
+        Assert.Equal(AgentApprovalStores.Ended, await fixture.Approvals.StatesAsync(asked!));
         var commands = fixture.Bridge.Sent.Select(s => s.Command).ToList();
         var detach = commands.IndexOf(Detach);
         Assert.True(detach >= 0, "the attach wrote hooks; the rollback has to take them back");

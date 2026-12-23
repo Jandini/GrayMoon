@@ -53,6 +53,17 @@ public sealed class HumanOnlyDecisionConventionTests
         Assert.Equal([typeof(GrayMoon.App.Services.Jobs.OperationCoordinator).FullName!], FindCallers(typeof(Workspace).Assembly, [RevokeForHumanCancel]));
     }
 
+    /// <summary>What ends with a deleted Feature or Workspace ends in one place, for all three stores and every deletion.</summary>
+    [Theory]
+    [InlineData(typeof(WorkAuthorizationStore), nameof(WorkAuthorizationStore.CloseRowsOfRemovedAsync))]
+    [InlineData(typeof(MergeAuthorizationStore), nameof(MergeAuthorizationStore.CloseRowsOfRemovedAsync))]
+    [InlineData(typeof(OperationApprovalStore), nameof(OperationApprovalStore.ExpireRowsOfRemovedAsync))]
+    public void Only_the_deletion_of_a_Feature_or_Workspace_ends_rows_without_a_decision(Type store, string method)
+    {
+        var ends = store.GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Equal([typeof(RemovedContextApprovals).FullName!], FindCallers(typeof(Workspace).Assembly, [ends]));
+    }
+
     [Fact]
     public void Scan_finds_a_call_in_plain_code()
     {

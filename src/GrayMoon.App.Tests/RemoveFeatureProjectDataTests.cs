@@ -1,6 +1,7 @@
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Operations;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -135,6 +136,64 @@ public sealed class RemoveFeatureProjectDataTests
 
         await AssertContextDataGoneAsync(readDb, removeFeatureContextId.Value);
         await AssertContextDataIntactAsync(readDb, keepFeatureContextId.Value, "keep");
+    }
+
+    /// <summary>
+    /// Regression (2026-12-24): the approval to commit and push of a merged and removed Feature stayed on the Agents page
+    /// until it expired, hours later. Everything open of the removed Feature ends with it; another Feature keeps its own.
+    /// </summary>
+    [Fact]
+    public async Task Remove_ends_what_was_asked_or_approved_in_the_Feature_and_only_there()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var keptId = await SeedFeatureContextAsync(ctx, "feat-keep");
+        var removedId = await SeedFeatureContextAsync(ctx, "feat-remove");
+        var stores = AgentApprovalStores.Of(ctx.Resolve<IServiceProvider>());
+        var kept = await stores.AskAsync(ctx.WorkspaceId, keptId.Value);
+        var removed = await stores.AskAsync(ctx.WorkspaceId, removedId.Value);
+        // A reader woken by the event already finds the end stored.
+        WorkAuthorizationState? seen = null;
+        stores.Work.Changed += () => seen = stores.Work.GetAsync(removed.ApprovedWork).GetAwaiter().GetResult()!.State;
+        RespondCleanRemoval(ctx);
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RemoveFeatureAsync(removedId, new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(AgentApprovalStores.Ended, await stores.StatesAsync(removed));
+        Assert.Equal(AgentApprovalStores.AsAsked, await stores.StatesAsync(kept));
+        Assert.Equal(["work", "merge", "one-time"], stores.Announced);
+        Assert.Equal(WorkAuthorizationState.Closed, seen);
+        Assert.Equal(kept.ApprovedWork, Assert.Single(await stores.Work.ListApprovedAsync()).AuthorizationId);
+        Assert.Null(await stores.Work.FindOpenAsync(2, removedId.Value));
+        Assert.False(await stores.Work.TryUseAsync(removed.ApprovedWork));
+
+        // The run that removed its own Feature closes its authorization itself, as before.
+        await stores.Merges.CloseAsync(removed.RunningMerge);
+        Assert.Equal(MergeAuthorizationState.Closed, (await stores.Merges.GetAsync(removed.RunningMerge))!.State);
+    }
+
+    [Fact]
+    public async Task A_removal_whose_rows_cannot_be_deleted_ends_nothing()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var contextId = await SeedFeatureContextAsync(ctx, "feat-remove");
+        var stores = AgentApprovalStores.Of(ctx.Resolve<IServiceProvider>());
+        var asked = await stores.AskAsync(ctx.WorkspaceId, contextId.Value);
+        await using var scope = ctx.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER keep_context BEFORE DELETE ON WorkspaceFeatureContexts BEGIN SELECT RAISE(ABORT, 'kept by the test'); END;");
+        RespondCleanRemoval(ctx);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RemoveFeatureAsync(contextId, new RemoveFeatureOptions()));
+
+        Assert.Equal(AgentApprovalStores.AsAsked, await stores.StatesAsync(asked));
+        Assert.Empty(stores.Announced);
+        Assert.True(await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value));
+        // The rows of the Feature are deleted together or not at all.
+        Assert.True(await db.WorkspaceFeatureRepositories.AnyAsync(r => r.WorkspaceFeatureContextId == contextId.Value));
     }
 
     private static async Task<WorkspaceFeatureContextId> SeedFeatureContextAsync(SyncStateTestContext ctx, string featureName)
