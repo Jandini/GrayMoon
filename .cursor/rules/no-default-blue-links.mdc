@@ -1,0 +1,8 @@
+---
+description: No default blue links in GrayMoon
+alwaysApply: true
+---
+
+# No default blue links
+
+The rule is in `AGENTS.md` of this repository, section "No default blue links". Read it before you add or change a link (`<a>`) in a grid, badge, chip or button.

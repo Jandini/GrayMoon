@@ -7,7 +7,6 @@ Rules for AI coding agents working in this repository, in addition to `CLAUDE.md
 - **Never run `git commit` or `git push` (or stage, tag, amend, or open a pull request) unless the user explicitly asks for that exact action in the current message.** Requests like "update the README", "fix it" or "let me build it" are not requests to commit or push. Leave the working tree's changes uncommitted.
 - A work authorization the person approved on the Agents page is that request for commit and push, through `gm_` tools, in that Feature, until it ends. Merge keeps its own approval. Raw `git commit`, `git push` and `gh` merges are never used. An explicit request and a work authorization decide whether an agent may commit or push; the `gm_` tools are how it is done, in a Feature and in the main checkouts. An explicit request does not allow raw `git commit`, `git push` or a `gh` merge. When no `gm_` tool can do the requested action, stop and say so.
 - No AI attribution: no `Co-Authored-By` line and no "Generated with" line in commits, pull request bodies or squash messages.
-- **Ask before running the app.** Do not start GrayMoon.App, GrayMoon.Desktop, the Worker, or a browser to check the UI unless the current message explicitly asks for that run or that check. If a running app or a browser check would help, ask first and wait for a yes. Ask as early as possible, before starting the app and before finishing the change around an assumed check. Do not start it "just in case" at the end of a UI change. Unit tests and builds that do not launch the app are unchanged.
 - **No Python.** Do not use Python: never run `python`, `python3`, `py` or `pip`. Use PowerShell 7 (`pwsh`) or Node.js for scripting.
 - Never edit `src/GrayMoon.App/Resources/AgentPlugin` by hand; it is replaced through the `release-skills` skill.
 - Workspace rules (delivery, PLAUSIBLE, layout) are in `../AGENTS.md`; read it when the session started in this folder.
@@ -751,8 +750,6 @@ A change of a `[PageQuery]` value replaces the page instance, because Blazor rep
 - **Worker DTOs as sealed classes:** Request and response types under `src/GrayMoon.Worker/Jobs/Requests/` and `src/GrayMoon.Worker/Jobs/Response/` are `sealed class` (not records) with `[JsonPropertyName("camelCase")]` on every property. Nullable fields default to `null`; required string fields use `string?` with a null-guard in the handler.
 
 ## Commands
-
-**Ask before running the app.** Do not start GrayMoon.App, GrayMoon.Desktop, the Worker, or a browser to check the UI unless the current message explicitly asks for that run or that check. If a running app or a browser check would help, ask first and wait for a yes. Ask as early as possible, before starting the app and before finishing the change around an assumed check. Do not start it "just in case" at the end of a UI change. Unit tests and builds that do not launch the app are unchanged.
 
 Run the tests of the projects you touched, then the full App and Worker test projects. Record the passed count.
 
