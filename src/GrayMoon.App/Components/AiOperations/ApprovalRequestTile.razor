@@ -28,13 +28,13 @@
         @if (Confirming)
         {
             <span class="ai-op-tile__confirm">Approve this request?</span>
-            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => Confirming = false">Cancel</button>
+            <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => SetConfirmingAsync(false)">Cancel</button>
             <button type="button" class="btn btn-danger text-nowrap" disabled="@Busy" @onclick="() => DecideAsync(() => Controls.ApproveAsync(Approval.ApprovalId))">Yes, approve</button>
         }
         else
         {
             <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" title="AI work in this scope stops until you resume it" @onclick="() => DecideAsync(() => Controls.DenyAsync(Approval.ApprovalId))">Deny</button>
-            <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => Confirming = true">Approve...</button>
+            <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => SetConfirmingAsync(true)">Approve...</button>
         }
     </div>
 </article>

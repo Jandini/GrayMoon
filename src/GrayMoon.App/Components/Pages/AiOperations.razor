@@ -6,6 +6,7 @@
 @using GrayMoon.App.Components.Features
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Services.Features
+@using GrayMoon.App.Services.Mcp
 @using GrayMoon.App.Services.Operations
 @using GrayMoon.App.Services.Ui
 @using GrayMoon.Application.Features
@@ -65,167 +66,193 @@
     <div class="grid-page-body">
         <div class="ai-ops-layout">
         @* The side panel opens on the left while something runs or waits for a person, and the grid gives way to it. *@
-        <aside class="ai-ops-side@(HasAttention ? " ai-ops-side--open" : "")" aria-label="Running and waiting AI work">
-        @if (HasAttention)
+        @{
+            var waiting = InPlaceWhileConfirming(WaitingTiles());
+            var running = RunningTiles();
+            var allowed = AllowedTiles();
+            var hasTiles = waiting.Count + running.Count + allowed.Count > 0;
+        }
+        <aside class="ai-ops-side@(hasTiles ? " ai-ops-side--open" : "")" aria-label="Running and waiting AI work">
+        @if (hasTiles)
         {
             <div class="ai-ops-attention">
-                @if (DecisionCount > 0 || Tiles.Authorizations.Count > 0 || WorkTiles.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0)
+                @if (waiting.Count > 0)
                 {
                     <section aria-label="Waiting for you">
                         <div class="ai-ops-tiles">
-                            @foreach (var approval in Tiles.Approvals)
+                            @foreach (var tile in waiting)
                             {
-                                <ApprovalRequestTile @key="approval.ApprovalId" Approval="approval" View="view" WorkspaceId="WorkspaceId" OnDecided="ReloadAsync" />
-                            }
-
-                            @foreach (var authorization in Tiles.Authorizations)
-                            {
-                                <MergeAuthorizationTile @key="authorization.AuthorizationId" Authorization="authorization" View="view" WorkspaceId="WorkspaceId" OnDecided="ReloadAsync" />
-                            }
-
-                            @foreach (var work in WorkTiles)
-                            {
-                                <WorkAuthorizationTile @key="work.Authorization.AuthorizationId" Work="work" View="view" WorkspaceId="WorkspaceId" OnDecided="ReloadAsync" />
-                            }
-
-                            @foreach (var hold in Tiles.Holds)
-                            {
-                                <article class="ai-op-tile ai-op-tile--held" @key="hold.HoldId">
-                                    <div class="ai-op-tile__head">
-                                        <span class="ai-op-tile__icon"><i class="bi bi-pause-circle" aria-hidden="true"></i></span>
-                                        <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">Held</div>
-                                            <div class="ai-op-tile__title">AI work is stopped</div>
-                                        </div>
-                                    </div>
-                                    <div class="ai-op-tile__meta">
-                                        @if (TilePlace(hold.WorkspaceId, hold.ContextId?.Value) is { } holdPlace)
-                                        {
-                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@holdPlace</span>
-                                        }
-                                        <span><i class="bi bi-person" aria-hidden="true"></i>@HoldReason(hold.Reason) by @hold.PlacedBy</span>
-                                        <span title="@FullTime(hold.PlacedAt)"><i class="bi bi-clock" aria-hidden="true"></i>@ShortTime(hold.PlacedAt)</span>
-                                    </div>
-                                    <p class="ai-op-tile__note">Agents are told to ask you until you resume. Resuming starts nothing.</p>
-                                    <div class="ai-op-tile__footer">
-                                        <button type="button" class="btn btn-primary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ResumeAsync(hold.HoldId))">Resume AI</button>
-                                    </div>
-                                </article>
-                            }
-
-                            @foreach (var receipt in Tiles.NeedsReview)
-                            {
-                                <article class="ai-op-tile ai-op-tile--review" @key="receipt.Id">
-                                    <div class="ai-op-tile__head">
-                                        <span class="ai-op-tile__icon"><i class="bi bi-exclamation-diamond" aria-hidden="true"></i></span>
-                                        <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">Review after a restart</div>
-                                            <div class="ai-op-tile__title">@IntentName(receipt.Intent)</div>
-                                        </div>
-                                    </div>
-                                    <div class="ai-op-tile__meta">
-                                        @if (TilePlace(receipt.Scope) is { } receiptPlace)
-                                        {
-                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(receipt.Scope)">@receiptPlace</a></span>
-                                        }
-                                        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@receipt.ActorLabel</span>
-                                        <span title="@FullTime(receipt.AcceptedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(receipt.AcceptedAt)</span>
-                                    </div>
-                                    <p class="ai-op-tile__note">GrayMoon stopped while it ran, so its result is unknown; check the repositories. It was not run again.</p>
-                                    <div class="ai-op-tile__footer">
-                                        <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.MarkReviewedAsync(receipt.Id))">Mark reviewed</button>
-                                    </div>
-                                </article>
+                                switch (tile.Item)
+                                {
+                                    case OperationApproval approval:
+                                        <ApprovalRequestTile @key="tile.Id" Approval="approval" View="view" WorkspaceId="WorkspaceId" OnConfirming="confirming => SetConfirming(tile.Id, confirming)" OnDecided="ReloadAsync" />
+                                        break;
+                                    case MergeAuthorization authorization:
+                                        <MergeAuthorizationTile @key="tile.Id" Authorization="authorization" View="view" WorkspaceId="WorkspaceId" OnConfirming="confirming => SetConfirming(tile.Id, confirming)" OnDecided="ReloadAsync" />
+                                        break;
+                                    case WorkAuthorizationView work:
+                                        <WorkAuthorizationTile @key="tile.Id" Work="work" View="view" WorkspaceId="WorkspaceId" OnConfirming="confirming => SetConfirming(tile.Id, confirming)" OnDecided="ReloadAsync" />
+                                        break;
+                                    case OperationHold hold:
+                                        <article class="ai-op-tile ai-op-tile--held" @key="tile.Id">
+                                            <div class="ai-op-tile__head">
+                                                <span class="ai-op-tile__icon"><i class="bi bi-pause-circle" aria-hidden="true"></i></span>
+                                                <div class="ai-op-tile__heading">
+                                                    <div class="ai-op-tile__kind">Held</div>
+                                                    <div class="ai-op-tile__title">AI work is stopped</div>
+                                                </div>
+                                            </div>
+                                            <div class="ai-op-tile__meta">
+                                                @if (TilePlace(hold.WorkspaceId, hold.ContextId?.Value) is { } holdPlace)
+                                                {
+                                                    <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i>@holdPlace</span>
+                                                }
+                                                <span><i class="bi bi-person" aria-hidden="true"></i>@HoldReason(hold.Reason) by @hold.PlacedBy</span>
+                                                <span title="@FullTime(hold.PlacedAt)"><i class="bi bi-clock" aria-hidden="true"></i>@ShortTime(hold.PlacedAt)</span>
+                                            </div>
+                                            <p class="ai-op-tile__note">Agents are told to ask you until you resume. Resuming starts nothing.</p>
+                                            <div class="ai-op-tile__footer">
+                                                <button type="button" class="btn btn-primary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.ResumeAsync(hold.HoldId))">Resume AI</button>
+                                            </div>
+                                        </article>
+                                        break;
+                                    case OperationReceiptView receipt:
+                                        <article class="ai-op-tile ai-op-tile--review" @key="tile.Id">
+                                            <div class="ai-op-tile__head">
+                                                <span class="ai-op-tile__icon"><i class="bi bi-exclamation-diamond" aria-hidden="true"></i></span>
+                                                <div class="ai-op-tile__heading">
+                                                    <div class="ai-op-tile__kind">Review after a restart</div>
+                                                    <div class="ai-op-tile__title">@IntentName(receipt.Intent)</div>
+                                                </div>
+                                            </div>
+                                            <div class="ai-op-tile__meta">
+                                                @if (TilePlace(receipt.Scope) is { } receiptPlace)
+                                                {
+                                                    <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(receipt.Scope)">@receiptPlace</a></span>
+                                                }
+                                                <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@receipt.ActorLabel</span>
+                                                <span title="@FullTime(receipt.AcceptedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(receipt.AcceptedAt)</span>
+                                            </div>
+                                            <p class="ai-op-tile__note">GrayMoon stopped while it ran, so its result is unknown; check the repositories. It was not run again.</p>
+                                            <div class="ai-op-tile__footer">
+                                                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@busy" @onclick="() => DecideAsync(() => Controls.MarkReviewedAsync(receipt.Id))">Mark reviewed</button>
+                                            </div>
+                                        </article>
+                                        break;
+                                }
                             }
                         </div>
                     </section>
                 }
 
-                @if (Tiles.Active.Count > 0 || Tiles.CiWaits.Count > 0)
+                @if (running.Count > 0)
                 {
                     <section aria-label="Running operations">
                         <div class="ai-ops-tiles">
-                            @foreach (var operation in Tiles.Active)
+                            @foreach (var tile in running)
                             {
-                                var cancelling = operation.CancelRequest is not null || operation.State == ExecutionState.Cancelling;
-                                <article class="ai-op-tile @(cancelling ? "ai-op-tile--cancelling" : "ai-op-tile--running")" @key="operation.Id">
-                                    <div class="ai-op-tile__head">
-                                        <span class="ai-op-tile__icon">
-                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-                                        </span>
-                                        <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">@(cancelling ? "Cancelling" : StateKind(operation.State))</div>
-                                            <div class="ai-op-tile__title">@IntentName(operation.Intent)</div>
-                                        </div>
-                                        <div class="ai-op-tile__actions">
-                                            @if (operation.CancelRequest is null)
-                                            {
-                                                <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
-                                                        title="Asks this operation to stop and holds AI work in its scope until you resume it"
-                                                        @onclick="() => Abort(operation.Id)">Abort</button>
+                                switch (tile.Item)
+                                {
+                                    case OperationSnapshot operation:
+                                        var cancelling = operation.CancelRequest is not null || operation.State == ExecutionState.Cancelling;
+                                        <article class="ai-op-tile @(cancelling ? "ai-op-tile--cancelling" : "ai-op-tile--running")" @key="tile.Id">
+                                            <div class="ai-op-tile__head">
+                                                <span class="ai-op-tile__icon">
+                                                    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                                </span>
+                                                <div class="ai-op-tile__heading">
+                                                    <div class="ai-op-tile__kind">@(cancelling ? "Cancelling" : StateKind(operation.State))</div>
+                                                    <div class="ai-op-tile__title">@IntentName(operation.Intent)</div>
+                                                </div>
+                                                <div class="ai-op-tile__actions">
+                                                    @if (operation.CancelRequest is null)
+                                                    {
+                                                        <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
+                                                                title="Asks this operation to stop and holds AI work in its scope until you resume it"
+                                                                @onclick="() => Abort(operation.Id)">Abort</button>
+                                                    }
+                                                </div>
+                                            </div>
+                                            <div class="ai-op-tile__meta">
+                                                @if (TilePlace(operation.Scope) is { } operationPlace)
+                                                {
+                                                    <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(operation.Scope)">@operationPlace</a></span>
+                                                }
+                                                <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
+                                                <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
+                                                <span title="Running for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="operation.StartedAt" /></span>
+                                            </div>
+                                            @{
+                                                // The structured report: its message here, its labeled values in the fixed row below.
+                                                var report = cancelling || operation.ProgressDetail is not { HasDetail: true } ? null : operation.ProgressDetail;
+                                                var (step, detail) = report is null ? ProgressParts(ProgressText(operation, cancelling)) : (null, OperationProgressView.Message(report));
                                             }
-                                        </div>
-                                    </div>
-                                    <div class="ai-op-tile__meta">
-                                        @if (TilePlace(operation.Scope) is { } operationPlace)
-                                        {
-                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(operation.Scope)">@operationPlace</a></span>
-                                        }
-                                        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@operation.Actor.Label</span>
-                                        <span title="@FullTime(operation.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(operation.StartedAt)</span>
-                                        <span title="Running for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="operation.StartedAt" /></span>
-                                    </div>
-                                    @{
-                                        // The structured report: its message here, its labeled values in the fixed row below.
-                                        var report = cancelling || operation.ProgressDetail is not { HasDetail: true } ? null : operation.ProgressDetail;
-                                        var (step, detail) = report is null ? ProgressParts(ProgressText(operation, cancelling)) : (null, OperationProgressView.Message(report));
-                                    }
-                                    <div class="ai-op-tile__progress-text" title="@TileTooltip(operation, report, cancelling)">
-                                        @if (step is not null)
-                                        {
-                                            <span class="ai-op-tile__progress-step">@step</span>
-                                        }
-                                        <span>@detail</span>
-                                    </div>
-                                    @* Always present and one line high, so the tile keeps its height whatever the report holds. *@
-                                    <div class="ai-op-tile__fields">
-                                        <ProgressFields Progress="report" />
-                                    </div>
-                                    <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
-                                </article>
+                                            <div class="ai-op-tile__progress-text" title="@TileTooltip(operation, report, cancelling)">
+                                                @if (step is not null)
+                                                {
+                                                    <span class="ai-op-tile__progress-step">@step</span>
+                                                }
+                                                <span>@detail</span>
+                                            </div>
+                                            @* Always present and one line high, so the tile keeps its height whatever the report holds. *@
+                                            <div class="ai-op-tile__fields">
+                                                <ProgressFields Progress="report" />
+                                            </div>
+                                            <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
+                                        </article>
+                                        break;
+                                    @* An agent's gm_ci wait: only a read, so it has no Abort and leaves no row in Recent. *@
+                                    case McpCiWaitView wait:
+                                        var waitScope = OperationScope.Context(wait.WorkspaceId, new WorkspaceFeatureContextId(wait.ContextId));
+                                        <article class="ai-op-tile ai-op-tile--running" @key="tile.Id">
+                                            <div class="ai-op-tile__head">
+                                                <span class="ai-op-tile__icon">
+                                                    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                                </span>
+                                                <div class="ai-op-tile__heading">
+                                                    <div class="ai-op-tile__kind">Running</div>
+                                                    <div class="ai-op-tile__title">Check CI</div>
+                                                </div>
+                                            </div>
+                                            <div class="ai-op-tile__meta">
+                                                @if (TilePlace(waitScope) is { } waitPlace)
+                                                {
+                                                    <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(waitScope)">@waitPlace</a></span>
+                                                }
+                                                <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@wait.ClientLabel</span>
+                                                <span title="@FullTime(wait.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(wait.StartedAt)</span>
+                                                <span title="Waiting for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="wait.StartedAt" /></span>
+                                            </div>
+                                            <div class="ai-op-tile__progress-text" title="@string.Join('\n', OperationProgressView.RepositoryLines(wait.Progress))">
+                                                <span>@OperationProgressView.Message(wait.Progress)</span>
+                                            </div>
+                                            <div class="ai-op-tile__fields">
+                                                <ProgressFields Progress="wait.Progress" />
+                                            </div>
+                                            <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
+                                        </article>
+                                        break;
+                                }
                             }
+                        </div>
+                    </section>
+                }
 
-                            @* An agent's gm_ci wait: only a read, so it has no Abort and leaves no row in Recent. *@
-                            @foreach (var wait in Tiles.CiWaits)
+                @if (allowed.Count > 0)
+                {
+                    <section aria-label="Allowed">
+                        <div class="ai-ops-tiles">
+                            @foreach (var tile in allowed)
                             {
-                                var waitScope = OperationScope.Context(wait.WorkspaceId, new WorkspaceFeatureContextId(wait.ContextId));
-                                <article class="ai-op-tile ai-op-tile--running" @key="(wait.GrantId, wait.ContextId)">
-                                    <div class="ai-op-tile__head">
-                                        <span class="ai-op-tile__icon">
-                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-                                        </span>
-                                        <div class="ai-op-tile__heading">
-                                            <div class="ai-op-tile__kind">Running</div>
-                                            <div class="ai-op-tile__title">Check CI</div>
-                                        </div>
-                                    </div>
-                                    <div class="ai-op-tile__meta">
-                                        @if (TilePlace(waitScope) is { } waitPlace)
-                                        {
-                                            <span class="ai-op-tile__where"><i class="bi bi-folder2" aria-hidden="true"></i><a href="@ContextHref(waitScope)">@waitPlace</a></span>
-                                        }
-                                        <span class="ai-op-tile__client"><i class="bi bi-robot" aria-hidden="true"></i>@wait.ClientLabel</span>
-                                        <span title="@FullTime(wait.StartedAt)"><i class="bi bi-clock" aria-hidden="true"></i>started @ShortTime(wait.StartedAt)</span>
-                                        <span title="Waiting for"><i class="bi bi-hourglass-split" aria-hidden="true"></i><ElapsedTime Since="wait.StartedAt" /></span>
-                                    </div>
-                                    <div class="ai-op-tile__progress-text" title="@string.Join('\n', OperationProgressView.RepositoryLines(wait.Progress))">
-                                        <span>@OperationProgressView.Message(wait.Progress)</span>
-                                    </div>
-                                    <div class="ai-op-tile__fields">
-                                        <ProgressFields Progress="wait.Progress" />
-                                    </div>
-                                    <div class="ai-op-tile__bar" aria-hidden="true"><span></span></div>
-                                </article>
+                                switch (tile.Item)
+                                {
+                                    case MergeAuthorization authorization:
+                                        <MergeAuthorizationTile @key="tile.Id" Authorization="authorization" View="view" WorkspaceId="WorkspaceId" OnDecided="ReloadAsync" />
+                                        break;
+                                    case WorkAuthorizationView work:
+                                        <WorkAuthorizationTile @key="tile.Id" Work="work" View="view" WorkspaceId="WorkspaceId" OnDecided="ReloadAsync" />
+                                        break;
+                                }
                             }
                         </div>
                     </section>
@@ -384,10 +411,68 @@
     private IReadOnlyList<WorkAuthorizationView> WorkTiles =>
         Tiles.WorkAuthorizations.Where(w => w.Authorization.ExpiresAt > Time.GetUtcNow()).ToList();
 
-    private int DecisionCount => Tiles.Approvals.Count + Tiles.Authorizations.Count(a => a.State == MergeAuthorizationState.Pending);
+    /// <summary>One tile of the side panel: what it shows, and the time and id that place it in its group.</summary>
+    private sealed record Tile(string Id, DateTimeOffset Time, object Item);
 
-    private bool HasAttention =>
-        Tiles.Active.Count > 0 || Tiles.CiWaits.Count > 0 || Tiles.Approvals.Count > 0 || Tiles.Authorizations.Count > 0 || WorkTiles.Count > 0 || Tiles.Holds.Count > 0 || Tiles.NeedsReview.Count > 0;
+    /// <summary>What waits for the person, by the time it was requested, placed or accepted.</summary>
+    private List<Tile> WaitingTiles() => NewestFirst(
+    [
+        .. Tiles.Approvals.Select(a => new Tile(a.ApprovalId, a.RequestedAt, a)),
+        .. Tiles.Authorizations.Where(a => a.State == MergeAuthorizationState.Pending).Select(a => new Tile(a.AuthorizationId, a.RequestedAt, a)),
+        .. WorkTiles.Where(w => w.IsPending).Select(w => new Tile(w.Authorization.AuthorizationId, w.Authorization.RequestedAt, w)),
+        .. Tiles.Holds.Select(h => new Tile($"hold-{h.HoldId}", h.PlacedAt, h)),
+        .. Tiles.NeedsReview.Select(r => new Tile(r.Id.Value, new DateTimeOffset(DateTime.SpecifyKind(r.AcceptedAt, DateTimeKind.Utc)), r)),
+    ]);
+
+    /// <summary>What runs, also while it is cancelled, by the time it started.</summary>
+    private List<Tile> RunningTiles() => NewestFirst(
+    [
+        .. Tiles.Active.Select(o => new Tile(o.Id.Value, o.StartedAt, o)),
+        .. Tiles.CiWaits.Select(w => new Tile($"ci-{w.GrantId}-{w.ContextId}", w.StartedAt, w)),
+    ]);
+
+    /// <summary>What the person allowed and can revoke: work by the time of the decision, a merge by the time of the request.</summary>
+    private List<Tile> AllowedTiles() => NewestFirst(
+    [
+        .. Tiles.Authorizations.Where(a => a.State != MergeAuthorizationState.Pending).Select(a => new Tile(a.AuthorizationId, a.RequestedAt, a)),
+        .. WorkTiles.Where(w => !w.IsPending).Select(w => new Tile(w.Authorization.AuthorizationId, w.Authorization.DecidedAt ?? w.Authorization.RequestedAt, w)),
+    ]);
+
+    private static List<Tile> NewestFirst(IEnumerable<Tile> tiles) =>
+        tiles.OrderByDescending(t => t.Time).ThenBy(t => t.Id, StringComparer.Ordinal).ToList();
+
+    /// <summary>The waiting tiles whose red confirm button shows, and the order the group had when the last of them began.</summary>
+    private readonly HashSet<string> _confirming = new(StringComparer.Ordinal);
+    private List<string> _orderAtConfirm = [];
+
+    private void SetConfirming(string id, bool confirming)
+    {
+        if (!confirming)
+        {
+            _confirming.Remove(id);
+            return;
+        }
+
+        _orderAtConfirm = InPlaceWhileConfirming(WaitingTiles()).ConvertAll(t => t.Id);
+        _confirming.Add(id);
+    }
+
+    /// <summary>A tile that is gone, or was drawn anew in another Workspace, no longer confirms.</summary>
+    private void ForgetGoneConfirming() => _confirming.IntersectWith(WaitingTiles().Select(t => t.Id));
+
+    /// <summary>
+    /// The waiting tiles newest first; while one is in its confirm step, those that arrived since then come directly under
+    /// it, so the red button does not move away from the pointer. With several, under the lowest of them.
+    /// </summary>
+    private List<Tile> InPlaceWhileConfirming(List<Tile> newestFirst)
+    {
+        if (!newestFirst.Exists(t => _confirming.Contains(t.Id)))
+            return newestFirst;
+
+        var tiles = newestFirst.Where(t => _orderAtConfirm.Contains(t.Id)).OrderBy(t => _orderAtConfirm.IndexOf(t.Id)).ToList();
+        tiles.InsertRange(tiles.FindLastIndex(t => _confirming.Contains(t.Id)) + 1, newestFirst.Where(t => !_orderAtConfirm.Contains(t.Id)));
+        return tiles;
+    }
 
     /// <summary>The Where column is shown only on <c>/ai-operations</c>; inside a Workspace the grid shows only its own work.</summary>
     private bool ShowWhere => WorkspaceId <= 0;
@@ -443,6 +528,7 @@
     /// <summary>Browser back and forward change <c>?context=</c> while the page stays open.</summary>
     protected override async Task OnParametersSetAsync()
     {
+        ForgetGoneConfirming();
         if (WorkspaceId <= 0 || !_contextBinding.QueryChanged(ContextQuery))
             return;
 
@@ -518,6 +604,7 @@
             TrackFresh(next.Recent);
             // Progress reported while the database was read is newer than what the load found.
             view = Controls.WithCurrentProgress(next);
+            ForgetGoneConfirming();
             loadError = null;
             loaded = true;
         }
