@@ -46,7 +46,7 @@ public sealed class CreateFeatureMonitoringPauseTests
         Assert.Equal([0], auditsDuringCheckout);
         var contextId = result.ContextId!.Value;
         Assert.False(pause.IsPaused(contextId.Value));
-        Assert.Equal([(ctx.WorkspaceId, contextId.Value, GitChangesAuditReason.FeatureCreated)], audits.Requests);
+        Assert.Equal([(ctx.WorkspaceId, contextId.Value, GitChangesAuditReason.PauseEnded)], audits.Requests);
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public sealed class CreateFeatureMonitoringPauseTests
         Assert.Equal([0], auditsDuringCheckout);
         Assert.False(pause.IsPaused(contextId.Value));
         Assert.Equal(
-            [(ctx.WorkspaceId, contextId.Value, GitChangesAuditReason.FeatureCreated)],
+            [(ctx.WorkspaceId, contextId.Value, GitChangesAuditReason.PauseEnded)],
             audits.Requests.Skip(auditsBefore));
     }
 
@@ -131,6 +131,9 @@ public sealed class CreateFeatureMonitoringPauseTests
 
         Assert.False(result.Success);
         Assert.False(pause.IsPaused(result.ContextId!.Value.Value));
+        Assert.Equal(
+            [(ctx.WorkspaceId, result.ContextId!.Value.Value, GitChangesAuditReason.PauseEnded)],
+            ctx.Resolve<RecordingAuditScheduler>().Requests);
     }
 
     private static Task RespondToHeadCommits(SyncStateTestContext ctx)

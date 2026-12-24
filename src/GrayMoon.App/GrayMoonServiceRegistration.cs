@@ -64,9 +64,13 @@ public static class GrayMoonServiceRegistration
         // AddDbContext + AddDbContextFactory together fails on EF Core 10 (scoped
         // IDbContextOptionsConfiguration resolved from the root provider). Register the
         // factory only, then supply scoped AppDbContext instances from it.
-        // busy_timeout and foreign_keys are per connection; the interceptor sets them on every open.
-        services.AddDbContextFactory<AppDbContext>(options =>
-            options.UseSqlite(connectionString).AddInterceptors(SqliteConnectionPragmasInterceptor.Instance));
+        // Every context waits for the same write lease, one per container (DatabaseWriteGate).
+        services.AddSingleton(sp => new DatabaseWriteGate(
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<DatabaseWriteGate>>(),
+            () => OperationAmbient.Current is { } operation ? $"operation {operation.OperationKind} ({operation.Id})" : null));
+        services.AddDbContextFactory<AppDbContext>((sp, options) =>
+            options.UseAppDatabase(connectionString, sp.GetRequiredService<DatabaseWriteGate>()));
         services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
         services.AddScoped<ConnectorRepository>();
         services.AddScoped<GitHubRepositoryRepository>();
@@ -281,7 +285,10 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<WorkspacePullRequestDraftMemory>();
         services.AddSingleton<WorkspacePullRequestTextGeneration>();
         services.AddSingleton<IWorkspaceGitChangesActivityTracker, WorkspaceGitChangesActivityTracker>();
-        services.AddSingleton<IWorkspaceGitChangesMonitoringPause, WorkspaceGitChangesMonitoringPause>();
+        // The audit scheduler needs the pause and the pause asks the scheduler for an audit, so it gets it when a pause ends.
+        services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
+            sp.GetRequiredService<IGitChangesAuditScheduler>,
+            sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
         services.AddSingleton<IGitChangesWorkspaceScanner, GitChangesWorkspaceScanner>();
         services.AddSingleton<IGitChangesLineStatsRefresh, GitChangesLineStatsRefresh>();
         services.AddScoped<IWorkspaceGitChangesActivation, WorkspaceGitChangesActivation>();

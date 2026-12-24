@@ -113,7 +113,7 @@ public sealed class GitChangesAuditSchedulerTests
     {
         var rig = new AuditRig(new FakeContextCatalog().With(1, 10).With(1, 11));
 
-        using (rig.Pause.Pause(11))
+        using (rig.Pause.Pause(1, 11))
         {
             rig.Scheduler.Request(1, new WorkspaceFeatureContextId(11), GitChangesAuditReason.Periodic);
             await rig.Scheduler.WhenIdleAsync();
@@ -130,11 +130,99 @@ public sealed class GitChangesAuditSchedulerTests
         Assert.Equal(0, rig.Scanner.Calls);
     }
 
+    /// <summary>An audit that the pause skipped answered nobody: a request right after it is a new one.</summary>
+    [Fact]
+    public async Task A_request_right_after_an_audit_the_pause_skipped_runs()
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(1, 10).With(1, 11));
+        var context = new WorkspaceFeatureContextId(11);
+        using (rig.Pause.Pause(1, 11))
+        {
+            rig.Scheduler.Request(1, context, GitChangesAuditReason.Periodic);
+            await rig.Scheduler.WhenIdleAsync();
+        }
+
+        Assert.Equal(0, rig.Scanner.Calls);
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(1, rig.Scanner.Calls);
+    }
+
+    /// <summary>The pause ends while the audit it stopped is still finishing: the request collapsed into it and runs after it.</summary>
+    [Fact]
+    public async Task A_request_during_an_audit_the_pause_stopped_runs_once_more()
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(1, 10).With(1, 11));
+        var context = new WorkspaceFeatureContextId(11);
+        var gate = new TaskCompletionSource();
+        rig.Scanner.Handler = (_, _, _) => gate.Task;
+        rig.Scanner.Outcome = GitChangesScanOutcome.Paused;
+
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.Periodic);
+        await Wait.UntilAsync(() => rig.Scanner.Calls == 1);
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.PauseEnded);
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.WorkerOnline);
+        gate.SetResult();
+        await rig.Scheduler.WhenIdleAsync();
+        Assert.Equal(2, rig.Scanner.Calls);
+
+        rig.Scanner.Outcome = GitChangesScanOutcome.Scanned;
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+        Assert.Equal(3, rig.Scanner.Calls);
+
+        // An audit that did scan answers what is asked within the window, as before.
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+        Assert.Equal(3, rig.Scanner.Calls);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_pause_audits_the_context_right_after_a_skipped_audit()
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(1, 10).With(1, 11));
+        var pause = TestMonitoringPause.Create(rig.Scheduler);
+
+        pause.Pause(1, 11).Dispose();
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(1, rig.Scanner.Calls);
+    }
+
+    /// <summary>The end of the pause of a removed Feature asks for an audit of a context that is gone.</summary>
+    [Fact]
+    public async Task An_audit_of_a_context_that_no_longer_exists_does_nothing_and_warns_about_nothing()
+    {
+        var logger = new CapturingLogger<GitChangesAuditScheduler>();
+        var catalog = new FakeContextCatalog().With(1, 10).With(1, 11);
+        var rig = new AuditRig(catalog, logger: logger);
+
+        rig.Scheduler.Request(1, new WorkspaceFeatureContextId(99), GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+        Assert.Equal(0, rig.Scanner.Calls);
+
+        // It can also go away while the scan resolves its folders.
+        rig.Scanner.Handler = (_, _, _) =>
+        {
+            catalog.Remove(1, 11);
+            throw new InvalidOperationException("Feature context 11 was not found.");
+        };
+        rig.Scheduler.Request(1, new WorkspaceFeatureContextId(11), GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(1, rig.Scanner.Calls);
+        Assert.DoesNotContain(logger.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
+    }
+
     [Fact]
     public async Task A_periodic_pass_audits_every_unpaused_context_staggered()
     {
         var rig = new AuditRig(new FakeContextCatalog().With(1, 10).With(1, 11).With(1, 12).With(1, 13));
-        using var pause = rig.Pause.Pause(13);
+        using var pause = rig.Pause.Pause(1, 13);
 
         var pass = rig.Scheduler.RunPeriodicPassAsync(CancellationToken.None);
         await Wait.UntilAsync(() => rig.Scanner.Calls == 1);
@@ -172,7 +260,7 @@ public sealed class GitChangesAuditSchedulerTests
 
     private sealed class AuditRig
     {
-        public AuditRig(FakeContextCatalog catalog, int maxParallel = 2)
+        public AuditRig(FakeContextCatalog catalog, int maxParallel = 2, CapturingLogger<GitChangesAuditScheduler>? logger = null)
         {
             Tracker.OnWorkerConnected("w");
             Lease = Activity.Subscribe(1);
@@ -181,7 +269,7 @@ public sealed class GitChangesAuditSchedulerTests
             Scheduler = new GitChangesAuditScheduler(
                 Scanner, Activity, Pause, Tracker, catalog,
                 Options.Create(gitChangesOptions),
-                Clock, NullLogger<GitChangesAuditScheduler>.Instance);
+                Clock, logger is null ? NullLogger<GitChangesAuditScheduler>.Instance : logger);
         }
 
         public TimeSpan AuditInterval { get; }
@@ -190,7 +278,7 @@ public sealed class GitChangesAuditSchedulerTests
         public ManualClock Clock { get; } = new();
         public WorkerConnectionTracker Tracker { get; } = new("1.0.0");
         public WorkspaceGitChangesActivityTracker Activity { get; } = new(Options.Create(new GitChangesOptions()));
-        public WorkspaceGitChangesMonitoringPause Pause { get; } = new();
+        public WorkspaceGitChangesMonitoringPause Pause { get; } = TestMonitoringPause.Create();
         public ControlledScanner Scanner { get; } = new();
         public GitChangesAuditScheduler Scheduler { get; }
     }
@@ -203,11 +291,13 @@ public sealed class GitChangesAuditSchedulerTests
 
         public Func<int, int, CancellationToken, Task> Handler { get; set; } = (_, _, _) => Task.CompletedTask;
 
+        public GitChangesScanOutcome Outcome { get; set; } = GitChangesScanOutcome.Scanned;
+
         public int Calls => Volatile.Read(ref _calls);
 
         public int MaxConcurrent => Volatile.Read(ref _max);
 
-        public async Task ScanWorkspaceAsync(
+        public async Task<GitChangesScanOutcome> ScanWorkspaceAsync(
             int workspaceId,
             WorkspaceFeatureContextId contextId,
             CancellationToken cancellationToken,
@@ -226,6 +316,7 @@ public sealed class GitChangesAuditSchedulerTests
             try
             {
                 await Handler(workspaceId, contextId.Value, cancellationToken);
+                return Outcome;
             }
             finally
             {

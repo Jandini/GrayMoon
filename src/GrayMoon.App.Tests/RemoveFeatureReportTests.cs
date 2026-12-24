@@ -248,7 +248,7 @@ public sealed class RemoveFeatureReportTests
             new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowForceDeleteLocalBranches = true });
 
         Assert.True(result.Success, result.Error);
-        // The pause is released once Remove finishes; the special Workspace context is never paused.
+        // The pause is released once Remove finishes; Remove never pauses the special Workspace context.
         Assert.False(pause.IsPaused(featureContextId.Value));
         Assert.False(pause.IsPaused(specialContextId.Value));
     }
@@ -374,6 +374,45 @@ public sealed class RemoveFeatureReportTests
         Assert.False(result.Success);
         // Even though Remove failed, the pause (held in a `using`) is released so the sweep resumes.
         Assert.False(pause.IsPaused(featureContextId.Value));
+        Assert.Equal(
+            [(ctx.WorkspaceId, featureContextId.Value, GitChangesAuditReason.PauseEnded)],
+            ctx.Resolve<RecordingAuditScheduler>().Requests);
+    }
+
+    /// <summary>
+    /// The end of the pause asks for the audit, so the pause has to last until the Feature's rows are gone: an audit
+    /// in between read a context that was being deleted and logged a warning.
+    /// </summary>
+    [Fact]
+    public async Task Successful_remove_asks_for_the_audit_only_after_the_context_is_gone()
+    {
+        var contextExistedAtRequest = new List<bool>();
+        SyncStateTestContext? started = null;
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync(services =>
+            services.AddSingleton<IGitChangesAuditScheduler>(new CallbackAuditScheduler(contextId =>
+            {
+                using var scope = started!.CreateScope();
+                contextExistedAtRequest.Add(scope.ServiceProvider.GetRequiredService<AppDbContext>()
+                    .WorkspaceFeatureContexts.Any(c => c.WorkspaceFeatureContextId == contextId));
+            })));
+        started = ctx;
+        var featureContextId = await SeedRemovableFeatureAsync(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
+        ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
+        ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RemoveFeatureAsync(
+            featureContextId,
+            new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowForceDeleteLocalBranches = true });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal([false], contextExistedAtRequest);
+    }
+
+    private sealed class CallbackAuditScheduler(Action<int> onRequest) : IGitChangesAuditScheduler
+    {
+        public void Request(int workspaceId, WorkspaceFeatureContextId contextId, GitChangesAuditReason reason) => onRequest(contextId.Value);
     }
 
     // ---- Leftover folders: marked pending deletion, cleaned up later -----------------------------

@@ -89,6 +89,7 @@
     </div>
 
     <div class="grid-page-body">
+        <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" />
         @if (_notice is { } notice)
         {
             <Callout Severity="MessageSeverity.Warning" Text="@notice" Class="documents-page__notice" Role="status">

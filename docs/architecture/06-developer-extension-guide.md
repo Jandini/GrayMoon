@@ -543,7 +543,7 @@ Rules for new Worker code:
 - A process launch through `ICommandLineService` / `IBoundedProcessRunner` is leased automatically (`RepositoryAccessCommandLineService`, `RepositoryAccessBoundedProcessRunner`). The access kind comes from `GitAccessClassifier`: known read-only git subcommands are `ReadOnly`, anything unknown is `Mutating`. Add a new read-only git subcommand to the classifier only if it truly never writes.
 - A new LibGit2Sharp `Repository` open, file walk or other direct folder use must take `TryAcquireShared(path, kind)` for exactly its lifetime and dispose it. A null lease means the path is being removed: throw `PathUnderRemovalException` (an `OperationCanceledException`). Honour `lease.Yield`: stop and dispose when it fires.
 - A long-lived handle holder (like `GitRepositoryWatcher`) must register through `RegisterReleasable` and implement `IReleasable.Release()` idempotently, never restarting itself; ancestor watchers register `IRepositoryAccessObserver`.
-- App side, `ErrorCode = "PathUnderRemoval"` from `GetGitChangeStatus` is an expected outcome, not an error. `IWorkspaceGitChangesMonitoringPause` is only an optimization; the Worker is authoritative.
+- App side, `ErrorCode = "PathUnderRemoval"` from `GetGitChangeStatus` is an expected outcome, not an error. Code that creates or removes a context's folders pauses `IWorkspaceGitChangesMonitoringPause` for it with `using`; the scanner enforces the pause and its end requests the audit, so callers neither check it nor request a scan (04 section 9A). The pause does not replace the claim: for what may touch a folder, the Worker is authoritative.
 - A `RepositoryAccessException` means the Worker could not release its own handles. Treat it as a defect, not an outcome to handle.
 
 Git configuration rules: `core.longpaths=true` only on Windows, only in the repository's common local config (`RepositoryConfigurationInitializer`, and `git clone -c` for a new clone); `git config --global --add safe.directory` only after `CheckRepoSafeAsync` reports dubious ownership; no other global or system config writes.
@@ -784,7 +784,7 @@ From `GrayMoon/AGENTS.md` (the authoritative text):
 3. Work that can outlive the page (`Task.Run`, polling, `BackgroundJobService` / `WorkspaceOperationRunner` closures) resolves its own DI scope; never capture the circuit `AppDbContext`.
 4. A plain scoped context used only for one-at-a-time reads in a never-fanned-out service is fine.
 
-Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout` and `foreign_keys` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas.
+Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout`, `foreign_keys` and `synchronous` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas. Every write of an `AppDbContext` takes the write lease of `DatabaseWriteGate` by itself (03, "Write discipline (one write lease)"): do not add another lock or a retry for it, do not write over raw ADO.NET (SQLite refuses it), do not write through a second context inside a transaction, and keep transactions short.
 
 ---
 
@@ -882,7 +882,7 @@ Security (open review findings):
 - **Origin check.** `RequestSecurityMiddleware` accepts any loopback host on any port (and `0.0.0.0`) and compares hosts only (no scheme or port). GET requests carry no Origin on a same-origin page, so the same middleware also checks the request's `Host` on every path and method (loopback or listed; `/health` and the Worker paths exempt); see 05 section 33. A new endpoint that a non-browser client on another machine must reach by an unlisted name needs its own authentication before it is added to that exemption.
 - **Hook listener.** `127.0.0.1:9191/hook/*` has no secret. It requires `application/json`, caps the body at 64 KB and accepts only a `repositoryPath` GrayMoon manages (02 section 11), so a web page or a stray local POST cannot start a scan; a local process that can write a hook file into a repository can still trigger a scan of that repository.
 - **Links inside a repository.** The Worker's own file writes (`WriteRepositoryFileCommand`, `UpdateFileVersionsCommand`, `SyncRepositoryDependenciesCommand`) refuse a path that leaves the repository through a junction or symlink (`RepositoryPathContainment`). Reads (`GetFileContentsCommand`, `CheckFileVersionsCommand`, `ResolveGeneratedPackageReferencesCommand`, `DotnetRestoreCommand`) and everything git does itself are not checked, so a link committed to a repository can still make the Worker read a file outside it.
-- **Data layer.** `Cache=Shared` is forced on the connection string; schema uses `EnsureCreated()` (synchronous call) plus hand-written migrations, not EF Core migrations.
+- **Data layer.** The write lease lives in one App process; a second process on the same database file is covered only by `busy_timeout`. Schema uses `EnsureCreated()` (synchronous call) plus hand-written migrations, not EF Core migrations.
 
 Behavior:
 

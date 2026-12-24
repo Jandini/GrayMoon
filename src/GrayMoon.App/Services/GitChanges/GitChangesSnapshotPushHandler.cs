@@ -26,6 +26,9 @@ public sealed class GitChangesSnapshotPushHandler(
     IOptions<GitChangesOptions> gitChangesOptions,
     GrayMoon.App.Services.Workspaces.IRepositoryStateDriftMonitor? driftMonitor = null)
 {
+    /// <summary>Each id is one SQL parameter, and SQLite limits the parameters of a statement.</summary>
+    private const int IdsPerDelete = 500;
+
     public async Task HandleAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken)
     {
         var options = gitChangesOptions.Value;
@@ -117,8 +120,6 @@ public sealed class GitChangesSnapshotPushHandler(
         var changedCount = snapshot.Changes.Count(c => c.IsChanged);
         var conflictCount = snapshot.Changes.Count(c => c.IsConflicted);
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-
         if (existingContext == null)
         {
             existingContext = new WorkspaceGitContextRepositoryStatus
@@ -166,53 +167,22 @@ public sealed class GitChangesSnapshotPushHandler(
             ApplyLegacyStatus(existingLegacy, snapshot, stagedCount, changedCount, conflictCount);
         }
 
-        await db.WorkspaceGitContextChangeEntries
-            .Where(e => e.WorkspaceFeatureContextId == contextId.Value.Value
-                        && e.WorkspaceRepositoryId == workspaceRepository.WorkspaceRepositoryId)
-            .ExecuteDeleteAsync(cancellationToken);
+        var rows = snapshot.Changes.Select(GitChangesRow.Of).ToList();
 
-        if (writeLegacy)
+        // Everything above is computed before the transaction: while it is open, every other write of the App waits.
+        // Inside it only the stored rows are read and the differences written.
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
-            await db.WorkspaceGitChangeEntries
-                .Where(e => e.WorkspaceRepositoryId == workspaceRepository.WorkspaceRepositoryId)
-                .ExecuteDeleteAsync(cancellationToken);
-        }
-
-        if (snapshot.Changes.Count > 0)
-        {
-            db.WorkspaceGitContextChangeEntries.AddRange(snapshot.Changes.Select(c => new WorkspaceGitContextChangeEntry
-            {
-                WorkspaceFeatureContextId = contextId.Value.Value,
-                WorkspaceRepositoryId = workspaceRepository.WorkspaceRepositoryId,
-                Path = c.Path,
-                OriginalPath = c.OriginalPath,
-                IndexChange = c.IndexChange,
-                WorktreeChange = c.WorktreeChange,
-                IsTracked = c.IsTracked,
-                IsConflicted = c.IsConflicted,
-                IsSubmodule = c.IsSubmodule,
-            }));
-
+            await StoreContextRowsAsync(db, contextId.Value.Value, workspaceRepository.WorkspaceRepositoryId, rows, cancellationToken);
             if (writeLegacy)
-            {
-                db.WorkspaceGitChangeEntries.AddRange(snapshot.Changes.Select(c => new WorkspaceGitChangeEntry
-                {
-                    WorkspaceRepositoryId = workspaceRepository.WorkspaceRepositoryId,
-                    Path = c.Path,
-                    OriginalPath = c.OriginalPath,
-                    IndexChange = c.IndexChange,
-                    WorktreeChange = c.WorktreeChange,
-                    IsTracked = c.IsTracked,
-                    IsConflicted = c.IsConflicted,
-                    IsSubmodule = c.IsSubmodule,
-                }));
-            }
-        }
+                await StoreLegacyRowsAsync(db, workspaceRepository.WorkspaceRepositoryId, rows, cancellationToken);
 
-        await db.SaveChangesAsync(cancellationToken);
-        // The entries were replaced above, so the context's Git Changes projection changed with this snapshot.
-        await ContextStateRevision.BumpAsync(db, contextId.Value.Value, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            // Also when no row differs: a second save of a changed file leaves its row as it was, and the readers
+            // (Documents, the check before an AI text is applied, sinceRevision) go by the revision and the scan time.
+            await ContextStateRevision.BumpAsync(db, contextId.Value.Value, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         notifier.Publish(notification.WorkspaceId, contextId.Value.Value);
 
@@ -243,6 +213,55 @@ public sealed class GitChangesSnapshotPushHandler(
         logger.LogDebug(
             "[GCDiag] GitChangesSnapshotUpdated persisted: workspace={WorkspaceId}, context={ContextId}, repo={RepositoryId}, version={Version}",
             notification.WorkspaceId, contextId.Value.Value, notification.RepositoryId, snapshot.Version);
+    }
+
+    private static async Task StoreContextRowsAsync(
+        AppDbContext db, int contextId, int workspaceRepositoryId, IReadOnlyList<GitChangesRow> rows, CancellationToken cancellationToken)
+    {
+        var owned = db.WorkspaceGitContextChangeEntries
+            .Where(e => e.WorkspaceFeatureContextId == contextId && e.WorkspaceRepositoryId == workspaceRepositoryId);
+        var stored = await owned.AsNoTracking()
+            .Select(e => new StoredGitChangesRow(
+                e.WorkspaceGitContextChangeEntryId,
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule)))
+            .ToListAsync(cancellationToken);
+        var diff = GitChangesRowDiff.Compute(stored, rows);
+
+        if (diff.RemovedIds.Count > 0 && diff.RemovedIds.Count == stored.Count)
+        {
+            await owned.ExecuteDeleteAsync(cancellationToken);
+        }
+        else
+        {
+            foreach (var ids in diff.RemovedIds.Chunk(IdsPerDelete))
+                await owned.Where(e => ids.Contains(e.WorkspaceGitContextChangeEntryId)).ExecuteDeleteAsync(cancellationToken);
+        }
+
+        db.WorkspaceGitContextChangeEntries.AddRange(diff.Added.Select(row => row.ToContextEntry(contextId, workspaceRepositoryId)));
+    }
+
+    private static async Task StoreLegacyRowsAsync(
+        AppDbContext db, int workspaceRepositoryId, IReadOnlyList<GitChangesRow> rows, CancellationToken cancellationToken)
+    {
+        var owned = db.WorkspaceGitChangeEntries.Where(e => e.WorkspaceRepositoryId == workspaceRepositoryId);
+        var stored = await owned.AsNoTracking()
+            .Select(e => new StoredGitChangesRow(
+                e.WorkspaceGitChangeEntryId,
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule)))
+            .ToListAsync(cancellationToken);
+        var diff = GitChangesRowDiff.Compute(stored, rows);
+
+        if (diff.RemovedIds.Count > 0 && diff.RemovedIds.Count == stored.Count)
+        {
+            await owned.ExecuteDeleteAsync(cancellationToken);
+        }
+        else
+        {
+            foreach (var ids in diff.RemovedIds.Chunk(IdsPerDelete))
+                await owned.Where(e => ids.Contains(e.WorkspaceGitChangeEntryId)).ExecuteDeleteAsync(cancellationToken);
+        }
+
+        db.WorkspaceGitChangeEntries.AddRange(diff.Added.Select(row => row.ToLegacyEntry(workspaceRepositoryId)));
     }
 
     private static void ApplyStatus(

@@ -33,7 +33,6 @@ public sealed partial class WorkspaceFeatureOperations(
     WorkspaceService workspaceService,
     WorkspacePullRequestService workspacePullRequestService,
     IWorkspaceGitChangesMonitoringPause gitChangesMonitoringPause,
-    IGitChangesAuditScheduler gitChangesAuditScheduler,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IOptions<WorkspaceOptions> workspaceOptions,
     GrayMoon.App.Services.Operations.RemovedContextApprovals removedContextApprovals,
@@ -259,8 +258,8 @@ public sealed partial class WorkspaceFeatureOperations(
             return FailCreate("WorkspaceStateNotCurrent", storedStateCheck.Error);
 
         // Build worktree paths from the already-persisted storage root. Do not call pathResolver
-        // inside the intent transaction: it opens a second AppDbContext and deadlocks SQLite
-        // against this write (and against WorkspaceGitChangesWriteQueue).
+        // inside the intent transaction: it opens a second AppDbContext, and a write through that one
+        // would wait for the write lease this transaction holds.
         if (string.IsNullOrWhiteSpace(workspace.ManagedFeatureStorageRoot))
             throw new InvalidOperationException(
                 "Feature storage root is not configured. Set it on the Settings page (or connect the Worker so the host user profile can be used as the default).");
@@ -378,7 +377,7 @@ public sealed partial class WorkspaceFeatureOperations(
         // watchers overflowed and git status read half-written trees whose result was thrown away (27,287 changed
         // paths in one repository, logs of 2026-11-25), on a machine where a git process costs over a second.
         // Released when the last worktree exists, and by the using on every other way out.
-        using var monitoringPause = gitChangesMonitoringPause.Pause(contextId.Value);
+        using var monitoringPause = gitChangesMonitoringPause.Pause(workspaceId, contextId.Value);
         // Set once the version stage has taken over: it then releases the hold on the Checkout syncs, not this method.
         var versionStageStarted = false;
         try
@@ -488,10 +487,10 @@ public sealed partial class WorkspaceFeatureOperations(
                 "Create", workspaceId, name, "SourceWorktrees", stageStart,
                 $"Sources={sourceRows.Count} MaxParallel={MaxParallel} Failed={anyFailure}");
 
-            // The worktrees that could be created exist. One scan starts their watchers and reads their state now,
-            // instead of at the next keepalive up to WatcherRenewalIntervalMinutes later.
+            // The worktrees that could be created exist. The end of the pause asks for one scan, which starts their
+            // watchers and reads their state now, instead of at the next keepalive up to
+            // WatcherRenewalIntervalMinutes later.
             monitoringPause.Dispose();
-            gitChangesAuditScheduler.Request(workspaceId, contextId, GitChangesAuditReason.FeatureCreated);
 
             await using (var finalizeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
             {
@@ -1575,7 +1574,7 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             // As in Create: no file watcher and no status scan of this context while worktrees are checked out into
             // it, then one scan when they exist. A Repair that has nothing to retry does not pause anything.
-            using var monitoringPause = gitChangesMonitoringPause.Pause(featureContextId.Value);
+            using var monitoringPause = gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value);
             var capabilities = (await capabilitiesResolver.GetAsync(info.WorkspaceId, cancellationToken)).ToRepositoryOperationCapabilities();
             using var gate = new SemaphoreSlim(MaxParallel);
             var done = 0;
@@ -1664,7 +1663,6 @@ public sealed partial class WorkspaceFeatureOperations(
             }
 
             monitoringPause.Dispose();
-            gitChangesAuditScheduler.Request(info.WorkspaceId, featureContextId, GitChangesAuditReason.FeatureCreated);
         }
 
         var ordered = results.OrderBy(r => r.WrId).Select(r => r.Result).ToList();
@@ -1762,7 +1760,7 @@ public sealed partial class WorkspaceFeatureOperations(
     {
         var featureName = info.FeatureName ?? "";
         var specialContextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(info.WorkspaceId, cancellationToken);
-        using var monitoringPause = gitChangesMonitoringPause.Pause(featureContextId.Value);
+        using var monitoringPause = gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value);
         await UninitializeCodeGraphAsync(info.WorkspaceId, featureContextId, progress, cancellationToken);
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -2162,6 +2160,7 @@ public sealed partial class WorkspaceFeatureOperations(
 
         // Every other writer of this context's projects and edges (Sync merges) takes the same gate, so the
         // lookup-then-insert below cannot race them on the unique (context, repository, name) index.
+        FeatureFinalizationCoordinator.RefuseInsideTransaction(db);
         using var projectionGate = finalizationCoordinator is null
             ? null
             : await finalizationCoordinator.AcquireProjectionAsync(contextId.Value, cancellationToken);

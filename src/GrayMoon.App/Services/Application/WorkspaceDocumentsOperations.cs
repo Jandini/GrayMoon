@@ -298,6 +298,8 @@ public sealed class WorkspaceDocumentsOperations(
         {
             using (TerminalSinkContext.Suppress())
             {
+                // A paused context is no error: the page shows a note, the stored state stays, and the end of the pause
+                // asks for a scan.
                 await gitChangesScanner.ScanWorkspaceAsync(workspaceId, contextId, cancellationToken, includeLineStats: true);
             }
 

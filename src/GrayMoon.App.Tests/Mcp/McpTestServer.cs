@@ -270,19 +270,25 @@ internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.I
 
     public Func<int, IReadOnlyCollection<int>?, Task>? OnScan { get; set; }
 
-    public Task ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
+    public GrayMoon.App.Services.GitChanges.GitChangesScanOutcome Outcome { get; set; } =
+        GrayMoon.App.Services.GitChanges.GitChangesScanOutcome.Scanned;
+
+    public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
         Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null, bool includeLineStats = false,
         int? repositoryId = null, bool persistImmediately = false) =>
         RunAsync(contextId, repositoryId is { } id ? [id] : null);
 
-    public Task ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
+    public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
         CancellationToken cancellationToken, bool persistImmediately = false) =>
         RunAsync(contextId, repositoryIds);
 
-    private Task RunAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds)
+    private async Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> RunAsync(
+        WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds)
     {
         lock (Scans)
             Scans.Add((contextId.Value, repositoryIds));
-        return OnScan?.Invoke(contextId.Value, repositoryIds) ?? Task.CompletedTask;
+        if (OnScan is { } onScan)
+            await onScan(contextId.Value, repositoryIds);
+        return Outcome;
     }
 }

@@ -173,14 +173,16 @@ public sealed class BatchLookupTests
         await using var provider = services.BuildServiceProvider();
         var scanner = new GitChangesWorkspaceScanner(
             provider.GetRequiredService<IServiceScopeFactory>(),
+            TestMonitoringPause.Create(),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = limit }),
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 
         var requested = repositoryIds.Take(6).ToList();
-        await scanner.ScanRepositoriesAsync(workspaceId, new WorkspaceFeatureContextId(1), requested, CancellationToken.None);
+        var outcome = await scanner.ScanRepositoriesAsync(workspaceId, new WorkspaceFeatureContextId(1), requested, CancellationToken.None);
 
         if (workerUnavailableReason is not null)
         {
+            Assert.Equal(GitChangesScanOutcome.WorkerUnavailable, outcome);
             Assert.Empty(clientProbe.ScannedRepositoryIds);
             return;
         }

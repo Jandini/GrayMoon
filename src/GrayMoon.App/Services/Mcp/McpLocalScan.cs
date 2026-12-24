@@ -19,7 +19,8 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
 
     /// <summary>
     /// Scans <paramref name="repositoryIds"/> (null: every repository of the context). False when the Worker cannot be
-    /// used or the scan did not finish in time; the stored state is then what it was, and never reads as clean.
+    /// used, the context is paused (GrayMoon creates or removes its folders) or the scan did not finish in time; the
+    /// stored state is then what it was, and never reads as clean.
     /// </summary>
     public async Task<bool> ScanAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
     {
@@ -31,11 +32,12 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
         try
         {
+            var outcome = GitChangesScanOutcome.Scanned;
             if (repositoryIds is null)
-                await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, persistImmediately: true);
+                outcome = await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, persistImmediately: true);
             else if (repositoryIds.Count > 0)
-                await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true);
-            return true;
+                outcome = await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true);
+            return outcome == GitChangesScanOutcome.Scanned;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -164,7 +164,7 @@ Choke points (registered in `Cli/Handlers/RunCommandHandler.cs`):
 App side:
 
 - A `GetGitChangeStatus` result with `ErrorCode = "PathUnderRemoval"` is expected, not an error (`GitStatusRefreshCoordinator`, `WorkspaceFeatureOperations`).
-- `IWorkspaceGitChangesMonitoringPause` (section 9A) only avoids pointless scans; the Worker broker is authoritative.
+- `IWorkspaceGitChangesMonitoringPause` (section 9A) keeps scans, audits and watcher renewal away from a context whose folders GrayMoon creates or removes; the scanner enforces it for every caller. It does not replace the claim: for what may touch a folder being removed, the Worker broker is authoritative.
 
 ---
 
@@ -434,7 +434,7 @@ EffectiveVersions started, not awaited: FeatureVersionStage.Start arms the final
 CodeGraph         when Create asked for an index: InitializeCodeGraphAsync (the definition switch is not required), then the watch (section 5F)
 ```
 
-- Worktree paths are built from the persisted `ManagedFeatureStorageRoot` with `WorkerPath.Combine`. Do not call the path resolver inside the intent transaction: it opens a second `AppDbContext` and deadlocks SQLite against this write and against `WorkspaceGitChangesWriteQueue`.
+- Worktree paths are built from the persisted `ManagedFeatureStorageRoot` with `WorkerPath.Combine`. Do not call the path resolver inside the intent transaction: it opens a second `AppDbContext`, and a write through that one would wait for the write lease this transaction holds (section 20, "SQLite writer rules").
 - Any failure after the intent commit lands in `NeedsRepair`; the failure write uses `CancellationToken.None`, so Abort still persists it.
 - `StoredStateCheck` (`SyncRepositoriesWithStaleStoredStateAsync`) exists because the seed copies stored Workspace state (projects, dependency levels, file statistics, incoming commits) into the Feature. A repository counts as changed when it has no stored commit, another commit, another branch, or another tag than the snapshot; a detached checkout that is not on a tag is compared by commit only. Repositories that agree cost nothing. The Sync of the changed ones never persists dependency levels from its partial graph (it recomputes from the stored edges). After it, the stored commit must equal the snapshot's; otherwise the checkout moved again and Create stops before any row is written.
 - `ParentPublication` (`PublishParentBranchesAsync`, `WorkspaceFeatureOperations.ParentPublication.cs`) exists because a pull request of the Feature goes to the parent branch, which must be on the remote (`PullRequestBaseResolver`). Candidates are the repositories with an `origin` whose current branch has no `refs/remotes/origin/<branch>`, and that `RepositoryOperationPolicy` lets be pushed (not on a tag, not read only, not archived). Without a candidate the stage sends no command. A remote-tracking ref counts as published without asking the remote (known limit: `docs/todo/defects/stale-parent-ref-counts-as-published.md`).
@@ -465,7 +465,7 @@ start check            EffectiveVersionStartCheck waits for the barrier ("Verify
 
 After the versions are written, still inside the barrier, the stage recomputes the context's dependency stats (`WorkspaceStateRecomputeScope.RecomputeDependencyStatsAsync`), so the badges compare against the new effective versions without waiting for the held GitVersion syncs. When the stage has ended, in this order: the hold is released, the barrier is disposed, `ContextSynced` is sent once. A Worker or registry that cannot answer is logged and nothing fails; the next recompute or operation start resolves the versions. Until then the version column of the new Feature is empty, as it already is for a repository whose own GitVersion is still pending. A Create that fails before the stage releases the hold itself. A host without the `FeatureVersionStage` service (unit tests of the synchronous order) resolves the versions inside Create as before.
 
-Repair (`repair-feature`) re-runs worktree create only for `Pending` / `NeedsRepair` rows, keeps `Ready` rows and re-seeds idempotently. While it retries worktrees it pauses Git Changes monitoring of the context and requests one `FeatureCreated` audit afterwards, as Create does; a Repair with nothing to retry pauses nothing. Rollback (`rollback-feature`) refuses dirty repositories, removes Sources first and the root last, non-force. After the rows are deleted it sends `CleanupFeatureFolder` (`onlyIfMarked: false`) for the Feature root, so a folder that still holds non-worktree files (`codegraph.json`, `.codegraph`) is deleted or marked pending deletion and a later Create with the same name is not refused with "folder exists". A cleanup that cannot run does not fail the rollback.
+Repair (`repair-feature`) re-runs worktree create only for `Pending` / `NeedsRepair` rows, keeps `Ready` rows and re-seeds idempotently. While it retries worktrees it pauses Git Changes monitoring of the context, as Create does, and the end of the pause requests the audit (section 9A); a Repair with nothing to retry pauses nothing. Rollback (`rollback-feature`) refuses dirty repositories, removes Sources first and the root last, non-force. After the rows are deleted it sends `CleanupFeatureFolder` (`onlyIfMarked: false`) for the Feature root, so a folder that still holds non-worktree files (`codegraph.json`, `.codegraph`) is deleted or marked pending deletion and a later Create with the same name is not refused with "folder exists". A cleanup that cannot run does not fail the rollback.
 
 ### 5D. Feature removal internals and pending-delete cleanup
 
@@ -798,14 +798,15 @@ The App keeps the watchers alive and verified with two independent loops. Neithe
 
 **Keeper (`GitChangesWatcherKeeper`, no git).** Ticks every `WatcherRenewalIntervalMinutes` (default 3, clamped below the idle grace) and sends one `EnsureGitChangesWatchers` batch per context for every context of every active workspace. It runs at most `WatcherKeeperMaxParallelContexts` contexts at once, gives each call its own timeout (`WatcherEnsureTimeoutSeconds`, never more than half the interval), isolates failures per context, skips a context paused for removal, and warns once when the cadence would leave fewer than two attempts inside the Worker idle grace. Lateness is measured per tick against a re-anchored schedule, so one long suspend (sleep and resume) is reported once. Skipped quietly: `Missing` and `UnderRemoval` repositories. `Created` and `Recovered` need nothing from the App because the Worker queues its own refresh; `Degraded` is logged at Information. The tick does nothing while the Worker is not `Online`.
 
-**Audit (`GitChangesAuditScheduler`, a real status scan).** One scan per context through the existing scanner and write queue, single-flight and coalesced per context (a request while an audit that started within 5 s is running, or right after one started, is answered by it; a later request queues exactly one more run), at most `WatcherAuditMaxParallelContexts` (default 2) at a time across the App, each under `WatcherAuditTimeoutSeconds` (default 900). It runs:
+**Audit (`GitChangesAuditScheduler`, a real status scan).** One scan per context through the existing scanner and write queue, single-flight and coalesced per context (a request while an audit that started within 5 s is running, or right after one started, is answered by it; a later request queues exactly one more run; an audit that the monitoring pause stopped answers nothing, so it clears its start time and a request collapsed into it runs once more), at most `WatcherAuditMaxParallelContexts` (default 2) at a time across the App, each under `WatcherAuditTimeoutSeconds` (default 900). It runs:
 
 - every `WatcherAuditIntervalMinutes` (default 5), contexts staggered by 2 s, for active workspaces and unpaused contexts only;
 - after a Worker reconnect: the keeper renews first, then requests the audit. Repeated `Online` reports (an `Online` after an `Online`, or within 5 s of a reconnect run) produce one renewal pass and one audit per context;
 - when an Ensure response carries a different Worker instance id than the last one seen for that context (a Worker restart that raised no `Online` event);
-- on cold activation of a workspace, for its Feature contexts. The special Workspace context is scanned by the page warm-up (`WorkspaceGitChangesActivation`, with line stats and the overlay), so it is not scanned twice.
+- on cold activation of a workspace, for its Feature contexts. The special Workspace context is scanned by the page warm-up (`WorkspaceGitChangesActivation`, with line stats and the overlay), so it is not scanned twice;
+- when the last monitoring pause of a context ends (section 9A).
 
-Audits skip a context that is paused, a workspace that is no longer active, and a Worker that is not `Online`. A change a watcher missed is therefore repaired within the audit interval (about 5 minutes), not within the old 3 minute polling.
+Audits skip a context that is paused, a workspace that is no longer active, a Worker that is not `Online`, and a context that no longer exists. A change a watcher missed is therefore repaired within the audit interval (about 5 minutes), not within the old 3 minute polling.
 
 Logs (`[GCDiag]`): `ensure watchers` (per context, Information when something was created, recovered or degraded, otherwise Debug), `keeper tick late`, `audit start` / `audit end` / `audit timed out`, `Worker instance changed`, `Worker connection state changed`.
 
@@ -836,6 +837,8 @@ The Worker can push a fresh snapshot without waiting for an explicit page reques
 
 The App validates version ordering and persists through the single write queue.
 
+Of the snapshots waiting in the queue for one checkout (Workspace, repository and path) only the one with the highest version is stored. It keeps the place in the line of the one it replaces, the `EnqueueAndWaitAsync` callers of the replaced ones complete when it is stored (and fail when storing it fails), and at shutdown the callers of everything still waiting are cancelled.
+
 The queue's reader (`WorkspaceGitChangesWriteQueue.ExecuteAsync`) ends only when the host stopping token is cancelled. An `OperationCanceledException` from anything else while one snapshot is handled (a timeout inside the handler, for example) cancels that snapshot's `EnqueueAndWaitAsync` caller, is logged as a warning, and the reader goes on with the next snapshot.
 
 After a snapshot commits, `GitChangesSnapshotPushHandler` publishes to `IWorkspaceGitChangesNotifier`, the in-process singleton fan-out for persisted snapshot changes, next to the `ContextGitChangesUpdated` SignalR broadcast. Unlinking repositories from a Workspace publishes too, with the all-contexts sentinel. Circuit-side consumers such as the Changes nav dot subscribe to it instead of opening their own hub connection.
@@ -848,7 +851,25 @@ Worker: `IGitChangesRefreshSuppressor.BeginExternalRepositoryMutation(repoPath)`
 - Closing the last scope schedules exactly one debounced refresh, and only if a watcher event was seen.
 - Not suppressed: manual `RefreshNowAsync`, stage, unstage and commit.
 
-App: `IWorkspaceGitChangesMonitoringPause` makes the keeper and the audit scheduler skip a Feature context while Remove Feature or Roll back deletes its worktrees, and while Create Feature checks them out (from the moment the context is stored until the last worktree exists). A watcher that starts during a checkout overflows, and its status scan reads a half-written tree whose result is thrown away. When Create Feature releases the pause it requests one audit (`GitChangesAuditReason.FeatureCreated`), which starts the watchers and reads the state at once instead of at the next keeper tick. Ref-counted per context id; the special Workspace context is never paused.
+App: `IWorkspaceGitChangesMonitoringPause` holds the contexts whose folders GrayMoon is creating or removing. A watcher that starts during a checkout overflows, and its status scan reads a half-written tree whose result is thrown away. The holders:
+
+| Holder | Paused | For |
+|---|---|---|
+| Create Feature | The new context | From the moment it is stored until the last worktree exists |
+| Repair Feature, when it has checkouts to retry | That context | While they run |
+| Remove Feature | That context | The whole removal, until the Feature's rows are gone |
+| Roll back | That context | The whole rollback |
+| Removing repositories from a Workspace, or the Workspace (`WorkspaceRepositoryDetacher`) | Every context of it, the Workspace context included | From the detach until the rows are deleted (section 5E) |
+
+Pauses are ref-counted per context id. While a context is paused:
+
+- `GitChangesWorkspaceScanner` sends no `GetGitChangeStatus` for it, whoever asks. It checks before it resolves the repositories and again for each repository directly before its command; commands already sent finish. It answers `GitChangesScanOutcome.Paused` (the other outcomes are `Scanned` and `WorkerUnavailable`) and writes one Information line.
+- The keeper renews no watcher and the audit scheduler runs no audit for it.
+- A line-count request that arrives while a Workspace line-count refresh runs is remembered, and made again when the refresh ends if the refresh could not scan that context.
+- `McpLocalScan` answers that local Git was not read, so `gm_workspace_status` with `refresh` says that it shows the stored state.
+- Git Changes and Documents show the note "GrayMoon is creating or removing these folders; status appears when it is done" for a paused Feature (`Components/GitChanges/PausedContextNote.razor`, never for the Workspace context). The Git Changes Refresh button then does nothing; the Documents Refresh still refreshes the list of documents.
+
+When the last pause of a context ends, for whatever reason, the pause itself requests its audit (`GitChangesAuditReason.PauseEnded`), which starts the watchers and reads the state at once instead of at the next keeper tick. No holder requests it. `Changed` is raised when a context becomes paused or stops being paused.
 
 ---
 
@@ -1187,7 +1208,9 @@ When adding a new operation:
 
 SQLite writer rules:
 
-- Every connection has `busy_timeout=5000`, `foreign_keys=ON` and `synchronous=NORMAL` (`SqliteConnectionPragmasInterceptor`); the connection string sets `Cache=Shared`, `Default Timeout=5`, `Foreign Keys=True`; startup sets WAL and `synchronous=NORMAL`.
+- Every connection has `busy_timeout=5000`, `foreign_keys=ON` and `synchronous=NORMAL` (`SqliteConnectionPragmasInterceptor`); the connection string sets `Default Timeout=5` and `Foreign Keys=True` and no shared cache; startup sets WAL and `synchronous=NORMAL`.
+- Writers wait for each other in one first-in-first-out line (`DatabaseWriteGate`); every write of an `AppDbContext` takes its lease by itself, and after startup SQLite refuses a write without it. A wait ends after 30 seconds with an error that names the holder. The rules are in 03, "Write discipline (one write lease)".
+- Take other locks before the write, never write through a second context inside a transaction, and keep transactions short: no Worker, git, network or hub call while one is open.
 - Keep Worker, git and HTTP work parallel, and give each parallel task its own factory context, or collect results and persist once. Never share an `AppDbContext` across tasks and never capture a circuit `AppDbContext` in `Task.Run`, `WorkspaceOperationRunner` or `BackgroundJobService` closures.
 - Mutate, then one `SaveChanges`; never `SaveChanges` in a loop.
 

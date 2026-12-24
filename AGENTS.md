@@ -131,6 +131,31 @@ DI scope. That means:
    a service that is never fanned out is fine and does not need to change - do not
    rewrite working call sites that do not match rule 2 or 3 just to be thorough.
 
+### One writer at a time
+
+Every write of an `AppDbContext` waits for one write lease
+(`Data/DatabaseWriteGate.cs`, taken by `DatabaseWriteInterceptor`); a
+transaction holds it until it ends, and every other write of the App waits
+meanwhile. Callers do not take it. Do not add a retry or a longer timeout for a
+failed write.
+
+- **Short transactions.** Load, compute and call others (Worker, git, network,
+  hub) outside the transaction; inside it only read what the decision needs, and
+  write. Do not save on a context while a query on it is still being read:
+  SQLite refuses that when another writer committed in between, and no lease
+  helps. Open every explicit transaction with `using`.
+- **Lock order.** Take any other lock first, the lease second, and never open a
+  second context to write while holding the lease: that write waits for itself
+  and fails after 30 seconds. The projection gate comes before the transaction
+  and is refused inside one.
+- **No write around the lease.** After startup SQLite refuses it
+  (`query_only`), so raw ADO.NET writes do not work.
+- A test of the lease or of writers waiting uses a WAL database file with the
+  App's options; in-memory test databases have no lease.
+
+Details: `docs/architecture/03-data-model-and-persistence.md`, "Write
+discipline (one write lease)".
+
 ### Read, decide, save: another writer may be first
 
 A second defect of the same family (2026-11-26, Return to Default failed with

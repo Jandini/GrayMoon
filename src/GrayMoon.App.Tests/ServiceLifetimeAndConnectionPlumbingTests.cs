@@ -323,8 +323,9 @@ public sealed class WorkspaceGitChangesWriteQueueReaderTests
         await queue.StartAsync(CancellationToken.None);
         try
         {
-            var first = queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification { Snapshot = null! });
-            var second = queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification { Snapshot = null! });
+            // Two repositories: of two snapshots of one checkout only the newer would be handled.
+            var first = queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification { RepositoryId = 1, Snapshot = null! });
+            var second = queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification { RepositoryId = 2, Snapshot = null! });
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(30)));
 
