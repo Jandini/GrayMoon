@@ -141,7 +141,7 @@ public sealed class WorkAuthorizationPageTests
 
         Assert.Contains("Waiting for your decision", html);
         Assert.Contains("Commit and push in a Feature", html);
-        Assert.Contains("Claude Code on this computer", html);
+        Assert.Contains("Claude Code</span>", html);
         var facts = html.IndexOf(
             "Operations: commit, push and open pull requests\nWorkspace: test-ws\nFeature: orders\nBranch: orders\nRepositories (2): graymoon-api, graymoon-web<",
             StringComparison.Ordinal);
@@ -188,7 +188,7 @@ public sealed class WorkAuthorizationPageTests
         Assert.Equal((WorkAuthorizationState.Approved, f.Clock.GetUtcNow() + TimeSpan.FromDays(3)), (approved.State, approved.ExpiresAt));
         var html = await f.Page.HtmlWhenAsync(h => h.Contains("allowed until", StringComparison.Ordinal));
         Assert.Contains("not used yet", html);
-        Assert.Contains("Claude Code on this computer", html);
+        Assert.Contains("Claude Code</span>", html);
         Assert.Contains("orders", html);
         Assert.DoesNotContain("Waiting for your decision", html);
 

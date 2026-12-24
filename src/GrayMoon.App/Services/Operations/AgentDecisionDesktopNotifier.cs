@@ -10,7 +10,8 @@ namespace GrayMoon.App.Services.Operations;
 /// <summary>
 /// Sends one Windows notification for every request of an agent that starts to wait for a person: a one-time approval, a
 /// merge authorization or a work authorization (<see cref="AgentDecisionCard.Project"/>, the same as the corner cards).
-/// Clicking it opens the Agents page of that Workspace; the decision is made in GrayMoon, never in the notification.
+/// Clicking it brings GrayMoon to the front and opens no page: the request card is there on every page. The decision is made in GrayMoon, never in the notification.
+/// Desktop shows it only while GrayMoon is in the tray, and drops it otherwise: the corner card is there then.
 /// <para>
 /// The stores raise <c>Changed</c> inside a write, so a change only signals the one loop here, which reads what waits and
 /// announces the ids it has not announced. Nothing is read or counted as announced while no GrayMoon.Desktop is connected
@@ -128,9 +129,9 @@ public sealed class AgentDecisionDesktopNotifier(
 
     private DesktopNotification ToNotification(AgentDecisionCard card) => new(
         card.Id,
-        "An agent waits for your decision",
-        $"{card.Title}\n{card.Place} - {card.Client}",
+        card.Title,
+        $"{card.Place}\n{card.Client}",
         DesktopNotificationSeverity.Warning,
-        $"workspaces/{card.WorkspaceId}/ai-operations",
-        timeProvider.GetUtcNow());
+        NavigationPath: null,
+        CreatedAt: timeProvider.GetUtcNow());
 }
