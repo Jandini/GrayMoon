@@ -74,7 +74,7 @@ public sealed class McpOperations
         _coordinator.Changed += OnOperationChanged;
     }
 
-    public static OperationActor Actor(McpCaller caller) => OperationActor.McpGrant(caller.GrantId, caller.ClientId);
+    public static OperationActor Actor(McpCaller caller) => OperationActor.McpGrant(caller.GrantId, McpClients.NameOf(caller.ClientId));
 
     /// <summary>SHA-256 of the intent and the arguments (keys sorted, <c>idempotencyKey</c> and <c>waitMs</c> left out).</summary>
     public static string Fingerprint(string intent, IDictionary<string, JsonElement>? arguments)

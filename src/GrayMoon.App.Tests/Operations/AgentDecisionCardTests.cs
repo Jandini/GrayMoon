@@ -118,6 +118,18 @@ public sealed class AgentDecisionCardTests
     }
 
     [Fact]
+    public async Task A_closed_up_card_names_the_client_in_the_muted_color_on_the_line_under_the_place()
+    {
+        await using var f = await AgentDecisionTestContext.CreateAsync();
+        await f.RequestApprovalAsync(f.A);
+        await using var cards = await RenderCardsAsync(f);
+
+        Assert.Matches(
+            @"<div class=""gm-callout__text""[^>]*>test-ws / orders</div>\s*<div class=""gm-callout__text text-muted""[^>]*>Claude Code</div>",
+            await cards.HtmlAsync());
+    }
+
+    [Fact]
     public async Task Cards_that_are_gone_no_longer_count_in_the_corner()
     {
         await using var f = await AgentDecisionTestContext.CreateAsync();

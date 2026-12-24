@@ -26,6 +26,7 @@ public sealed record McpCaller(int GrantId, string ClientId, McpCapabilities Cap
 }
 
 /// <summary>A grant as the UI lists it. Never carries the token or its hash.</summary>
+/// <param name="Name">The client's display name (<see cref="McpClients.NameOf"/>), whatever name is stored.</param>
 public sealed record McpGrantSummary(
     int GrantId,
     string ClientId,
@@ -86,7 +87,7 @@ public sealed class McpGrantStore(
         var row = new McpGrant
         {
             ClientId = client.Id,
-            Name = $"{client.DisplayName} on this computer",
+            Name = client.DisplayName,
             TokenHash = McpToken.Hash(token),
             Capabilities = (int)capabilities,
             MaxCapabilities = (int?)max,
@@ -247,7 +248,8 @@ public sealed class McpGrantStore(
         return trimmed.Length <= max ? trimmed : trimmed[..max];
     }
 
+    // The name comes from the client, not from the row: a grant made by an earlier version has an older name stored.
     private static McpGrantSummary ToSummary(McpGrant g) => new(
-        g.McpGrantId, g.ClientId, g.Name, (McpCapabilities)g.Capabilities, g.CreatedAt, g.RevokedAt,
+        g.McpGrantId, g.ClientId, McpClients.NameOf(g.ClientId), (McpCapabilities)g.Capabilities, g.CreatedAt, g.RevokedAt,
         g.LastSeenAt, g.LastClientName, g.LastClientVersion, (McpCapabilities?)g.MaxCapabilities);
 }

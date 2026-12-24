@@ -20,7 +20,7 @@ namespace GrayMoon.App.Tests.Operations;
 /// <summary>Two Workspaces with a Feature each, one connected client, MCP on, and the stores an agent's requests go to.</summary>
 internal sealed class AgentDecisionTestContext : IAsyncDisposable
 {
-    public const string Client = "Claude Code on this computer";
+    public const string Client = "Claude Code";
 
     private readonly SyncStateTestContext _context;
     private readonly AsyncServiceScope _scope;

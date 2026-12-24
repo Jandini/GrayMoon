@@ -79,6 +79,49 @@ public sealed class AiOperationsTests : IAsyncLifetime
     private static OperationRepositoryProgress CiRow(string name, int passed = 0, int failed = 0, int running = 0) =>
         OperationRepositoryProgress.Checks(name, null, "aaa", passed, failed, running);
 
+    /// <summary>Regression (2026-12-25): what ran, waited for CI or was held by a client said "claude", its requests "Claude Code on this computer".</summary>
+    [Theory]
+    [InlineData("claude", "Claude Code")]
+    [InlineData("codex", "Codex")]
+    [InlineData("cursor", "Grok Build (Cursor)")]
+    public void A_client_has_its_display_name_in_operations_and_CI_waits(string clientId, string name)
+    {
+        var caller = new McpCaller(7, clientId, McpCapabilities.Read);
+        using var call = _ciWaits.Begin(caller, WorkspaceId, ContextA.Value, [CiRow("web", running: 1)]);
+
+        // The id decides who may cancel: it stays the grant's.
+        Assert.Equal(
+            (name, new OperationActor(OperationOrigin.Mcp, "grant:7", name)),
+            (Assert.Single(_ciWaits.List()).ClientLabel, McpOperations.Actor(caller)));
+    }
+
+    /// <summary>Regression (2026-12-25): a grant made before the change has "... on this computer" stored, and is not migrated.</summary>
+    [Fact]
+    public async Task A_grant_has_the_display_name_of_its_client_also_when_an_older_name_is_stored()
+    {
+        var grants = new McpGrantStore(_factory, _clock);
+        var (old, _) = await grants.CreateAsync("cursor", McpCapabilities.Default);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.McpGrants.ExecuteUpdateAsync(s => s.SetProperty(g => g.Name, "Cursor on this computer"));
+        using var controls = Controls();
+
+        var view = await controls.LoadAsync();
+        Assert.Equal("Grok Build (Cursor)", view.ClientName(old.GrantId));
+
+        Assert.True(await grants.RevokeAsync(old.GrantId));
+        view = await controls.LoadAsync();
+        Assert.Equal("a client whose access was revoked", view.ClientName(old.GrantId));
+    }
+
+    [Fact]
+    public async Task A_new_grant_is_stored_with_the_display_name_of_its_client()
+    {
+        var (created, _) = await new McpGrantStore(_factory, _clock).CreateAsync("claude", McpCapabilities.Default);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(("Claude Code", "Claude Code"), (created.Name, (await db.McpGrants.SingleAsync()).Name));
+    }
+
     /// <summary>
     /// Regression (2026-12-22): an agent waited minutes for CI through gm_ci while GrayMoon showed no activity. The wait
     /// is listed, lights the dot of its own Workspace as running, and is no operation.
