@@ -536,8 +536,9 @@ li:has(> .workspace-feature-selector__repo-item:disabled) {
     width: max-content;
     min-width: 11rem;
     max-width: none;
-    /* Cap at 8 rows; taller lists scroll inside the panel. */
-    max-height: calc(8 * 2rem);
+    /* Folder rows are 2rem. The list grows with the app window and stops at one third of
+       its height, so a taller window shows more folders before the thin scrollbar appears. */
+    max-height: calc(100vh / 3);
     overflow-x: hidden;
     overflow-y: auto;
     /* No scrollbar-gutter. A stable gutter is an empty strip beside a max-content
@@ -568,37 +569,33 @@ li:has(> .workspace-feature-selector__repo-item:disabled) {
     left: 0;
 }
 
-/* Gray, auto-width scrollbars for menus that scroll (matches tree / table scrollbars). */
+/* Gray, auto-width scrollbars for menus that scroll (matches tree / table scrollbars).
+   The folder lists use gm-thin-scrollbar instead. */
 .workspace-feature-selector__menu,
-.workspace-feature-selector__ws-features-submenu,
-.workspace-feature-selector__dir-menu {
+.workspace-feature-selector__ws-features-submenu {
     scrollbar-width: auto;
     scrollbar-color: #5a5a5a var(--bg-card, #252526);
 }
 
 .workspace-feature-selector__menu::-webkit-scrollbar,
-.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar,
-.workspace-feature-selector__dir-menu::-webkit-scrollbar {
+.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar {
     width: 8px;
     height: 8px;
 }
 
 .workspace-feature-selector__menu::-webkit-scrollbar-track,
-.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-track,
-.workspace-feature-selector__dir-menu::-webkit-scrollbar-track {
+.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-track {
     background: var(--bg-card, #252526);
 }
 
 .workspace-feature-selector__menu::-webkit-scrollbar-thumb,
-.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-thumb,
-.workspace-feature-selector__dir-menu::-webkit-scrollbar-thumb {
+.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-thumb {
     background: #5a5a5a;
     border-radius: 4px;
 }
 
 .workspace-feature-selector__menu::-webkit-scrollbar-thumb:hover,
-.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-thumb:hover,
-.workspace-feature-selector__dir-menu::-webkit-scrollbar-thumb:hover {
+.workspace-feature-selector__ws-features-submenu::-webkit-scrollbar-thumb:hover {
     background: #6a6a6a;
 }
 
