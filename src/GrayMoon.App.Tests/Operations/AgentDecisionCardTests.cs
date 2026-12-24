@@ -87,6 +87,20 @@ public sealed class AgentDecisionCardTests
         Assert.Equal("Beta / " + new string('f', 57) + "...", Assert.Single(await ProjectAsync(f)).Place);
     }
 
+    /// <summary>
+    /// Regression (2026-12-24): a closed-up card put the Workspace, Feature and client on one dashed line, and that
+    /// line's width pushed the close button off the top-right corner. Opened, the same card kept the button there.
+    /// </summary>
+    [Fact]
+    public void A_wrapping_callout_keeps_its_close_button_on_the_first_row()
+    {
+        var css = File.ReadAllText(Path.Combine(Conventions.ConventionSource.AppDirectory, "wwwroot", "css", "messages.css"))
+            .ReplaceLineEndings("\n");
+
+        Assert.Contains(".gm-callout__body {\n    flex: 1 1 0%;\n    min-width: 0;", css);
+        Assert.DoesNotContain(".gm-callout__body {\n    flex: 1 1 auto;", css);
+    }
+
     [Fact]
     public async Task A_closed_up_card_leaves_out_the_text_of_the_request()
     {
@@ -152,7 +166,9 @@ public sealed class AgentDecisionCardTests
         var closed = await cards.HtmlWhenAsync(h => h.Contains(Review, StringComparison.Ordinal));
         Assert.Contains("Commit and push in a Feature", closed);
         Assert.Contains("30 min left", closed);
-        Assert.Contains($"Beta / billing - {AgentDecisionTestContext.Client}", closed);
+        Assert.Contains(">Beta / billing</div>", closed);
+        Assert.Contains($">{AgentDecisionTestContext.Client}</div>", closed);
+        Assert.DoesNotContain($"Beta / billing - {AgentDecisionTestContext.Client}", closed);
         Assert.DoesNotContain("I need this to finish", closed);
         Assert.DoesNotContain("Approve...", closed);
         Assert.Equal(1, f.Tab.GetRequiredService<MessageCornerService>().FixedCount);
