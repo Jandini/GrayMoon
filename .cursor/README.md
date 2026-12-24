@@ -26,6 +26,6 @@ This folder contains rules and instructions for Cursor when working on this repo
 | `no-commit-or-push.mdc` | No commit or push without an explicit request; propose a commit message instead |
 | `gray-unchecked-checkbox-radio.mdc` | New checkboxes and radios use `form-check-input-gray` so they are gray until checked |
 
-The rule for the "Recent GrayMoon changes" list in the Desktop `HISTORY.md` is in the workspace root (`.cursor/rules/update-desktop-history.mdc`); `AGENTS.md` has a summary.
+The rule for the change history in `GrayMoon.Desktop/.history/` is in the workspace root (`.cursor/rules/update-desktop-history.mdc`); `AGENTS.md` has a summary.
 
 The same conventions are described in more detail in `AGENTS.md` in the repository root. The architecture (current state only) is in `docs/architecture/`; update the relevant file there in the same change as the behavior.

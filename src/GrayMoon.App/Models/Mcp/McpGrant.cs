@@ -1,7 +1,7 @@
 namespace GrayMoon.App.Models.Mcp;
 
 /// <summary>
-/// One agent client's permission to use GrayMoon over MCP on this machine ("Claude Code on this computer"). The
+/// One agent client's permission to use GrayMoon over MCP on this machine. The
 /// bearer token is shown once when the grant is made; only its SHA-256 hash is stored. A grant covers the Workspaces
 /// whose MCP switch is on (<see cref="Workspace.McpEnabled"/>) and only the capabilities it was given.
 /// </summary>
@@ -12,7 +12,7 @@ public sealed class McpGrant
     /// <summary>The client this grant is for: <c>claude</c>, <c>codex</c> or <c>cursor</c> (<see cref="Services.Mcp.McpClients"/>); a grant of any other client is refused.</summary>
     public string ClientId { get; set; } = string.Empty;
 
-    /// <summary>Display name, for example "Claude Code on this computer".</summary>
+    /// <summary>The client's display name when the grant was made, for example "Claude Code". Older rows have " on this computer" after it; the UI shows the name of <see cref="ClientId"/>.</summary>
     public string Name { get; set; } = string.Empty;
 
     /// <summary>Lower-case hex SHA-256 of the token. Unique.</summary>

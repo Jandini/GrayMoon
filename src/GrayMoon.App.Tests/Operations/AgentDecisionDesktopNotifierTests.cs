@@ -32,7 +32,7 @@ public sealed class AgentDecisionDesktopNotifierTests
     }
 
     [Fact]
-    public async Task Each_new_request_is_announced_once_with_the_Agents_page_of_its_Workspace()
+    public async Task Each_new_request_is_announced_once_and_opens_no_page()
     {
         await using var f = await AgentDecisionTestContext.CreateAsync();
         using var notifier = await StartAsync(f);
@@ -47,9 +47,10 @@ public sealed class AgentDecisionDesktopNotifierTests
         var sent = await SentWhenAsync(f, 3);
 
         Assert.Equal([approval.ApprovalId, merge.AuthorizationId, work.AuthorizationId], sent.Select(n => n.Id));
-        Assert.Equal([$"workspaces/{f.A.WorkspaceId}/ai-operations", $"workspaces/{f.B.WorkspaceId}/ai-operations", $"workspaces/{f.B.WorkspaceId}/ai-operations"],
-            sent.Select(n => n.NavigationPath));
-        Assert.Equal($"Commit and push in a Feature\nBeta / billing - {AgentDecisionTestContext.Client}", sent[2].Message);
+        Assert.All(sent, n => Assert.Null(n.NavigationPath));
+        Assert.Equal(["Remove Feature", "Merge Feature", "Commit and push in a Feature"], sent.Select(n => n.Title));
+        Assert.Equal(["test-ws / orders\nClaude Code", "Beta / billing\nClaude Code", "Beta / billing\nClaude Code"], sent.Select(n => n.Message));
+        Assert.DoesNotContain(sent, n => $"{n.Title}\n{n.Message}".Contains(" - ", StringComparison.Ordinal));
         Assert.DoesNotContain(sent, n => n.Message.Contains("agent text", StringComparison.Ordinal) || n.Message.Contains("agent note", StringComparison.Ordinal));
         await notifier.StopAsync(CancellationToken.None);
     }
@@ -168,8 +169,8 @@ public sealed class AgentDecisionDesktopNotifierTests
         await f.RequestWorkAsync(f.B);
 
         var message = Assert.Single(await SentWhenAsync(f, 1)).Message;
-        Assert.StartsWith("Commit and push in a Feature\n", message);
-        Assert.EndsWith($" - {AgentDecisionTestContext.Client}", message);
+        Assert.EndsWith($"\n{AgentDecisionTestContext.Client}", message);
+        Assert.Equal(2, message.Split('\n').Length);
         Assert.InRange(message.Length, 1, 255);
         await notifier.StopAsync(CancellationToken.None);
     }

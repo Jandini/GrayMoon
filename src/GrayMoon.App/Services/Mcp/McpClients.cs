@@ -24,4 +24,7 @@ public static class McpClients
 
     public static McpClientInfo? Find(string? id) =>
         All.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.Ordinal));
+
+    /// <summary>The one name a person reads for a client, everywhere; the id itself for a client GrayMoon does not know.</summary>
+    public static string NameOf(string id) => Find(id)?.DisplayName ?? id;
 }

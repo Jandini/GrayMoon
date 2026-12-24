@@ -69,7 +69,7 @@
             @if (Confirming)
             {
                 <span class="ai-op-tile__confirm">Allow this for @LifetimeText(Lifetime)?</span>
-                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => Confirming = false">Cancel</button>
+                <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" @onclick="() => SetConfirmingAsync(false)">Cancel</button>
                 <button type="button" class="btn btn-danger text-nowrap" disabled="@Busy" @onclick="() => DecideAsync(() => Controls.ApproveWorkAsync(asked.AuthorizationId, Lifetime))">Yes, approve</button>
             }
             else
@@ -84,7 +84,7 @@
                     </select>
                 </label>
                 <button type="button" class="btn btn-outline-secondary text-nowrap" disabled="@Busy" title="Refuses only this request; other AI work goes on" @onclick="() => DecideAsync(() => Controls.DenyWorkAsync(asked.AuthorizationId))">Deny</button>
-                <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => Confirming = true">Approve...</button>
+                <button type="button" class="btn btn-primary text-nowrap" disabled="@Busy" @onclick="() => SetConfirmingAsync(true)">Approve...</button>
             }
         </div>
     }

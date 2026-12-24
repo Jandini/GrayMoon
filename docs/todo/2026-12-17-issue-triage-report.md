@@ -289,7 +289,7 @@ These are not fixed in this round. They are covered in separate documents:
 
 ## Recommended course of action
 
-Order: fix wrong behavior first (small, contained, testable), then the shared models, then the MCP redesign. The MCP redesign should **absorb** the fixes, not be blocked by them. Each fix ships with a regression test that fails on the old code, an architecture-document update, and a `Recent GrayMoon changes` bullet in `GrayMoon.Desktop/HISTORY.md`.
+Order: fix wrong behavior first (small, contained, testable), then the shared models, then the MCP redesign. The MCP redesign should **absorb** the fixes, not be blocked by them. Each fix ships with a regression test that fails on the old code, an architecture-document update, and a history entry file in `GrayMoon.Desktop/.history/`.
 
 ### Phase 1 - Correctness fixes (small, independent, about 1-2 days each)
 
