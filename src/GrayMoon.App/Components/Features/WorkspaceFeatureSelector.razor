@@ -85,7 +85,7 @@
                 }
                 @if (!IsToolLaunchLocked(tool.Id) && _openToolMenuId == tool.Id && _repositories.Count > 0)
                 {
-                    <ul class="dropdown-menu show shadow workspace-feature-selector__dir-menu workspace-feature-selector__tool-menu"
+                    <ul class="dropdown-menu show shadow workspace-feature-selector__dir-menu workspace-feature-selector__tool-menu gm-thin-scrollbar"
                         role="menu">
                         @RepositoryMenuItems(tool)
                     </ul>
@@ -429,7 +429,7 @@
                     <span class="workspace-feature-selector__repo-chevron" aria-hidden="true">
                         <i class="bi bi-chevron-right"></i>
                     </span>
-                    <ul class="dropdown-menu show shadow workspace-feature-selector__dir-menu workspace-feature-selector__repo-submenu" role="menu">
+                    <ul class="dropdown-menu show shadow workspace-feature-selector__dir-menu workspace-feature-selector__repo-submenu gm-thin-scrollbar" role="menu">
                         @RepositoryMenuItems(tool)
                     </ul>
                 </div>
