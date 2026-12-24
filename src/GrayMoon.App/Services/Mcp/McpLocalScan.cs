@@ -12,6 +12,7 @@ namespace GrayMoon.App.Services.Mcp;
 public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBridge worker)
 {
     /// <summary>The longest a read waits for the scan; what was stored by then is answered.</summary>
+    // Must stay below DatabaseWriteGate.WaitLimit: a scan whose write waits in line ends here as "not read", not as a failed write.
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
     /// <summary>What a result suggests for a repository that is still unknown: start the Worker, or simply ask again.</summary>

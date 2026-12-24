@@ -53,6 +53,29 @@ public sealed class HumanOnlyDecisionConventionTests
         Assert.Equal([typeof(GrayMoon.App.Services.Jobs.OperationCoordinator).FullName!], FindCallers(typeof(Workspace).Assembly, [RevokeForHumanCancel]));
     }
 
+    /// <summary>
+    /// These block their thread until a person's hold is stored. A page calls <c>RequestCancelAsync</c> or
+    /// <c>PlaceAsync</c>: on a circuit the wait can be for a transaction of that circuit (<c>HoldOnThePageThreadTests</c>).
+    /// </summary>
+    [Fact]
+    public void No_page_code_calls_the_blocking_form_of_a_cancel_or_a_hold()
+    {
+        MethodBase[] blocking =
+        [
+            typeof(GrayMoon.App.Services.Jobs.OperationCoordinator).GetMethod(nameof(GrayMoon.App.Services.Jobs.OperationCoordinator.RequestCancel))!,
+            typeof(GrayMoon.Application.Operations.IOperationCoordinator).GetMethod(nameof(GrayMoon.Application.Operations.IOperationCoordinator.RequestCancel))!,
+            typeof(OperationHoldStore).GetMethod(nameof(OperationHoldStore.Place))!,
+        ];
+
+        string[] expected =
+        [
+            typeof(GrayMoon.App.Services.Jobs.OperationCoordinator).FullName!,
+            typeof(GrayMoon.App.Services.Mcp.Tools.OperationTool).FullName!,
+            typeof(OperationHoldStore).FullName!,
+        ];
+        Assert.Equal(expected.Order(StringComparer.Ordinal), FindCallers(typeof(Workspace).Assembly, blocking).Order(StringComparer.Ordinal));
+    }
+
     /// <summary>What ends with a deleted Feature or Workspace ends in one place, for all three stores and every deletion.</summary>
     [Theory]
     [InlineData(typeof(WorkAuthorizationStore), nameof(WorkAuthorizationStore.CloseRowsOfRemovedAsync))]

@@ -231,7 +231,7 @@ public sealed class OperationApprovalStore(
             var scope = row.ContextId is { } c
                 ? OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(c))
                 : OperationScope.Structural(row.WorkspaceId);
-            holds.Place(scope, OperationHoldReason.ApprovalDenied, operationId: null, placedBy ?? "GrayMoon");
+            await holds.PlaceAsync(scope, OperationHoldReason.ApprovalDenied, operationId: null, placedBy ?? "GrayMoon");
         }
 
         Changed?.Invoke();

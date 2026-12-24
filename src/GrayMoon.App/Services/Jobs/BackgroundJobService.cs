@@ -330,7 +330,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             Actions:
             [
                 new CornerAction("View Agents", Href: "ai-operations"),
-                new CornerAction("Abort AI operation", OnClick: () => _coordinator.RequestCancel(id, OperationActor.Human, "Aborted by a person in GrayMoon."), Danger: true),
+                new CornerAction("Abort AI operation", OnClick: () => _coordinator.RequestCancelAsync(id, OperationActor.Human, "Aborted by a person in GrayMoon."), Danger: true),
             ]));
     }
 

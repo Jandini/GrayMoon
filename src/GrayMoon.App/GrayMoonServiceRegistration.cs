@@ -285,7 +285,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<WorkspacePullRequestDraftMemory>();
         services.AddSingleton<WorkspacePullRequestTextGeneration>();
         services.AddSingleton<IWorkspaceGitChangesActivityTracker, WorkspaceGitChangesActivityTracker>();
-        // The audit scheduler needs the pause and the pause asks the scheduler for an audit, so it gets it when a pause ends.
+        // The audit scheduler needs the pause and the pause asks the scheduler for an audit, so it gets it when a pause begins.
         services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
             sp.GetRequiredService<IGitChangesAuditScheduler>,
             sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));

@@ -150,6 +150,12 @@ failed write.
   and is refused inside one.
 - **No write around the lease.** After startup SQLite refuses it
   (`query_only`), so raw ADO.NET writes do not work.
+- **Page code never calls the blocking store forms.**
+  `OperationCoordinator.RequestCancel` and `OperationHoldStore.Place` block
+  their thread until the hold is written. Pages and code a circuit waits on
+  await `RequestCancelAsync` and `PlaceAsync`: blocked on the circuit thread,
+  the wait can be for a transaction of that circuit, which then cannot go on.
+  `HumanOnlyDecisionConventionTests` lists who may call the blocking forms.
 - A test of the lease or of writers waiting uses a WAL database file with the
   App's options; in-memory test databases have no lease.
 

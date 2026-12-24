@@ -26,7 +26,10 @@ public interface IWorkspaceGitChangesMonitoringPause
     bool IsPaused(int contextId);
 }
 
-/// <param name="auditScheduler">Resolved when a pause ends: the scheduler itself needs the pause.</param>
+/// <param name="auditScheduler">
+/// Resolved when a pause begins, not in the constructor: the scheduler itself needs the pause. Not when it ends either:
+/// an operation the App stops can end its pause after the services are disposed.
+/// </param>
 public sealed class WorkspaceGitChangesMonitoringPause(
     Func<IGitChangesAuditScheduler> auditScheduler,
     ILogger<WorkspaceGitChangesMonitoringPause> logger) : IWorkspaceGitChangesMonitoringPause
@@ -38,6 +41,7 @@ public sealed class WorkspaceGitChangesMonitoringPause(
 
     public IDisposable Pause(int workspaceId, int contextId)
     {
+        var audits = auditScheduler();
         bool began;
         lock (_gate)
         {
@@ -49,7 +53,7 @@ public sealed class WorkspaceGitChangesMonitoringPause(
         if (began)
             RaiseChanged(contextId);
 
-        return new Lease(this, workspaceId, contextId);
+        return new Lease(this, audits, workspaceId, contextId);
     }
 
     public bool IsPaused(int contextId)
@@ -60,7 +64,7 @@ public sealed class WorkspaceGitChangesMonitoringPause(
         }
     }
 
-    private void Release(int workspaceId, int contextId)
+    private void Release(IGitChangesAuditScheduler audits, int workspaceId, int contextId)
     {
         lock (_gate)
         {
@@ -75,7 +79,7 @@ public sealed class WorkspaceGitChangesMonitoringPause(
         }
 
         RaiseChanged(contextId);
-        auditScheduler().Request(workspaceId, new WorkspaceFeatureContextId(contextId), GitChangesAuditReason.PauseEnded);
+        audits.Request(workspaceId, new WorkspaceFeatureContextId(contextId), GitChangesAuditReason.PauseEnded);
     }
 
     private void RaiseChanged(int contextId)
@@ -93,14 +97,15 @@ public sealed class WorkspaceGitChangesMonitoringPause(
         }
     }
 
-    private sealed class Lease(WorkspaceGitChangesMonitoringPause owner, int workspaceId, int contextId) : IDisposable
+    private sealed class Lease(
+        WorkspaceGitChangesMonitoringPause owner, IGitChangesAuditScheduler audits, int workspaceId, int contextId) : IDisposable
     {
         private int _released;
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)
-                owner.Release(workspaceId, contextId);
+                owner.Release(audits, workspaceId, contextId);
         }
     }
 }

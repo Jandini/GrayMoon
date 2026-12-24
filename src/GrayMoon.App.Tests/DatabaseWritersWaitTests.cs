@@ -56,6 +56,7 @@ public sealed class DatabaseWritersWaitTests
     ];
 
     [Fact]
+    [Trait("Category", "Long")]
     public async Task Every_form_of_write_waits_for_a_write_that_takes_longer_than_the_command_timeout()
     {
         await using var file = await DatabaseFile.CreateAsync();

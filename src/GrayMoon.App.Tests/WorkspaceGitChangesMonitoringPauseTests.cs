@@ -1,5 +1,6 @@
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GrayMoon.App.Tests;
 
@@ -40,6 +41,18 @@ public sealed class WorkspaceGitChangesMonitoringPauseTests
         pause.Pause(1, 11).Dispose();
 
         Assert.Equal([false], pausedAtRequest);
+    }
+
+    /// <summary>An operation that still runs when the App stops ends its pause after the services are gone.</summary>
+    [Fact]
+    public async Task A_pause_that_ends_after_the_App_stopped_does_not_fail_the_operation_that_held_it()
+    {
+        var file = await DatabaseFile.CreateAsync();
+        var lease = file.Services.GetRequiredService<IWorkspaceGitChangesMonitoringPause>().Pause(1, 11);
+        await file.Services.GetRequiredService<GitChangesAuditScheduler>().StopAsync(CancellationToken.None);
+        await file.DisposeAsync();
+
+        lease.Dispose();
     }
 
     [Fact]

@@ -97,6 +97,8 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
         rig.Release();
         await Task.WhenAll(withCounts, without).WaitAsync(Soon);
 
+        // The counts were never stored: the snapshot that had them was replaced while it waited.
+        Assert.Equal(["blocker", "a"], rig.Stored);
         Assert.Equal(1, rig.LineStatsRequests);
     }
 

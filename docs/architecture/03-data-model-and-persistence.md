@@ -212,6 +212,7 @@ SQLite has one write transaction at a time, and a writer it blocks polls and giv
 Rules for callers:
 
 - **Lock order:** take any other lock first and the lease (the write or the transaction) second. Never write through a second context while holding the lease: that write waits for itself and ends in the 30 second error. The projection gate comes before the transaction; asking for it inside an open one is refused (`FeatureFinalizationCoordinator.RefuseInsideTransaction`).
+- **Never block a page's thread on the line:** page code calls `OperationHoldStore.PlaceAsync` and `OperationCoordinator.RequestCancelAsync`, not the synchronous forms, which block until they could write. A transaction of the same circuit could then never go on (04, the person's hold).
 - **Short transactions:** load, compute and call the Worker, git, the network or a hub outside the transaction; inside it read only what the decision needs, and write. Open every explicit transaction with `using`; one that is never disposed blocks all writes. Do not save on a context while a query on it is still being read.
 - Keep Worker, git and HTTP work parallel, but give each parallel task its own factory context, or collect results and persist once. Never share an `AppDbContext` across tasks, and never capture a circuit `AppDbContext` in `Task.Run`, `WorkspaceOperationRunner` or `BackgroundJobService` closures.
 - Batch: mutate, then one `SaveChanges`; never `SaveChanges` in a loop.

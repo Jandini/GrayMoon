@@ -1015,7 +1015,10 @@ internal sealed class OperationsFixture : IAsyncDisposable
 
     public List<int> GitChangesScans { get; } = [];
 
-    public GrayMoon.App.Services.GitChanges.WorkspaceGitChangesMonitoringPause MonitoringPause { get; } = TestMonitoringPause.Create();
+    /// <summary>What the end of a pause asked for.</summary>
+    public RecordingAuditScheduler Audits { get; } = new();
+
+    public GrayMoon.App.Services.GitChanges.WorkspaceGitChangesMonitoringPause MonitoringPause { get; }
 
     /// <summary>The Workspace lock the operations run under, so a test can hold it.</summary>
     public WorkspaceOperationRunner Lock { get; } = new(NullLogger<WorkspaceOperationRunner>.Instance);
@@ -1035,6 +1038,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
     private OperationsFixture(ManifestTestFixture seed)
     {
         _seed = seed;
+        MonitoringPause = TestMonitoringPause.Create(Audits);
         Manifest = new RecordingManifestService(seed.CreateService());
 
         var workspaceService = new WorkspaceService(

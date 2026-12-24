@@ -2,6 +2,7 @@ using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -110,6 +111,7 @@ public sealed class WorkspaceDetachOperationsTests
             links.Select(l => l.WorkspaceRepositoryId).Order(),
             (await fixture.GetLinksAsync(workspace.WorkspaceId)).Select(l => l.WorkspaceRepositoryId).Order());
         Assert.False(fixture.MonitoringPause.IsPaused(1), "monitoring resumes when the removal did not happen");
+        Assert.Equal([(workspace.WorkspaceId, 1, GitChangesAuditReason.PauseEnded)], fixture.Audits.Requests);
     }
 
     [Fact]
@@ -188,10 +190,15 @@ public sealed class WorkspaceDetachOperationsTests
         await using var fixture = await OperationsFixture.CreateAsync();
         var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
         var pausedDuringDetach = false;
+        var auditsDuringDetach = -1;
         fixture.Bridge.Handler = (command, args) =>
         {
             if (command == Detach)
+            {
                 pausedDuringDetach = fixture.MonitoringPause.IsPaused(1);
+                auditsDuringDetach = fixture.Audits.Requests.Count;
+            }
+
             return DetachScript.Answer(command, args);
         };
 
@@ -200,6 +207,8 @@ public sealed class WorkspaceDetachOperationsTests
         Assert.True(result.Success, result.Error);
         Assert.True(pausedDuringDetach, "a watcher renewal during the detach would put the watcher back");
         Assert.False(fixture.MonitoringPause.IsPaused(1));
+        Assert.Equal(0, auditsDuringDetach);
+        Assert.Equal([(workspace.WorkspaceId, 1, GitChangesAuditReason.PauseEnded)], fixture.Audits.Requests);
     }
 
     [Fact]

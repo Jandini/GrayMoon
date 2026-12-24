@@ -208,7 +208,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.DoesNotContain("\"", card.Text);
         Assert.Null(_holds.FindHolding(OperationScope.Context(WorkspaceId, ContextA)));
 
-        card.Actions!.Single(a => a.Label == "Abort AI operation").OnClick!();
+        await card.Actions!.Single(a => a.Label == "Abort AI operation").OnClick!();
 
         await operation.WhenCompleted;
         Assert.Equal(OperationOrigin.Ui, _coordinator.Get(operation.Id)!.CancelRequest!.Actor.Origin);
@@ -253,7 +253,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
         Assert.True(await controls.ApproveAsync(approval.ApprovalId));
         Assert.True(await controls.DenyMergeAsync(authorization.AuthorizationId));
-        Assert.Equal(CancelResult.Requested, controls.Abort(operation.Id));
+        Assert.Equal(CancelResult.Requested, await controls.AbortAsync(operation.Id));
         await operation.WhenCompleted;
         view = await controls.LoadAsync();
         Assert.Empty(view.Active);
@@ -557,7 +557,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
         var release = Latch();
         var operation = await StartAgentWorkAsync(release);
-        Assert.Equal(CancelResult.Requested, controls.Abort(operation.Id));
+        Assert.Equal(CancelResult.Requested, await controls.AbortAsync(operation.Id));
         Assert.Equal(OperationHoldReason.UserAbort, _holds.FindHolding(scope)?.Reason);
         await operation.WhenCompleted;
         Assert.False(_runner.IsBusy(WorkspaceId));

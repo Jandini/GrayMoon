@@ -18,6 +18,13 @@ public sealed class OperationHoldStore(
     TimeProvider timeProvider,
     ILogger<OperationHoldStore> logger)
 {
+    /// <summary>
+    /// Held while a hold is checked and stored, so also while it waits for its turn to write. Never taken by code that a
+    /// page runs: the write before it can be a transaction of that page, which then could not go on.
+    /// </summary>
+    private readonly object _storing = new();
+
+    /// <summary>Guards <see cref="_active"/> only; never held across I/O.</summary>
     private readonly object _gate = new();
 
     /// <summary>Raised after a hold is placed or released (the Agents page and its navigation count re-read).</summary>
@@ -37,14 +44,21 @@ public sealed class OperationHoldStore(
         }
     }
 
-    /// <summary>The hold that refuses an AI start of <paramref name="scope"/>, or null.</summary>
+    /// <summary>
+    /// The hold that refuses an AI start of <paramref name="scope"/>, or null. Waits for a hold that is being stored, so an
+    /// agent cannot slip in meanwhile. Only for the admission of AI work, which never runs on a page's thread.
+    /// </summary>
     public OperationHold? FindHolding(OperationScope scope)
     {
         EnsureLoaded();
-        lock (_gate)
-            return _active.FirstOrDefault(h => h.Holds(scope));
+        lock (_storing)
+        {
+            lock (_gate)
+                return _active.FirstOrDefault(h => h.Holds(scope));
+        }
     }
 
+    /// <summary>The stored holds, for the UI. Does not wait for one that is being stored; <see cref="Changed"/> follows it.</summary>
     public IReadOnlyList<OperationHold> ListActive(int? workspaceId = null)
     {
         EnsureLoaded();
@@ -55,15 +69,18 @@ public sealed class OperationHoldStore(
     /// <summary>
     /// Places a hold on <paramref name="scope"/> (a context, or the whole Workspace for a structural scope) and writes
     /// it before returning. Synchronous on purpose: a person's Abort is acknowledged only after the hold is durable.
-    /// A scope already held by an active hold gets no second row.
+    /// A scope already held by an active hold gets no second row. Blocks its thread while other writes are before it, so a
+    /// page calls <see cref="PlaceAsync"/>.
     /// </summary>
     public OperationHold Place(OperationScope scope, OperationHoldReason reason, OperationId? operationId, string placedBy)
     {
         EnsureLoaded();
         OperationHold placed;
-        lock (_gate)
+        lock (_storing)
         {
-            var existing = _active.FirstOrDefault(h => h.WorkspaceId == scope.WorkspaceId && h.ContextId == scope.ContextId);
+            OperationHold? existing;
+            lock (_gate)
+                existing = _active.FirstOrDefault(h => h.WorkspaceId == scope.WorkspaceId && h.ContextId == scope.ContextId);
             if (existing is not null)
                 return existing;
 
@@ -83,7 +100,8 @@ public sealed class OperationHoldStore(
             }
 
             var hold = ToHold(row);
-            _active.Add(hold);
+            lock (_gate)
+                _active.Add(hold);
             logger.LogInformation("AI work is held in {Scope} ({Reason}) by {PlacedBy}", scope, reason, placedBy);
             placed = hold;
         }
@@ -91,6 +109,13 @@ public sealed class OperationHoldStore(
         Changed?.Invoke();
         return placed;
     }
+
+    /// <summary>
+    /// <see cref="Place"/> on a thread of its own, for a caller that a page's circuit can be waiting on: blocking the
+    /// circuit would also stop a transaction it runs, and the hold would wait for that transaction.
+    /// </summary>
+    public Task<OperationHold> PlaceAsync(OperationScope scope, OperationHoldReason reason, OperationId? operationId, string placedBy) =>
+        Task.Run(() => Place(scope, reason, operationId, placedBy));
 
     /// <summary>A person resumes AI work in the hold's scope. Starts nothing again. Returns false for an unknown or released hold.</summary>
     public async Task<bool> ReleaseAsync(int holdId, CancellationToken cancellationToken = default)

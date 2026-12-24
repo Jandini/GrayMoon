@@ -253,7 +253,7 @@ public sealed class WorkspaceStatusTool(
             return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
             {
                 contextId = context.ContextId, stateRevision = context.StateRevision, unchanged = true, select,
-                scopeCount = rows.Count, attentionCount = attention.Count, unknownCount, refresh = refreshNote,
+                scopeCount = rows.Count, attentionCount = attention.Count, unknownCount,
             });
         }
 

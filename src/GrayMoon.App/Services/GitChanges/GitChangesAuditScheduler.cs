@@ -33,7 +33,8 @@ public interface IGitChangesAuditScheduler
 /// The verify half of Git Changes monitoring. Watchers are an optimisation; this scheduler is what guarantees the
 /// persisted projection catches up with the disk even when a watcher was missing, overflowed or silently dead. Every
 /// context is audited at most once at a time, requests that arrive while an audit that already saw the current state
-/// is running collapse into it (unless a pause of the context stops that audit), parallelism is bounded across the whole App and every scan has a timeout. It never
+/// is running collapse into it (unless a pause of the context stops that audit), the end of a pause always gets an audit
+/// that starts after it, parallelism is bounded across the whole App and every scan has a timeout. It never
 /// renews watchers; <see cref="GitChangesWatcherKeeper"/> does that without git.
 /// </summary>
 public sealed class GitChangesAuditScheduler(
@@ -46,7 +47,7 @@ public sealed class GitChangesAuditScheduler(
     TimeProvider timeProvider,
     ILogger<GitChangesAuditScheduler> logger) : BackgroundService, IGitChangesAuditScheduler
 {
-    /// <summary>A request this soon after an audit started is answered by that audit.</summary>
+    /// <summary>A request this soon after an audit started is answered by that audit, except the one for the end of a pause.</summary>
     internal static readonly TimeSpan CoalesceWindow = TimeSpan.FromSeconds(5);
 
     /// <summary>Gap between the audits of consecutive contexts in one periodic pass, so they do not start together.</summary>
@@ -76,9 +77,11 @@ public sealed class GitChangesAuditScheduler(
                 _states[key] = state;
             }
 
+            // An audit that began before the pause ended does not know what the pause did, so it never answers this request.
+            var answeredByLastAudit = reason != GitChangesAuditReason.PauseEnded && now - state.StartedAt < CoalesceWindow;
             if (state.Running)
             {
-                if (now - state.StartedAt < CoalesceWindow)
+                if (answeredByLastAudit)
                 {
                     state.Collapsed = true;
                     state.CollapsedReason = reason;
@@ -95,7 +98,7 @@ public sealed class GitChangesAuditScheduler(
                 return;
             }
 
-            if (state.StartedAt != default && now - state.StartedAt < CoalesceWindow)
+            if (state.StartedAt != default && answeredByLastAudit)
             {
                 logger.LogDebug(
                     "[GCDiag] audit request answered by the audit that just started: workspace={WorkspaceId} context={ContextId} reason={Reason}",

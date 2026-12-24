@@ -784,7 +784,7 @@ From `GrayMoon/AGENTS.md` (the authoritative text):
 3. Work that can outlive the page (`Task.Run`, polling, `BackgroundJobService` / `WorkspaceOperationRunner` closures) resolves its own DI scope; never capture the circuit `AppDbContext`.
 4. A plain scoped context used only for one-at-a-time reads in a never-fanned-out service is fine.
 
-Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout`, `foreign_keys` and `synchronous` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas. Every write of an `AppDbContext` takes the write lease of `DatabaseWriteGate` by itself (03, "Write discipline (one write lease)"): do not add another lock or a retry for it, do not write over raw ADO.NET (SQLite refuses it), do not write through a second context inside a transaction, and keep transactions short.
+Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout`, `foreign_keys` and `synchronous` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas. Every write of an `AppDbContext` takes the write lease of `DatabaseWriteGate` by itself (03, "Write discipline (one write lease)"): do not add another lock or a retry for it, do not write over raw ADO.NET (SQLite refuses it), do not write through a second context inside a transaction, and keep transactions short. Page code never calls the blocking `OperationCoordinator.RequestCancel` or `OperationHoldStore.Place`; it awaits `RequestCancelAsync` or `PlaceAsync`.
 
 ---
 
