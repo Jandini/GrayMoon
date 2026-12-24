@@ -3,8 +3,9 @@ using GrayMoon.Common.Ai;
 namespace GrayMoon.App.Components.Features;
 
 /// <summary>
-/// One Open-in tool. <see cref="Id"/> is stored in the workspace database and is also the key in
-/// GrayMoon.Desktop's tool-availability message. <see cref="DesktopCommand"/> is the WebView2
+/// One Open-in tool. <see cref="Id"/> is stored in the workspace database. <see cref="InstallId"/> is the key in
+/// GrayMoon.Desktop's tool-availability message; it differs from the Id only for an agent, whose command line and
+/// Windows app share one button (<see cref="OpenInAgent"/>). <see cref="DesktopCommand"/> is the WebView2
 /// message GrayMoon.Desktop handles to launch it. <see cref="AgentScope"/> is set for an AI tool: the
 /// <see cref="AiProviderIds"/> value whose environment variables (Worker page, Environment) the tool
 /// starts with. Editors, Terminal and Explorer have none and start with an unchanged environment.
@@ -16,9 +17,30 @@ internal sealed record OpenInTool(
     bool RequiresInstall,
     string? IconImageSrc = null,
     string? IconClass = null,
-    string? AgentScope = null)
+    string? AgentScope = null,
+    string? InstallKey = null)
 {
+    public string InstallId => InstallKey ?? Id;
+
     public string Title => "Open in " + Label;
+}
+
+/// <summary>
+/// An AI agent with one button and two ways to open it. Settings (Open in...) chooses which one the button opens; both
+/// tools have the same <see cref="OpenInTool.Id"/>, so a button on the bar stays when the choice changes.
+/// </summary>
+internal sealed record OpenInAgent(string ProviderId, string Name, OpenInTool Cli, OpenInTool App)
+{
+    /// <summary>
+    /// The way the button opens: the preferred one, or the other one when only that is installed. Null when neither is.
+    /// </summary>
+    public OpenInTool? Choose(bool preferApp, IReadOnlySet<string> installed)
+    {
+        var (first, second) = preferApp ? (App, Cli) : (Cli, App);
+        return FeatureOpenInTools.IsAvailable(first, installed) ? first
+            : FeatureOpenInTools.IsAvailable(second, installed) ? second
+            : null;
+    }
 }
 
 /// <summary>
@@ -42,34 +64,53 @@ internal static class FeatureOpenInTools
     public const string Terminal = "terminal";
     public const string Explorer = "explorer";
 
-    /// <summary>
-    /// Every tool, in Open in... menu order. Tools that need an install come first; the menu
-    /// shows only the installed ones. Terminal and Explorer are always there on Desktop.
-    /// </summary>
-    public static readonly IReadOnlyList<OpenInTool> All =
+    /// <summary>The AI agents, in Open in... menu order. They come before <see cref="Others"/>.</summary>
+    public static readonly IReadOnlyList<OpenInAgent> Agents =
     [
-        new(Cursor, "Cursor", "OpenInCursor", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor),
-        new(ClaudeCli, "Claude CLI", "OpenInClaudeCli", RequiresInstall: true, IconImageSrc: "icons/claude.svg", AgentScope: AiProviderIds.Claude),
-        new(CodexCli, "Codex CLI", "OpenInCodexCli", RequiresInstall: true, IconImageSrc: "icons/codex.svg", AgentScope: AiProviderIds.Codex),
+        new(AiProviderIds.Cursor, "Cursor",
+            Cli: new(Cursor, "Cursor CLI", "OpenInCursorCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "cursorCli"),
+            App: new(Cursor, "Cursor", "OpenInCursor", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor)),
+        // Windows starts the Claude and Codex apps from a link, so they cannot get the agent's environment variables: no AgentScope.
+        new(AiProviderIds.Claude, "Claude",
+            Cli: new(ClaudeCli, "Claude CLI", "OpenInClaudeCli", RequiresInstall: true, IconImageSrc: "icons/claude.svg", AgentScope: AiProviderIds.Claude),
+            App: new(ClaudeCli, "Claude", "OpenInClaudeApp", RequiresInstall: true, IconImageSrc: "icons/claude.svg", InstallKey: "claudeApp")),
+        new(AiProviderIds.Codex, "Codex",
+            Cli: new(CodexCli, "Codex CLI", "OpenInCodexCli", RequiresInstall: true, IconImageSrc: "icons/codex.svg", AgentScope: AiProviderIds.Codex),
+            App: new(CodexCli, "Codex", "OpenInCodexApp", RequiresInstall: true, IconImageSrc: "icons/codex.svg", InstallKey: "codexApp")),
+    ];
+
+    /// <summary>The tools that open in one way. Terminal and Explorer are always there on Desktop.</summary>
+    public static readonly IReadOnlyList<OpenInTool> Others =
+    [
         new(VsCode, "VS Code", "OpenInVsCode", RequiresInstall: true, IconImageSrc: "icons/visualstudiocode.svg"),
         new(VisualStudio, "Visual Studio", "OpenInVisualStudio", RequiresInstall: true, IconImageSrc: "icons/visualstudio.svg"),
         new(Terminal, "Terminal", "OpenInTerminal", RequiresInstall: false, IconClass: "bi-terminal"),
         new(Explorer, "Explorer", "ShowInExplorer", RequiresInstall: false, IconClass: "bi-folder2-open"),
     ];
 
-    private static readonly Dictionary<string, OpenInTool> ById =
-        All.ToDictionary(t => t.Id, StringComparer.Ordinal);
+    /// <summary>Everything Desktop can be asked to open: both ways of every agent, then the others.</summary>
+    public static readonly IReadOnlyList<OpenInTool> All = [.. Agents.SelectMany(a => new[] { a.Cli, a.App }), .. Others];
 
-    public static OpenInTool? Find(string? toolId) =>
-        toolId is not null && ById.TryGetValue(toolId, out var tool) ? tool : null;
+    private static readonly HashSet<string> Ids = All.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
 
-    public static bool IsRemembered(string? toolId) => Find(toolId) is not null;
+    public static bool IsRemembered(string? toolId) => toolId is not null && Ids.Contains(toolId);
+
+    /// <summary>
+    /// The tools that can be launched, in menu order and one per button.
+    /// </summary>
+    /// <param name="installed">Install ids found on this machine.</param>
+    /// <param name="agentsInApp">Provider ids of the agents the user wants opened in their Windows app.</param>
+    public static IReadOnlyList<OpenInTool> Available(IReadOnlySet<string> installed, IReadOnlySet<string> agentsInApp) =>
+    [
+        .. Agents.Select(a => a.Choose(agentsInApp.Contains(a.ProviderId), installed)).OfType<OpenInTool>(),
+        .. Others.Where(t => IsAvailable(t, installed)),
+    ];
 
     /// <summary>
     /// Whether the tool can be launched: it needs no install, or it is in <paramref name="installed"/>.
     /// </summary>
     public static bool IsAvailable(OpenInTool tool, IReadOnlySet<string> installed) =>
-        !tool.RequiresInstall || installed.Contains(tool.Id);
+        !tool.RequiresInstall || installed.Contains(tool.InstallId);
 
     /// <summary>
     /// Feedback toast for an Open-in click. Showing it does not start the tool.
@@ -128,16 +169,15 @@ internal static class FeatureOpenInTools
     }
 
     /// <summary>
-    /// Tools from <paramref name="recent"/> that can be launched. Being listed is not enough:
-    /// a tool that needs an install is omitted unless it is in <paramref name="installed"/>.
-    /// Terminal and Explorer stay, because Desktop can always open them.
+    /// Tools from <paramref name="recent"/> that can be launched, in that order. Being listed is not enough: a tool
+    /// that is not in <paramref name="available"/> (<see cref="Available"/>) is omitted.
     /// </summary>
-    public static IReadOnlyList<OpenInTool> VisibleButtons(IReadOnlyList<string> recent, IReadOnlySet<string> installed)
+    public static IReadOnlyList<OpenInTool> VisibleButtons(IReadOnlyList<string> recent, IReadOnlyList<OpenInTool> available)
     {
         var buttons = new List<OpenInTool>();
         foreach (var toolId in recent)
         {
-            if (Find(toolId) is { } tool && IsAvailable(tool, installed) && !buttons.Contains(tool))
+            if (available.FirstOrDefault(t => string.Equals(t.Id, toolId, StringComparison.Ordinal)) is { } tool && !buttons.Contains(tool))
                 buttons.Add(tool);
         }
 

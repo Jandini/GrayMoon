@@ -903,7 +903,7 @@ window context/title
 open local repository folder
 Explorer/native shell actions
 clipboard/external URL integration
-open a context or repository in Cursor, VS Code, Visual Studio, Claude CLI, Codex CLI, Terminal
+open a context or repository in Cursor, Claude or Codex (command line or Windows app), VS Code, Visual Studio, Terminal
 install host prerequisites and the Worker (elevated helper)
 startup Worker upgrade prompt
 ```

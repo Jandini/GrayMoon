@@ -14,8 +14,8 @@ public sealed class FeatureOpenInToolsTests
     [Fact]
     public void Visible_buttons_are_empty_until_a_tool_is_added()
     {
-        var everything = FeatureOpenInTools.All.Select(t => t.Id).ToHashSet();
-        var buttons = FeatureOpenInTools.VisibleButtons([], everything);
+        var everything = FeatureOpenInTools.All.Select(t => t.InstallId).ToHashSet();
+        var buttons = FeatureOpenInTools.VisibleButtons([], FeatureOpenInTools.Available(everything, new HashSet<string>()));
 
         Assert.Empty(buttons);
     }
@@ -23,17 +23,58 @@ public sealed class FeatureOpenInToolsTests
     [Fact]
     public void Every_tool_that_needs_an_install_has_an_install_check()
     {
-        var needsInstall = FeatureOpenInTools.All.Where(t => t.RequiresInstall).Select(t => t.Id).Order();
+        var needsInstall = FeatureOpenInTools.All.Where(t => t.RequiresInstall).Select(t => t.InstallId).Order();
 
         Assert.Equal(needsInstall, InstalledOpenInTools.Checks.Keys.Order());
     }
 
     [Fact]
-    public void Tool_ids_and_desktop_commands_are_unique()
+    public void Install_ids_and_desktop_commands_are_unique_and_an_agent_has_one_button()
     {
-        Assert.Equal(FeatureOpenInTools.All.Count, FeatureOpenInTools.All.Select(t => t.Id).Distinct().Count());
+        Assert.Equal(FeatureOpenInTools.All.Count, FeatureOpenInTools.All.Select(t => t.InstallId).Distinct().Count());
+        Assert.Equal(FeatureOpenInTools.All.Count - FeatureOpenInTools.Agents.Count, FeatureOpenInTools.All.Select(t => t.Id).Distinct().Count());
+        Assert.All(FeatureOpenInTools.Agents, a => Assert.Equal(a.Cli.Id, a.App.Id));
         Assert.Equal(FeatureOpenInTools.All.Count, FeatureOpenInTools.All.Select(t => t.DesktopCommand).Distinct().Count());
     }
+
+    [Theory]
+    [InlineData("cursor", "OpenInCursorCli", "OpenInCursor")]
+    [InlineData("claude", "OpenInClaudeCli", "OpenInClaudeApp")]
+    [InlineData("codex", "OpenInCodexCli", "OpenInCodexApp")]
+    public void An_agent_opens_its_cli_by_default_and_its_app_when_chosen(string providerId, string cliCommand, string appCommand)
+    {
+        var agent = FeatureOpenInTools.Agents.Single(a => a.ProviderId == providerId);
+        string? Command(bool inApp, params OpenInTool[] installed)
+        {
+            var tools = FeatureOpenInTools.Available(
+                installed.Select(t => t.InstallId).ToHashSet(), inApp ? new HashSet<string> { providerId } : []);
+            return tools.SingleOrDefault(t => t.Id == agent.Cli.Id)?.DesktopCommand;
+        }
+
+        Assert.Equal(cliCommand, Command(inApp: false, agent.Cli, agent.App));
+        Assert.Equal(appCommand, Command(inApp: true, agent.Cli, agent.App));
+
+        // Only one of the two is installed: the button opens that one.
+        Assert.Equal(appCommand, Command(inApp: false, agent.App));
+        Assert.Equal(cliCommand, Command(inApp: true, agent.Cli));
+        Assert.Null(Command(inApp: false));
+        Assert.Null(Command(inApp: true));
+    }
+
+    [Fact]
+    public void A_cursor_button_placed_before_the_choice_existed_stays_and_opens_the_cli()
+    {
+        var available = FeatureOpenInTools.Available(new HashSet<string> { "cursor", "cursorCli" }, new HashSet<string>());
+
+        var button = Assert.Single(FeatureOpenInTools.VisibleButtons(["cursor"], available));
+
+        Assert.Equal("OpenInCursorCli", button.DesktopCommand);
+        Assert.Equal("Open in Cursor CLI", button.Title);
+    }
+
+    [Fact]
+    public void A_link_scheme_nobody_registered_has_no_app() =>
+        Assert.False(LinkSchemeHandler.IsRegistered("graymoon-no-such-scheme"));
 
     [Fact]
     public void Every_open_in_tool_announces_that_it_is_starting()
@@ -48,8 +89,8 @@ public sealed class FeatureOpenInToolsTests
     {
         string[] recent = [FeatureOpenInTools.CodexCli, FeatureOpenInTools.Terminal];
 
-        var missing = FeatureOpenInTools.VisibleButtons(recent, new HashSet<string>());
-        var installed = FeatureOpenInTools.VisibleButtons(recent, new HashSet<string> { FeatureOpenInTools.CodexCli });
+        var missing = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string>(), new HashSet<string>()));
+        var installed = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string> { FeatureOpenInTools.CodexCli }, new HashSet<string>()));
 
         Assert.Equal([FeatureOpenInTools.Terminal], missing.Select(t => t.Id));
         Assert.Equal([FeatureOpenInTools.CodexCli, FeatureOpenInTools.Terminal], installed.Select(t => t.Id));
@@ -83,7 +124,7 @@ public sealed class FeatureOpenInToolsTests
             FeatureOpenInTools.Terminal,
         };
         var installed = new HashSet<string> { FeatureOpenInTools.ClaudeCli, FeatureOpenInTools.VsCode };
-        var buttons = FeatureOpenInTools.VisibleButtons(recent, installed);
+        var buttons = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(installed, new HashSet<string>()));
 
         Assert.Equal(
             [FeatureOpenInTools.Explorer, FeatureOpenInTools.VsCode, FeatureOpenInTools.Terminal],
@@ -170,6 +211,24 @@ public sealed class WorkspaceOpenInRecentToolsDbTests
     }
 
     [Fact]
+    public async Task The_way_an_agent_opens_is_stored_and_the_other_agents_keep_the_default()
+    {
+        await using var db = await RecentToolsDb.CreateAsync();
+        var settings = db.CreatePreferences();
+        Assert.Empty(await settings.GetAsync());
+
+        await settings.SetAsync("claude", inApp: true);
+
+        Assert.Equal(["claude"], await settings.GetAsync());
+        Assert.Equal(["claude"], await db.CreatePreferences().GetAsync());
+
+        await settings.SetAsync("claude", inApp: false);
+        Assert.Empty(await settings.GetAsync());
+        Assert.Empty(await db.CreatePreferences().GetAsync());
+        await Assert.ThrowsAsync<ArgumentException>(() => settings.SetAsync("other", inApp: true));
+    }
+
+    [Fact]
     public async Task Strict_step_7_creates_the_recent_tools_table_once()
     {
         await using var db = await RecentToolsDb.CreateAsync();
@@ -218,6 +277,8 @@ public sealed class WorkspaceOpenInRecentToolsDbTests
                 await db.Database.CreateSchemaAsync();
             return new RecentToolsDb(connection, options);
         }
+
+        public AgentOpenInPreferences CreatePreferences() => new(new Factory(_options));
 
         public WorkspaceOpenInRecentTools CreateService() => new(new Factory(_options), new HttpContextAccessor());
 

@@ -2,12 +2,15 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Repositories
 @using GrayMoon.App.Services
+@using GrayMoon.App.Components.Features
+@using GrayMoon.App.Services.Ui
 @inject AppSettingRepository AppSettingRepository
 @inject WorkspaceService WorkspaceService
 @inject CommandTerminalOverlayPreferenceService CommandTerminalOverlayPreference
 @inject LoadingOverlayUiSettingsService LoadingOverlayUiSettings
 @inject DesktopSignInStartupClient SignInStartup
 @inject WorkspaceOpenInRecentTools DesktopClient
+@inject AgentOpenInPreferences AgentPreferences
 @inject IJSRuntime JSRuntime
 @inject GrayMoon.App.Services.Mcp.McpAccessState McpAccess
 @inject GrayMoon.App.Services.Mcp.McpGrantStore McpGrants
@@ -54,6 +57,38 @@
                     }
                 </section>
 
+                <section class="settings-section" aria-labelledby="settingsOpenIn">
+                    <div class="settings-section__heading">
+                        <h3 class="settings-section__title" id="settingsOpenIn">Open in...</h3>
+                        <span class="settings-section__note">What the AI agent buttons next to the Workspace name open</span>
+                    </div>
+                    <div class="settings-section__box">
+                        @foreach (var agent in FeatureOpenInTools.Agents)
+                        {
+                            var hasCli = FeatureOpenInTools.IsAvailable(agent.Cli, installedOpenInTools);
+                            var hasApp = FeatureOpenInTools.IsAvailable(agent.App, installedOpenInTools);
+                            var inApp = agentsInApp.Contains(agent.ProviderId);
+                            <div class="settings-row" @key="agent.ProviderId">
+                                <div class="settings-row__text">
+                                    <label class="settings-row__name" for="openIn-@agent.ProviderId">@agent.Name</label>
+                                    <div class="settings-row__help">@OpenInHelp(agent)</div>
+                                </div>
+                                @* A new element per attempt, so a choice that was not saved does not stay selected. *@
+                                <select class="form-select settings-select" id="openIn-@agent.ProviderId" @key="openInAttempt"
+                                        disabled="@(isSavingOpenIn || !openInLoaded || (!hasCli && !hasApp))"
+                                        @onchange="e => OnOpenInChanged(agent, e)">
+                                    <option value="cli" selected="@(!inApp)" disabled="@(!hasCli)">Command line@(hasCli ? "" : " (not installed)")</option>
+                                    <option value="app" selected="@inApp" disabled="@(!hasApp)">Windows app@(hasApp ? "" : " (not installed)")</option>
+                                </select>
+                            </div>
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(openInError))
+                    {
+                        <Callout Severity="MessageSeverity.Error" Text="@openInError" Class="mb-0" />
+                    }
+                </section>
+
                 <section class="settings-section" aria-labelledby="settingsAiAgents">
                     <div class="settings-section__heading">
                         <h3 class="settings-section__title" id="settingsAiAgents">AI agents</h3>
@@ -86,7 +121,7 @@
                                     <div class="settings-ai-client__actions">
                                         @if (grant is not null && connection is { Ready: true })
                                         {
-                                            <select class="form-select settings-ai-client__permission" disabled="@mcpBusy"
+                                            <select class="form-select settings-select" disabled="@mcpBusy"
                                                     aria-label="What @client.DisplayName may do through GrayMoon"
                                                     title="What @client.DisplayName may do through GrayMoon"
                                                     @key="McpCapabilityKey(grant)"
@@ -128,7 +163,7 @@
                                     {
                                         <div class="d-flex flex-wrap align-items-center gap-2 mt-1">
                                             <label class="settings-row__help settings-ai-client__label" for="mcpCeiling-@client.Id">With your approval, in one Feature at a time</label>
-                                            <select class="form-select settings-ai-client__permission" id="mcpCeiling-@client.Id" disabled="@mcpBusy"
+                                            <select class="form-select settings-select" id="mcpCeiling-@client.Id" disabled="@mcpBusy"
                                                     title="What @client.DisplayName may ask for in one Feature at a time"
                                                     @key="McpCapabilityKey(grant)"
                                                     @onchange="e => OnMcpCeilingChanged(client, grant, e)">
@@ -438,6 +473,7 @@
         if (!isDesktopHost)
             return;
 
+        await LoadOpenInAsync();
         StateHasChanged();
         ApplySignInStartupReply(await SignInStartup.GetAsync());
         StateHasChanged();
@@ -445,6 +481,70 @@
         StateHasChanged();
         await LoadAgentSkillsAsync();
         StateHasChanged();
+    }
+
+    private IReadOnlySet<string> installedOpenInTools = new HashSet<string>();
+    private IReadOnlySet<string> agentsInApp = new HashSet<string>();
+    private bool openInLoaded;
+    private bool isSavingOpenIn;
+    private int openInAttempt;
+    private string? openInError;
+
+    private async Task LoadOpenInAsync()
+    {
+        try
+        {
+            // What Desktop found; null until its message has arrived, then this process's own check answers.
+            var found = await JSRuntime.InvokeAsync<Dictionary<string, bool>?>("graymoonDesktop.getToolAvailability");
+            installedOpenInTools = found?.Where(kv => kv.Value).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal)
+                ?? InstalledOpenInTools.Detect();
+            agentsInApp = await AgentPreferences.GetAsync();
+            openInLoaded = true;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or JSDisconnectedException))
+        {
+            Logger.LogWarning(ex, "Reading the Open in settings failed.");
+            openInError = "Could not read the Open in settings. Reload the page to try again.";
+        }
+    }
+
+    private string OpenInHelp(OpenInAgent agent)
+    {
+        if (!openInLoaded)
+            return openInError is null ? "Checking what is installed..." : "Not known.";
+
+        var preferApp = agentsInApp.Contains(agent.ProviderId);
+        if (agent.Choose(preferApp, installedOpenInTools) is not { } opens)
+            return "Not installed. Restart GrayMoon after you install it.";
+
+        var opensApp = ReferenceEquals(opens, agent.App);
+        var text = opensApp ? $"Opens the folder in the {agent.Name} app." : $"Opens {agent.Cli.Label} in a terminal in the folder.";
+        if (opensApp != preferApp)
+            text = $"{(preferApp ? "The Windows app" : "The command line")} is not installed. " + text;
+        if (opensApp && opens.AgentScope is null)
+            text += " Environment variables from the Worker page are not used.";
+        return text;
+    }
+
+    private async Task OnOpenInChanged(OpenInAgent agent, ChangeEventArgs e)
+    {
+        isSavingOpenIn = true;
+        openInError = null;
+        try
+        {
+            await AgentPreferences.SetAsync(agent.ProviderId, e.Value as string == "app");
+            agentsInApp = await AgentPreferences.GetAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Saving how {Agent} opens failed.", agent.Name);
+            openInError = $"Could not save how {agent.Name} opens. Check the database and try again.";
+        }
+        finally
+        {
+            isSavingOpenIn = false;
+            openInAttempt++;
+        }
     }
 
     private async Task OnSignInStartupChanged(ChangeEventArgs e)

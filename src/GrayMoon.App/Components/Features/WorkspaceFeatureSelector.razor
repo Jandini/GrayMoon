@@ -9,6 +9,7 @@
 @inject IWorkspaceCatalogOperations WorkspaceCatalog
 @inject IWorkspaceNativeLaunchService NativeLaunch
 @inject WorkspaceOpenInRecentTools OpenInRecentTools
+@inject AgentOpenInPreferences AgentPreferences
 @inject GrayMoon.App.Services.Ai.AgentEnvironmentStore EnvironmentStore
 @inject ILogger<WorkspaceFeatureSelector> Logger
 @inject NavigationManager Navigation
@@ -210,7 +211,7 @@
                     </button>
                     <ul class="dropdown-menu show shadow workspace-feature-selector__submenu workspace-feature-selector__open-in-menu" role="menu">
                         @{
-                            var installedTools = FeatureOpenInTools.All.Where(t => t.RequiresInstall && _installedTools.Contains(t.Id)).ToList();
+                            var installedTools = AvailableOpenInTools.Where(t => t.RequiresInstall).ToList();
                         }
                         @foreach (var tool in installedTools)
                         {
@@ -220,7 +221,7 @@
                         {
                             <li><hr class="dropdown-divider branch-menu-divider" /></li>
                         }
-                        @foreach (var tool in FeatureOpenInTools.All.Where(t => !t.RequiresInstall))
+                        @foreach (var tool in AvailableOpenInTools.Where(t => !t.RequiresInstall))
                         {
                             @LaunchToolItem(tool)
                         }
@@ -289,6 +290,7 @@
     private bool _switchWorkspacesLoaded;
     private int? _lastKnownSelectedValue;
     private IReadOnlySet<string> _installedTools = new HashSet<string>();
+    private IReadOnlySet<string> _agentsInApp = new HashSet<string>();
     private OpenInToolLaunch? _launch;
     private bool _disposed;
 
@@ -298,7 +300,11 @@
     /// buttons show up with New Feature. Terminal and Explorer are always available on Desktop.
     /// </summary>
     private IReadOnlyList<OpenInTool> VisibleOpenInTools =>
-        FeatureOpenInTools.VisibleButtons(_recentOpenInTools, _installedTools);
+        FeatureOpenInTools.VisibleButtons(_recentOpenInTools, AvailableOpenInTools);
+
+    /// <summary>The installed tools, each agent in the way chosen in Settings (command line or Windows app).</summary>
+    private IReadOnlyList<OpenInTool> AvailableOpenInTools =>
+        FeatureOpenInTools.Available(_installedTools, _agentsInApp);
 
     private RenderFragment SwitchWorkspaceRow(WorkspaceCatalogItem ws) => __builder =>
     {
@@ -526,6 +532,7 @@
 
         if (OpenInRecentTools.TryGetCached(workspaceId, out var cached))
         {
+            await LoadAgentPreferencesAsync();
             _recentOpenInTools = cached.ToList();
             _recentOpenInWorkspaceId = workspaceId;
             return;
@@ -576,7 +583,8 @@
         return string.Join('\u001f',
             _desktopAvailable ? "1" : "0",
             string.Join(',', _installedTools.Order(StringComparer.Ordinal)),
-            string.Join(',', VisibleOpenInTools.Select(t => t.Id)));
+            string.Join(',', AvailableOpenInTools.Select(t => t.DesktopCommand)),
+            string.Join(',', VisibleOpenInTools.Select(t => t.DesktopCommand)));
     }
 
     private async Task SubscribeToolAvailabilityAsync()
@@ -992,6 +1000,8 @@
         if (!_desktopAvailable || workspaceId <= 0)
             return;
 
+        // Before the buttons, so an agent never shows up as the command line and then changes to its app.
+        await LoadAgentPreferencesAsync();
         try
         {
             _recentOpenInTools = (await OpenInRecentTools.GetAsync(workspaceId)).ToList();
@@ -1002,6 +1012,20 @@
         }
 
         _recentOpenInWorkspaceId = workspaceId;
+    }
+
+    /// <summary>Completes at once when this circuit has read the choice before.</summary>
+    private async Task LoadAgentPreferencesAsync()
+    {
+        try
+        {
+            _agentsInApp = await AgentPreferences.GetAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Reading how the AI agents open failed; the buttons open the command line.");
+            ToastService.ShowWarning("Could not read how the AI agents open. Their buttons open the command line.");
+        }
     }
 
     private async Task<WorkspaceFeatureContextId?> ResolveLaunchContextAsync()

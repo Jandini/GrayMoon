@@ -932,6 +932,7 @@ Terminal.ShowByDefault     (default true: GetTerminalShowByDefaultAsync, read by
 Terminal.TransparentBackdrop
 Sidebar.Collapsed
 TopBar.Show
+OpenIn.WindowsApp.{cursor|claude|codex}   (true: the Open-in button opens the Windows app; default false, the command line)
 Security:WorkerSecretSeen   (true once a Worker presented the correct Worker secret; from then on a Worker without one is rejected)
 ```
 

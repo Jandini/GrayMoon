@@ -27,12 +27,17 @@ public sealed class McpCeilingSettingsTests
 
         public Dictionary<string, string> Tokens { get; } = [];
 
+        /// <summary>What Desktop found installed, by install id.</summary>
+        public Dictionary<string, bool> Installed { get; } = new() { ["cursor"] = true, ["cursorCli"] = true, ["claudeCli"] = true, ["claudeApp"] = true, ["codexCli"] = true };
+
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
 
         public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
         {
             if (identifier == "graymoonDesktopBridge.registerPending" && args![1] is DotNetObjectReference<DesktopMcpTokenClient> client)
                 _pending[(string)args[0]!] = client;
+            if (identifier == "graymoonDesktop.getToolAvailability")
+                return (TValue)(object)Installed;
             if (identifier != "graymoonDesktopBridge.postCommand" || !_pending.Remove((string)args![2]!, out var waiting))
                 return default!;
 
@@ -75,6 +80,7 @@ public sealed class McpCeilingSettingsTests
             services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
             services.AddSingleton(provider => new WorkerNoticeService(provider.GetRequiredService<WorkerConnectionTracker>(), provider.GetRequiredService<IWorkerBridge>()));
             services.AddScoped<WorkspaceOpenInRecentTools>();
+            services.AddScoped<AgentOpenInPreferences>();
             services.AddScoped<CommandTerminalOverlayPreferenceService>();
             services.AddScoped<LoadingOverlayUiSettingsService>();
             services.AddScoped<DesktopSignInStartupClient>();
@@ -103,9 +109,32 @@ public sealed class McpCeilingSettingsTests
         return fixture;
     }
 
+    /// <summary>The choices of the AI agents section, without the Open in... choices above it.</summary>
+    private static IReadOnlyList<string> AgentSelections(string html) =>
+        ComponentTestRenderer.SelectedOptions(html[html.IndexOf("id=\"settingsAiAgents\"", StringComparison.Ordinal)..]);
+
     private static bool IsCeiling(IReadOnlyDictionary<string, object?> select) => Equals(select.GetValueOrDefault("id"), "mcpCeiling-claude");
 
     private static bool IsPermission(IReadOnlyDictionary<string, object?> select) => Equals(select.GetValueOrDefault("aria-label"), "What Claude Code may do through GrayMoon");
+
+    [Fact]
+    public async Task Settings_choose_per_agent_between_the_command_line_and_the_windows_app()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default);
+        var preferences = f.Scope.ServiceProvider.GetRequiredService<AgentOpenInPreferences>();
+        var html = await f.Page.HtmlAsync();
+        Assert.Equal(["Command line", "Command line", "Command line"], ComponentTestRenderer.SelectedOptions(html).Take(3));
+        Assert.Contains("Opens Cursor CLI in a terminal in the folder.", html);
+        // The Codex app is not on this computer, so it is named but cannot be chosen.
+        Assert.Contains("Windows app (not installed)", html);
+
+        await f.Page.SelectAsync(select => Equals(select.GetValueOrDefault("id"), "openIn-claude"), "app");
+
+        Assert.Equal(["claude"], await preferences.GetAsync());
+        html = await f.Page.HtmlAsync();
+        Assert.Equal(["Command line", "Windows app", "Command line"], ComponentTestRenderer.SelectedOptions(html).Take(3));
+        Assert.Contains("Opens the folder in the Claude app. Environment variables from the Worker page are not used.", html);
+    }
 
     [Fact]
     public async Task The_choice_is_stored_as_the_clients_ceiling_and_leaves_its_permissions_alone()
@@ -113,7 +142,7 @@ public sealed class McpCeilingSettingsTests
         await using var f = await StartAsync(McpCapabilities.Default);
         var html = await f.Page.HtmlAsync();
         Assert.Contains(Label, html);
-        Assert.Equal(["Change local files", "Nothing more"], ComponentTestRenderer.SelectedOptions(html));
+        Assert.Equal(["Change local files", "Nothing more"], AgentSelections(html));
         Assert.Contains("It cannot ask for more than its permissions.", html);
 
         await f.Page.SelectAsync(IsCeiling, ((int)Push).ToString());
@@ -122,7 +151,7 @@ public sealed class McpCeilingSettingsTests
         Assert.Equal((McpCapabilities.Default, (McpCapabilities?)Push), (grant.Capabilities, grant.MaxCapabilities));
         html = await f.Page.HtmlAsync();
         Assert.Contains("Claude Code, with your approval: Commit and push.", html);
-        Assert.Equal(["Change local files", "Commit and push"], ComponentTestRenderer.SelectedOptions(html));
+        Assert.Equal(["Change local files", "Commit and push"], AgentSelections(html));
 
         await f.Page.SelectAsync(IsCeiling, "0");
         Assert.Null((await f.GrantAsync()).MaxCapabilities);
@@ -150,7 +179,7 @@ public sealed class McpCeilingSettingsTests
         Assert.Equal((McpCapabilities?)Push, (await f.GrantAsync()).MaxCapabilities);
         html = await f.Page.HtmlAsync();
         Assert.Contains(Label, html);
-        Assert.Equal(["Change local files", "Commit and push"], ComponentTestRenderer.SelectedOptions(html));
+        Assert.Equal(["Change local files", "Commit and push"], AgentSelections(html));
     }
 
     /// <summary>
@@ -184,7 +213,7 @@ public sealed class McpCeilingSettingsTests
     public async Task Choosing_nothing_more_clears_a_stored_choice_that_already_showed_as_nothing_more()
     {
         await using var f = await StartAsync(McpCapabilities.Default | McpCapabilities.Commit, McpCapabilities.Commit);
-        Assert.Equal("Nothing more", ComponentTestRenderer.SelectedOptions(await f.Page.HtmlAsync())[^1]);
+        Assert.Equal("Nothing more", AgentSelections(await f.Page.HtmlAsync())[^1]);
 
         await f.Page.SelectAsync(IsCeiling, ((int)Push).ToString());
         Assert.Equal((McpCapabilities?)Push, (await f.GrantAsync()).MaxCapabilities);

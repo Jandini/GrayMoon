@@ -132,6 +132,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspaceNativeLaunchService, WorkspaceNativeLaunchService>();
         services.AddHttpContextAccessor();
         services.AddScoped<WorkspaceOpenInRecentTools>();
+        services.AddScoped<AgentOpenInPreferences>();
         services.AddScoped<IWorkspaceBranchOccupancyService, WorkspaceBranchOccupancyService>();
         services.AddScoped<IFeatureBranchGuard, FeatureBranchGuard>();
         services.AddScoped<WorkspaceGitService>();

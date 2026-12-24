@@ -14,14 +14,14 @@ window.graymoonDesktop.post = function (command, payload) {
 window.graymoonDesktop.openFolder = function (path) {
   return window.graymoonDesktop.post("OpenLocalRepositoryFolder", { path: path });
 };
-// Open-in tools (Cursor, Claude CLI, Terminal, ...) post their own command through
+// Open-in tools (Cursor CLI, Cursor, Claude CLI, Terminal, ...) post their own command through
 // graymoonDesktop.post; see FeatureOpenInTools.All for the command names.
 window.graymoonDesktop.openExternalUrl = function (url) {
   return window.graymoonDesktop.post("OpenExternalUrl", { url: url });
 };
 
-// GrayMoon.Desktop's MainWindow.xaml.cs detects which external tools (Cursor, VS Code, Visual
-// Studio, Claude CLI, Codex CLI) are installed and pushes the result via postMessage after every navigation
+// GrayMoon.Desktop's MainWindow.xaml.cs detects which external tools (the CLI and the Windows
+// app of Cursor, Claude and Codex, VS Code, Visual Studio) are installed and pushes the result via postMessage after every navigation
 // (see NotifyToolAvailability). Cached here so Blazor can read it synchronously via JS interop
 // instead of round-tripping to the host on every dropdown open. null until the first message
 // arrives (or forever, outside the desktop shell).
