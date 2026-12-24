@@ -124,7 +124,7 @@ public sealed class McpCeilingSettingsTests
         var preferences = f.Scope.ServiceProvider.GetRequiredService<AgentOpenInPreferences>();
         var html = await f.Page.HtmlAsync();
         Assert.Equal(["Command line", "Command line", "Command line"], ComponentTestRenderer.SelectedOptions(html).Take(3));
-        Assert.Contains("Opens Cursor CLI in a terminal in the folder.", html);
+        Assert.Contains("Opens Grok Build CLI in a terminal in the folder.", html);
         // The Codex app is not on this computer, so it is named but cannot be chosen.
         Assert.Contains("Windows app (not installed)", html);
 

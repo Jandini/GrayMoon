@@ -126,7 +126,7 @@ public static class WorkerHubMethods
     public const string CollectGitEvidence = "CollectGitEvidence";
 
     /// <summary>
-    /// App → Worker: which AI CLIs (Claude, Codex, Cursor Agent) the Worker's account can run.
+    /// App → Worker: which AI CLIs (Claude, Codex, Grok Build) the Worker's account can run.
     /// The App reads the same probe from <see cref="GetHostInfo"/>; Commit and New Pull Request do not call this.
     /// </summary>
     public const string GetAiProviders = "GetAiProviders";

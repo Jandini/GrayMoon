@@ -14,7 +14,7 @@ window.graymoonDesktop.post = function (command, payload) {
 window.graymoonDesktop.openFolder = function (path) {
   return window.graymoonDesktop.post("OpenLocalRepositoryFolder", { path: path });
 };
-// Open-in tools (Cursor CLI, Cursor, Claude CLI, Terminal, ...) post their own command through
+// Open-in tools (Grok Build CLI, Cursor, Claude CLI, Terminal, ...) post their own command through
 // graymoonDesktop.post; see FeatureOpenInTools.All for the command names.
 window.graymoonDesktop.openExternalUrl = function (url) {
   return window.graymoonDesktop.post("OpenExternalUrl", { url: url });

@@ -312,11 +312,11 @@ Host tab          only while Online or VersionMismatch; Worker version, .NET SDK
                   command when the Worker found Node.js (nodeVersion), else CodeGraph's Windows installer),
                   Claude (claudeVersion; listed with its install command, never required),
                   Codex (codexVersion; listed with its install command, never required),
-                  Cursor Agent (cursorAgentVersion; listed with its install command, never required)
+                  Grok Build (cursorAgentVersion; listed with its install command, never required)
                   footer in Desktop: "Install Now" for missing prerequisites, and "Restart"
                   (restarts the Worker service so an AI agent installed afterwards is on its PATH)
 Environment tab   always shown; a grid of the environment variables GrayMoon sets when it starts an AI agent:
-                  Scope (All, or an installed agent: Claude, Codex, Cursor; every agent while the Worker is
+                  Scope (All, or an installed agent: Claude, Codex, Grok Build; every agent while the Worker is
                   offline; a row keeps a scope whose agent is "(not installed)"), Name, Value, and a remove
                   button (x in a circle). The Scope box shows the icon of the chosen scope: the agent's
                   own icon, or the AI glyph (stars) for All; the open list is the browser's and is text only.
@@ -330,7 +330,7 @@ Environment tab   always shown; a grid of the environment variables GrayMoon set
                   stored until Save. A list GrayMoon changed meanwhile reloads when the grid has no edits,
                   else a note says so.
                   At startup (the first host check of the App) a known variable that is already set on the
-                  Worker host (NODE_OPTIONS for Cursor, CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP for Claude)
+                  Worker host (NODE_OPTIONS for Grok Build, CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP for Claude)
                   is listed for its agent with the value found there, when that CLI is installed and the
                   agent does not already get the name from the list (its own row or an All row). A row
                   removed afterwards stays removed until the App starts again.
@@ -340,16 +340,16 @@ Environment tab   always shown; a grid of the environment variables GrayMoon set
 
 ### Environment variables for AI agents
 
-The Environment tab accepts any variable. Only two are offered as name suggestions (they come from the agent adapters, `IAiCliAdapter.KnownEnvironmentVariables`): `NODE_OPTIONS` for Cursor and `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP` for Claude. The tables below list other variables the agents' own documentation describes and that are useful for how GrayMoon runs them; type them by hand. They were read from the vendor pages on 2026-11-20 and are not checked by GrayMoon, so confirm a variable against the installed CLI version before relying on it. "(path)", "(URL)", "(key)" and "(number)" mean you supply the value.
+The Environment tab accepts any variable. Only two are offered as name suggestions (they come from the agent adapters, `IAiCliAdapter.KnownEnvironmentVariables`): `NODE_OPTIONS` for Grok Build and `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP` for Claude. The tables below list other variables the agents' own documentation describes and that are useful for how GrayMoon runs them; type them by hand. They were read from the vendor pages on 2026-11-20 and are not checked by GrayMoon, so confirm a variable against the installed CLI version before relying on it. "(path)", "(URL)", "(key)" and "(number)" mean you supply the value.
 
-Commit message and pull request text runs start the CLI without tools, so variables about commands, shells and terminals only matter for Open in Cursor, Cursor CLI, Claude CLI and Codex CLI. The Claude and Codex Windows apps do not get any.
+Commit message and pull request text runs start the CLI without tools, so variables about commands, shells and terminals only matter for Open in Cursor, Grok Build CLI, Claude CLI and Codex CLI. The Claude and Codex Windows apps do not get any.
 
-Cursor (Cursor Agent CLI; source: cursor.com/docs/cli/reference/configuration, authentication):
+Grok Build (provider id `cursor`). The table was read and verified for its predecessor, Cursor Agent (source: cursor.com/docs/cli/reference/configuration, authentication); none of it has been confirmed for Grok Build 2.x behind a proxy. Grok Build's own pages name `XAI_API_KEY` for an API key and `GROK_HOME` for the configuration folder:
 
 ```text
 NODE_OPTIONS            --use-system-ca   trusts the Windows certificate store as well as the bundled list; fixes
                                           "unable to get local issuer certificate" behind a TLS-inspecting proxy.
-                                          GrayMoon adds it for Cursor by itself on that error,
+                                          GrayMoon adds it for Grok Build by itself on that error,
                                           after the options already listed (or found on the host at startup). Not on Cursor's pages;
                                           verified on the Node 24.5 the CLI bundles (NODE_USE_SYSTEM_CA=1 is ignored
                                           there, it is read from Node 24.6 on)
@@ -1955,7 +1955,7 @@ both              pick an available provider in the menu (pins it for the Worksp
                   available" and links to the Worker page, or gives the reason an installed CLI cannot be used
 ```
 
-Providers are Claude (`claude`), Codex (`codex`) and Cursor Agent (`agent`, then `cursor-agent`; the editor's `cursor` command is not the agent). Each CLI must be installed and signed in for the Worker's user. Credentials never go in `graymoon.json`.
+Providers are Claude (`claude`), Codex (`codex`) and Grok Build (`agent`, then `cursor-agent`, then `grok`; the editor's `cursor` command is not the agent). Grok Build 2.x replaced Cursor Agent and takes the same options; Cursor Agent keeps working for teams that have not been moved. The provider id stays `cursor`. Each CLI must be installed and signed in for the Worker's user. Credentials never go in `graymoon.json`.
 
 ### Behavior
 
@@ -1989,18 +1989,18 @@ all-or-nothing       if any repository cannot be compared (missing target ref, n
                      conflicts), nothing is generated and the message names the repositories
 failures             stay inside the AI control as one redacted red callout (not signed in, unsupported model,
                      unsupported CLI, timeout, invalid output); Commit and Create still work
-recovered Cursor     when Cursor returns a verified success result but the Windows CLI exits nonzero, and the
+recovered Grok       when Grok Build returns a verified success result but the Windows CLI exits nonzero, and the
 exit                 App validates the commit/PR shape, the text is kept and an amber dismissible warning
                      callout appears instead of the red failure (role=status); dismiss clears only the
                      warning, not the text; Commit / Create are not blocked; a later normal generation for
                      that context clears the warning. Invalid or incomplete text still fails red with nothing
-                     applied. Claude and Codex are unchanged. The Cursor launcher root cause is unproven
+                     applied. Claude and Codex are unchanged. The launcher root cause is unproven
                      (installer/update state is a hypothesis only).
 ```
 
 ### Configuration
 
-`graymoon.json` may hold `"ai": { "providers": [ { "provider": "claude|codex|cursor", "model": "..." } ] }`; it is file-owned (kept on every rewrite, ignored by drift) and Feature contexts read it from the special Workspace. Unknown providers are kept and shown as a notice; a duplicate or an unsafe model disables that provider. Default models: Claude `haiku`, Cursor `composer-2.5`, Codex its CLI default; an explicit model wins. The pinned provider is `Workspaces.PinnedAiProviderId`, local only.
+`graymoon.json` may hold `"ai": { "providers": [ { "provider": "claude|codex|cursor", "model": "..." } ] }`; it is file-owned (kept on every rewrite, ignored by drift) and Feature contexts read it from the special Workspace. Unknown providers are kept and shown as a notice; a duplicate or an unsafe model disables that provider. Default models: Claude `haiku`, Grok Build `composer-2.5`, Codex its CLI default; an explicit model wins. The pinned provider is `Workspaces.PinnedAiProviderId`, local only.
 
 `graymoon.local.json` may hold the same `ai.providers` list for this computer; an entry there replaces the shared entry of the same provider (03, section 4B), and a local file that cannot be read stops the run with its reason. A run writes the provider and the model it sent into this computer's file, never into `graymoon.json` (`IWorkspaceManifestService.RecordAiProviderInUseAsync`, `AiProviderConfiguration.WithProviderInUse`), once the request has gone to the provider and whatever the provider answered: a provider that is not listed gets an entry at the end, an entry without a model gets the model, and an entry that names a model stays as written. Codex, which is sent no model, is written as `{ "provider": "codex" }`. A provider that was not used stays out of the file, and a run that stops before the provider is called (configuration error, CLI not installed, nothing to describe, failed evidence) writes nothing. The file is the special Workspace's `graymoon.json`, also for a run in a Feature; it changes in the working tree only when its text changes, and the user commits the Workspace repository. Without a Workspace repository or a definition file nothing is written. When the write fails, the generated text is kept and a warning says that graymoon.json could not be updated (`AiGenerationWarningCodes.DefinitionNotUpdated`); when the run already carries another warning or failed, the failed write is in the log only. With Commit All, the commit message of the run that adds the entry does not mention it, because the changes are read before the provider is called.
 
@@ -2050,14 +2050,14 @@ AiPromptBuilder             one prompt under a hard budget (commit 4,000 / PR 8,
                             part's ids; an invalid ledger fails the run, InvalidOutput), then one final call
                             writes the text from the shared units and the ledgers, which it is told are
                             summaries, not independent evidence. One click is at most 9 provider calls
-Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Cursor: read-only ask mode),
-                            timeout AiGeneration:TimeoutSeconds (default 120); Cursor may return success=true
+Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Grok Build: read-only ask mode),
+                            timeout AiGeneration:TimeoutSeconds (default 120); Grok Build may return success=true
                             with optional warning metadata (ProviderExitedAfterResult) when a verified success
                             envelope was recovered after a nonzero exit - never on timeout, cancel, start
                             failure or truncated stdout; the process gets the environment variables
                             listed for the provider and for All (Worker page, Environment tab)
-App: known failure          when Cursor fails with "unable to get local issuer certificate" the Worker names
-                            NODE_OPTIONS=--use-system-ca; the App stores it for Cursor (added to a
+App: known failure          when Grok Build fails with "unable to get local issuer certificate" the Worker names
+                            NODE_OPTIONS=--use-system-ca; the App stores it for Grok Build (added to a
                             NODE_OPTIONS already listed, never a second row), reports "Added the environment
                             variable ... Trying again..." and sends GenerateAiText once more. The text then
                             shows a notice naming the variable; a second failure is the error, with the
@@ -2088,11 +2088,11 @@ Worker: GitEvidenceCollector, AiCliRunner, AiCliAdapters, AiCliDiagnostics (corr
 
 ## 35. AI agents (MCP, Desktop only)
 
-GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex and Cursor) use Workspaces through the Model Context Protocol. Nothing is open by default. Two places:
+GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex, and Grok Build with the Cursor app) use Workspaces through the Model Context Protocol. Nothing is open by default. Two places:
 
 - Settings, **AI agents**, **Let AI agents connect to GrayMoon** - the switch for this installation. Off refuses every agent.
 - Edit Workspace, **AI agents** tab, **Let AI agents use GrayMoon in this Workspace** - one switch per Workspace, for this computer, off until you turn it on; it needs a Workspace repository. The tab is there only in GrayMoon Desktop and applies at once. Turning it on also turns the switch above on and connects each AI tool found on this computer, so there is nothing else to set up. The tab lists each tool: **Ready**, or why it is not, with **Connect** or **Try again**. The choice is stored in `graymoon.local.json`, and no file in Git changes. Turning it off closes only this Workspace; the tools stay connected for your other Workspaces. An agent finds its Workspace and context from the folder it was opened in (`gm_workspace_status` with `path`); in the folder of a Workspace that is off it is told so and to ask you, never to use another Workspace that is on.
-- Settings, **AI agents**, **one row per client** - **Connect** adds GrayMoon to that client's own settings for your Windows user (`claude mcp add --scope user`, `~/.codex/config.toml`, `~/.cursor/mcp.json`; other servers and settings stay), makes a token and puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`); the token is never shown. **Permissions** chooses what the client may do (Read only; Change local files, the default; Change local files, and ask to merge or remove; Change and commit; Commit and push; Commit, push and ask to merge), and the row says what the choice allows. Change local files and Change and commit push no commits, but creating a Feature can publish the name of its parent branch on GitHub, and the row says so. **With your approval, in one Feature at a time** chooses what the client may ask for on top of that (Nothing more, the default; Commit; Commit and push); it offers only what the permissions do not already include and is hidden when they include both commit and push. GrayMoon keeps your choice while the permissions include it (a kept Commit then shows as Nothing more); when you choose smaller permissions and it counts again, the message says so: "It can again ask to commit and push in one Feature, with your approval each time." (or only to commit, or to push). The client must be restarted to see its new list of tools. **Replace token** revokes the old one and keeps both choices. **Disconnect** (gray until pointed at) stops it at once and removes the token and the entry. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted; a tool opened with GrayMoon Desktop's **Open in** always gets the current token.
+- Settings, **AI agents**, **one row per client** - **Connect** adds GrayMoon to that client's own settings for your Windows user (`claude mcp add --scope user`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, and `~/.grok/config.toml` where Grok Build is installed; other servers and settings stay), makes a token and puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`); the token is never shown. Grok Build and the Cursor app are one row, **Grok Build (Cursor)**, with one token; when Grok Build is installed later, the row asks for **Connect** again, because until then Grok Build uses the entry of Claude Code and would act as Claude Code. **Permissions** chooses what the client may do (Read only; Change local files, the default; Change local files, and ask to merge or remove; Change and commit; Commit and push; Commit, push and ask to merge), and the row says what the choice allows. Change local files and Change and commit push no commits, but creating a Feature can publish the name of its parent branch on GitHub, and the row says so. **With your approval, in one Feature at a time** chooses what the client may ask for on top of that (Nothing more, the default; Commit; Commit and push); it offers only what the permissions do not already include and is hidden when they include both commit and push. GrayMoon keeps your choice while the permissions include it (a kept Commit then shows as Nothing more); when you choose smaller permissions and it counts again, the message says so: "It can again ask to commit and push in one Feature, with your approval each time." (or only to commit, or to push). The client must be restarted to see its new list of tools. **Replace token** revokes the old one and keeps both choices. **Disconnect** (gray until pointed at) stops it at once and removes the token and the entry. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted; a tool opened with GrayMoon Desktop's **Open in** always gets the current token.
 
 An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, dependency levels and impact, Git Changes (stored state), and pull requests. What it may change depends on the client's **Permissions** in Settings (Change local files by default): it can refresh, pull, commit, update dependencies, push, prepare a Workspace, create and repair Features and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **Agents**. A client you allowed to ask for commit or push requests it for one Feature, and may do it there only after you approved it on **Agents** and until the time you chose runs out. No tool runs git or a raw Worker command, or takes a file path. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
 
@@ -2100,7 +2100,7 @@ An agent sees only Workspaces that are on. It reads Workspace and Feature lists,
 
 GrayMoon Desktop installs seven short skills for your Windows user: Settings, **GrayMoon skills**. Each is a short guide for one kind of work (workspace, changes, publish, feature, merge, CI, operation recovery): which GrayMoon tool does the whole job across repositories, what needs you, and what never to do with git instead. The skills are optional: the MCP server itself tells every connected agent the basic rules, and they are guidance only, so a skill never lets an agent do more than its token's **Permissions** allow.
 
-- **Install for all found** installs the skills in the folders the AI clients found on this computer read: `%USERPROFILE%\.claude\skills` (Claude Code; Cursor and VS Code read it too) and `%USERPROFILE%\.agents\skills` (Codex, Cursor, GitHub Copilot, Gemini CLI). Each folder also has its own **Install** and **Remove**. The row lists the clients that read it and which were found.
+- **Install for all found** installs the skills in the folders the AI clients found on this computer read: `%USERPROFILE%\.claude\skills` (Claude Code; Cursor, Grok Build and VS Code read it too) and `%USERPROFILE%\.agents\skills` (Codex, Grok Build, Cursor, GitHub Copilot, Gemini CLI). Each folder also has its own **Install** and **Remove**. The row lists the clients that read it and which were found.
 - The status says whether the folder is installed and current, has an update, was changed outside GrayMoon, is not compatible (installed by a newer GrayMoon) or failed, with a note for each skill folder GrayMoon left alone. **Repair** puts back GrayMoon's version of a skill you changed, after saving your copy under `%LocalAppData%\GrayMoon\AgentIntegration\backups`; nothing else ever replaces a changed skill.
 - Once installed, a GrayMoon update brings the skills up to date when it starts. A skill you deleted stays deleted, a skill you changed is kept, folders and skills that are not GrayMoon's are never touched, and an older GrayMoon never replaces a newer one's skills. Claude Code and Codex pick up changes at once; Cursor, GitHub Copilot and Gemini CLI after a restart, which the status says.
 - With both folders installed, Cursor and VS Code may list each skill twice; install only the folder your client needs.
@@ -2114,7 +2114,7 @@ GrayMoon Desktop installs seven short skills for your Windows user: Settings, **
 - GrayMoon controls only what an agent asks GrayMoon to do. An agent that can run a shell can still run git or edit files directly; that work does not appear on Agents and no hold stops it. Use the client's own permission settings for that.
 - GrayMoon answers agents; it cannot make an idle agent act or speak. A hold or an abort is seen by the agent the next time it calls GrayMoon.
 - A client that reports 401: the token variable was not in its environment. Terminals and editors started before **Connect** made the token do not see it; start them again. **Replace token** and **Disconnect** take effect at once.
-- Cursor's command-line agent asks before each tool call unless its permissions allow `Mcp(graymoon:*)`; Settings shows this note for Cursor until it has connected. Cursor shows no progress during a long wait.
+- Grok Build asks before each tool call unless its permissions allow `MCPTool(graymoon__*)` (`Mcp(graymoon:*)` in the older Cursor CLI); Settings shows this note until the client has connected. Cursor shows no progress during a long wait.
 - Reads answer from GrayMoon's stored state and work without the Worker (they say how fresh it is); every change, and the reads that look into files (Git evidence), need it, and without it they answer that the Worker is unavailable and change nothing.
 - Turning the installation switch off refuses every agent at once and keeps the grants; operations agents already started keep running until they finish or a person aborts them on Agents. **Disconnect** removes a client's access for good and also stops what it was allowed to do: its running operations are asked to stop (as **Abort** does, so AI work in their scopes is held) and what you had approved for it (commit and push in a Feature, merges) is revoked. A running merge run also checks before every wave that its client still has its access with every capability merge run needs and that the Workspace is still on.
 - A Workspace's AI agents switch is stored in `graymoon.json`, which is repository content: anyone who can change that file in the Workspace repository (a pull, a restore, a collaborator's commit) can turn agent access to the Workspace on or off on this computer the next time someone opens that Workspace's **AI agents** tab, which reads it. The installation switch and a client's token are still required.

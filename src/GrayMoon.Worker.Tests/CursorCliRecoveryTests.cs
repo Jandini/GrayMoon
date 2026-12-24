@@ -46,6 +46,65 @@ public sealed class CursorCliRecoveryTests
         Assert.Equal(CommitJson, outcome.Json);
     }
 
+    /// <summary>
+    /// What Grok Build 2.0.25 (the CLI that replaced Cursor Agent) printed for GrayMoon's own command line, shortened:
+    /// one object over many lines, with nested objects, where Cursor Agent printed one line.
+    /// </summary>
+    private const string GrokOutput = """
+        {
+          "text": "I'll read `request.md` in the workspace root and follow its instructions.\n\n{\"subject\":\"Fix the race\",\"body\":\"Why it matters.\"}",
+          "stopReason": "end_turn",
+          "usage": {
+            "input_tokens": 17264,
+            "output_tokens": 303
+          },
+          "modelUsage": {
+            "grok-4.7": {
+              "modelCalls": 2
+            }
+          },
+          "type": "result",
+          "subtype": "success",
+          "is_error": false,
+          "result": "I'll read `request.md` in the workspace root and follow its instructions.\n\n{\"subject\":\"Fix the race\",\"body\":\"Why it matters.\"}",
+          "session_id": "4a2c30ed-adc8-46b8-aeaa-691dd584e9bf"
+        }
+
+        """;
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("A diagnostic line first.\n")]
+    [InlineData("{\"type\":\"system\"}\n")]
+    public void Grok_output_over_many_lines_is_read_as_one_object(string before)
+    {
+        foreach (var output in new[] { GrokOutput.ReplaceLineEndings("\n"), GrokOutput.ReplaceLineEndings("\r\n") })
+        {
+            var outcome = Adapter.Interpret(Process(0, before + output, "warning: Deny rule isn't enforced."), ".");
+
+            Assert.Equal(AiGenerationErrorKind.None, outcome.Error);
+            Assert.Null(outcome.Warning);
+            Assert.Equal(CommitJson, outcome.Json);
+        }
+    }
+
+    [Fact]
+    public void Grok_output_with_text_after_the_object_or_cut_off_is_rejected()
+    {
+        Assert.NotEqual(AiGenerationErrorKind.None, Adapter.Interpret(Process(0, GrokOutput + "and more"), ".").Error);
+        Assert.NotEqual(AiGenerationErrorKind.None, Adapter.Interpret(Process(0, GrokOutput[..^40]), ".").Error);
+    }
+
+    [Fact]
+    public void Grok_refusing_the_model_is_an_unsupported_model()
+    {
+        const string message = "Couldn't create session: Invalid params: \\\"Cannot use this model: no-such-model. Available models: default, grok-4.7-low, composer-2.5\\\"";
+        var outcome = Adapter.Interpret(Process(1, "{\"type\":\"error\",\"message\":\"" + message + "\"}\n", "Error: " + message), ".");
+
+        Assert.Equal(AiGenerationErrorKind.UnsupportedModel, outcome.Error);
+        Assert.Contains("graymoon.json", outcome.Message);
+    }
+
     [Fact]
     public void Nonzero_exit_with_valid_success_envelope_and_commit_json_is_recovered_with_warning()
     {

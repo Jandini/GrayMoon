@@ -8,7 +8,7 @@ namespace GrayMoon.App.Services.Ai;
 
 /// <summary>
 /// The environment variables GrayMoon sets when it starts an AI agent: a commit message or pull request text run on the
-/// Worker, and Open in Cursor / Cursor CLI / Claude CLI / Codex CLI from GrayMoon Desktop. One list for this GrayMoon, stored in the
+/// Worker, and Open in Cursor / Grok Build CLI / Claude CLI / Codex CLI from GrayMoon Desktop. One list for this GrayMoon, stored in the
 /// local database with encrypted values and never written to <c>graymoon.json</c>.
 /// </summary>
 /// <remarks>

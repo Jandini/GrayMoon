@@ -160,7 +160,7 @@ GrayMoon's differentiating workflows are:
 - package availability waiting before downstream pushes;
 - configured version-file validation and update;
 - multi-repository Git Changes;
-- AI-generated commit messages and pull request text through locally installed CLIs (Claude, Codex, Cursor Agent) run by the Worker;
+- AI-generated commit messages and pull request text through locally installed CLIs (Claude, Codex, Grok Build) run by the Worker;
 - PR creation and merge across repositories;
 - live GitHub Actions visibility;
 - hook-driven local state synchronization;
