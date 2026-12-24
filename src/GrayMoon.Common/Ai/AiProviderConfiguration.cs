@@ -8,6 +8,7 @@ public static class AiProviderIds
 {
     public const string Claude = "claude";
     public const string Codex = "codex";
+    /// <summary>Grok Build, called Cursor until November 2026. The id stays: it is stored in <c>graymoon.json</c>, in pins and in environment scopes.</summary>
     public const string Cursor = "cursor";
 
     /// <summary>Every provider this GrayMoon can run, in menu order.</summary>
@@ -20,7 +21,7 @@ public static class AiProviderIds
     {
         Claude => "Claude",
         Codex => "Codex",
-        Cursor => "Cursor",
+        Cursor => "Grok Build",
         _ => providerId,
     };
 }

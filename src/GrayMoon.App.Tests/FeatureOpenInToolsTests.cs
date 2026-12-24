@@ -69,7 +69,7 @@ public sealed class FeatureOpenInToolsTests
         var button = Assert.Single(FeatureOpenInTools.VisibleButtons(["cursor"], available));
 
         Assert.Equal("OpenInCursorCli", button.DesktopCommand);
-        Assert.Equal("Open in Cursor CLI", button.Title);
+        Assert.Equal("Open in Grok Build CLI", button.Title);
     }
 
     [Fact]

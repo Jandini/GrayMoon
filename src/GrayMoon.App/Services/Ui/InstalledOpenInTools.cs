@@ -20,7 +20,7 @@ internal static class InstalledOpenInTools
     internal static readonly IReadOnlyDictionary<string, Func<bool>> Checks = new Dictionary<string, Func<bool>>(StringComparer.Ordinal)
     {
         [FeatureOpenInTools.Cursor] = () => IsOnPath("cursor.cmd", "cursor.exe") || ExistsUnderLocalAppData(@"Programs\cursor\Cursor.exe"),
-        ["cursorCli"] = () => IsOnPath("cursor-agent.cmd", "cursor-agent.exe"),
+        ["cursorCli"] = () => IsOnPath("grok.cmd", "grok.exe", "cursor-agent.cmd", "cursor-agent.exe"),
         ["claudeApp"] = () => LinkSchemeHandler.IsRegistered("claude"),
         ["codexApp"] = () => LinkSchemeHandler.IsRegistered("codex"),
         [FeatureOpenInTools.ClaudeCli] = () => IsOnPath("claude.cmd", "claude.exe", "claude.ps1"),

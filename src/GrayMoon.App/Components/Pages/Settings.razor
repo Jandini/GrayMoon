@@ -92,7 +92,7 @@
                 <section class="settings-section" aria-labelledby="settingsAiAgents">
                     <div class="settings-section__heading">
                         <h3 class="settings-section__title" id="settingsAiAgents">AI agents</h3>
-                        <span class="settings-section__note">Claude Code, Codex and Cursor on this computer</span>
+                        <span class="settings-section__note">Claude Code, Codex and Grok Build (Cursor) on this computer</span>
                     </div>
                     <div class="settings-section__box">
                         <div class="settings-row">
@@ -518,7 +518,7 @@
             return "Not installed. Restart GrayMoon after you install it.";
 
         var opensApp = ReferenceEquals(opens, agent.App);
-        var text = opensApp ? $"Opens the folder in the {agent.Name} app." : $"Opens {agent.Cli.Label} in a terminal in the folder.";
+        var text = opensApp ? $"Opens the folder in the {agent.App.Label} app." : $"Opens {agent.Cli.Label} in a terminal in the folder.";
         if (opensApp != preferApp)
             text = $"{(preferApp ? "The Windows app" : "The command line")} is not installed. " + text;
         if (opensApp && opens.AgentScope is null)

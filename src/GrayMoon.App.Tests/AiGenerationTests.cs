@@ -730,7 +730,7 @@ public sealed class AiGenerationTests
         // The user is told what GrayMoon changed, by name and never by value.
         Assert.Equal(AiGenerationWarningCodes.EnvironmentVariableAdded, result.Warning!.Code);
         Assert.Contains("NODE_OPTIONS", result.Warning.Message);
-        Assert.Contains("Cursor", result.Warning.Message);
+        Assert.Contains("Grok Build", result.Warning.Message);
         Assert.DoesNotContain("--use-system-ca", result.Warning.Message);
         Assert.Contains(steps, s => s.Contains("NODE_OPTIONS") && s.Contains("Trying again"));
     }

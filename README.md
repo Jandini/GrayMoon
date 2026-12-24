@@ -15,7 +15,7 @@ A **Feature** is a branch and a worktree in every repository, taken from the cur
 
 **Changes** is one tree. Staged and unstaged files from every repository are there, with the diff. Markdown can be read as Preview, so the documentation is reviewed beside the code.
 
-The commit covers the feature. One message, for every repository that changed. **Generate commit message** can write it with the Claude, Codex, or Cursor Agent CLI already on the machine, reading only bounded, read-only git evidence.
+The commit covers the feature. One message, for every repository that changed. **Generate commit message** can write it with the Claude, Codex, or Grok Build CLI already on the machine, reading only bounded, read-only git evidence.
 
 The pull request covers the feature too. **Create PR** opens it in each repository that is ahead. **Write the title and description** uses the same AI providers to summarize the whole branch, not just the latest commits. **Merge PRs...** merges them from the grid. The method starts as Squash. The same step can return the repositories to the default branch.
 

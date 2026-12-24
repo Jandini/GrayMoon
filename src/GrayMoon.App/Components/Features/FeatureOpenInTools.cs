@@ -67,8 +67,9 @@ internal static class FeatureOpenInTools
     /// <summary>The AI agents, in Open in... menu order. They come before <see cref="Others"/>.</summary>
     public static readonly IReadOnlyList<OpenInAgent> Agents =
     [
-        new(AiProviderIds.Cursor, "Cursor",
-            Cli: new(Cursor, "Cursor CLI", "OpenInCursorCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "cursorCli"),
+        // The CLI is Grok Build now; its Windows app still installs and shows itself as Cursor.
+        new(AiProviderIds.Cursor, "Grok Build",
+            Cli: new(Cursor, "Grok Build CLI", "OpenInCursorCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "cursorCli"),
             App: new(Cursor, "Cursor", "OpenInCursor", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor)),
         // Windows starts the Claude and Codex apps from a link, so they cannot get the agent's environment variables: no AgentScope.
         new(AiProviderIds.Claude, "Claude",

@@ -24,7 +24,7 @@ public sealed partial class Settings
     {
         { PackageVersion: { } version } => $"Version {version}, for GrayMoon's MCP tools version {agentSkills.McpContract}",
         { PackageError: { } } => "The skills package of this GrayMoon cannot be used",
-        _ => "Claude Code, Codex, Cursor, GitHub Copilot and Gemini CLI",
+        _ => "Claude Code, Codex, Grok Build (Cursor), GitHub Copilot and Gemini CLI",
     };
 
     /// <summary>True when an AI client was found for a folder that is not installed or not up to date.</summary>

@@ -12,6 +12,7 @@ public static class HostPrerequisiteIds
     public const string CodeGraph = "codeGraph";
     public const string Claude = "claudeCli";
     public const string Codex = "codexCli";
+    /// <summary>The Grok Build CLI. The id is from its earlier name and is a contract with GrayMoon.Desktop.</summary>
     public const string CursorAgent = "cursorAgent";
 }
 
@@ -23,7 +24,9 @@ public static class HostPrerequisiteInstallCommands
     public const string GitVersion = "dotnet tool install --global GitVersion.Tool --version 5.*";
     public const string Claude = "irm 'https://claude.ai/install.ps1' | iex";
     public const string Codex = "irm 'https://chatgpt.com/codex/install.ps1' | iex";
-    public const string CursorAgent = "irm 'https://cursor.com/install?win32=true' | iex";
+
+    /// <summary>Grok Build 2.x, the CLI that replaced Cursor Agent. Cursor's own script installs the old one again.</summary>
+    public const string CursorAgent = "irm 'https://x.ai/cli/unified/install.ps1' | iex";
 
     /// <summary>CodeGraph's Windows installer. The bundle carries its own Node.js runtime.</summary>
     public const string CodeGraphInstaller = "irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex";
@@ -132,7 +135,7 @@ public static class HostPrerequisiteState
         return string.Join(' ', sentences);
     }
 
-    /// <summary>Claude, Codex and Cursor Agent are for writing AI text. They are never required by a Workspace profile.</summary>
+    /// <summary>Claude, Codex and Grok Build are for writing AI text. They are never required by a Workspace profile.</summary>
     private static bool IsAiCli(string id) =>
         id is HostPrerequisiteIds.Claude or HostPrerequisiteIds.Codex or HostPrerequisiteIds.CursorAgent;
 
@@ -143,7 +146,7 @@ public static class HostPrerequisiteState
     {
         HostPrerequisiteIds.Claude => "Claude is optional: it is only needed to write AI text with Claude.",
         HostPrerequisiteIds.Codex => "Codex is optional: it is only needed to write AI text with Codex.",
-        HostPrerequisiteIds.CursorAgent => "Cursor Agent is optional: it is only needed to write AI text with Cursor.",
+        HostPrerequisiteIds.CursorAgent => "Grok Build is optional: it is only needed to write AI text with Grok Build.",
         _ => $"{DisplayName(id)} is optional: it is only needed to write AI text.",
     };
 
@@ -168,7 +171,7 @@ public static class HostPrerequisiteState
         HostPrerequisiteIds.CodeGraph => "CodeGraph",
         HostPrerequisiteIds.Claude => "Claude",
         HostPrerequisiteIds.Codex => "Codex",
-        HostPrerequisiteIds.CursorAgent => "Cursor Agent",
+        HostPrerequisiteIds.CursorAgent => "Grok Build",
         _ => id
     };
 }

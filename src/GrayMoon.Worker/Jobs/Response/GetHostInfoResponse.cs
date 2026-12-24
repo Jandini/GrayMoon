@@ -24,7 +24,7 @@ public sealed class GetHostInfoResponse
     [JsonPropertyName("nodeVersion")]
     public string? NodeVersion { get; set; }
 
-    /// <summary>Optional Cursor Agent CLI version (<c>agent</c> or <c>cursor-agent</c>); null when it is not installed. Only the Cursor AI provider needs it.</summary>
+    /// <summary>Optional Grok Build CLI version (<c>agent</c>, <c>cursor-agent</c> or <c>grok</c>; Cursor Agent where it is still installed); null when it is not installed. Only the <c>cursor</c> AI provider needs it.</summary>
     [JsonPropertyName("cursorAgentVersion")]
     public string? CursorAgentVersion { get; set; }
 
