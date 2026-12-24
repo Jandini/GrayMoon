@@ -316,4 +316,4 @@ Progress on 2026-11-27, on branch `worker-aot` (uncommitted):
 - `GrayMoon/AGENTS.md`, section "Worker: input, processes and git": the rule that Worker JSON goes through the context and that no code reads a property by name.
 - `GrayMoon.Desktop/docs/architecture/03-build-bundle-updates-and-distribution.md` (bundle layout, runtime prerequisites, signing).
 - `GrayMoon/README.md`, the wiki pages `App-Worker.md` and `Getting-Started.md`.
-- `GrayMoon.Desktop/HISTORY.md`, one bullet under "Recent GrayMoon changes" when the switch ships.
+- `GrayMoon.Desktop/.history/`, one entry file when the switch ships.
