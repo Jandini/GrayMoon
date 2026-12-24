@@ -29,7 +29,8 @@
                     <div class="gm-callout__title">@card.Title <span class="gm-callout__meta">@card.TimeLeft(now)</span></div>
                     @if (!open)
                     {
-                        <div class="gm-callout__text">@card.Place - @card.Client</div>
+                        <div class="gm-callout__text">@card.Place</div>
+                        <div class="gm-callout__text">@card.Client</div>
                     }
                 </div>
                 <button type="button" class="gm-callout__close" aria-label="Close" title="Close; the request stays on the Agents page" @onclick="() => Closed.Close(card.Id)">

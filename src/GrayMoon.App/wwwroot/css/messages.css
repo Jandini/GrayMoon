@@ -76,8 +76,10 @@
     border-color: var(--gm-msg-info-border);
 }
 
+/* flex-basis 0: a wrapping callout keeps the close button on the first row. With auto, a long line's
+   max-content width takes that row and the close button wraps under the text. */
 .gm-callout__body {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     min-width: 0;
 }
 
