@@ -51,7 +51,7 @@ public sealed class GrayScrollbarConventionTests
 
     /// <summary>
     /// Issue 618: the left nav, the markdown Preview pane, the Changes tree and the Documents grid use the same slim
-    /// gray scrollbar as the Documents tree and outline. The width comes from <c>scrollbar-width</c>; the
+    /// gray scrollbar as the Documents tree and outline, and so does the tile column of the Agents page. The width comes from <c>scrollbar-width</c>; the
     /// <c>::-webkit-scrollbar</c> width rules are ignored because <c>scrollbar-color</c> is set.
     /// </summary>
     [Theory]
@@ -61,7 +61,8 @@ public sealed class GrayScrollbarConventionTests
     [InlineData("wwwroot/css/documents.css", ".documents-grid__body")]
     [InlineData("wwwroot/css/documents.css", ".documents-reader__tree .documents-tree")]
     [InlineData("wwwroot/css/documents.css", ".documents-reader__outline")]
-    public void The_nav_preview_trees_outline_and_documents_grid_have_slim_scrollbars(string stylesheet, string selector)
+    [InlineData("Components/Pages/AiOperations.razor.css", ".ai-ops-attention")]
+    public void The_nav_preview_trees_outline_documents_grid_and_agent_tiles_have_slim_scrollbars(string stylesheet, string selector)
     {
         var css = WithoutComments(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, stylesheet)));
         var body = RuleBody(css, selector);

@@ -24,10 +24,24 @@ public abstract class AgentRequestTileBase : ComponentBase
     /// <summary>Raised after a decision was made or refused: what waits may have changed.</summary>
     [Parameter] public EventCallback OnDecided { get; set; }
 
+    /// <summary>
+    /// Raised with true when the confirm step starts and with false when it ends, by Cancel or by a decision, also one that
+    /// failed. The Agents page keeps the tile in its place in between. A tile that is removed meanwhile raises nothing.
+    /// </summary>
+    [Parameter] public EventCallback<bool> OnConfirming { get; set; }
+
     protected bool Busy { get; private set; }
 
     /// <summary>The person pressed Approve... and has not said yes; nothing is approved before that.</summary>
-    protected bool Confirming { get; set; }
+    protected bool Confirming { get; private set; }
+
+    protected async Task SetConfirmingAsync(bool confirming)
+    {
+        if (Confirming == confirming)
+            return;
+        Confirming = confirming;
+        await OnConfirming.InvokeAsync(confirming);
+    }
 
     protected string? Place(OperationScope scope) => Place(scope.WorkspaceId, scope.ContextId?.Value);
 
@@ -38,7 +52,7 @@ public abstract class AgentRequestTileBase : ComponentBase
         Busy = true;
         await AgentRequestDecision.RunAsync(decide, ToastService, Logger);
         Busy = false;
-        Confirming = false;
+        await SetConfirmingAsync(false);
         await OnDecided.InvokeAsync();
     }
 }
