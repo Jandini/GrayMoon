@@ -836,19 +836,20 @@ before editing.
 ## Desktop history when features change
 
 When you add a user-facing feature or change how an existing one behaves,
-update the sibling `../GrayMoon.Desktop/HISTORY.md` **Recent GrayMoon changes**
-section in the same turn (that file lives in the Desktop repo, not this one).
+add one new file `../GrayMoon.Desktop/.history/<yyyy-mm-dd>-<slug>.md` in the
+same turn (that folder lives in the Desktop repo, not this one).
 
-- **New feature** - add a bullet at the top of the list.
-- **Existing feature** - edit the matching bullet instead of adding a duplicate.
-- Match the existing style: `- **Short title** - one paragraph of what the
+- The file holds one bullet on one line. Never edit the entry of earlier work,
+  also when you change the same feature again.
+- Read or search `.history/` only to find something in the past.
+- Style: `- **Short title** - one paragraph of what the
   user sees and how it works.` The separator is ` - ` (ASCII hyphen), never
   an em or en dash.
 - Skip internal-only refactors, tests, docs-only edits, or plumbing with no
   user-visible behavior change.
 - Do not create a Desktop commit unless the user asks.
 
-The full rule is `../GrayMoon.Desktop/AGENTS.md`, "Desktop history". It applies where this section differs: any feature, bug fix or other change to product behavior needs a bullet, and the closing sentence is required.
+The full rule is `../GrayMoon.Desktop/AGENTS.md`, "Desktop history". It applies where this section differs: any feature, bug fix or other change to product behavior needs an entry, and the closing sentence is required.
 
 ## Architecture docs stay current
 
