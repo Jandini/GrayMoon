@@ -32,6 +32,7 @@
     </div>
 
     <div class="grid-page-body">
+    <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" OnChanged="StateHasChanged" />
     @if (_errorMessage != null)
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
@@ -58,7 +59,11 @@
             }
             else
             {
-                <div class="git-changes-empty__label">No changes</div>
+                @* While the folders are created or removed nobody knows whether there are changes; the note above says so. *@
+                @if (!IsShownContextPaused)
+                {
+                    <div class="git-changes-empty__label">No changes</div>
+                }
                 <button type="button"
                         class="btn btn-outline-secondary git-changes-empty__refresh"
                         @onclick="ManualRefreshAsync">

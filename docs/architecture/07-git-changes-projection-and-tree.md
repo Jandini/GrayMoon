@@ -105,8 +105,8 @@ In both cases the payload includes the **entire** `Changes` list for that reposi
 
 | Piece | Role |
 |---|---|
-| `WorkspaceGitChangesWriteQueue` | Single-reader channel; serializes SQLite writes |
-| `GitChangesSnapshotPushHandler` | Version gate, replace entries, broadcast |
+| `WorkspaceGitChangesWriteQueue` | Single reader; stores only the newest waiting snapshot of each checkout |
+| `GitChangesSnapshotPushHandler` | Version gate, store the differences of the entries, broadcast |
 | Context tables | Always written: `WorkspaceGitContextRepositoryStatuses`, `WorkspaceGitContextChangeEntries` |
 | Legacy tables | Only when `GitChangesOptions.WriteLegacyGitChangesTables` and the context is the special Workspace |
 
@@ -114,11 +114,11 @@ Per repository + context, the handler:
 
 1. Rejects `snapshot.Version <=` persisted `SnapshotVersion` of the context row. With dual-write on, a legacy row whose version is already equal or higher skips only the legacy write for that snapshot; the context tables are still written and broadcast.
 2. Updates status counts (`StagedCount` / `ChangedCount` / `ConflictCount` derived from the entry list; line stats when present).
-3. `ExecuteDeleteAsync` all existing change entries for that context+repo.
-4. `AddRange` every entry from `snapshot.Changes`.
+3. Inside its transaction, reads the stored change entries of that context+repo and compares them with `snapshot.Changes` (`GitChangesRowDiff`: whole rows, equal ones counted).
+4. Deletes the entries that are gone and adds the new ones.
 5. Commits, then `IWorkspaceGitChangesNotifier.Publish` and SignalR `ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)`. The handler computes `ContentDigest` (SHA-256 over the sorted entry tuples plus branch, head, state flags, counts and line stats; `GitChangesContentDigest`) and `PathCount`, stores both on the status row, and broadcasts the digest (plus legacy `GitChangesUpdated` when dual-write is on).
 
-There is no incremental path-diff persist: every successful snapshot is a full replace of that repository's entry set.
+The stored entries are always exactly those of the last stored snapshot; only the differing rows are written. An unchanged snapshot writes no entry row but still updates the status row, moves the context's `StateRevision` and publishes. The digest and the new rows are computed before the transaction, which holds the database's write lease (03, "Write discipline (one write lease)").
 
 `Path` / `OriginalPath` are `MaxLength(2000)` on `WorkspaceGitContextChangeEntry`.
 
@@ -186,12 +186,12 @@ A read only repository (`GitChangesTreeRow.IsReference`) shows a padlock (`Refer
 |---|---|
 | Worker process | Full porcelain parse + `GitChangeSnapshot` in coordinator/cache for each watched repo |
 | Worker → App SignalR | Full `GitChangesSnapshotNotification` JSON (all paths). App `MaximumReceiveMessageSize` = **10 MiB** (`Program.cs`) |
-| App SQLite | One row per path per context+repo; full replace on each snapshot |
+| App SQLite | One row per entry per context+repo; a snapshot writes only the differences |
 | App write path | Transient EF entities for the whole entry set of one repo |
 | Blazor circuit | Full mode: `_view` (all entries) + `_rows`. Summary mode: summaries + `TreeNodeCache` for expanded prefixes + virtualized `_rows` |
 | Circuit → browser | Virtualized tree window (+ overscan); not every logical row |
 
-Worker→App snapshots and SQLite replace are still O(paths) per repository (not planned now; see the todo document). Circuit open and live update for large inventories are summary-first and per-repo.
+Worker→App snapshots and the SQLite comparison (writes too, when most rows change) are still O(paths) per repository (not planned now; see the todo document). Circuit open and live update for large inventories are summary-first and per-repo.
 
 `GitChangesOptions` also carries hydration knobs (`FullHydrationMaxEntries`, `TreePageSize`, …) in addition to parallelism, watcher debounce/idle/renewal, and legacy dual-write. There is still **no** product inventory cap.
 
@@ -204,18 +204,18 @@ Worker→App snapshots and SQLite replace are still O(paths) per repository (not
 | Tree virtualization | `Virtualize` with fixed 28px rows |
 | Client inventory | Full context on Full-mode open; Summary mode holds summaries + expanded prefix pages |
 | Filter | Full client scan of `_view` in Full mode; Summary mode uses paged server-side search (`SearchEntriesAsync`) |
-| Persist strategy | Full delete+insert per repo snapshot |
+| Persist strategy | Compare the stored rows of the repository with the snapshot; write the differences |
 | Worker scan batching | Per-repo coalescing only; parallel across repos via `MaxParallelRepositoryOperations` |
 | Diff | On demand, one file; soft size / binary / encoding states in `GitDiffDocument` |
 | SignalR receive cap | 10 MiB (shared with Sync and other large commands) |
 
-Circuit open, expand, virtualize, search and live-update shape no longer grow with path count. SQLite replace and Worker→App payload size remain O(paths); possible follow-ups are in `docs/todo/ideas/git-changes-large-changeset-scale.md`.
+Circuit open, expand, virtualize, search and live-update shape no longer grow with path count. The SQLite comparison and Worker→App payload size remain O(paths); possible follow-ups are in `docs/todo/ideas/git-changes-large-changeset-scale.md`.
 
 ## 7. Why UX degrades around ~5K+ files
 
 The circuit and DOM cliffs for large inventories are removed (summary open, collapsed repos, virtualize, per-repo live patch, server-side search, digest no-op). Remaining pain follows from hops that are still O(paths):
 
-1. **Full replace persist.** Large snapshots contend on the single-writer write queue and rewrite many SQLite rows.
+1. **Persist.** Every snapshot reads the stored rows of its repository to compare them, and one that changes many rows writes many SQLite rows while other writes wait.
 2. **Worker→App full snapshot JSON.** Near the 10 MiB hub receive cap at ~50K short paths (chunked transfer is a todo item).
 3. **Search cost.** Server-side search is an O(N) streamed scan in SQLite (about 0.5 s to page all 5K matches of a 20K inventory); FTS5 stays an option if larger inventories need it.
 4. **Worker porcelain cost.** `--untracked-files=all` can itself be expensive before any UI work starts.
@@ -245,11 +245,11 @@ Hubs:       WorkerHub.GitChangesSnapshotUpdated; WorkspaceSyncHub ContextGitChan
 The inventory is uncapped and every path stays reachable (scroll, expand, search). What is still O(paths), per repository and per snapshot:
 
 - Worker `git status` scan and the full `GitChangesSnapshotNotification` JSON (about 145 bytes per short path; a 50K-path repository is about 8.9 MiB against the 10 MiB hub receive cap, so very large or long-path snapshots can be rejected).
-- The App's delete-and-insert replace of the repository's entry set on the single write queue (about 3.6 s at 50K paths on the reference laptop).
+- The App's read and comparison of the repository's entry set, and the writes of the rows that differ, on the single write queue. A first snapshot, or one in which most entries changed, still writes them all.
 - Opening Summary mode still computes folder-level numbers on the fly; there is no persisted folder rollup table.
 - Search is an O(N) streamed scan (about 0.5 s to page 5K matches of 20K paths).
 
-Reference timings (Windows laptop, in-memory SQLite, synthetic untracked trees; the benchmark code was removed afterwards): 25K paths: persist 1.2 s, read 62 ms, build tree 54 ms; 50K paths: persist 3.6 s, read 151 ms, build tree 137 ms.
+Reference timings (Windows laptop, in-memory SQLite, synthetic untracked trees, measured when every snapshot rewrote all rows; the benchmark code was removed afterwards): 25K paths: persist 1.2 s, read 62 ms, build tree 54 ms; 50K paths: persist 3.6 s, read 151 ms, build tree 137 ms.
 
 Follow-ups, none scheduled: `docs/todo/ideas/git-changes-large-changeset-scale.md`. Any follow-up must keep every changed path reachable and must not introduce caps or "first N" truncation.
 

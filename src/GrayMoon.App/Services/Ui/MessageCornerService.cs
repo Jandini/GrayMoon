@@ -18,7 +18,7 @@ public sealed record CornerResult(
 /// A button on a corner result: a link to <see cref="Href"/>, or <see cref="OnClick"/>. A click on either closes the
 /// result. Used where the person must choose (for example the AI conflict card: view Agents or abort).
 /// </summary>
-public sealed record CornerAction(string Label, string? Href = null, Action? OnClick = null, bool Danger = false);
+public sealed record CornerAction(string Label, string? Href = null, Func<Task>? OnClick = null, bool Danger = false);
 
 /// <summary>
 /// One line of a corner result, shown without a bullet: <see cref="Name"/> in the title colour, then

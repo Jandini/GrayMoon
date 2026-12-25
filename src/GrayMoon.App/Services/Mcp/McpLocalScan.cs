@@ -12,6 +12,7 @@ namespace GrayMoon.App.Services.Mcp;
 public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBridge worker)
 {
     /// <summary>The longest a read waits for the scan; what was stored by then is answered.</summary>
+    // Must stay below DatabaseWriteGate.WaitLimit: a scan whose write waits in line ends here as "not read", not as a failed write.
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
     /// <summary>What a result suggests for a repository that is still unknown: start the Worker, or simply ask again.</summary>
@@ -19,7 +20,8 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
 
     /// <summary>
     /// Scans <paramref name="repositoryIds"/> (null: every repository of the context). False when the Worker cannot be
-    /// used or the scan did not finish in time; the stored state is then what it was, and never reads as clean.
+    /// used, the context is paused (GrayMoon creates or removes its folders) or the scan did not finish in time; the
+    /// stored state is then what it was, and never reads as clean.
     /// </summary>
     public async Task<bool> ScanAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
     {
@@ -31,11 +33,12 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
         var contextId = new WorkspaceFeatureContextId(context.ContextId);
         try
         {
+            var outcome = GitChangesScanOutcome.Scanned;
             if (repositoryIds is null)
-                await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, persistImmediately: true);
+                outcome = await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, persistImmediately: true);
             else if (repositoryIds.Count > 0)
-                await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true);
-            return true;
+                outcome = await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true);
+            return outcome == GitChangesScanOutcome.Scanned;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -114,6 +114,11 @@ public sealed partial class WorkspaceFeatureOperations
             "Remove", info.WorkspaceId, info.WorkspaceFeatureId, featureContextId.Value, info.FeatureName);
         try
         {
+            // Nothing may scan or watch this context's worktrees while they are deleted. The pause lasts until the
+            // Feature's rows are gone too, because its end asks for an audit of the context. It ends in every case
+            // (success, failure, cancellation), so monitoring always resumes. Remove pauses only this context.
+            using var monitoringPause = gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value);
+
             // The whole removal, including dropping the Feature's rows, takes no Workspace lock and does not
             // synchronize the Workspace. A caller that queues the removal waits for a free slot first.
             var run = await RunRemovalAsync(featureContextId, info, options, progress, cancellationToken);
@@ -177,11 +182,6 @@ public sealed partial class WorkspaceFeatureOperations
         CancellationToken cancellationToken)
     {
         var planByWrId = plan?.Repositories.ToDictionary(r => r.WorkspaceRepositoryId) ?? [];
-
-        // The periodic Git Changes sweep must never scan this context's worktrees while they are being deleted
-        // below. Disposed in every case (success, failure, cancellation) so monitoring always resumes; the special
-        // Workspace context is never paused.
-        using var monitoringPause = gitChangesMonitoringPause.Pause(featureContextId.Value);
 
         var specialContextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(info.WorkspaceId, cancellationToken);
 

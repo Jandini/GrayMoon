@@ -358,8 +358,8 @@ public sealed class AiOperationsControls : IDisposable
     /// Asks the exact AI operation to stop. The coordinator places a hold on its scope for every agent, and the
     /// operation shows Cancelling until its work returns; the lock is held until then.
     /// </summary>
-    public CancelResult Abort(OperationId operationId) =>
-        _coordinator.RequestCancel(operationId, OperationActor.Human, AbortReason);
+    public Task<CancelResult> AbortAsync(OperationId operationId) =>
+        _coordinator.RequestCancelAsync(operationId, OperationActor.Human, AbortReason);
 
     /// <summary>Releases a hold: AI agents may start work in its scope again. Starts nothing.</summary>
     public Task<bool> ResumeAsync(int holdId, CancellationToken cancellationToken = default) =>
@@ -397,7 +397,7 @@ public sealed class AiOperationsControls : IDisposable
 
     /// <summary>
     /// Revokes a client's access (Settings, AI agents): its token is refused at once, its open work
-    /// authorizations and its approved or running merge authorizations are revoked, and its running operations are asked to stop as Abort does, so nothing
+    /// authorizations and its approved or running merge authorizations are revoked, and its running operations are asked to stop as an abort does, so nothing
     /// the client was allowed goes on after a person took the access away. Returns how many operations were asked to stop.
     /// </summary>
     public async Task<int> RevokeGrantAsync(int grantId, CancellationToken cancellationToken = default)
@@ -413,7 +413,7 @@ public sealed class AiOperationsControls : IDisposable
         var stopped = 0;
         foreach (var operation in _coordinator.ListAllActive().Where(o => o.Actor.Origin == OperationOrigin.Mcp && o.Actor.Id == actorId))
         {
-            if (_coordinator.RequestCancel(operation.Id, OperationActor.Human, RevokedReason) == CancelResult.Requested)
+            if (await _coordinator.RequestCancelAsync(operation.Id, OperationActor.Human, RevokedReason) == CancelResult.Requested)
                 stopped++;
         }
 

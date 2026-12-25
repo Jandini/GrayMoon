@@ -88,7 +88,8 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddDbContextFactory<AppDbContext>(ConfigureDb, ServiceLifetime.Singleton);
 
         services.AddSingleton<IWorkspaceGitChangesNotifier, WorkspaceGitChangesNotifier>();
-        services.AddSingleton<IWorkspaceGitChangesMonitoringPause, WorkspaceGitChangesMonitoringPause>();
+        services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
+            sp.GetRequiredService<IGitChangesAuditScheduler>, sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
         services.AddSingleton<RecordingAuditScheduler>();
         services.AddSingleton<IGitChangesAuditScheduler>(sp => sp.GetRequiredService<RecordingAuditScheduler>());
         services.AddScoped<AppSettingRepository>();

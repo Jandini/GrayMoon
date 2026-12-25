@@ -169,28 +169,51 @@ Before any pending step (baseline or strict), `BackupDatabaseAsync` writes `VACU
 ### SQLite connection setup
 
 ```text
-Connection string (Program.cs, EnsureConnectionSetting adds each only when absent):
+Connection string (Data Source from configuration; AppDatabase.WithDefaults adds each of the others only when absent):
   Data Source=db/graymoon.db      default when ConnectionStrings:DefaultConnection is unset
-  Cache=Shared
   Default Timeout=5               command timeout, seconds
   Foreign Keys=True
 
 Per connection (SqliteConnectionPragmasInterceptor, on every open, sync and async):
   PRAGMA busy_timeout=5000
   PRAGMA foreign_keys=ON
+  PRAGMA synchronous=NORMAL
 
-Once at startup (persisted in the file or harmless to repeat):
+Per connection, after startup (DatabaseWriteInterceptor, on every open):
+  PRAGMA query_only=ON            only the write lease turns it off, for its own write
+
+Once at startup (journal_mode is persisted in the file, the others are harmless to repeat):
   PRAGMA journal_mode=WAL
   PRAGMA busy_timeout=5000
   PRAGMA synchronous=NORMAL
 ```
 
-`busy_timeout` and `foreign_keys` are per connection, so a startup PRAGMA alone would not cover later pooled or factory connections; the interceptor is registered on the `AddDbContextFactory<AppDbContext>` options, so every scoped and factory context gets it. The scoped `AppDbContext` is created from that factory (registering both `AddDbContext` and `AddDbContextFactory` fails on EF Core 10).
+`busy_timeout`, `foreign_keys` and `synchronous` are per connection, so a startup PRAGMA alone would not cover later pooled or factory connections. `AppDatabase.UseAppDatabase` (`Data/AppDatabase.cs`) builds the options of the `AddDbContextFactory<AppDbContext>` registration, so every scoped and factory context gets the pragmas and the write lease. The scoped `AppDbContext` is created from that factory (registering both `AddDbContext` and `AddDbContextFactory` fails on EF Core 10).
 
-### Write discipline (SQLITE_BUSY)
+No shared cache: GrayMoon adds no `Cache=` setting. With a shared cache a lock conflict is `SQLITE_LOCKED`, `busy_timeout` does not apply to it and readers wait for the writer. A configured connection string that sets `Cache=` itself is kept as it is; do not set `Cache=Shared` there. With the default cache and WAL a reader is never blocked by the writer and sees the last committed state.
 
-SQLite allows one writer at a time; `busy_timeout` only waits. GrayMoon keeps concurrent writers few and short:
+### Write discipline (one write lease)
 
+SQLite has one write transaction at a time, and a writer it blocks polls and gives up after the command timeout, so a steady stream of writes can starve another one. In the App, writers therefore wait for each other before they ask SQLite: `DatabaseWriteGate` (`Data/DatabaseWriteGate.cs`, one singleton) hands out one write lease at a time, in the order it was asked for. `DatabaseWriteInterceptor` (`Data/DatabaseWriteInterceptor.cs`) takes and releases it, so no caller does.
+
+| Write | Lease held |
+|---|---|
+| Explicit transaction, and every `SaveChanges` | From before `BEGIN IMMEDIATE` until the transaction is cleared or disposed (`LeasedTransaction`) |
+| `ExecuteUpdate`, `ExecuteDelete`, `ExecuteSqlRaw` outside a transaction | For that one command |
+| Anything left over | Until the connection is closed or disposed |
+
+- `AppDbContext` sets `Database.AutoTransactionBehavior = Always`, so a save of a single row has a transaction and takes the lease too.
+- The lease belongs to the connection: everything inside one transaction shares it. Reading takes none. Synchronous writes wait in the same line and block their thread; a cancelled asynchronous waiter leaves the line.
+- A waiter gives up after 30 seconds with `DatabaseWriteTimeoutException`, which names the running operation (when there is one), the first 200 characters of the holder's last statement and how long it has held the lease. No parameter values. A lease held longer than 1 second is logged once as a warning with the same description. The time in the line does not count against the 5 second command timeout.
+- The guard: after the startup block of `Program.cs` (migrations and their `VACUUM INTO` backup write before it) every connection opens with `query_only=ON`. A write that does not own the lease (raw ADO.NET, a write sent through a query) fails at once with "attempt to write a readonly database".
+- An in-memory database (tests) gets neither the lease nor the guard. A test of them needs a WAL database file with the App's options.
+- A second process on the same file is not in this line; `busy_timeout=5000` is what covers it.
+
+Rules for callers:
+
+- **Lock order:** take any other lock first and the lease (the write or the transaction) second. Never write through a second context while holding the lease: that write waits for itself and ends in the 30 second error. The projection gate comes before the transaction; asking for it inside an open one is refused (`FeatureFinalizationCoordinator.RefuseInsideTransaction`).
+- **Never block a page's thread on the line:** page code calls `OperationHoldStore.PlaceAsync` and `OperationCoordinator.RequestCancelAsync`, not the synchronous forms, which block until they could write. A transaction of the same circuit could then never go on (04, the person's hold).
+- **Short transactions:** load, compute and call the Worker, git, the network or a hub outside the transaction; inside it read only what the decision needs, and write. Open every explicit transaction with `using`; one that is never disposed blocks all writes. Do not save on a context while a query on it is still being read.
 - Keep Worker, git and HTTP work parallel, but give each parallel task its own factory context, or collect results and persist once. Never share an `AppDbContext` across tasks, and never capture a circuit `AppDbContext` in `Task.Run`, `WorkspaceOperationRunner` or `BackgroundJobService` closures.
 - Batch: mutate, then one `SaveChanges`; never `SaveChanges` in a loop.
 - Serialized write paths: `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` are single-reader channels; `WorkerSyncNotificationQueue` stores each notification's state and runs one recompute per run of consecutive notifications of one context (04, "Hook sync batches"); `SyncRecomputeCoalescer` keeps that recompute from overlapping a pull's recompute of the same (workspaceId, contextId); `SyncBackgroundService.DefaultMaxConcurrency` = 4 (`Sync:MaxConcurrency` overrides it).
@@ -629,7 +652,7 @@ Version
 
 Only Workspace-internal package relationships become persisted project dependency edges. The package-target index (`PackageTargetIndex` in `WorkspaceProjectRepository.Merge.cs`) is keyed by non-empty effective `PackageId` only, with no `ProjectName` fallback, so a project that is not a package (section 6) is never a dependency target. A physical producer wins over a generated row of the same id; more than one producer is ambiguous, creates no edge and logs a warning naming the producers. The referencing projects are stored in `AmbiguousPackageReferences` (dependent project, package id, version) so the Packages page can list them. That list is replaced when the consumer is scanned, deleted with the consumer project, and deleted when the context no longer has any project with that package id. It is not a graph edge: dependency levels and synchronized push still ignore an ambiguous package. The next scan of the consumer after a single producer remains writes the normal edge and removes the usage row. Dependents are matched to rows by physical path. Edges whose referenced project stopped being a unique producer are dropped (and logged as needing a consumer rescan) and levels recomputed. Generated package rows keep a `PackageId` and take part.
 
-Project snapshots reach the database through one entry point, `WorkspaceProjectRepository.ReconcileProjectSnapshotAsync` (`WorkspaceProjectRepository.Reconcile.cs`), used by the manual refresh (all repositories and a single repository), the sync state writer (single and batch). Each repository result is a `ProjectScanOutcome`: `Success`, `EmptySuccess` (an authoritative empty scan removes the repository's physical projects, never generated rows) or `Failure` (failed, cancelled or not scanned: its projects and edges are left untouched and its repository type is not changed). The call takes the projection gate once; when it merges both projects and edges it runs them in one database transaction (joining one the caller already opened) so a fault rolls back the whole projection, while a projects-only call is a single `SaveChanges`, already atomic, and stays off an explicit transaction because SQLite shared-cache table locks would otherwise make concurrent writers fail. Worker discovery always happens before the call. The batched sync still merges the whole edge graph in `WorkspaceGitService.PersistVersionsAsync` right after the projects commit, so its projects and edges are two commits.
+Project snapshots reach the database through one entry point, `WorkspaceProjectRepository.ReconcileProjectSnapshotAsync` (`WorkspaceProjectRepository.Reconcile.cs`), used by the manual refresh (all repositories and a single repository), the sync state writer (single and batch). Each repository result is a `ProjectScanOutcome`: `Success`, `EmptySuccess` (an authoritative empty scan removes the repository's physical projects, never generated rows) or `Failure` (failed, cancelled or not scanned: its projects and edges are left untouched and its repository type is not changed). The call takes the projection gate once; when it merges both projects and edges it runs them in one database transaction, so a fault rolls back the whole projection, while a projects-only call is a single `SaveChanges`, already atomic, and stays off an explicit transaction because every other writer waits while a transaction is open. It is refused inside a transaction the caller already opened, because the projection gate comes before the transaction. Worker discovery always happens before the call. The batched sync still merges the whole edge graph in `WorkspaceGitService.PersistVersionsAsync` right after the projects commit, so its projects and edges are two commits.
 
 The project graph is later collapsed into repository-level relationships and dependency levels.
 
@@ -833,7 +856,7 @@ Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceF
 
 Stores changed paths for the latest snapshot.
 
-Every new snapshot replaces the set of entries for the repository (`ExecuteDeleteAsync` then `AddRange` in `GitChangesSnapshotPushHandler`). There is no per-path upsert and no cap on entry count.
+After a new snapshot the entries of the repository are exactly the entries of that snapshot, but only the differences are written: `GitChangesSnapshotPushHandler` reads the stored rows inside its transaction and `GitChangesRowDiff` compares whole rows (every stored column except the key), counting equal ones, because one path can have more than one entry. Rows that are gone are deleted and rows that are new are added; a changed row is one of each. An unchanged snapshot writes no entry row, but still updates the status row and moves the context's `StateRevision`. The context entries and, while they are written, the legacy entries are stored the same way. There is no cap on entry count.
 
 Fields include:
 

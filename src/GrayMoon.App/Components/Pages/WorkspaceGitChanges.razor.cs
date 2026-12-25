@@ -28,6 +28,10 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private WorkspaceFeatureContextId? _selectedContextId;
 
+    /// <summary>True for the main checkouts, and until the kind of the selected context is known.</summary>
+    private bool _isSpecialWorkspace = true;
+
+    [Inject] private IWorkspaceGitChangesMonitoringPause MonitoringPause { get; set; } = default!;
     [Inject] private IWorkspaceGitChangesReadService ReadService { get; set; } = default!;
     [Inject] private IWorkspaceGitChangesOperations GitChangesOperations { get; set; } = default!;
     [Inject] private IGitChangesWorkerClient WorkerClient { get; set; } = default!;
@@ -346,14 +350,36 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
 
         // Own overlay job or an in-flight scan - not workspace-wide IsBusy (Push Updated elsewhere).
-        if (IsLocalGitChangesWorkRunning)
+        switch (DecideManualRefresh(IsShownContextPaused, IsLocalGitChangesWorkRunning))
         {
-            ToastService.Show("Another Git Changes operation is already running.");
-            return;
+            case ManualRefreshDecision.Nothing:
+                return;
+            case ManualRefreshDecision.SayBusy:
+                ToastService.Show("Another Git Changes operation is already running.");
+                return;
+            default:
+                StartScanJob("Refreshing repositories...");
+                return;
         }
-
-        StartScanJob("Refreshing repositories...");
     }
+
+    internal enum ManualRefreshDecision
+    {
+        Scan,
+        SayBusy,
+        Nothing,
+    }
+
+    /// <summary>
+    /// What the Refresh button does. While the shown Feature is paused the note of the page already says why its status
+    /// does not change, so the button starts nothing and says nothing.
+    /// </summary>
+    internal static ManualRefreshDecision DecideManualRefresh(bool shownContextPaused, bool workRunning) =>
+        shownContextPaused ? ManualRefreshDecision.Nothing
+        : workRunning ? ManualRefreshDecision.SayBusy
+        : ManualRefreshDecision.Scan;
+
+    private bool IsShownContextPaused => PausedContextNote.IsShownFor(MonitoringPause, _selectedContextId, _isSpecialWorkspace);
 
     /// <summary>
     /// Diffs are read through the Worker. Without it the diff pane says so in one quiet line instead of a diff; the tree
@@ -1081,6 +1107,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         _selectedContextId = info.ContextId;
+        _isSpecialWorkspace = info.IsSpecialWorkspace;
         RestoreWorkspaceCommitMessage();
         StartInitialLoadJob();
     }
@@ -1097,10 +1124,15 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         // mid-commit would retarget writes).
         AbortScan();
         _selectedContextId = contextId;
+        _isSpecialWorkspace = true;
         _loadedContextQuery = contextId.Value;
         _aiLocalError = null;
         RestoreWorkspaceCommitMessage();
         StartInitialLoadJob();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        // Another context can have been selected meanwhile.
+        if (_selectedContextId == contextId)
+            _isSpecialWorkspace = info.IsSpecialWorkspace;
         await InvokeAsync(StateHasChanged);
     }
 }

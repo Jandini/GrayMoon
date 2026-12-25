@@ -125,7 +125,7 @@ public sealed class GitChangesWatcherKeeperTests
     {
         var rig = new KeeperRig(new FakeContextCatalog().With(1, 10).With(1, 11));
         using var lease = rig.Activity.Subscribe(1);
-        using var pause = rig.Pause.Pause(11);
+        using var pause = rig.Pause.Pause(1, 11);
 
         await rig.Keeper.RunTickAsync(GitChangesKeeperTickReason.Scheduled, null, CancellationToken.None);
 
@@ -217,7 +217,7 @@ public sealed class GitChangesWatcherKeeperTests
         public ManualClock Clock { get; } = new();
         public WorkerConnectionTracker Tracker { get; } = new("1.0.0");
         public WorkspaceGitChangesActivityTracker Activity { get; } = new(Options.Create(new GitChangesOptions()));
-        public WorkspaceGitChangesMonitoringPause Pause { get; } = new();
+        public WorkspaceGitChangesMonitoringPause Pause { get; } = TestMonitoringPause.Create();
         public RecordingAuditScheduler Audit { get; } = new();
         public FakeEnsurer Ensurer { get; } = new();
         public GitChangesWatcherKeeper Keeper { get; }

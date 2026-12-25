@@ -192,6 +192,13 @@ public sealed class OperationCoordinator(
         return false;
     }
 
+    /// <summary>
+    /// <see cref="RequestCancel"/> for a page. A person's cancel of AI work stores the hold first and blocks its thread until
+    /// then; on the circuit it would also stop a transaction of the page, and wait for it.
+    /// </summary>
+    public Task<CancelResult> RequestCancelAsync(OperationId id, OperationActor by, string? reason) =>
+        Task.Run(() => RequestCancel(id, by, reason));
+
     public CancelResult RequestCancel(OperationId id, OperationActor by, string? reason)
     {
         var operation = Find(id);

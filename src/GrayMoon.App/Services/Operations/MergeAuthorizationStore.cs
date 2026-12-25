@@ -210,7 +210,7 @@ public sealed class MergeAuthorizationStore(
         var row = await DecideAsync(authorizationId, [MergeAuthorizationState.Pending], MergeAuthorizationState.Denied, cancellationToken);
         if (row is null)
             return false;
-        holds.Place(OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(row.ContextId)), OperationHoldReason.ApprovalDenied, operationId: null, placedBy);
+        await holds.PlaceAsync(OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(row.ContextId)), OperationHoldReason.ApprovalDenied, operationId: null, placedBy);
         return true;
     }
 

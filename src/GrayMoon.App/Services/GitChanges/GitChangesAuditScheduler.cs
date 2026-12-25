@@ -18,8 +18,8 @@ public enum GitChangesAuditReason
     /// <summary>A workspace became active after nothing was looking at it.</summary>
     Activation,
 
-    /// <summary>Create Feature finished its worktrees; the context was paused until then, so nothing watched it.</summary>
-    FeatureCreated,
+    /// <summary>The last pause of the context ended (its folders were created or removed); nothing read or watched it meanwhile.</summary>
+    PauseEnded,
 }
 
 /// <summary>Asks for an authoritative status scan of one workspace context.</summary>
@@ -33,7 +33,8 @@ public interface IGitChangesAuditScheduler
 /// The verify half of Git Changes monitoring. Watchers are an optimisation; this scheduler is what guarantees the
 /// persisted projection catches up with the disk even when a watcher was missing, overflowed or silently dead. Every
 /// context is audited at most once at a time, requests that arrive while an audit that already saw the current state
-/// is running collapse into it, parallelism is bounded across the whole App and every scan has a timeout. It never
+/// is running collapse into it (unless a pause of the context stops that audit), the end of a pause always gets an audit
+/// that starts after it, parallelism is bounded across the whole App and every scan has a timeout. It never
 /// renews watchers; <see cref="GitChangesWatcherKeeper"/> does that without git.
 /// </summary>
 public sealed class GitChangesAuditScheduler(
@@ -46,7 +47,7 @@ public sealed class GitChangesAuditScheduler(
     TimeProvider timeProvider,
     ILogger<GitChangesAuditScheduler> logger) : BackgroundService, IGitChangesAuditScheduler
 {
-    /// <summary>A request this soon after an audit started is answered by that audit.</summary>
+    /// <summary>A request this soon after an audit started is answered by that audit, except the one for the end of a pause.</summary>
     internal static readonly TimeSpan CoalesceWindow = TimeSpan.FromSeconds(5);
 
     /// <summary>Gap between the audits of consecutive contexts in one periodic pass, so they do not start together.</summary>
@@ -76,10 +77,14 @@ public sealed class GitChangesAuditScheduler(
                 _states[key] = state;
             }
 
+            // An audit that began before the pause ended does not know what the pause did, so it never answers this request.
+            var answeredByLastAudit = reason != GitChangesAuditReason.PauseEnded && now - state.StartedAt < CoalesceWindow;
             if (state.Running)
             {
-                if (now - state.StartedAt < CoalesceWindow)
+                if (answeredByLastAudit)
                 {
+                    state.Collapsed = true;
+                    state.CollapsedReason = reason;
                     logger.LogDebug(
                         "[GCDiag] audit request collapsed into the running audit: workspace={WorkspaceId} context={ContextId} reason={Reason}",
                         workspaceId, contextId.Value, reason);
@@ -93,7 +98,7 @@ public sealed class GitChangesAuditScheduler(
                 return;
             }
 
-            if (state.StartedAt != default && now - state.StartedAt < CoalesceWindow)
+            if (state.StartedAt != default && answeredByLastAudit)
             {
                 logger.LogDebug(
                     "[GCDiag] audit request answered by the audit that just started: workspace={WorkspaceId} context={ContextId} reason={Reason}",
@@ -235,12 +240,13 @@ public sealed class GitChangesAuditScheduler(
     {
         while (true)
         {
+            var stoppedByPause = false;
             try
             {
                 await _parallel.WaitAsync(_stopping.Token);
                 try
                 {
-                    await RunOnceAsync(workspaceId, contextId, reason);
+                    stoppedByPause = await RunOnceAsync(workspaceId, contextId, reason);
                 }
                 finally
                 {
@@ -258,6 +264,19 @@ public sealed class GitChangesAuditScheduler(
             lock (_gate)
             {
                 state.CompletedAt = timeProvider.GetUtcNow();
+                if (stoppedByPause)
+                {
+                    // An audit the pause stopped read nothing for the requests it would have answered: one that
+                    // collapsed into it runs after it, and one that comes next starts a new audit.
+                    state.StartedAt = default;
+                    if (state.Collapsed && !state.Pending)
+                    {
+                        state.Pending = true;
+                        state.PendingReason = state.CollapsedReason;
+                    }
+                }
+
+                state.Collapsed = false;
                 if (!state.Pending || _stopping.IsCancellationRequested)
                 {
                     state.Pending = false;
@@ -272,24 +291,32 @@ public sealed class GitChangesAuditScheduler(
         }
     }
 
-    private async Task RunOnceAsync(int workspaceId, WorkspaceFeatureContextId contextId, GitChangesAuditReason reason)
+    /// <summary>Runs one audit. True when the pause of the context kept it, or a part of it, from running.</summary>
+    private async Task<bool> RunOnceAsync(int workspaceId, WorkspaceFeatureContextId contextId, GitChangesAuditReason reason)
     {
         if (!activityTracker.IsActive(workspaceId))
         {
             logger.LogDebug("[GCDiag] audit skipped, workspace no longer active: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
-            return;
+            return false;
         }
 
         if (monitoringPause.IsPaused(contextId.Value))
         {
             logger.LogDebug("[GCDiag] audit skipped, context paused: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
-            return;
+            return true;
         }
 
         if (connectionTracker.State != WorkerConnectionState.Online)
         {
             logger.LogDebug("[GCDiag] audit skipped, Worker is not online: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
-            return;
+            return false;
+        }
+
+        // The pause of a removed Feature asks for an audit when it ends; its context is gone by then.
+        if (!await ContextExistsAsync(workspaceId, contextId))
+        {
+            logger.LogDebug("[GCDiag] audit skipped, context no longer exists: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
+            return false;
         }
 
         var started = timeProvider.GetTimestamp();
@@ -301,10 +328,11 @@ public sealed class GitChangesAuditScheduler(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, _stopping.Token);
         try
         {
-            await scanner.ScanWorkspaceAsync(workspaceId, contextId, linked.Token);
+            var outcome = await scanner.ScanWorkspaceAsync(workspaceId, contextId, linked.Token);
             logger.LogInformation(
-                "[GCDiag] audit end: workspace={WorkspaceId} context={ContextId} elapsedMs={ElapsedMs}",
-                workspaceId, contextId.Value, (long)timeProvider.GetElapsedTime(started).TotalMilliseconds);
+                "[GCDiag] audit end: workspace={WorkspaceId} context={ContextId} outcome={Outcome} elapsedMs={ElapsedMs}",
+                workspaceId, contextId.Value, outcome, (long)timeProvider.GetElapsedTime(started).TotalMilliseconds);
+            return outcome == GitChangesScanOutcome.Paused;
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {
@@ -317,8 +345,22 @@ public sealed class GitChangesAuditScheduler(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "[GCDiag] audit failed: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
+            // The context can be deleted between the check above and the scan resolving its folders.
+            if (await ContextExistsAsync(workspaceId, contextId))
+                logger.LogWarning(ex, "[GCDiag] audit failed: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
+            else
+                logger.LogDebug(ex, "[GCDiag] audit ended, context was removed meanwhile: workspace={WorkspaceId} context={ContextId}", workspaceId, contextId.Value);
         }
+
+        return false;
+    }
+
+    private async Task<bool> ContextExistsAsync(int workspaceId, WorkspaceFeatureContextId contextId)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var contexts = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>()
+            .ListForWorkspaceAsync(workspaceId, _stopping.Token);
+        return contexts.Any(c => c.ContextId == contextId);
     }
 
     public override void Dispose()
@@ -333,6 +375,8 @@ public sealed class GitChangesAuditScheduler(
         public bool Running;
         public bool Pending;
         public GitChangesAuditReason PendingReason;
+        public bool Collapsed;
+        public GitChangesAuditReason CollapsedReason;
         public DateTimeOffset StartedAt;
         public DateTimeOffset? CompletedAt;
     }

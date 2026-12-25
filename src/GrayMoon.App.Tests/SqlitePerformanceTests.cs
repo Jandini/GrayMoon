@@ -150,6 +150,7 @@ public class SqlitePerformanceTests
         await using var provider = services.BuildServiceProvider();
         var scanner = new GitChangesWorkspaceScanner(
             provider.GetRequiredService<IServiceScopeFactory>(),
+            TestMonitoringPause.Create(),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = 2 }),
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 

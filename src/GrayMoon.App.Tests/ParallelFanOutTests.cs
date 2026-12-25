@@ -49,6 +49,10 @@ public sealed class ParallelFanOutTests
         Assert.Equal(1, probe.ActiveWhenRootStarted);
         Assert.Equal(names.Length, probe.SourcesFinishedWhenRootStarted);
         Assert.Equal(names.Length + 1, result.Repositories.Count);
+        // Monitoring stood still during the roll back; its end asks for one audit.
+        Assert.Equal(
+            [(ctx.WorkspaceId, featureContextId.Value, GrayMoon.App.Services.GitChanges.GitChangesAuditReason.PauseEnded)],
+            ctx.Resolve<RecordingAuditScheduler>().Requests);
     }
 
     [Fact]

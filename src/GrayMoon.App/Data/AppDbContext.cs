@@ -4,8 +4,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Data;
 
-public partial class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+public partial class AppDbContext : DbContext
 {
+    public AppDbContext(DbContextOptions<AppDbContext> options)
+        : base(options)
+    {
+        // EF Core saves a single row without a transaction by default. That save would take no write lease, because
+        // the lease of a save is taken when its transaction starts (DatabaseWriteInterceptor).
+        Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+    }
+
     public DbSet<Connector> Connectors => Set<Connector>();
     public DbSet<Repository> Repositories => Set<Repository>();
     public DbSet<Workspace> Workspaces => Set<Workspace>();

@@ -65,6 +65,31 @@ public sealed class GitChangesLineStatsRefreshTests
         await WaitUntilAsync(() => scanner.Completed == 1);
     }
 
+    /// <summary>
+    /// The audit after a pause stores its snapshot while the Workspace refresh that passed the paused context is still
+    /// at another one. The counts of that snapshot were dropped, and nothing asked for them again.
+    /// </summary>
+    [Fact]
+    public async Task A_request_of_a_context_the_running_refresh_could_not_scan_is_made_again()
+    {
+        var scanner = new PerContextScanner { PausedContextId = 11, BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 11).With(8, 12));
+        using var lease = refresh.Subscribe(8);
+
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        scanner.PausedContextId = null;
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(11));
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(11));
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10));
+        scanner.Release.SetResult();
+
+        await WaitUntilAsync(() => scanner.Scans.Count >= 4);
+        await Task.Delay(50);
+        // Context 10 was covered by the refresh, so its request is dropped as before.
+        Assert.Equal([(10, null), (11, null), (12, null), (11, 3)], scanner.Scans);
+    }
+
     [Fact]
     public async Task RequestRepository_while_subscribed_scans_that_repository()
     {
@@ -135,6 +160,13 @@ public sealed class GitChangesLineStatsRefreshTests
         Assert.Equal(0, scanner.Calls);
     }
 
+    private static GitChangesLineStatsRefresh CreateRefresh(
+        IGitChangesWorkspaceScanner scanner, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory) => new(
+        scanner,
+        scopeFactory,
+        Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = 0 }),
+        NullLogger<GitChangesLineStatsRefresh>.Instance);
+
     private static (GitChangesLineStatsRefresh Refresh, RecordingScanner Scanner) CreateRefresh(
         Func<Task>? onScan = null,
         int debounceMilliseconds = 10)
@@ -162,6 +194,46 @@ public sealed class GitChangesLineStatsRefreshTests
         }
     }
 
+    private sealed class PerContextScanner : IGitChangesWorkspaceScanner
+    {
+        private readonly List<(int ContextId, int? RepositoryId)> _scans = [];
+
+        public int? PausedContextId { get; set; }
+        public int BlockedContextId { get; init; }
+        public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<(int ContextId, int? RepositoryId)> Scans
+        {
+            get
+            {
+                lock (_scans)
+                    return [.. _scans];
+            }
+        }
+
+        public async Task<GitChangesScanOutcome> ScanWorkspaceAsync(
+            int workspaceId,
+            WorkspaceFeatureContextId contextId,
+            CancellationToken cancellationToken,
+            Action<GitChangesWorkspaceScanProgress>? onProgress = null,
+            bool includeLineStats = false,
+            int? repositoryId = null,
+            bool persistImmediately = false)
+        {
+            var paused = PausedContextId == contextId.Value;
+            lock (_scans)
+                _scans.Add((contextId.Value, repositoryId));
+            if (contextId.Value == BlockedContextId)
+            {
+                Blocked.TrySetResult();
+                await Release.Task;
+            }
+
+            return paused ? GitChangesScanOutcome.Paused : GitChangesScanOutcome.Scanned;
+        }
+    }
+
     private sealed class RecordingScanner(Func<Task>? onScan) : IGitChangesWorkspaceScanner
     {
         private readonly SemaphoreSlim _called = new(0);
@@ -179,7 +251,7 @@ public sealed class GitChangesLineStatsRefreshTests
             await _called.WaitAsync(cts.Token);
         }
 
-        public async Task ScanWorkspaceAsync(
+        public async Task<GitChangesScanOutcome> ScanWorkspaceAsync(
             int workspaceId,
             WorkspaceFeatureContextId contextId,
             CancellationToken cancellationToken,
@@ -199,6 +271,7 @@ public sealed class GitChangesLineStatsRefreshTests
             }
 
             Interlocked.Increment(ref Completed);
+            return GitChangesScanOutcome.Scanned;
         }
     }
 }

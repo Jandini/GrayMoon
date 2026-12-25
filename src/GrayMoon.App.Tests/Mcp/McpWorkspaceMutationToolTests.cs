@@ -72,7 +72,7 @@ public sealed class McpWorkspaceMutationToolTests
             sp.GetRequiredService<OperationCoordinator>(),
             null!, null!, null!,
             sp.GetRequiredService<IWorkerBridge>(),
-            null!, null!, null!, null!, null!,
+            null!, null!, null!, null!,
             Options.Create(new WorkspaceOptions()),
             sp.GetRequiredService<RemovedContextApprovals>(),
             NullLogger<WorkspaceFeatureOperations>.Instance));

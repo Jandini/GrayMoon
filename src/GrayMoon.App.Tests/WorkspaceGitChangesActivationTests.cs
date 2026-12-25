@@ -167,7 +167,7 @@ public sealed class WorkspaceGitChangesActivationTests
         public int? LastWorkspaceId;
         public bool LastIncludeLineStats;
 
-        public Task ScanWorkspaceAsync(
+        public Task<GitChangesScanOutcome> ScanWorkspaceAsync(
             int workspaceId,
             WorkspaceFeatureContextId contextId,
             CancellationToken cancellationToken,
@@ -179,7 +179,7 @@ public sealed class WorkspaceGitChangesActivationTests
             LastWorkspaceId = workspaceId;
             LastIncludeLineStats = includeLineStats;
             Interlocked.Increment(ref Calls);
-            return Task.CompletedTask;
+            return Task.FromResult(GitChangesScanOutcome.Scanned);
         }
     }
 

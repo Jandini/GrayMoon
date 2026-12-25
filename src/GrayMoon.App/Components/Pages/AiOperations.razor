@@ -169,7 +169,7 @@
                                                     {
                                                         <button type="button" class="btn ai-op-tile__abort text-nowrap" disabled="@busy"
                                                                 title="Asks this operation to stop and holds AI work in its scope until you resume it"
-                                                                @onclick="() => Abort(operation.Id)">Abort</button>
+                                                                @onclick="() => AbortAsync(operation.Id)">Abort</button>
                                                     }
                                                 </div>
                                             </div>
@@ -640,9 +640,9 @@
         await ReloadAsync();
     }
 
-    private void Abort(OperationId id)
+    private async Task AbortAsync(OperationId id)
     {
-        var result = Controls.Abort(id);
+        var result = await Controls.AbortAsync(id);
         if (result == CancelResult.AlreadySettled)
             ToastService.Show("It had already finished.");
     }

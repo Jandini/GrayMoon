@@ -92,7 +92,7 @@
                             else
                             {
                                 <button type="button" class="btn btn-sm @(action.Danger ? "btn-outline-danger" : "btn-outline-secondary") text-nowrap"
-                                        @onclick="() => RunAction(result.Key, action)">@action.Label</button>
+                                        @onclick="() => RunActionAsync(result.Key, action)">@action.Label</button>
                             }
                         }
                     </div>
@@ -106,10 +106,11 @@
 </div>
 
 @code {
-    private void RunAction(string key, CornerAction action)
+    private async Task RunActionAsync(string key, CornerAction action)
     {
         Corner.Close(key);
-        action.OnClick?.Invoke();
+        if (action.OnClick is { } run)
+            await run();
     }
 
     // IToastService and MessageCornerService are scoped: one instance per circuit (browser tab), so what this tab's
