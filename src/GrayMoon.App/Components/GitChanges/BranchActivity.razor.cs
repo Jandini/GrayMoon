@@ -327,6 +327,17 @@ public sealed partial class BranchActivity
         }
     }
 
+    public async Task NavigateMatchAsync(string filter, int direction)
+    {
+        if (_disposed || _reviewing || _client is null) return;
+        try
+        {
+            if (_sentFilter != filter) { await _client.InvokeVoidAsync("search", filter); _sentFilter = filter; }
+            await _client.InvokeVoidAsync("nextMatch", direction);
+        }
+        catch (JSDisconnectedException) { }
+    }
+
     [JSInvokable]
     public Task AdoptHistory(int version) => InvokeAsync(() =>
     {

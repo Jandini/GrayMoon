@@ -81,7 +81,7 @@
                                InputAdditionalClass="workspace-grid-search"
                                Placeholder="@(ActivityVisible ? "Find repository or path..." : "Filter by repo, path, status...")"
                                Disabled="@IsFilterDisabled"
-                               AutoFocus="true" />
+                               AutoFocus="true" OnCommandKeyDown="OnFilterCommand" />
             <button type="button" class="git-changes-header__attached @(ActivityVisible ? "git-changes-header__attached--active" : null)"
                     title="@(ActivityVisible ? "Working changes" : "Branch activity")" aria-label="Toggle Branch Activity"
                     aria-pressed="@ActivityVisible" disabled="@ActivityDisabled" @onclick="() => OnToggleActivity.InvokeAsync()">
@@ -125,6 +125,7 @@
     [Parameter] public bool ActivityVisible { get; set; }
     [Parameter] public bool ActivityDisabled { get; set; }
     [Parameter] public EventCallback OnToggleActivity { get; set; }
+    [Parameter] public EventCallback<KeyboardEventArgs> OnFilterCommand { get; set; }
 
     [Parameter] public int WorkspaceId { get; set; }
     [Parameter] public string? WorkspaceName { get; set; }

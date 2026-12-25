@@ -43,6 +43,12 @@ jobs:
       - name: Branch Activity JavaScript and Git fixture tests
         run: node --test tests/branch-activity/*.test.mjs
 
+      - name: Branch Activity browser smoke test
+        run: |
+          export CHROMIUM_BIN=$(command -v google-chrome || command -v chromium)
+          test -n "$CHROMIUM_BIN"
+          node --test tests/branch-activity/browser.smoke.mjs
+
       - name: Restore dotnet tools
         run: dotnet tool restore
 
@@ -76,7 +82,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ github.run_number }}
-          path: "**/*.trx"
+          path: |
+            **/*.trx
+            TestResults/branch-activity-browser.png
           retention-days: 7
 
   # Decides whether the Native AOT jobs run. One Linux job, billed up to the next whole minute.

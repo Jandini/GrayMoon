@@ -32,15 +32,16 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         for (const name of ['play','replay','cursor']) disable(name, !s.total);
         disable('prev', !s.cursor); disable('next', s.cursor >= s.total);
         disable('review', !moment); disable('cumulative', !s.cursor);
-        disable('live', !pending && s.cursor === s.total && !s.playing);
+        disable('live', !pending && !explicitReview && s.cursor === s.total && !s.playing);
         get('search-tools').hidden = !query;
         get('matches').textContent = s.matchCount ? (s.matchIndex + 1) + ' / ' + s.matchCount : 'No visible matches';
         disable('match-prev', !s.matchCount); disable('match-next', !s.matchCount);
         save();
     }
+    function reviewIntent(value){explicitReview=value;graph?.setLive(!value);}
     function openReview(cumulative, repo, path) {
         if (!graph || !state) return;
-        explicitReview = true; graph.pause();
+        reviewIntent(true); graph.pause();
         const moment = graph.state().moment;
         dotnet.invokeMethodAsync('OpenReview', version, repo ?? moment?.repoId ?? null, moment?.sha ?? null, graph.state().vector, cumulative, path ?? null)
             .catch(error => console.warn('Historical review unavailable', error));
@@ -50,7 +51,7 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         if (!graph) {
             version = nextVersion;
             graph = mountBranchActivity(canvas, payload, {workspaceName, dependencies: edges, onState: render,
-                onFile: (repo, path) => openReview(true, repo, path)});
+                onFile: (repo, path) => openReview(true, repo, path), onSearchNavigate:()=>reviewIntent(true)});
             let saved = null;
             try { saved = JSON.parse(localStorage.getItem(storageKey) || 'null'); } catch { }
             graph.setPending(Object.fromEntries(payload.map(r => [r.id, r.pending || 0])));
@@ -76,7 +77,7 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         render(graph.state()); return true;
     }
     function goLive() {
-        explicitReview = false;
+        reviewIntent(false);
         if (pending) {
             const p = pending; pending = null;
             graph.replace(p.payload, {allowReset:true, live:true});
@@ -88,11 +89,11 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         graph.fit();
         render(graph.state());
     }
-    bind('play','click',()=>{if(!graph)return;if(graph.state().playing){explicitReview=true;graph.pause();}else{explicitReview=false;graph.play();}});
-    bind('prev','click',()=>{if(graph){explicitReview=true;graph.seek(graph.state().cursor-1);}});
-    bind('next','click',()=>{if(graph){explicitReview=true;graph.seek(graph.state().cursor+1);}});
-    bind('replay','click',()=>{if(graph){explicitReview=false;graph.seek(0);graph.play();}});
-    bind('cursor','input',()=>{if(graph){explicitReview=true;graph.seek(Number(get('cursor').value));}});
+    bind('play','click',()=>{if(!graph)return;if(graph.state().playing){reviewIntent(true);graph.pause();}else{reviewIntent(false);graph.play();}});
+    bind('prev','click',()=>{if(graph){reviewIntent(true);graph.seek(graph.state().cursor-1);}});
+    bind('next','click',()=>{if(graph){reviewIntent(true);graph.seek(graph.state().cursor+1);}});
+    bind('replay','click',()=>{if(graph){reviewIntent(false);graph.seek(0);graph.play();}});
+    bind('cursor','input',()=>{if(graph){reviewIntent(true);graph.seek(Number(get('cursor').value));}});
     bind('speed','change',()=>graph?.setSpeed(Number(get('speed').value)));
     bind('follow','click',()=>graph?.setFollow(!graph.state().follow));
     bind('zoom-in','click',()=>graph?.zoomIn());
@@ -108,5 +109,5 @@ export function attach(root, dotnet, storageKey, workspaceName) {
     function search(value) {query=String(value??'').trim();graph?.search(query);}
     function setVisible(value) {visible=value;graph?.suspend(!value);if(value&&graph)render(graph.state());}
     function dispose() {if(disposed)return;save();disposed=true;events.abort();graph?.dispose();graph=null;}
-    return {setHistory,search,setVisible,dispose,setPending:counts=>graph?.setPending(counts)};
+    return {setHistory,search,setVisible,dispose,nextMatch:direction=>graph?.nextMatch(direction),setPending:counts=>graph?.setPending(counts)};
 }

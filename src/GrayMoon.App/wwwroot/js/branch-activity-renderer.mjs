@@ -70,7 +70,7 @@ export function mountBranchActivity(canvas,payload,options={}){
     let model=new BranchActivityModel(payload),positions=repositoryLayout(model.repositories,new Map(),options.dependencies),expanded=new Set(),pins=new Map();
     let scene=buildScene(model,positions,{...options,expanded}),colors=theme(canvas),font=getComputedStyle(canvas).fontFamily||'system-ui';
     let w=1,h=1,dpr=1,camera={x:0,y:0,z:1},transition=null,playing=false,follow=true,speed=1,elapsed=0,pulse=0,raf=0,last=0,dirty=true,disposed=false,drag=null,selectedRepo=null,query='',matches=[],matchIndex=-1,priorCamera=null,hidden=document.hidden,suspended=false;
-    let pending=new Map();const media=matchMedia('(prefers-reduced-motion: reduce)');let reduced=media.matches;
+    let pending=new Map(), liveMode=true, sceneMotion=null;const media=matchMedia('(prefers-reduced-motion: reduce)');let reduced=media.matches;
     const events=new AbortController(),on=(el,n,fn,o={})=>el.addEventListener(n,fn,{...o,signal:events.signal});
     const state=()=>({cursor:model.cursor,total:model.length,playing,follow,speed,vector:model.vector,moment:model.moment,selectedRepo,matchCount:matches.length,matchIndex,coverage:model.repositories,layout:Object.fromEntries(positions)});
     const emit=()=>{if(!disposed)options.onState?.(state());};
@@ -83,8 +83,27 @@ export function mountBranchActivity(canvas,payload,options={}){
         transition={from,to:{...next},middle,elapsed:0,duration:far?1100:650};mark();
     }
     function focusEvent(){if(!follow)return;const c=model.moment;if(!c){setCamera(overview());return;}const hub=scene.byRepo.get(c.repoId);if(!hub)return;const target=cameraFor([hub,...scene.nodes.filter(n=>n.repoId===c.repoId&&n.active&&n.type!=='repo')],w,h,100,2.5);if(Math.hypot(camera.x-target.x,camera.y-target.y)*camera.z<55&&Math.abs(Math.log(camera.z/target.z))<.14)return;setCamera(target,true,true);}
-    function rebuild(){scene=buildScene(model,positions,{...options,expanded});for(const n of scene.nodes){const p=pins.get(n.id);if(p){n.x=p.x;n.y=p.y;}}mark();}
-    function stepTo(cursor,notify=true){model.seek(cursor);rebuild();pulse=reduced?0:1;elapsed=0;if(follow){if(cursor===0)setCamera(overview());else focusEvent();}if(notify)emit();}
+    function rebuild(animate=false){
+        const previous=scene;
+        const old=new Map(previous.nodes.map(n=>[n.id,worldPoint(n)]));
+        scene=buildScene(model,positions,{...options,expanded});
+        for(const n of scene.nodes){const p=pins.get(n.id);if(p){n.x=p.x;n.y=p.y;}}
+        sceneMotion=null;
+        if(animate&&!reduced){
+            const parent=new Map(scene.edges.map(e=>[e.to.id,e.from]));
+            const starts=new Map(), born=new Set(), current=new Set(scene.nodes.map(n=>n.id));
+            for(const n of scene.nodes){
+                if(old.has(n.id)){starts.set(n.id,old.get(n.id));continue;}
+                born.add(n.id);let ancestor=parent.get(n.id);
+                while(ancestor&&!old.has(ancestor.id))ancestor=parent.get(ancestor.id);
+                starts.set(n.id,ancestor?old.get(ancestor.id):{x:n.x,y:n.y});
+            }
+            const removed=previous.nodes.filter(n=>!current.has(n.id)&&n.type!=='workspace'&&n.type!=='repo').map(n=>({...n,...old.get(n.id)}));
+            sceneMotion={starts,born,removed,elapsed:0,duration:520};
+        }
+        mark();
+    }
+    function stepTo(cursor,notify=true){const changed=cursor!==model.cursor;model.seek(cursor);rebuild(changed);pulse=reduced||!changed?0:1;elapsed=0;if(follow){if(cursor===0)setCamera(overview());else focusEvent();}if(notify)emit();}
     function stopFollow(){follow=false;transition=null;}
     function play(){if(disposed||!model.length)return;if(model.cursor===model.length)stepTo(0,false);playing=true;elapsed=0;emit();mark();}
     function pause(){playing=false;emit();mark();}
@@ -94,7 +113,9 @@ export function mountBranchActivity(canvas,payload,options={}){
     function zoom(factor,x=w/2,y=h/2){stopFollow();const old=camera.z,z=clamp(old*factor,.045,6);camera.x+=(x-w/2)*(1/old-1/z);camera.y+=(y-h/2)*(1/old-1/z);camera.z=z;emit();mark();}
     function setSpeed(v){if(Number.isFinite(v)&&v>=.25&&v<=8){speed=v;emit();}}
     function resize(){const r=canvas.getBoundingClientRect();if(r.width<2||r.height<2)return;const first=w===1&&h===1;w=r.width;h=r.height;dpr=Math.max(1,Math.min(devicePixelRatio||1,2));canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);colors=theme(canvas);if(first)camera=overview();mark();}
-    function point(n){return {x:w/2+(n.x-camera.x)*camera.z,y:h/2+(n.y-camera.y)*camera.z};}
+    function motionProgress(){return sceneMotion?ease(clamp(sceneMotion.elapsed/sceneMotion.duration,0,1)):1;}
+    function worldPoint(n){const from=sceneMotion?.starts.get(n.id);if(!from)return {x:n.x,y:n.y};const p=motionProgress();return {x:from.x+(n.x-from.x)*p,y:from.y+(n.y-from.y)*p};}
+    function point(n){const p=worldPoint(n);return {x:w/2+(p.x-camera.x)*camera.z,y:h/2+(p.y-camera.y)*camera.z};}
     const visible=(p,m=45)=>p.x>=-m&&p.x<=w+m&&p.y>=-m&&p.y<=h+m;
     function radius(n){return clamp((n.type==='workspace'?13:n.type==='repo'?7:n.type==='folder'?3.5:2.4)*Math.sqrt(camera.z),n.type==='repo'?4:1.5,n.type==='workspace'?16:10);}
     function line(a,b,color,width=1,alpha=1){ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.globalAlpha=1;}
@@ -103,15 +124,24 @@ export function mountBranchActivity(canvas,payload,options={}){
     function draw(){
         dirty=false;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=colors.background;ctx.fillRect(0,0,w,h);
         const painted=new Map();for(const n of scene.nodes)if(n.type==='repo'||n.type==='workspace'||(n.type==='file'?camera.z>.28:camera.z>.16))painted.set(n.id,point(n));
-        for(const e of scene.edges){const a=painted.get(e.from.id),b=painted.get(e.to.id);if(!a||!b||!visible(a,180)&&!visible(b,180))continue;const hot=e.to.active&&pulse>0;line(a,b,hot?colors.active:colors.border,hot?1.4:1,hot?.45+pulse*.55:.9);if(hot&&!reduced)circle({x:a.x+(b.x-a.x)*(1-pulse),y:a.y+(b.y-a.y)*(1-pulse)},2.6,colors.active,.85);}
+        for(const e of scene.edges){const a=painted.get(e.from.id),b=painted.get(e.to.id);if(!a||!b||!visible(a,180)&&!visible(b,180))continue;const hot=e.to.active&&pulse>0,growth=sceneMotion?.born.has(e.to.id)?motionProgress():1;line(a,b,hot?colors.active:colors.border,hot?1.4:1,(hot?.45+pulse*.55:.9)*growth);if(hot&&!reduced)circle({x:a.x+(b.x-a.x)*(1-pulse),y:a.y+(b.y-a.y)*(1-pulse)},2.6,colors.active,.85);}
         for(const d of options.dependencies??[]){const a=scene.byRepo.get(d.from),b=scene.byRepo.get(d.to);if(!a||!b||!options.showDependencies&&selectedRepo!==d.from&&selectedRepo!==d.to)continue;ctx.setLineDash([3,5]);line(point(a),point(b),colors.muted,1,.7);ctx.setLineDash([]);}
-        const matching=new Set(matches.map(n=>n.id)), live=model.cursor===model.length;
-        for(const n of scene.nodes){const p=painted.get(n.id);if(!p||!visible(p,80))continue;const color=n.kind==='unchanged'?colors.muted:colors[n.kind],hot=n.active&&pulse>0,alpha=query&&!matching.has(n.id)&&n.type!=='repo'&&n.type!=='workspace'?.3:n.exists===false?.45:1;
+        const matching=new Set(matches.map(n=>n.id)), live=liveMode&&model.cursor===model.length, labels=[];
+        if(sceneMotion){for(const n of sceneMotion.removed){const p=point(n);if(visible(p))circle(p,radius(n),colors.deleted,(1-motionProgress())*.55);}}
+        for(const n of scene.nodes){const p=painted.get(n.id);if(!p||!visible(p,80))continue;const color=n.kind==='unchanged'?colors.muted:colors[n.kind],hot=n.active&&pulse>0,growth=sceneMotion?.born.has(n.id)?motionProgress():1,alpha=(query&&!matching.has(n.id)&&n.type!=='repo'&&n.type!=='workspace'?.3:n.exists===false?.45:1)*growth;
             if(n.type==='workspace'){circle(p,radius(n)+4,colors.border);circle(p,radius(n),colors.muted);circle({x:p.x+3,y:p.y-3},radius(n)*.85,colors.background);}
-            else{if(hot||n.id===matches[matchIndex]?.id||n.type==='repo'&&n.repoId===selectedRepo){ctx.strokeStyle=colors.active;ctx.globalAlpha=hot?.3+pulse*.65:.8;ctx.lineWidth=1;ctx.beginPath();ctx.arc(p.x,p.y,radius(n)+5+(hot?5*(1-pulse):0),0,TAU);ctx.stroke();ctx.globalAlpha=1;}circle(p,radius(n),hot?colors.active:color,alpha);if(n.heat>0&&!hot)circle(p,Math.max(1,radius(n)*.44),color,Math.min(.95,.35+Math.log2(n.heat+1)*.14));}
+            else{if(hot||n.id===matches[matchIndex]?.id||n.type==='repo'&&n.repoId===selectedRepo){ctx.strokeStyle=colors.active;ctx.globalAlpha=hot?.3+pulse*.65:.8;ctx.lineWidth=1;ctx.beginPath();ctx.arc(p.x,p.y,radius(n)+5+(hot?5*(1-pulse):0),0,TAU);ctx.stroke();ctx.globalAlpha=1;}if(hot&&!reduced){ctx.shadowColor=colors.active;ctx.shadowBlur=8*pulse;}circle(p,radius(n),hot?colors.active:color,alpha);ctx.shadowBlur=0;if(n.heat>0&&!hot)circle(p,Math.max(1,radius(n)*.44),color,Math.min(.95,.35+Math.log2(n.heat+1)*.14));}
             const repo=n.type==='repo',isHub=repo||n.type==='workspace';
-            if(isHub||n.type==='folder'&&camera.z>.64||n.type==='aggregate'&&camera.z>.5||n.type==='file'&&(camera.z>1.55||hot&&camera.z>.8||matching.has(n.id))){const suffix=repo&&n.coverage!=='complete'?' ('+n.coverage+')':'';label(n.label+suffix,{x:p.x,y:p.y-(isHub?16:10)},isHub?11:9,hot||matching.has(n.id)?colors.text:colors.muted);}
+            if(isHub||n.type==='folder'&&camera.z>.64||n.type==='aggregate'&&camera.z>.5||n.type==='file'&&(camera.z>1.55||hot&&camera.z>.8||matching.has(n.id))){const suffix=repo&&n.coverage!=='complete'?' ('+n.coverage+')':'';labels.push({text:n.label+suffix,p:{x:p.x,y:p.y-(isHub?16:10)},size:isHub?11:9,color:hot||matching.has(n.id)?colors.text:colors.muted,priority:hot?1000:n.type==='workspace'?900:repo?600:matching.has(n.id)?800:n.type==='folder'?300:100});}
             if(live&&repo&&(pending.get(n.repoId)??0)>0)label(pending.get(n.repoId)+' pending',{x:p.x,y:p.y+17},10,colors.modified);
+        }
+        // High-value labels win collisions; far-away names stay readable at semantic zoom.
+        const occupied=[];
+        for(const item of labels.sort((a,b)=>b.priority-a.priority)){
+            ctx.font=item.size+'px '+font;const width=ctx.measureText(item.text)?.width??item.text.length*item.size*.56;
+            const box={l:item.p.x-width/2-3,r:item.p.x+width/2+3,t:item.p.y-item.size/2-2,b:item.p.y+item.size/2+2};
+            if(box.l<2||box.r>w-2||box.t<2||box.b>h-2||occupied.some(o=>box.l<o.r&&box.r>o.l&&box.t<o.b&&box.b>o.t))continue;
+            occupied.push(box);label(item.text,item.p,item.size,item.color);
         }
         if(w>300&&h>160){const mw=110,mh=70,mx=w-mw-12,my=h-mh-12,b=bounds([...scene.byRepo.values(),{x:0,y:0}]),s=Math.min((mw-16)/(b.width+90),(mh-16)/(b.height+90)),map=n=>({x:mx+mw/2+(n.x-b.x)*s,y:my+mh/2+(n.y-b.y)*s});ctx.fillStyle=colors.background;ctx.fillRect(mx,my,mw,mh);ctx.strokeStyle=colors.border;ctx.strokeRect(mx+.5,my+.5,mw,mh);ctx.save();ctx.beginPath();ctx.rect(mx+1,my+1,mw-2,mh-2);ctx.clip();for(const r of scene.byRepo.values()){line(map({x:0,y:0}),map(r),colors.border);circle(map(r),2,r.repoId===model.moment?.repoId?colors.active:colors.muted);}const v=map(camera);ctx.strokeStyle=colors.muted;ctx.strokeRect(v.x-w/camera.z*s/2,v.y-h/camera.z*s/2,w/camera.z*s,h/camera.z*s);ctx.restore();}
     }
@@ -120,21 +150,28 @@ export function mountBranchActivity(canvas,payload,options={}){
         if(playing){elapsed+=dt*speed;const duration=model.cursor===0?500:clamp(1400+Math.log2(1+(model.moment?.changes.length??0))*180,1450,2800);if(elapsed>=duration){if(model.cursor<model.length)stepTo(model.cursor+1);else{playing=false;if(follow)setCamera(overview());emit();}}}
         if(transition){transition.elapsed+=dt;const t=clamp(transition.elapsed/transition.duration,0,1);camera=transition.middle?(t<.5?lerp(transition.from,transition.middle,ease(t*2)):lerp(transition.middle,transition.to,ease(t*2-1))):lerp(transition.from,transition.to,ease(t));if(t>=1)transition=null;dirty=true;}
         if(pulse>0){pulse=Math.max(0,pulse-dt/900);dirty=true;}
-        if(dirty)draw();if(playing||transition||pulse>0||dirty)kick();else last=0;
+        if(sceneMotion){sceneMotion.elapsed+=dt;if(sceneMotion.elapsed>=sceneMotion.duration)sceneMotion=null;dirty=true;}
+        if(dirty)draw();if(playing||transition||sceneMotion||pulse>0||dirty)kick();else last=0;
     }
     function hit(x,y){let found=null,best=19;for(const n of scene.nodes){if(n.type==='workspace'||n.type==='file'&&camera.z<=.28)continue;const p=point(n),d=Math.hypot(x-p.x,y-p.y);if(d<best){found=n;best=d;}}return found;}
     function xy(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
     on(canvas,'pointerdown',e=>{if(e.button!==0||drag)return;const p=xy(e),node=hit(p.x,p.y);stopFollow();drag={pointer:e.pointerId,...p,camera:{...camera},node,origin:node?{x:node.x,y:node.y}:null,moved:false};canvas.setPointerCapture(e.pointerId);canvas.style.cursor='grabbing';emit();});
-    on(canvas,'pointermove',e=>{if(!drag||e.pointerId!==drag.pointer)return;const p=xy(e),dx=p.x-drag.x,dy=p.y-drag.y;if(Math.hypot(dx,dy)>3)drag.moved=true;if(drag.node){const pos={x:drag.origin.x+dx/camera.z,y:drag.origin.y+dy/camera.z};if(drag.node.type==='repo')positions.set(drag.node.repoId,pos);else pins.set(drag.node.id,pos);rebuild();}else{camera.x=drag.camera.x-dx/camera.z;camera.y=drag.camera.y-dy/camera.z;mark();}});
+    on(canvas,'pointermove',e=>{if(!drag||e.pointerId!==drag.pointer)return;const p=xy(e),dx=p.x-drag.x,dy=p.y-drag.y;if(Math.hypot(dx,dy)>3)drag.moved=true;if(drag.node){const pos={x:drag.origin.x+dx/camera.z,y:drag.origin.y+dy/camera.z};if(drag.node.type==='repo'){const old=positions.get(drag.node.repoId);positions.set(drag.node.repoId,pos);for(const [id,p] of pins)if(p.repoId===drag.node.repoId)pins.set(id,{...p,x:p.x+pos.x-old.x,y:p.y+pos.y-old.y});}else pins.set(drag.node.id,{...pos,repoId:drag.node.repoId});rebuild();}else{camera.x=drag.camera.x-dx/camera.z;camera.y=drag.camera.y-dy/camera.z;mark();}});
     function end(e,cancel=false){if(!drag||e.pointerId!==drag.pointer)return;if(!cancel&&!drag.moved&&drag.node){selectedRepo=drag.node.repoId;if(drag.node.type==='repo'){expanded.has(selectedRepo)?expanded.delete(selectedRepo):expanded.add(selectedRepo);rebuild();}else if(drag.node.type==='file')options.onFile?.(selectedRepo,drag.node.path);}drag=null;canvas.style.cursor='grab';if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);mark();emit();}
     on(canvas,'pointerup',e=>end(e));on(canvas,'pointercancel',e=>end(e,true));on(canvas,'lostpointercapture',e=>end(e,true));
     on(canvas,'wheel',e=>{e.preventDefault();const p=xy(e);zoom(Math.exp(-clamp(e.deltaY,-600,600)*.0015),p.x,p.y);},{passive:false});
     on(canvas,'keydown',e=>{if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','+','=','-','0',' '].includes(e.key))return;e.preventDefault();if(e.key==='+'||e.key==='=')zoom(1.2);else if(e.key==='-')zoom(1/1.2);else if(e.key==='0')fit();else if(e.key===' ')playing?pause():play();else{stopFollow();camera.x+=({'ArrowLeft':-1,'ArrowRight':1}[e.key]??0)*50/camera.z;camera.y+=({'ArrowUp':-1,'ArrowDown':1}[e.key]??0)*50/camera.z;mark();emit();}});
     on(document,'visibilitychange',()=>{hidden=document.hidden;if(hidden){if(raf)cancelAnimationFrame(raf);raf=0;last=0;}else mark();});
-    on(media,'change',()=>{reduced=media.matches;if(reduced){if(transition)camera=transition.to;transition=null;pulse=0;}mark();});
+    on(media,'change',()=>{reduced=media.matches;if(reduced){if(transition)camera=transition.to;transition=null;sceneMotion=null;pulse=0;}mark();});
     const observer=new ResizeObserver(resize);observer.observe(canvas);canvas.style.cursor='grab';resize();
-    function search(text){const q=String(text??'').trim().toLowerCase();if(q&&!query)priorCamera={...camera};query=q;matchIndex=-1;matches=[];if(!q){if(priorCamera){stopFollow();setCamera(priorCamera);priorCamera=null;}emit();mark();return 0;}for(const r of model.repositories)if(r.name.toLowerCase().includes(q)||model.paths(r.id).some(p=>p.path.toLowerCase().includes(q)))expanded.add(r.id);rebuild();matches=scene.nodes.filter(n=>n.label.toLowerCase().includes(q)||n.path?.toLowerCase().includes(q));emit();return matches.length;}
-    function nextMatch(direction=1){if(!matches.length)return;matchIndex=(matchIndex+direction+matches.length)%matches.length;const m=matches[matchIndex];stopFollow();setCamera({x:m.x,y:m.y,z:clamp(Math.max(camera.z,1.6),.2,3)},true,true);emit();}
+    function search(text){const q=String(text??'').trim().toLowerCase();if(q&&!query)priorCamera={...camera};query=q;matchIndex=-1;matches=[];if(!q){if(priorCamera){stopFollow();setCamera(priorCamera);priorCamera=null;}emit();mark();return 0;}for(const r of model.repositories)if(r.name.toLowerCase().includes(q)||model.paths(r.id).some(p=>p.path.toLowerCase().includes(q)))expanded.add(r.id);rebuild();matches=scene.nodes.filter(n=>n.label.toLowerCase().includes(q)||n.path?.toLowerCase().includes(q));
+        const visibleKeys=new Set(matches.filter(n=>n.path).map(n=>key(n.repoId,n.path)));
+        for(let i=0;i<model.events.length;i++){
+            const c=model.events[i],hit=c.changes.find(ch=>ch.path.toLowerCase().includes(q)||ch.from.toLowerCase().includes(q));
+            if(c.subject.toLowerCase().includes(q)||c.author.toLowerCase().includes(q)||(hit&&!visibleKeys.has(key(c.repoId,hit.path))))matches.push({id:key('event',c.repoId,c.sha),eventIndex:i+1,repoId:c.repoId,path:hit?.path,label:c.subject});
+        }
+        mark();emit();return matches.length;}
+    function nextMatch(direction=1){if(!matches.length)return;matchIndex=(matchIndex+direction+matches.length)%matches.length;const m=matches[matchIndex];stopFollow();let node=m;if(m.eventIndex){playing=false;stepTo(m.eventIndex,false);selectedRepo=m.repoId;node=scene.byPath.get(key(m.repoId,m.path))??scene.byRepo.get(m.repoId);options.onSearchNavigate?.();}if(node)setCamera({x:node.x,y:node.y,z:clamp(Math.max(camera.z,1.6),.2,3)},true,true);emit();}
     function replace(payload,policy={}){const next=new BranchActivityModel(payload),old=model.moment,wasEnd=model.cursor===model.length,wasPlaying=playing,oldVector=model.vector,candidate=old?next.indexOf(old.repoId,old.sha):0;
         if(candidate>0||!old)next.seek(candidate);
         const v=next.vector,restored=(!old||candidate>0)&&Object.keys(v).length===Object.keys(oldVector).length&&Object.keys(v).every(k=>v[k]===oldVector[k]);
@@ -147,5 +184,5 @@ export function mountBranchActivity(canvas,payload,options={}){
     function suspend(value){suspended=!!value;if(suspended){if(raf)cancelAnimationFrame(raf);raf=0;last=0;playing=false;emit();}else{resize();mark();}}
     function dispose(){if(disposed)return;disposed=true;events.abort();observer.disconnect();if(raf)cancelAnimationFrame(raf);raf=0;if(drag&&canvas.hasPointerCapture(drag.pointer))canvas.releasePointerCapture(drag.pointer);drag=null;}
     emit();
-    return {state,play,pause,seek,setSpeed,setFollow,fit,zoomIn:()=>zoom(1.25),zoomOut:()=>zoom(.8),search,nextMatch,replace,dispose,snapshot,restore,suspend,review:cumulative=>model.review(cumulative),setPending:counts=>{pending=new Map(Object.entries(counts??{}));mark();},setDependencies:value=>{options.dependencies=value??[];positions=repositoryLayout(model.repositories,positions,options.dependencies);rebuild();},showDependencies:value=>{options.showDependencies=!!value;mark();},resetLayout:()=>{pins.clear();positions=repositoryLayout(model.repositories,new Map(),options.dependencies);rebuild();fit();}};
+    return {state,play,pause,seek,setSpeed,setFollow,fit,zoomIn:()=>zoom(1.25),zoomOut:()=>zoom(.8),search,nextMatch,replace,dispose,snapshot,restore,suspend,review:cumulative=>model.review(cumulative),setPending:counts=>{pending=new Map(Object.entries(counts??{}));mark();},setLive:value=>{liveMode=!!value;mark();},setDependencies:value=>{options.dependencies=value??[];positions=repositoryLayout(model.repositories,positions,options.dependencies);rebuild();},showDependencies:value=>{options.showDependencies=!!value;mark();},resetLayout:()=>{pins.clear();positions=repositoryLayout(model.repositories,new Map(),options.dependencies);rebuild();fit();}};
 }

@@ -16,7 +16,7 @@
                            HasChanges="@(ChangedRepositoryCount > 0 && !ShowBranchActivity)"
                            ActivityVisible="@ShowBranchActivity"
                            ActivityDisabled="@(_view == null || _selectedContextId == null || _branchActivityProjectionContext != _selectedContextId || IsOwnPageJobRunning)"
-                           OnToggleActivity="ToggleBranchActivity"
+                           OnToggleActivity="ToggleBranchActivity" OnFilterCommand="OnActivityFilterCommandAsync"
                            WorkspaceId="WorkspaceId"
                            WorkspaceName="@(_workspace?.Name)"
                            SelectedContextId="_selectedContextId"
@@ -42,7 +42,7 @@
     }
     @if (_view is not null && _selectedContextId is { } activityContext && _branchActivityProjectionContext == activityContext)
     {
-        <BranchActivity @key="(WorkspaceId, activityContext)" WorkspaceId="WorkspaceId" ContextId="activityContext"
+        <BranchActivity @ref="_branchActivityRef" @key="(WorkspaceId, activityContext)" WorkspaceId="WorkspaceId" ContextId="activityContext"
                         WorkspaceName="@(_workspace?.Name)" View="_view" Visible="@ShowBranchActivity"
                         Filter="@_branchActivityFilter" RefreshVersion="_branchActivityRefresh" OnReviewOpened="KeepHistoricalActivityVisible" />
     }
