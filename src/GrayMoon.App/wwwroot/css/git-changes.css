@@ -1765,3 +1765,21 @@ body.gm-mermaid-lightbox-open {
     stroke: #e8c36a;
     stroke-width: 6px;
 }
+
+
+/* Activity is an alternate surface inside the existing Changes body. Keep the working diff
+   components mounted so a return to the working tree preserves its editor and selection. */
+.git-changes-body--activity > .git-changes-empty,
+.git-changes-body--activity > .git-changes-splitter { display: none !important; }
+.git-changes-header__attached {
+    flex: 0 0 auto;
+    min-width: 2.35rem;
+    border: 0;
+    border-left: 1px solid var(--border-input);
+    background: transparent;
+    color: var(--text-secondary, var(--text-primary));
+}
+.git-changes-header__attached:hover:not(:disabled) { background: var(--bg-primary); color: var(--text-primary); }
+.git-changes-header__attached--active { color: var(--info); }
+.git-changes-header__attached:disabled { opacity: .5; cursor: default; }
+.git-changes-header__attached:last-child { border-radius: 0 var(--bs-border-radius, .375rem) var(--bs-border-radius, .375rem) 0; }

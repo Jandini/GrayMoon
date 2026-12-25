@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {BranchActivityModel} from '../../src/GrayMoon.App/wwwroot/js/branch-activity-model.mjs';
+import {repositoryLayout,buildScene} from '../../src/GrayMoon.App/wwwroot/js/branch-activity-renderer.mjs';
+import {fixture} from './git-fixture.mjs';
+const fx=fixture();test.after(fx.cleanup);
+test('neutral foundation, deterministic hubs, no future files and unavailable repository retains position',()=>{const m=new BranchActivityModel(fx.payload);const positions=repositoryLayout(m.repositories);const scene=buildScene(m,positions);assert.equal(scene.nodes.length,1+fx.payload.length);assert.equal(scene.byRepo.get('e').coverage,'unavailable');assert.deepEqual(repositoryLayout(m.repositories),positions);m.seek(m.indexOf('a',fx.ids.a1));const next=buildScene(m,positions);assert.ok(next.byPath.has(JSON.stringify(['a','src/新 file\nline.cs'])));assert.ok(!next.byPath.has(JSON.stringify(['a','src/side.cs'])));assert.deepEqual(next.byRepo.get('a').x,scene.byRepo.get('a').x);});
+test('repository pin persists across history changes and independent repo addition',()=>{const m=new BranchActivityModel(fx.payload);const p=repositoryLayout(m.repositories);p.set('a',{x:123,y:456});const next=repositoryLayout([...m.repositories,{id:'z',name:'new'}],p);assert.deepEqual(next.get('a'),{x:123,y:456});for(const r of m.repositories)assert.deepEqual(next.get(r.id),p.get(r.id));});
+test('bounded scene size, full underlying paths remain available',()=>{const m=new BranchActivityModel(fx.payload);m.seek(m.length);const p=repositoryLayout(m.repositories);const scene=buildScene(m,p,{expanded:new Set(m.repositories.map(r=>r.id)),maxPerRepository:3});assert.ok(scene.nodes.length<=1+m.repositories.length*4);assert.ok(m.paths('a').length>3);});

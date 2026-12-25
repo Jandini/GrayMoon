@@ -69,6 +69,7 @@ public sealed partial class WorkspaceGitChanges
             _summaryFoldersSeeded.Clear();
             InvalidateWalkableFilesCache();
             _view = GitChangesTreeBuilder.ViewFromSummaries(summaries);
+            _branchActivityProjectionContext = ctxId;
             _collapsedKeys.Clear();
             GitChangesTreeBuilder.SeedCollapsedRepositories(_view, _collapsedKeys);
 
@@ -97,6 +98,7 @@ public sealed partial class WorkspaceGitChanges
         _summaryFoldersSeeded.Clear();
         InvalidateWalkableFilesCache();
         _view = full;
+        _branchActivityProjectionContext = ctxId;
         // Small path keeps today's default-expand: do not seed collapsed keys.
     }
 

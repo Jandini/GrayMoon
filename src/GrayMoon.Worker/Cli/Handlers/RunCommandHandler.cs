@@ -187,6 +187,8 @@ internal static class RunCommandHandler
         builder.Services.AddSingleton<ICommandHandler<GetGitChangeStatusRequest, GetGitChangeStatusResponse>, GetGitChangeStatusCommand>();
 builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, EnsureGitChangesWatchersResponse>, EnsureGitChangesWatchersCommand>();
         builder.Services.AddSingleton<ICommandHandler<GetGitFileDiffRequest, GetGitFileDiffResponse>, GetGitFileDiffCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetBranchActivityRequest, GetBranchActivityResponse>, GetBranchActivityCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetBranchActivityDiffRequest, GetBranchActivityDiffResponse>, GetBranchActivityDiffCommand>();
         builder.Services.AddSingleton<ICommandHandler<StageGitChangesRequest, GitMutationResponse>, StageGitChangesCommand>();
         builder.Services.AddSingleton<ICommandHandler<UnstageGitChangesRequest, GitMutationResponse>, UnstageGitChangesCommand>();
         builder.Services.AddSingleton<ICommandHandler<DiscardGitChangesRequest, GitMutationResponse>, DiscardGitChangesCommand>();

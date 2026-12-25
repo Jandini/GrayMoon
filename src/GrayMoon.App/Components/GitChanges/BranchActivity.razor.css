@@ -1,0 +1,51 @@
+.branch-activity {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: var(--bs-border-radius, .375rem);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+}
+.branch-activity[hidden], .branch-activity [hidden] { display: none !important; }
+.branch-activity__notice { display: flex; gap: .5rem; align-items: center; padding: .5rem .75rem; border-bottom: 1px solid var(--border-color); font-size: .85rem; }
+.branch-activity__graph { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.branch-activity__stage { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
+.branch-activity__canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.branch-activity__canvas:focus-visible { outline: 1px solid var(--info); outline-offset: -2px; }
+.branch-activity__heading { position: absolute; top: .8rem; left: .9rem; display: flex; flex-direction: column; gap: .2rem; pointer-events: none; font-size: .75rem; }
+.branch-activity__eyebrow { font-weight: 600; letter-spacing: .045em; text-transform: uppercase; }
+.branch-activity__tools { position: absolute; top: .75rem; right: .75rem; display: flex; flex-direction: column; gap: .3rem; }
+.branch-activity__tools .btn { width: 2rem; height: 2rem; padding: 0; background: var(--bg-primary); }
+.branch-activity__tools .btn[aria-pressed="true"] { color: var(--info); border-color: var(--info); }
+.branch-activity__search-results { position: absolute; left: .75rem; bottom: .75rem; display: flex; gap: .35rem; align-items: center; background: var(--bg-primary); padding: .3rem; border-radius: .25rem; font-size: .8rem; }
+.branch-activity__legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: .4rem .75rem; font-size: .73rem; border-top: 1px solid var(--border-color); }
+.branch-activity__legend span { display: inline-flex; gap: .35rem; align-items: center; }
+.branch-activity__dot { width: .38rem; height: .38rem; border-radius: 50%; background: var(--text-muted); }
+.branch-activity__dot--added { background: var(--success); }
+.branch-activity__dot--modified { background: var(--warning); }
+.branch-activity__dot--deleted { background: var(--error); }
+.branch-activity__dot--active { background: var(--info); }
+.branch-activity__inspector { display: flex; align-items: center; gap: .75rem; padding: .65rem .75rem; border-top: 1px solid var(--border-color); }
+.branch-activity__commit { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; gap: .12rem; }
+.branch-activity__commit > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-activity__commit strong { font-size: .88rem; font-weight: 600; }
+.branch-activity__meta { font-size: .75rem; }
+.branch-activity__timeline { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; padding: .5rem .75rem; border-top: 1px solid var(--border-color); }
+.branch-activity__scrub { flex: 1 1 10rem; min-width: 5rem; display: flex; flex-direction: column; }
+.branch-activity__scrub input { width: 100%; accent-color: var(--info); }
+.branch-activity__ticks { display: flex; justify-content: space-between; font-size: .68rem; }
+.branch-activity__speed { width: auto; }
+.branch-activity__historical { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.branch-activity__review-header { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; padding: .5rem .65rem; font-size: .82rem; border-bottom: 1px solid var(--border-color); }
+.branch-activity__review-body { flex: 1 1 0; min-height: 0; display: flex; overflow: hidden; }
+.branch-activity__files { width: 30%; min-width: 10rem; max-width: 25rem; overflow: auto; border-right: 1px solid var(--border-color); }
+.branch-activity__file-count { padding: .4rem .6rem; font-size: .75rem; }
+.branch-activity__file { width: 100%; background: none; color: var(--text-primary); border: none; padding: .35rem .6rem; display: flex; gap: .5rem; text-align: left; align-items: center; font-size: .8rem; overflow-wrap: anywhere; }
+.branch-activity__file:hover, .branch-activity__file--selected { background: var(--bg-input); }
+.branch-activity__file-status { color: var(--info); font-family: monospace; }
+.branch-activity__diff { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.branch-activity__preview-note { padding: .35rem .6rem; font-size: .75rem; }

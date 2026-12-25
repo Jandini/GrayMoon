@@ -1,0 +1,150 @@
+@namespace GrayMoon.App.Components.GitChanges
+@using GrayMoon.Common.Git
+@implements IAsyncDisposable
+
+<section class="branch-activity" hidden="@(!Visible)">
+    <div class="branch-activity__notice" role="status" hidden="@(!_loading && string.IsNullOrEmpty(_error))">
+        @if (_loading)
+        {
+            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+            <span>Reading branch history...</span>
+        }
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <span>@_error</span>
+        }
+    </div>
+    <div class="branch-activity__graph" @ref="_host" hidden="@_reviewing">
+        <div class="branch-activity__stage">
+            <canvas class="branch-activity__canvas" tabindex="0" aria-label="Branch activity graph. Arrow keys pan, plus and minus zoom, zero fits the workspace, space plays or pauses."></canvas>
+            <div class="branch-activity__heading">
+                <span class="branch-activity__eyebrow">Branch activity</span>
+                <span data-ba="coverage" class="text-muted" role="status"></span>
+            </div>
+            <div class="branch-activity__tools" role="group" aria-label="Graph navigation">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="follow" aria-label="Follow activity" aria-pressed="true" title="Follow activity"><i class="bi bi-crosshair" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="zoom-in" aria-label="Zoom in" title="Zoom in"><i class="bi bi-zoom-in" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="zoom-out" aria-label="Zoom out" title="Zoom out"><i class="bi bi-zoom-out" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="fit" aria-label="Fit workspace" title="Fit workspace"><i class="bi bi-arrows-fullscreen" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="dependencies" aria-label="Show current repository dependencies" aria-pressed="false" title="Show current repository dependencies"><i class="bi bi-diagram-3" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="reset" aria-label="Reset layout" title="Reset layout"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
+            </div>
+            <div class="branch-activity__search-results" data-ba="search-tools" hidden>
+                <span data-ba="matches" aria-live="polite"></span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="match-prev" aria-label="Previous match"><i class="bi bi-chevron-up" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="match-next" aria-label="Next match"><i class="bi bi-chevron-down" aria-hidden="true"></i></button>
+            </div>
+        </div>
+        <div class="branch-activity__legend" aria-label="Change kinds">
+            <span><i class="branch-activity__dot"></i> Unchanged</span>
+            <span><i class="branch-activity__dot branch-activity__dot--added"></i> Added</span>
+            <span><i class="branch-activity__dot branch-activity__dot--modified"></i> Modified</span>
+            <span><i class="branch-activity__dot branch-activity__dot--deleted"></i> Deleted</span>
+            <span><i class="branch-activity__dot branch-activity__dot--active"></i> Active</span>
+            <span class="ms-auto text-muted">Drag to move · Scroll to zoom</span>
+        </div>
+        <div class="branch-activity__inspector">
+            <div class="branch-activity__commit">
+                <div class="text-muted branch-activity__meta" data-ba="meta">Branch base</div>
+                <strong data-ba="subject">Workspace foundation</strong>
+                <div class="text-muted branch-activity__meta" data-ba="detail"></div>
+            </div>
+            <div class="btn-group" role="group" aria-label="Historical review">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="review" disabled><i class="bi bi-file-diff me-1" aria-hidden="true"></i>View changes</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="cumulative" disabled title="Compare branch base to this workspace moment">To this point</button>
+            </div>
+        </div>
+        <div class="branch-activity__timeline">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="prev" aria-label="Previous commit" disabled><i class="bi bi-skip-start" aria-hidden="true"></i></button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="play" disabled>Play</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="next" aria-label="Next commit" disabled><i class="bi bi-skip-end" aria-hidden="true"></i></button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="replay" aria-label="Replay from branch base" disabled><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
+            <div class="branch-activity__scrub">
+                <input type="range" data-ba="cursor" min="0" max="0" value="0" aria-label="Branch history position" disabled />
+                <div class="branch-activity__ticks text-muted"><span>Branch base</span><span data-ba="count">0 / 0</span><span>HEAD</span></div>
+            </div>
+            <select class="form-select form-select-sm branch-activity__speed" data-ba="speed" aria-label="Playback speed">
+                <option value=".5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="2">2x</option>
+                <option value="4">4x</option>
+            </select>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-ba="live" disabled>Go live</button>
+        </div>
+    </div>
+    @if (_reviewing)
+    {
+        <div class="branch-activity__historical">
+            <div class="branch-activity__review-header">
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="CloseReview"><i class="bi bi-chevron-left" aria-hidden="true"></i> Activity</button>
+                <span><i class="bi bi-lock" aria-hidden="true"></i> Read-only historical changes</span>
+                <span class="text-muted">@_reviewLabel</span>
+            </div>
+            <div class="branch-activity__review-body">
+                <div class="branch-activity__files">
+                    <div class="branch-activity__file-count text-muted">@_reviewRows.Count changed paths</div>
+                    @foreach (var row in _reviewRows.Where(MatchesReviewFilter).Take(_reviewLimit))
+                    {
+                        <button type="button" @key="row" class="branch-activity__file @(_selected == row ? "branch-activity__file--selected" : "")" title="@row.Change.Path" @onclick="() => SelectFileAsync(row)">
+                            <span class="branch-activity__file-status">@row.Change.Status</span>
+                            <span><small class="text-muted d-block">@row.Repository.Name · @ShortSha(row.Revision)</small>@row.Change.Path</span>
+                        </button>
+                    }
+                    @if (_reviewRows.Count(MatchesReviewFilter) > _reviewLimit)
+                    {
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => _reviewLimit += 200">Load more</button>
+                    }
+                </div>
+                <div class="branch-activity__diff">
+                    @if (_diffLoading)
+                    {
+                        <div class="git-changes-diff-placeholder text-muted">Reading immutable Git objects...</div>
+                    }
+                    else if (_diffError is not null)
+                    {
+                        <div class="git-changes-diff-placeholder text-muted">@_diffError</div>
+                    }
+                    else if (_diff is not null)
+                    {
+                        @if (IsMarkdown)
+                        {
+                            <div class="git-diff-chrome">
+                                <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown surface">
+                                    <button type="button" class="btn btn-sm @(!_preview ? "btn-secondary" : "btn-outline-secondary")" @onclick="() => ShowPreview(false)">Source</button>
+                                    <button type="button" class="btn btn-sm @(_preview ? "btn-secondary" : "btn-outline-secondary")" @onclick="() => ShowPreview(true)">Preview</button>
+                                </div>
+                                @if (_preview)
+                                {
+                                    <div class="btn-group" role="group" aria-label="Historical Markdown side">
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => SetPreviewMode(MarkdownProsePreviewMode.Changes)">Changes</button>
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => SetPreviewMode(MarkdownProsePreviewMode.Before)">Before</button>
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => SetPreviewMode(MarkdownProsePreviewMode.After)">After</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @if (_preview && IsMarkdown)
+                        {
+                            <div class="branch-activity__preview-note text-muted">Historical document content. Linked documents and images are not loaded in this preview.</div>
+                            <div class="git-diff-viewer-container git-diff-markdown-container">
+                                <MarkdownDiffViewer @ref="_markdownViewer" FileName="@_diff.Path" SideLabel="(Historical)" />
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="git-diff-viewer-container">
+                                <GitDiffViewer @ref="_diffViewer" FileName="@_diff.Path"
+                                    OriginalSideLabel="@($"({ShortSha(_selected?.BeforeRevision)})")"
+                                    ModifiedSideLabel="@($"({ShortSha(_selected?.Revision)})")" />
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <div class="git-changes-diff-placeholder text-muted">Select a historical file to view its diff.</div>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</section>

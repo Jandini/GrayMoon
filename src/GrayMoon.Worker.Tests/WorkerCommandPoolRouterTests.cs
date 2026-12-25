@@ -16,6 +16,8 @@ public sealed class WorkerCommandPoolRouterTests
     [InlineData("HoldWorktreeHookSyncs", WorkerCommandPool.Diff)]
     [InlineData("ResolveGeneratedPackageReferences", WorkerCommandPool.Diff)]
     [InlineData("GetGitFileDiff", WorkerCommandPool.Diff)]
+    [InlineData("GetBranchActivity", WorkerCommandPool.Read)]
+    [InlineData("GetBranchActivityDiff", WorkerCommandPool.Diff)]
     [InlineData("SyncRepository", WorkerCommandPool.Main)]
     [InlineData("StageGitChanges", WorkerCommandPool.Main)]
     [InlineData("CommitGitChanges", WorkerCommandPool.Main)]

@@ -17,7 +17,7 @@ public static class WorkerCommandPoolRouter
     /// <summary>Commands that only read repository state (never touch the index or working tree) and can
     /// run on the dedicated read pool instead of queuing behind long-running writes.</summary>
     private static readonly HashSet<string> ReadOnlyCommands =
-        ["GetGitChangeStatus", "EnsureGitChangesWatchers", WorkerHubMethods.ListGitWorktrees, WorkerHubMethods.InspectWorktree,
+        ["GetBranchActivity", "GetGitChangeStatus", "EnsureGitChangesWatchers", WorkerHubMethods.ListGitWorktrees, WorkerHubMethods.InspectWorktree,
          WorkerHubMethods.GetGitChangesMonitoring, WorkerHubMethods.ListWorkspaceRootFolders, WorkerHubMethods.InspectWorkspaceFolder,
          // A scan of a context root for markdown files: long, and it never touches a working tree or an index. Not
          // on the main pool, whose queue status disables the Workspace's actions while it has work.
@@ -30,7 +30,7 @@ public static class WorkerCommandPoolRouter
     /// to 7.5 s on the main pool behind a GitVersion run and up to 45 s on the read pool behind status scans and
     /// worktree inspections of 16 to 26 s each (logs of 2026-11-25, rounds 2 and 3).</summary>
     private static readonly HashSet<string> DiffCommands =
-        ["GetGitFileDiff", WorkerHubMethods.CheckFileVersions, WorkerHubMethods.ResolveGeneratedPackageReferences,
+        ["GetBranchActivityDiff", "GetGitFileDiff", WorkerHubMethods.CheckFileVersions, WorkerHubMethods.ResolveGeneratedPackageReferences,
          // Changes a flag in memory. On the main pool a release would wait behind the very work it is meant to follow.
          WorkerHubMethods.HoldWorktreeHookSyncs,
          // Documents: a page of the catalog and one file, both short reads the page waits for.

@@ -13,29 +13,38 @@
 <div class="container-fluid page-container grid-page git-changes-page">
     <div class="grid-page-header">
         <GitChangesHeader View="_view"
-                           HasChanges="@(ChangedRepositoryCount > 0)"
+                           HasChanges="@(ChangedRepositoryCount > 0 && !ShowBranchActivity)"
+                           ActivityVisible="@ShowBranchActivity"
+                           ActivityDisabled="@(_view == null || _selectedContextId == null || _branchActivityProjectionContext != _selectedContextId || IsOwnPageJobRunning)"
+                           OnToggleActivity="ToggleBranchActivity"
                            WorkspaceId="WorkspaceId"
                            WorkspaceName="@(_workspace?.Name)"
                            SelectedContextId="_selectedContextId"
                            SelectedContextIdChanged="OnSelectedContextChangedAsync"
                            IsContextSwitchDisabled="@IsOwnPageJobRunning"
-                           FilterQuery="@_filterQuery"
-                           FilterQueryChanged="OnFilterChanged"
+                           FilterQuery="@(ShowBranchActivity ? _branchActivityFilter : _filterQuery)"
+                           FilterQueryChanged="OnChangesHeaderFilter"
                            IsFilterDisabled="@(_view == null)"
-                           OnRefresh="ManualRefreshAsync"
+                           OnRefresh="RefreshChangesAndActivity"
                            OnPreviousChange="NavigatePreviousChangeAsync"
                            OnNextChange="NavigateNextChangeAsync"
                            IsChangeNavDisabled="@(!CanWalkChanges)"
-                           IsScanRunning="@(IsScanRunning && ChangedRepositoryCount > 0)"
+                           IsScanRunning="@IsScanRunning"
                            ScanStatusText="@ScanStatus"
                            OnAbortScan="AbortScan" />
     </div>
 
-    <div class="grid-page-body">
+    <div class="grid-page-body @(ShowBranchActivity ? "git-changes-body--activity" : null)">
     <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" OnChanged="StateHasChanged" />
     @if (_errorMessage != null)
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
+    }
+    @if (_view is not null && _selectedContextId is { } activityContext && _branchActivityProjectionContext == activityContext)
+    {
+        <BranchActivity @key="(WorkspaceId, activityContext)" WorkspaceId="WorkspaceId" ContextId="activityContext"
+                        WorkspaceName="@(_workspace?.Name)" View="_view" Visible="@ShowBranchActivity"
+                        Filter="@_branchActivityFilter" RefreshVersion="_branchActivityRefresh" OnReviewOpened="KeepHistoricalActivityVisible" />
     }
     @if (_view == null)
     {
@@ -64,11 +73,7 @@
                 {
                     <div class="git-changes-empty__label">No changes</div>
                 }
-                <button type="button"
-                        class="btn btn-outline-secondary git-changes-empty__refresh"
-                        @onclick="ManualRefreshAsync">
-                    Refresh
-                </button>
+
             }
         </div>
     }

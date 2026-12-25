@@ -190,6 +190,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         EnsureActivitySubscription();
 
         var contextChanged = _loadedContextQuery != ContextQuery;
+        if (workspaceChanged || contextChanged) ResetBranchActivityMode();
         if (_loadedWorkspaceId == WorkspaceId && _view != null && _view.WorkspaceId == WorkspaceId && !contextChanged)
             return;
 
@@ -1123,6 +1124,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         // blocked via IsOwnPageJobRunning on the selector instead (RequireSelectedContextId
         // mid-commit would retarget writes).
         AbortScan();
+        ResetBranchActivityMode();
         _selectedContextId = contextId;
         _isSpecialWorkspace = true;
         _loadedContextQuery = contextId.Value;

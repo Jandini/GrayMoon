@@ -565,7 +565,8 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
 
         var subcommand = arguments[subIdx];
         if (string.Equals(subcommand, "diff", StringComparison.Ordinal)
-            || string.Equals(subcommand, "status", StringComparison.Ordinal))
+            || string.Equals(subcommand, "status", StringComparison.Ordinal)
+            || subcommand is "log" or "rev-list" or "cat-file" or "ls-tree")
             return true;
 
         if (!string.Equals(subcommand, "show", StringComparison.Ordinal))
@@ -605,7 +606,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return false;
 
         var subIdx = FindGitSubcommandIndex(arguments);
-        return subIdx >= 0 && string.Equals(arguments[subIdx], "status", StringComparison.Ordinal);
+        return subIdx >= 0 && arguments[subIdx] is "status" or "log" or "rev-list" or "cat-file" or "ls-tree";
     }
 
     /// <summary>

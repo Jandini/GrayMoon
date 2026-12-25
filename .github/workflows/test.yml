@@ -40,6 +40,9 @@ jobs:
       - name: Dependency explorer JavaScript tests
         run: node --test dev/dependency-explorer.test.cjs
 
+      - name: Branch Activity JavaScript and Git fixture tests
+        run: node --test tests/branch-activity/*.test.mjs
+
       - name: Restore dotnet tools
         run: dotnet tool restore
 

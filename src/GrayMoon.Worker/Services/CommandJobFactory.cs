@@ -113,6 +113,10 @@ public sealed class CommandJobFactory
     ?? throw new ArgumentException("Invalid EnsureGitChangesWatchers args"),
             "GetGitChangeStatus" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitChangeStatusRequest)
                 ?? throw new ArgumentException("Invalid GetGitChangeStatus args"),
+            "GetBranchActivity" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetBranchActivityRequest)
+                ?? throw new ArgumentException("Invalid GetBranchActivity args"),
+            "GetBranchActivityDiff" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetBranchActivityDiffRequest)
+                ?? throw new ArgumentException("Invalid GetBranchActivityDiff args"),
             "GetGitFileDiff" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitFileDiffRequest)
                 ?? throw new ArgumentException("Invalid GetGitFileDiff args"),
             "StageGitChanges" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.StageGitChangesRequest)

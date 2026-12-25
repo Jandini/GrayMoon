@@ -79,9 +79,18 @@
                                ValueChanged="OnFilterValueChangedAsync"
                                InputId="git-changes-filter"
                                InputAdditionalClass="workspace-grid-search"
-                               Placeholder="Filter by repo, path, status..."
+                               Placeholder="@(ActivityVisible ? "Find repository or path..." : "Filter by repo, path, status...")"
                                Disabled="@IsFilterDisabled"
                                AutoFocus="true" />
+            <button type="button" class="git-changes-header__attached @(ActivityVisible ? "git-changes-header__attached--active" : null)"
+                    title="@(ActivityVisible ? "Working changes" : "Branch activity")" aria-label="Toggle Branch Activity"
+                    aria-pressed="@ActivityVisible" disabled="@ActivityDisabled" @onclick="() => OnToggleActivity.InvokeAsync()">
+                <i class="bi bi-diagram-3" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="git-changes-header__attached" title="Refresh Changes" aria-label="Refresh"
+                    disabled="@IsScanRunning" @onclick="() => OnRefresh.InvokeAsync()">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+            </button>
         </WorkspaceContextBar>
         @if (HasChanges)
         {
@@ -101,14 +110,7 @@
                     @onclick="() => OnPreviousChange.InvokeAsync()">
                 <i class="bi bi-chevron-up" aria-hidden="true"></i>
             </button>
-            <button type="button"
-                    class="btn btn-outline-secondary"
-                    title="Refresh - rescans every repository in this workspace"
-                    aria-label="Refresh"
-                    disabled="@IsScanRunning"
-                    @onclick="() => OnRefresh.InvokeAsync()">
-                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
-            </button>
+
         }
     </div>
 </div>
@@ -120,6 +122,9 @@
     /// the workspace, so the empty state is a clean "No changes" message instead. The Feature context
     /// selector and filter box remain visible regardless, matching the other Workspace pages.</summary>
     [Parameter] public bool HasChanges { get; set; }
+    [Parameter] public bool ActivityVisible { get; set; }
+    [Parameter] public bool ActivityDisabled { get; set; }
+    [Parameter] public EventCallback OnToggleActivity { get; set; }
 
     [Parameter] public int WorkspaceId { get; set; }
     [Parameter] public string? WorkspaceName { get; set; }
