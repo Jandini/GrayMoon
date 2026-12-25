@@ -30,6 +30,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task OnDefaultBranchWarningProceedAsync()
     {
+        if (ShowBranchActivity) return;
         var action = _defaultBranchWarningModal.PendingAction;
         CloseDefaultBranchWarningModal();
         if (action != null)

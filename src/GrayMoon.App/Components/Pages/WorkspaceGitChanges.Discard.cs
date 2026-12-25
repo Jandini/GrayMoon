@@ -39,6 +39,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task OnConfirmModalYesAsync()
     {
+        if (ShowBranchActivity) return;
         var action = _confirmModal.PendingAction;
         CloseConfirmModal();
         if (action != null)
@@ -74,6 +75,7 @@ public sealed partial class WorkspaceGitChanges
     /// active filter.</summary>
     private async Task ConfirmDiscardFileOrFolderAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -218,6 +220,7 @@ public sealed partial class WorkspaceGitChanges
     /// in the repository (via `git clean`/`git restore`).</summary>
     private Task RunRepositoryScopedDiscardJobAsync(int workspaceRepositoryId)
     {
+        if (ShowBranchActivity) return Task.CompletedTask;
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
 
@@ -253,6 +256,7 @@ public sealed partial class WorkspaceGitChanges
     /// <see cref="GitChangesOptions"/> concurrency limit, LoadingOverlay job) as <see cref="BulkSectionActionAsync"/>.</summary>
     private void ConfirmDiscardAllChanged()
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -300,6 +304,7 @@ public sealed partial class WorkspaceGitChanges
 
     private void RunDiscardAllChangedJob(List<WorkspaceGitChangesRepositoryView> targets)
     {
+        if (ShowBranchActivity) return;
         if (IsJobRunning)
         {
             return;
@@ -350,6 +355,7 @@ public sealed partial class WorkspaceGitChanges
     /// discard since the undo icon does not exist on Staged rows, so no section filter is needed here.</summary>
     private void ConfirmDiscardSelected()
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -388,6 +394,7 @@ public sealed partial class WorkspaceGitChanges
 
     private void RunDiscardSelectedJob(Dictionary<int, IReadOnlyList<string>> targets)
     {
+        if (ShowBranchActivity) return;
         if (IsJobRunning)
         {
             return;

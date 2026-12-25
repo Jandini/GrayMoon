@@ -566,7 +566,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         var subcommand = arguments[subIdx];
         if (string.Equals(subcommand, "diff", StringComparison.Ordinal)
             || string.Equals(subcommand, "status", StringComparison.Ordinal)
-            || subcommand is "log" or "rev-list" or "cat-file" or "ls-tree")
+            || IsImmutableHistoryRead(arguments, subIdx))
             return true;
 
         if (!string.Equals(subcommand, "show", StringComparison.Ordinal))
@@ -606,7 +606,14 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return false;
 
         var subIdx = FindGitSubcommandIndex(arguments);
-        return subIdx >= 0 && arguments[subIdx] is "status" or "log" or "rev-list" or "cat-file" or "ls-tree";
+        return subIdx >= 0 && (arguments[subIdx] == "status" || IsImmutableHistoryRead(arguments, subIdx));
+    }
+
+    // Branch Activity reads raw Git object payloads. Do not log or stream them to the overlay.
+    private static bool IsImmutableHistoryRead(IReadOnlyList<string> arguments, int subcommandIndex)
+    {
+        return arguments.Take(subcommandIndex).Contains("--no-replace-objects", StringComparer.Ordinal)
+            && arguments[subcommandIndex] is "log" or "rev-list" or "cat-file" or "ls-tree";
     }
 
     /// <summary>

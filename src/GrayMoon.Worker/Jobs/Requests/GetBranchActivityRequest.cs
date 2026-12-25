@@ -17,8 +17,7 @@ public sealed class GetBranchActivityDiffRequest : WorkspaceCommandRequest, IRep
 {
     public string? WorkspaceName { get; set; }
     public string? RepositoryName { get; set; }
-    public string? Path { get; set; }
-    public string? OldPath { get; set; }
+    // Only immutable object identities cross the Worker boundary. Display paths remain in the App.
     public string? BeforeOid { get; set; }
     public string? AfterOid { get; set; }
     public string? BeforeMode { get; set; }

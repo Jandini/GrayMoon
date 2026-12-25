@@ -70,6 +70,7 @@ public static partial class Migrations
         (35, "Merge authorization plan lines and methods", dbContext => MigrateMergeAuthorizationPlanAsync(dbContext)),
         (36, "Remove the Workspace agent skills switch", dbContext => MigrateRemovedAgentSkillsSwitchAsync(dbContext)),
         (37, "Work authorizations", dbContext => MigrateWorkAuthorizationsAsync(dbContext)),
+        (38, "Branch Activity history cache", dbContext => MigrateBranchActivityHistoryAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

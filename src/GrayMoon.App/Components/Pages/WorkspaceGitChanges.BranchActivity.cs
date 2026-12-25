@@ -14,7 +14,16 @@ public sealed partial class WorkspaceGitChanges
         && _branchActivityProjectionContext == _selectedContextId
         && !IsOwnPageJobRunning && !IsShownContextPaused && (_branchActivityMode ?? ChangedRepositoryCount == 0);
 
-    private void ToggleBranchActivity() => _branchActivityMode = !ShowBranchActivity;
+    private void ToggleBranchActivity()
+    {
+        if (IsOwnPageJobRunning) return;
+        _branchActivityMode = !ShowBranchActivity;
+        if (_branchActivityMode == true)
+        {
+            CloseConfirmModal();
+            CloseDefaultBranchWarningModal();
+        }
+    }
 
     private void KeepHistoricalActivityVisible() => _branchActivityMode = true;
 

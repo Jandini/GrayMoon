@@ -263,6 +263,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<UpdateAndPushApprovalStore>();
 
         services.AddScoped<IWorkspaceGitChangesReadService, WorkspaceGitChangesReadService>();
+        services.AddSingleton<BranchActivityHistoryStore>();
         services.AddScoped<IGitChangesWorkerClient, GitChangesWorkerClient>();
         services.AddSingleton<MarkdownProseDiffService>();
         services.AddScoped<MarkdownImageEmbedder>();

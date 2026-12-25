@@ -41,6 +41,7 @@ public partial class AppDbContext : DbContext
     public DbSet<WorkspaceFeature> WorkspaceFeatures => Set<WorkspaceFeature>();
     public DbSet<WorkspaceFeatureContext> WorkspaceFeatureContexts => Set<WorkspaceFeatureContext>();
     public DbSet<WorkspaceFeatureRepository> WorkspaceFeatureRepositories => Set<WorkspaceFeatureRepository>();
+    public DbSet<WorkspaceBranchActivityHistory> WorkspaceBranchActivityHistories => Set<WorkspaceBranchActivityHistory>();
     public DbSet<WorkspaceRepositoryContextState> WorkspaceRepositoryContextStates => Set<WorkspaceRepositoryContextState>();
     public DbSet<WorkspaceRepositoryBranchBaseline> WorkspaceRepositoryBranchBaselines => Set<WorkspaceRepositoryBranchBaseline>();
     public DbSet<WorkspaceSelectedFeatureContext> WorkspaceSelectedFeatureContexts => Set<WorkspaceSelectedFeatureContext>();

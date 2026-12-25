@@ -79,7 +79,7 @@
     }
     else
     {
-        <div class="graymoon-splitter git-changes-splitter @(DiffReviewHidesFileTree ? "git-changes-splitter--review-expanded" : null)" id="git-changes-splitter" data-workspace-id="@WorkspaceId">
+        <div class="graymoon-splitter git-changes-splitter @(DiffReviewHidesFileTree ? "git-changes-splitter--review-expanded" : null)" id="git-changes-splitter" data-workspace-id="@WorkspaceId" inert="@(ShowBranchActivity ? "" : null)">
             <div class="graymoon-splitter__left git-changes-splitter__left">
                 @if (ChangedRepositoryCount > 0)
                 {
@@ -128,9 +128,9 @@
                                 {
                                     <button type="button"
                                             @key="@("commit-primary-staged")"
-                                            data-primary-commit
+                                            data-primary-commit="@(!ShowBranchActivity ? "" : null)"
                                             class="@stagedCommitClass"
-                                            disabled="@IsCommitButtonDisabled"
+                                            disabled="@(IsCommitButtonDisabled || ShowBranchActivity)"
                                             title="@PrimaryCommitTitle(WorkspaceCommitMode.Staged)"
                                             aria-keyshortcuts="Control+Enter"
                                             @onclick="() => CommitWorkspaceAsync(WorkspaceCommitMode.Staged, PushAfterCommit)">
@@ -145,9 +145,9 @@
                                 {
                                     <button type="button"
                                             @key="@("commit-primary-all")"
-                                            data-primary-commit
+                                            data-primary-commit="@(!ShowBranchActivity ? "" : null)"
                                             class="@primaryCommitClass"
-                                            disabled="@IsCommitButtonDisabled"
+                                            disabled="@(IsCommitButtonDisabled || ShowBranchActivity)"
                                             title="@PrimaryCommitTitle(WorkspaceCommitMode.All)"
                                             aria-keyshortcuts="Control+Enter"
                                             @onclick="() => CommitWorkspaceAsync(WorkspaceCommitMode.All, PushAfterCommit)">

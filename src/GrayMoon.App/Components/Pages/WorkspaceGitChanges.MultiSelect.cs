@@ -28,6 +28,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private void RunSelectedSectionMutationAsync(bool unstage)
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 

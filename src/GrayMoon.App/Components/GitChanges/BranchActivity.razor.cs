@@ -28,6 +28,8 @@ public sealed partial class BranchActivity
     [Inject] private IWorkspaceFeatureContextResolver ContextResolver { get; set; } = default!;
     [Inject] private IWorkspaceContextPathResolver Paths { get; set; } = default!;
     [Inject] private IWorkerBridge Worker { get; set; } = default!;
+    [Inject] private BranchActivityHistoryStore HistoryStore { get; set; } = default!;
+    [Inject] private WorkerConnectionTracker Connections { get; set; } = default!;
     [Inject] private IScopedServiceExecutor Scopes { get; set; } = default!;
     [Inject] private IJSRuntime Js { get; set; } = default!;
     [Inject] private MarkdownProseDiffService Markdown { get; set; } = default!;
@@ -47,7 +49,9 @@ public sealed partial class BranchActivity
     private IJSObjectReference? _module, _client;
     private DotNetObjectReference<BranchActivity>? _self;
     private string? _requestKey, _sentFilter, _sentPending, _error, _diffError, _reviewLabel;
-    private int _generation, _sentVersion, _lastRefresh = -1, _reviewLimit = 200;
+    private int _generation, _versionCounter, _sentVersion, _lastRefresh = -1, _reviewLimit = 200;
+    private bool _forceReload;
+    private string? _workerUnavailable;
     private bool _loading, _disposed, _syncing, _reviewing, _diffLoading, _preview, _pushDiff, _sentVisible;
     private List<ReviewRow> _reviewRows = [];
     private ReviewRow? _selected;
@@ -57,6 +61,27 @@ public sealed partial class BranchActivity
     private MarkdownProsePreviewMode _previewMode;
     private bool IsMarkdown => _diff?.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == true
         || _diff?.Path.EndsWith(".mdc", StringComparison.OrdinalIgnoreCase) == true;
+
+    protected override void OnInitialized()
+    {
+        _workerUnavailable = Worker.GetUnavailableReason();
+        Connections.OnStateChanged(OnWorkerStateChanged);
+    }
+
+    private void OnWorkerStateChanged(WorkerConnectionState state)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            var reason = Worker.GetUnavailableReason();
+            if (_workerUnavailable == reason) return;
+            _workerUnavailable = reason;
+            _forceReload = true;
+            _requestKey = null;
+            await OnParametersSetAsync();
+            if (!_disposed) StateHasChanged();
+        });
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -68,7 +93,9 @@ public sealed partial class BranchActivity
         if (_requestKey == key && _lastRefresh == RefreshVersion)
             return;
 
-        var force = _lastRefresh != RefreshVersion;
+        var force = _forceReload || _lastRefresh != RefreshVersion;
+        _forceReload = false;
+        var started = DateTime.UtcNow.Ticks;
         _lastRefresh = RefreshVersion;
         _requestKey = key;
         var generation = ++_generation;
@@ -108,6 +135,22 @@ public sealed partial class BranchActivity
             }
             var histories = new BranchActivityRepositoryHistory[targets.Length];
             var cache = new Dictionary<string, (Target Target, BranchActivityRepositoryHistory History)>(_cache, StringComparer.Ordinal);
+            if (_latest is null)
+            {
+                try
+                {
+                    var persisted = await HistoryStore.ReadAsync(WorkspaceId, ContextId, ct);
+                    foreach (var target in targets.Where(t => !t.Missing))
+                        if (persisted.TryGetValue(target.Id, out var cached) && cached.Name == target.Name)
+                            cache[target.Id] = (target, cached with { Coverage = "partial", Error = "Cached history - verifying current refs.", Pending = target.Pending });
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) { Logger.LogWarning(ex, "Branch Activity cache read failed"); }
+                if (_disposed || generation != _generation || ct.IsCancellationRequested) return;
+                _latest = new HistorySet(++_versionCounter, targets.Select(t => cache.TryGetValue(t.Id, out var old)
+                    ? old.History : Unavailable(t, "History has not been collected.")).ToArray(), []);
+                StateHasChanged();
+            }
             await Parallel.ForEachAsync(Enumerable.Range(0, targets.Length), new ParallelOptions
             {
                 MaxDegreeOfParallelism = 4, CancellationToken = ct
@@ -123,6 +166,11 @@ public sealed partial class BranchActivity
                     && known.History.Coverage == "complete" && (known.Target with { Pending = target.Pending }) == target)
                 {
                     histories[index] = known.History with { Pending = target.Pending };
+                    return;
+                }
+                if (Worker.GetUnavailableReason() is { } unavailable)
+                {
+                    histories[index] = StaleOrUnavailable(cache, target, unavailable);
                     return;
                 }
                 try
@@ -161,7 +209,11 @@ public sealed partial class BranchActivity
             _cache.Clear();
             for (var i = 0; i < targets.Length; i++)
                 _cache[targets[i].Id] = (targets[i], histories[i]);
-            _latest = new HistorySet(generation, histories, dependencies);
+            _latest = new HistorySet(++_versionCounter, histories, dependencies);
+            StateHasChanged();
+            try { await HistoryStore.SaveAsync(WorkspaceId, ContextId, histories, started, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { Logger.LogWarning(ex, "Branch Activity cache write failed"); }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
@@ -363,7 +415,6 @@ public sealed partial class BranchActivity
             {
                 workspaceRoot = args.WorkspaceRoot, workspaceName = args.WorkspaceFolderName,
                 workspaceRepositoryName = args.WorkspaceRepositoryName, repositoryName = row.Repository.Name,
-                path = change.Path, oldPath = change.OldPath,
                 beforeOid = change.Before?.Oid, beforeMode = change.Before?.Mode,
                 afterOid = change.After?.Oid, afterMode = change.After?.Mode
             }, cts.Token);
@@ -371,7 +422,7 @@ public sealed partial class BranchActivity
             var result = WorkerResponseJson.DeserializeWorkerResponse<DiffResponse>(response.Data);
             if (result is { Success: true, Diff: { } d } && d.State is GitDiffContentState.Normal or GitDiffContentState.NewFile or GitDiffContentState.DeletedFile)
             {
-                _diff = d;
+                _diff = d with { Path = change.Path, OriginalPath = change.OldPath, LanguageId = MonacoLanguageMapper.GetLanguageId(change.Path) };
                 _pushDiff = true;
             }
             else _diffError = result?.ErrorMessage ?? result?.Diff?.ErrorMessage ?? response.Error ?? "Historical file cannot be displayed.";
@@ -425,6 +476,7 @@ public sealed partial class BranchActivity
     {
         if (_disposed) return;
         _disposed = true;
+        Connections.RemoveStateChanged(OnWorkerStateChanged);
         _lifetime.Cancel();
         await ReleaseAsync();
         _self?.Dispose();

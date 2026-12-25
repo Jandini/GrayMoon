@@ -199,6 +199,17 @@ public partial class AppDbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<WorkspaceBranchActivityHistory>(entity =>
+        {
+            entity.ToTable("WorkspaceBranchActivityHistories");
+            entity.HasKey(h => new { h.WorkspaceFeatureContextId, h.WorkspaceRepositoryId });
+            entity.Property(h => h.Payload).IsRequired();
+            entity.Property(h => h.Tip).HasMaxLength(64);
+            entity.Property(h => h.ReadStartedUtcTicks).IsConcurrencyToken();
+            entity.HasOne(h => h.WorkspaceFeatureContext).WithMany().HasForeignKey(h => h.WorkspaceFeatureContextId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(h => h.WorkspaceRepository).WithMany().HasForeignKey(h => h.WorkspaceRepositoryId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<WorkspaceGitContextRepositoryStatus>(entity =>
         {
             entity.ToTable("WorkspaceGitContextRepositoryStatuses");

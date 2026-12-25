@@ -95,7 +95,7 @@ public sealed class GetBranchActivityDiffCommand(GitProcessRunner runner)
         try
         {
             var repo = BranchActivityGit.Resolve(request.WorkspaceRoot, request.WorkspaceName, request.RepositoryName, request.WorkspaceRepositoryName);
-            if (string.IsNullOrEmpty(request.Path) || (request.BeforeOid is null && request.AfterOid is null))
+            if (request.BeforeOid is null && request.AfterOid is null)
                 return new() { ErrorMessage = "No historical file selected." };
             using var scope = BranchActivityGit.Offline();
             var before = await ReadBlobAsync(repo, request.BeforeOid, request.BeforeMode, cancellationToken);
@@ -104,9 +104,8 @@ public sealed class GetBranchActivityDiffCommand(GitProcessRunner runner)
                 request.BeforeOid is null ? GitDiffContentState.NewFile : request.AfterOid is null ? GitDiffContentState.DeletedFile : GitDiffContentState.Normal;
             return new() { Success = state != GitDiffContentState.Error, Diff = new GitDiffDocument
             {
-                Path = request.Path, OriginalPath = request.OldPath, Comparison = GitDiffComparison.Staged, State = state,
+                Path = string.Empty, Comparison = GitDiffComparison.Staged, State = state,
                 OriginalContent = before.Content, ModifiedContent = after.Content, OriginalSizeBytes = before.Size, ModifiedSizeBytes = after.Size,
-                LanguageId = MonacoLanguageMapper.GetLanguageId(request.Path),
                 ErrorMessage = before.Error ?? after.Error
             }, ErrorMessage = before.Error ?? after.Error };
         }

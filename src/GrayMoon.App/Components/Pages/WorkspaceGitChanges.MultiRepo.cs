@@ -122,6 +122,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private void CommitWorkspaceAsync(WorkspaceCommitMode mode, bool pushAfterCommit)
     {
+        if (ShowBranchActivity) return;
         if (string.IsNullOrWhiteSpace(_workspaceCommitMessage) && !CommitGeneratesMessage)
         {
             ToastService.ShowError("Enter a commit message.");
@@ -184,6 +185,7 @@ public sealed partial class WorkspaceGitChanges
     /// </param>
     private void CommitWorkspaceCoreAsync(WorkspaceCommitMode mode, bool pushAfterCommit, List<WorkspaceGitChangesRepositoryView> clickedTargets)
     {
+        if (ShowBranchActivity) return;
         if (IsJobRunning)
         {
             return;
@@ -499,6 +501,7 @@ public sealed partial class WorkspaceGitChanges
     /// the page's LoadingOverlay/terminal job since it spans every repository in the section.</summary>
     private void BulkSectionActionAsync(bool unstageStagedSection)
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 

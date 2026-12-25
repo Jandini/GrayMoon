@@ -61,8 +61,10 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         }
         // Do not replace a pinned historical moment if its exact revision vector cannot be recovered.
         // A live user can explicitly adopt rewritten history with the Go live action.
-        const wasEnd = graph.state().cursor === graph.state().total;
-        const result = graph.replace(payload, {live: wasEnd && !explicitReview});
+        const before = graph.state();
+        const wasEnd = before.cursor === before.total;
+        const live = wasEnd && !explicitReview;
+        const result = graph.replace(payload, {live, allowReset:live && before.total === 0});
         if (result.pending) {
             pending = {nextVersion,payload,edges};
             render(graph.state());
@@ -70,6 +72,7 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         }
         version = nextVersion; pending = null; graph.setDependencies(edges);
         graph.setPending(Object.fromEntries(payload.map(r => [r.id, r.pending || 0])));
+        if (live && before.total === 0 && graph.state().total > 0) { graph.seek(0); graph.play(); }
         render(graph.state()); return true;
     }
     function goLive() {
@@ -85,7 +88,7 @@ export function attach(root, dotnet, storageKey, workspaceName) {
         graph.fit();
         render(graph.state());
     }
-    bind('play','click',()=>graph && (graph.state().playing?graph.pause():graph.play()));
+    bind('play','click',()=>{if(!graph)return;if(graph.state().playing){explicitReview=true;graph.pause();}else{explicitReview=false;graph.play();}});
     bind('prev','click',()=>{if(graph){explicitReview=true;graph.seek(graph.state().cursor-1);}});
     bind('next','click',()=>{if(graph){explicitReview=true;graph.seek(graph.state().cursor+1);}});
     bind('replay','click',()=>{if(graph){explicitReview=false;graph.seek(0);graph.play();}});

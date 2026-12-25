@@ -930,6 +930,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private Task RunRepositoryScopedMutationJobAsync(int workspaceRepositoryId, bool isStage)
     {
+        if (ShowBranchActivity) return Task.CompletedTask;
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
 
@@ -966,6 +967,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private async Task RunMutationAsync(int workspaceRepositoryId, string rowKey, bool isDiscard, Func<string, string, string, int, string?, Task> action)
     {
+        if (ShowBranchActivity) return;
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
