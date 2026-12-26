@@ -31,6 +31,7 @@ public sealed class SignalRConnectionHostedService(
     IReadJobQueue readJobQueue,
     IDiffJobQueue diffJobQueue,
     IAiJobQueue aiJobQueue,
+    ICodeSymbolJobQueue codeSymbolJobQueue,
     CommandJobFactory commandJobFactory,
     CommandJobCancellationRegistry cancellationRegistry,
     IWorkerSecretProvider workerSecretProvider,
@@ -131,6 +132,7 @@ public sealed class SignalRConnectionHostedService(
                 WorkerCommandPool.Diff => diffJobQueue,
                 WorkerCommandPool.Read => readJobQueue,
                 WorkerCommandPool.Ai => aiJobQueue,
+                WorkerCommandPool.CodeSymbol => codeSymbolJobQueue,
                 _ => jobQueue,
             };
 

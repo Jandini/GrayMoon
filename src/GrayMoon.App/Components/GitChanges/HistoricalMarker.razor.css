@@ -1,0 +1,25 @@
+/* Gets shorter before a count beside it goes (git-changes-header-fit.js), but never shorter than the hash. */
+.historical-marker {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: baseline;
+    gap: 0.375rem;
+    min-width: 4.5em;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+/* Only the subject gives way. */
+.historical-marker > * {
+    flex: 0 0 auto;
+}
+
+.historical-marker > .historical-marker__subject {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+/* The font of code is smaller, and beside larger text it looks as if it stood too high. */
+.historical-marker > code {
+    font-size: inherit;
+}

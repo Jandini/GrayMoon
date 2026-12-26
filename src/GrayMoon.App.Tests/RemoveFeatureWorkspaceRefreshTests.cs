@@ -333,6 +333,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
             ctx.Resolve<IServiceScopeFactory>(),
             new NoFolderCleanup(),
             ctx.Resolve<IWorkspaceRemoteRefresh>(),
+            ctx.Resolve<IWorkspaceOperationLock>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FeatureRemovalQueue>.Instance);
         var completed = new TaskCompletionSource<FeatureRemovalCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
         queue.Completed += c => completed.TrySetResult(c);

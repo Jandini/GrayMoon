@@ -83,15 +83,17 @@ function onPreviewWheel(e) {
     setPreviewZoom(getPreviewZoom() * (e.deltaY < 0 ? PREVIEW_ZOOM_STEP : 1 / PREVIEW_ZOOM_STEP));
 }
 
+const MERMAID_CONFIG = {
+    startOnLoad: false,
+    theme: 'dark',
+    securityLevel: 'strict',
+    // Otherwise parse failures inject Mermaid's bomb SVG into document.body
+    // and leave it there after we catch and show our own caption.
+    suppressErrorRendering: true,
+};
+
 function configureMermaid(api) {
-    api.initialize({
-        startOnLoad: false,
-        theme: 'dark',
-        securityLevel: 'strict',
-        // Otherwise parse failures inject Mermaid's bomb SVG into document.body
-        // and leave it there after we catch and show our own caption.
-        suppressErrorRendering: true,
-    });
+    api.initialize({ ...MERMAID_CONFIG });
 }
 
 function ensureMermaidLoaded() {
@@ -486,14 +488,19 @@ function getSvgNaturalSize(svg) {
     return null;
 }
 
+/** What was drawn: the SVG itself, or the image of one that was drawn in the frame. */
+function drawingIn(host) {
+    return host?.querySelector?.('svg, img.mermaid-image') || (host?.tagName === 'svg' ? host : null);
+}
+
 /** Scale the SVG to fill the container while preserving aspect ratio (CSS object-fit: contain). */
 function fitSvgToContainer(container, host) {
-    const svg = host?.querySelector?.('svg') || (host?.tagName === 'svg' ? host : null);
+    const svg = drawingIn(host);
     if (!svg || !container) {
         return;
     }
 
-    const natural = getSvgNaturalSize(svg);
+    const natural = svg.tagName === 'IMG' ? { width: svg.naturalWidth, height: svg.naturalHeight } : getSvgNaturalSize(svg);
     if (!natural) {
         return;
     }
@@ -595,12 +602,13 @@ function onMermaidLightboxKeydown(e) {
     }
 }
 
-async function openMermaidLightbox(entry, source, title) {
+/** @param image What the frame drew, for a document whose diagrams are drawn there: it is not drawn again. */
+async function openMermaidLightbox(entry, source, title, image = null) {
     closeMermaidLightbox();
 
     let mermaid;
     try {
-        mermaid = await ensureMermaidLoaded();
+        mermaid = image ? null : await ensureMermaidLoaded();
     } catch (err) {
         return;
     }
@@ -646,17 +654,11 @@ async function openMermaidLightbox(entry, source, title) {
     });
 
     try {
-        const id = `gm-mermaid-lb-${Math.random().toString(36).slice(2)}`;
-        let svg;
-        try {
-            ({ svg } = await mermaid.render(id, source));
-        } finally {
-            // Strip Mermaid's temporary nodes before we insert the returned SVG
-            // (the SVG string reuses the same id - cleaning after insert removes the diagram).
-            cleanupMermaidScratch(id);
+        if (image) {
+            host.appendChild(image.cloneNode());
+        } else {
+            await drawInPage(mermaid, `gm-mermaid-lb-${Math.random().toString(36).slice(2)}`, source, host);
         }
-        host.innerHTML = svg;
-        openSafeLinks(host);
         // Keyboard activation of a diagram link; a mouse press is a pan and goes through onLink.
         overlay.addEventListener('click', (e) => onPreviewLinkClick(entry, e));
         attachPanZoom(stage, content, {
@@ -679,6 +681,43 @@ async function openMermaidLightbox(entry, source, title) {
     }
 }
 
+async function drawInPage(mermaid, id, source, host) {
+    let svg;
+    try {
+        ({ svg } = await mermaid.render(id, source));
+    } finally {
+        // Strip Mermaid's temporary nodes before we insert the returned SVG
+        // (the SVG string reuses the same id - cleaning after insert removes the diagram).
+        cleanupMermaidScratch(id);
+    }
+    host.innerHTML = svg;
+    openSafeLinks(host);
+}
+
+/** The frame that draws the diagrams of a document from history. Null when another document was set while it was loaded. */
+async function openFrameFor(entry) {
+    const version = entry.contentVersion;
+    const { openDiagramFrame } = await import('/js/diagram-frame.js');
+    if (version !== entry.contentVersion) {
+        return null;
+    }
+    const frame = openDiagramFrame({ ...MERMAID_CONFIG });
+    entry.diagramFrames.add(frame);
+    return frame;
+}
+
+function closeDiagramFrame(entry, frame) {
+    frame.close();
+    entry.diagramFrames.delete(frame);
+}
+
+/** More than one is open when an update starts while another one still draws. */
+function closeDiagramFrames(entry) {
+    for (const frame of [...entry.diagramFrames]) {
+        closeDiagramFrame(entry, frame);
+    }
+}
+
 /** Map the diff wrappers onto Mermaid frames so Old/New keep red/green after pre→panzoom swap. */
 function resolveMermaidDiffKind(node) {
     if (node.closest('ins.diffins, ins.diffmod, .markdown-diff-all-ins')) {
@@ -697,9 +736,17 @@ async function renderMermaidIn(entry, root = entry.el) {
         return;
     }
 
-    let mermaid;
+    let mermaid = null;
+    let frame = null;
     try {
-        mermaid = await ensureMermaidLoaded();
+        if (entry.isolateDiagrams) {
+            frame = await openFrameFor(entry);
+            if (!frame) {
+                return;
+            }
+        } else {
+            mermaid = await ensureMermaidLoaded();
+        }
     } catch (err) {
         for (const node of nodes) {
             const caption = document.createElement('div');
@@ -733,23 +780,26 @@ async function renderMermaidIn(entry, root = entry.el) {
         node.replaceWith(wrap);
 
         try {
-            const id = `gm-mermaid-${Math.random().toString(36).slice(2)}`;
-            let svg;
-            try {
-                ({ svg } = await mermaid.render(id, source));
-            } finally {
-                // Strip Mermaid's temporary nodes before we insert the returned SVG
-                // (the SVG string reuses the same id - cleaning after insert removes the diagram).
-                cleanupMermaidScratch(id);
+            let image = null;
+            if (frame) {
+                const drawn = await frame.draw(source);
+                image = drawn.image;
+                host.appendChild(image);
+                if (drawn.blocked) {
+                    const note = document.createElement('div');
+                    note.className = 'text-muted small';
+                    note.textContent = 'This diagram names something that is not part of the commit. It was not loaded.';
+                    wrap.insertAdjacentElement('afterend', note);
+                }
+            } else {
+                await drawInPage(mermaid, `gm-mermaid-${Math.random().toString(36).slice(2)}`, source, host);
             }
-            host.innerHTML = svg;
-            openSafeLinks(host);
             sizeMermaidFrame(wrap);
             attachPanZoom(wrap, content, {
                 showExpand: true,
                 host,
                 // Looked up when it is needed: an update may have changed the heading, or drawn the diagram apart from it.
-                onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap)),
+                onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap), image),
                 onLink: (anchor) => activateLink(entry, anchor),
             });
         } catch (err) {
@@ -762,6 +812,10 @@ async function renderMermaidIn(entry, root = entry.el) {
             wrap.replaceWith(caption, pre);
             wrapCodeBlock(pre);
         }
+    }
+
+    if (frame) {
+        closeDiagramFrame(entry, frame);
     }
 }
 
@@ -1660,7 +1714,8 @@ function releaseFindKeyListener() {
     findKeyListener = null;
 }
 
-export async function init(elementId, dotNetRef) {
+/** @param isolateDiagrams False only for a document of the working tree. All others have their diagrams drawn where they can load nothing. */
+export async function init(elementId, dotNetRef, isolateDiagrams) {
     const el = document.getElementById(elementId);
     if (!el) {
         return false;
@@ -1674,6 +1729,8 @@ export async function init(elementId, dotNetRef) {
         el,
         dotNetRef: dotNetRef ?? null,
         contentVersion: 0,
+        isolateDiagrams: isolateDiagrams !== false,
+        diagramFrames: new Set(),
         onLinkClick: null,
         changeIndex: -1,
         findOpen: false,
@@ -1733,6 +1790,7 @@ export async function setHtml(elementId, html, headingId, positionKey, restorePo
     const version = ++entry.contentVersion;
     stopWaitingForSelection(entry);
     closeMermaidLightbox();
+    closeDiagramFrames(entry);
     // Another document: where the one on screen was left is stored, and this one starts at the top.
     let startTop = null;
     if (typeof positionKey === 'string' && positionKey !== entry.positionKey) {
@@ -2219,6 +2277,7 @@ export function clear(elementId, forgetPositions) {
     stopWaitingForSelection(entry);
     entry.blocks = [];
     closeMermaidLightbox();
+    closeDiagramFrames(entry);
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);
     entry.el.innerHTML = '';
@@ -2282,8 +2341,10 @@ export function dispose(elementId) {
         return;
     }
 
+    entry.contentVersion++;
     stopWaitingForSelection(entry);
     closeMermaidLightbox();
+    closeDiagramFrames(entry);
     cancelFindDebounce(entry);
     unwrapFindMarks(entry.el);
     entry.widget?.remove();

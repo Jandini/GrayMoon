@@ -616,7 +616,9 @@ public sealed partial class GitHubFanOutTests
             services.AddSingleton<IGhaLiveFeedJobsCache, GhaLiveFeedJobsCache>();
             services.AddSingleton<IWorkspaceGitChangesNotifier, RecordingGitChangesNotifier>();
             services.AddSingleton(new HttpClient(handler));
-            services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString), ServiceLifetime.Scoped);
+            // As the App registers them.
+            services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite(connectionString));
+            services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
             services.AddScoped<ConnectorRepository>();
             services.AddScoped<GitHubRepositoryRepository>();
             services.AddScoped<GitHubService>();

@@ -1,3 +1,4 @@
+@using GrayMoon.App.Components.Features
 @using GrayMoon.App.Models
 @using GrayMoon.App.Models.Api
 @using GrayMoon.App.Services
@@ -9,7 +10,9 @@
 @inject GrayMoon.App.Services.Jobs.IWorkspaceOperationRunner OperationRunner
 @inject GrayMoon.Application.Features.IWorkspaceExternalWorktreeOperations ExternalWorktreeOperations
 @inject IJSRuntime JSRuntime
+@inject GrayMoon.App.Services.Ui.MessageCornerService Corner
 @inject ILogger<SwitchBranchModal> Logger
+@implements IDisposable
 
 @if (IsVisible)
 {
@@ -116,7 +119,7 @@
                                        @onkeydown="HandleBranchFilterKeyDown"
                                        @ref="branchFilterInput" />
                             </div>
-                            <div class="branch-list border rounded">
+                            <div class="branch-list border rounded @(AsksToDiscardWorktree || RemovesFolderWithoutForce || _worktreeCleanupPlan?.IsFolderGone == true ? "branch-list--asks" : null)">
                                 @if (activeTab == "tags")
                                 {
                                     @if (GetFilteredTags().Count() == 0)
@@ -304,6 +307,18 @@
                                             @if (worktreeCleanupBranch == branch)
                                             {
                                                 <div class="branch-delete-confirm d-flex flex-column gap-2 px-2 py-2" @ref="worktreeCleanupConfirmElementRef">
+                                                    @if (AsksToDiscardWorktree)
+                                                    {
+                                                        @* Above both questions, so that a person sees what they agree to lose. *@
+                                                        <div>
+                                                            @if (_worktreeCleanupPlan!.Changes is not { PathCount: 0 })
+                                                            {
+                                                                <div class="small fw-semibold mb-1">Uncommitted changes that would be deleted:</div>
+                                                            }
+                                                            <RemoveFeatureChanges RepositoryName="@_worktreeCleanupPlan.RepositoryName" Changes="@_worktreeCleanupPlan.Changes" />
+                                                            <div class="small text-muted">@UncommittedChanges.WorktreeIgnoredFilesNotListedNote</div>
+                                                        </div>
+                                                    }
                                                     @if (_worktreeCleanupPlan == null)
                                                     {
                                                         <div class="small text-muted">
@@ -315,34 +330,30 @@
                                                     {
                                                         <div class="small">
                                                             <span class="text-danger">@_worktreeCleanupPlan.Error</span>
-                                                            @if (CanForceDeleteUninspectedWorktree(_worktreeCleanupPlan))
+                                                            @if (!string.IsNullOrWhiteSpace(_worktreeCleanupPlan.WorktreePath))
                                                             {
-                                                                <div class="text-muted mt-1" style="font-size: 0.8rem;">Force delete will run <code>git worktree remove --force</code> using the known path.</div>
+                                                                <div class="text-muted mt-1 text-break" style="font-size: 0.8rem;">@_worktreeCleanupPlan.WorktreePath</div>
                                                             }
                                                         </div>
-                                                        @if (CanOfferAlsoDeleteLocalBranch())
-                                                        {
-                                                            @AlsoDeleteLocalBranchCheckbox()
-                                                        }
                                                         <div class="d-flex gap-2 flex-shrink-0 align-self-end">
-                                                            @if (CanForceDeleteUninspectedWorktree(_worktreeCleanupPlan))
-                                                            {
-                                                                <button type="button" class="btn btn-danger btn-sm" @onclick="ProceedWithForceExternalWorktreeCleanupAsync" disabled="@(isCleaningUpWorktree || isRefreshing)" @onclick:stopPropagation="true">
-                                                                    @if (isCleaningUpWorktree)
-                                                                    {
-                                                                        <span class="spinner-border spinner-border-sm me-1"></span>
-                                                                    }
-                                                                    Force Delete
-                                                                </button>
-                                                            }
                                                             <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="DismissExternalWorktreeCleanup" disabled="@(isCleaningUpWorktree || isRefreshing)" @onclick:stopPropagation="true">Close</button>
                                                         </div>
                                                     }
-                                                    else if (_worktreeCleanupPlan.IsDirty && !_awaitingForceWorktreeCleanupConfirmation)
+                                                    else if (_worktreeCleanupPlan is { RequiresForce: true, DiscardUnavailableReason: not null })
                                                     {
                                                         <div class="small">
-                                                            <span class="text-danger">@_worktreeCleanupPlan.Summary has uncommitted changes.</span>
-                                                            <div class="text-muted mt-1" style="font-size: 0.8rem;">Removing it will discard those changes.</div>
+                                                            <span class="text-danger">@_worktreeCleanupPlan.Summary has @WhatWouldBeDiscarded("an ").</span>
+                                                            <div class="text-muted mt-1" style="font-size: 0.8rem;">@_worktreeCleanupPlan.DiscardUnavailableReason @WorkspaceExternalWorktreeOperations.LookAndDeleteYourself</div>
+                                                        </div>
+                                                        <div class="d-flex gap-2 flex-shrink-0 align-self-end">
+                                                            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="DismissExternalWorktreeCleanup" disabled="@(isCleaningUpWorktree || isRefreshing)" @onclick:stopPropagation="true">Close</button>
+                                                        </div>
+                                                    }
+                                                    else if (_worktreeCleanupPlan.RequiresForce && !_awaitingForceWorktreeCleanupConfirmation)
+                                                    {
+                                                        <div class="small">
+                                                            <span class="text-danger">@_worktreeCleanupPlan.Summary has @WhatWouldBeDiscarded("an ").</span>
+                                                            <div class="text-muted mt-1" style="font-size: 0.8rem;">Removing it will discard @(_worktreeCleanupPlan.HasOperationInProgress ? "that" : "those changes").</div>
                                                         </div>
                                                         @AlsoDeleteLocalBranchCheckbox()
                                                         <div class="d-flex gap-2 flex-shrink-0 align-self-end">
@@ -352,7 +363,19 @@
                                                     }
                                                     else
                                                     {
-                                                        <span class="text-danger small">Remove external worktree at @_worktreeCleanupPlan.WorktreePath?</span>
+                                                        <span class="text-danger small">Remove external worktree at @_worktreeCleanupPlan.WorktreePath@(_worktreeCleanupPlan.RequiresForce ? $" and discard its {WhatWouldBeDiscarded("")}?" : "?")</span>
+                                                        @if (_worktreeCleanupPlan.WorktreeStatusUnknown)
+                                                        {
+                                                            <div class="small text-warning">GrayMoon could not check this worktree for uncommitted changes.@(_worktreeCleanupPlan.WorktreeExists ? " If it has any, it is kept." : "")</div>
+                                                        }
+                                                        @if (_worktreeCleanupPlan.IsFolderGone)
+                                                        {
+                                                            <div class="small text-muted">@(_worktreeCleanupPlan.WorktreeStatusUnknown ? "Git does not find the folder." : "The folder is not there.") Only Git's entry for it is removed, and @UncommittedChanges.StagedInMissingFolderGoWith the entry.</div>
+                                                        }
+                                                        @if (RemovesFolderWithoutForce)
+                                                        {
+                                                            <div class="small text-muted">@UncommittedChanges.WorktreeIgnoredFilesNote</div>
+                                                        }
                                                         @AlsoDeleteLocalBranchCheckbox()
                                                         <div class="d-flex gap-2 flex-shrink-0 align-self-end">
                                                             <button type="button" class="btn btn-danger btn-sm" @onclick="ProceedWithExternalWorktreeCleanupAsync" disabled="@(isCleaningUpWorktree || isRefreshing)" @onclick:stopPropagation="true">
@@ -677,6 +700,8 @@
     [Parameter] public WorkspaceFeatureContextId? ViewingContextId { get; set; }
     /// <summary>When true, Return to Default is hidden (Workspace-only operation).</summary>
     [Parameter] public bool IsFeatureContext { get; set; }
+    /// <summary>The Feature or the Workspace as a message names it, for example "Feature login".</summary>
+    [Parameter] public string? ContextName { get; set; }
     /// <summary>The branch this repository is expected to be on in the viewed Feature; null in the Workspace and for a tag-pinned repository (I2).</summary>
     [Parameter] public string? FeatureBranchName { get; set; }
     /// <summary>The tag this repository is pinned to in the viewed Feature; null in the Workspace and for a repository on its Feature branch (I3).</summary>
@@ -695,9 +720,9 @@
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback OnFetchBranches { get; set; }
     [Parameter] public EventCallback OnBranchChanged { get; set; }
-    [Parameter] public EventCallback<(int RepositoryId, string BranchName, bool IsTag)> OnCheckoutBranch { get; set; }
-    [Parameter] public EventCallback<(int RepositoryId, string? RepositoryName, string CurrentBranchName, string DefaultBranch)> OnReturnToDefault { get; set; }
-    [Parameter] public EventCallback<(int RepositoryId, string? RepositoryName, string NewBranchName, string BaseBranch, bool SetUpstream)> OnCreateBranch { get; set; }
+    [Parameter] public EventCallback<(int RepositoryId, string BranchName, bool IsTag, WorkspaceFeatureContextId? ContextId)> OnCheckoutBranch { get; set; }
+    [Parameter] public EventCallback<(int RepositoryId, string? RepositoryName, string CurrentBranchName, string DefaultBranch, WorkspaceFeatureContextId? ContextId)> OnReturnToDefault { get; set; }
+    [Parameter] public EventCallback<(int RepositoryId, string? RepositoryName, string NewBranchName, string BaseBranch, bool SetUpstream, WorkspaceFeatureContextId? ContextId)> OnCreateBranch { get; set; }
     /// <summary>Tab to activate when the modal opens. Null defaults to "local", but callers can pass "tags" to jump straight to the Tags tab (e.g. from the upgrade badge).</summary>
     [Parameter] public string? InitialTab { get; set; }
     /// <summary>Raised instead of an ordinary delete when the selected local branch is owned by a Feature worktree (Â§28A) - the caller should close this dialog and route to Remove Feature for that context.</summary>
@@ -764,11 +789,61 @@
     /// <summary>Branch whose "Worktree" badge cleanup confirm is open (Â§28B) - the counterpart to <see cref="branchToDelete"/> for external (non-Feature) git worktrees.</summary>
     private string? worktreeCleanupBranch;
     private GrayMoon.Application.Features.ExternalWorktreeCleanupPlan? _worktreeCleanupPlan;
+    /// <summary>The question names uncommitted changes, or an unfinished merge or rebase, that a removal would delete.</summary>
+    private bool AsksToDiscardWorktree => _worktreeCleanupPlan is { Success: true, RequiresForce: true, DiscardUnavailableReason: null };
+    private string WhatWouldBeDiscarded(string article) => string.Join(" and ", new[]
+    {
+        _worktreeCleanupPlan!.IsDirty ? "uncommitted changes" : null,
+        _worktreeCleanupPlan.HasOperationInProgress ? article + "unfinished merge, rebase, revert or bisect" : null,
+    }.OfType<string>());
+    /// <summary>Clean, or not checked and kept if it is not clean: the folder goes with everything that Git does not show.</summary>
+    private bool RemovesFolderWithoutForce => _worktreeCleanupPlan is { Success: true, RequiresForce: false, WorktreeExists: true };
     private bool isCleaningUpWorktree;
     private bool _awaitingForceWorktreeCleanupConfirmation;
     private bool _alsoDeleteLocalBranch;
     private ElementReference worktreeCleanupConfirmElementRef;
     private bool _scrollToWorktreeCleanupConfirm;
+    // Another worktree, a dismissed question or a closed dialog ends a review; its late result is ignored.
+    private int _worktreeCleanupGeneration;
+    private CancellationTokenSource? _worktreeCleanupCts;
+    /// <summary>Counts the questions about deleting a branch, so an answer from git reaches only the question that asked for it.</summary>
+    private int _deleteQuestion;
+
+    /// <summary>What the dialog is about. A question and a consent belong to one of it.</summary>
+    private (int WorkspaceId, int RepositoryId, int WorkspaceRepositoryId, WorkspaceFeatureContextId? ContextId) Subject =>
+        (WorkspaceId, RepositoryId, WorkspaceRepositoryId, ViewingContextId);
+
+    private (int WorkspaceId, int RepositoryId, int WorkspaceRepositoryId, WorkspaceFeatureContextId? ContextId)? _shownSubject;
+
+    /// <summary>
+    /// Counts the openings: it was closed, opened again, or is about something else now. What an earlier opening asked for
+    /// (lists, a result, an error, the end of a spinner) is not put into this one. The questions inside one opening have
+    /// their own counters, <see cref="_worktreeCleanupGeneration"/> and <see cref="_deleteQuestion"/>.
+    /// </summary>
+    private int _opening;
+
+    private bool Shows((int WorkspaceId, int RepositoryId, int WorkspaceRepositoryId, WorkspaceFeatureContextId? ContextId) subject) =>
+        !_disposed && IsVisible && Subject == subject;
+
+    private bool _disposed;
+
+    /// <summary>What a person confirmed here, named as it was at the click.</summary>
+    private sealed record ConfirmedWork(string Key, string? Repository, string About);
+
+    private ConfirmedWork Confirmed(string action, string? branch = null) => new(
+        $"branch-dialog:{action}:{WorkspaceId}:{ViewingContextId?.Value}:{RepositoryId}:{branch}",
+        RepositoryName,
+        GrayMoon.App.Services.Ui.CornerResult.AboutBranch(branch, ContextName));
+
+    /// <summary>
+    /// For work that ended after its opening: the dialog is closed or about something else, and the page can be another one, so
+    /// the message corner says what did not work and keeps it. Work that went well says nothing there.
+    /// </summary>
+    private void SayAfterClosing(ConfirmedWork work, string title, IEnumerable<string> reasons, MessageSeverity severity = MessageSeverity.Error) =>
+        Corner.Post(new GrayMoon.App.Services.Ui.CornerResult(
+            work.Key, severity, title, work.About,
+            reasons.Select(reason => new GrayMoon.App.Services.Ui.CornerLine(work.Repository ?? "Repository", reason)).ToList(),
+            DateTime.UtcNow));
 
     // Per-repository read-only control. The flag belongs to the Workspace link, so it is not offered in a Feature.
     private bool _reference;
@@ -798,14 +873,26 @@
         if (_referenceRunning)
             return;
 
-        var value = !_reference;
+        var (opening, repositoryId, value) = (_opening, RepositoryId, !_reference);
+        var work = Confirmed("lock");
+        var failed = value ? "Repository was not locked" : "Repository was not unlocked";
         _referenceRunning = true;
         _referenceError = null;
         _referenceBlocks = [];
         _referenceWarnings = [];
         try
         {
-            var result = await ReferenceOperations.SetRepositoryAsync(WorkspaceId, RepositoryId, value);
+            var result = await ReferenceOperations.SetRepositoryAsync(WorkspaceId, repositoryId, value);
+            if (opening != _opening)
+            {
+                // A new opening shows the stored value, which the page hands over.
+                if (!result.Success)
+                    SayAfterClosing(work, failed, [result.Error ?? "The change failed.", .. result.Blocks.Select(block => block.Message), .. result.Warnings]);
+                else if (result.Warnings.Count > 0)
+                    SayAfterClosing(work, value ? "Repository was locked with warnings" : "Repository was unlocked with warnings", result.Warnings, MessageSeverity.Warning);
+                return;
+            }
+
             _referenceWarnings = result.Warnings;
             if (result.Success)
             {
@@ -819,12 +906,16 @@
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Changing the read only state failed for repository {RepositoryId} in workspace {WorkspaceId}", RepositoryId, WorkspaceId);
-            _referenceError = ex.Message;
+            Logger.LogWarning(ex, "Changing the read only state failed for repository {RepositoryId} in workspace {WorkspaceId}", repositoryId, WorkspaceId);
+            if (opening == _opening)
+                _referenceError = ex.Message;
+            else
+                SayAfterClosing(work, failed, [ex.Message]);
         }
         finally
         {
-            _referenceRunning = false;
+            if (opening == _opening)
+                _referenceRunning = false;
         }
     }
 
@@ -847,6 +938,17 @@
         var busyJustEnded = _wasBusy && !IsBusy;
         _wasBusy = IsBusy;
 
+        var shown = IsVisible ? Subject : ((int, int, int, WorkspaceFeatureContextId?)?)null;
+        if (_shownSubject != shown)
+        {
+            // Closed, or about another repository now: opened again with that one's branches, and without a question.
+            _shownSubject = shown;
+            _prevVisible = false;
+            StartOpening();
+            ClearDeleteQuestion();
+            ClearExternalWorktreeCleanup();
+        }
+
         if (IsVisible)
         {
             if (!_prevVisible)
@@ -866,8 +968,6 @@
                 _pendingCreateSetUpstream = false;
                 errorMessage = null;
                 branchFilter = "";
-                branchToDelete = null;
-                _awaitingForceDeleteConfirmation = false;
                 _prevVisible = true;
                 _focusFilterOnNextRender = true;
                 currentBranchLocal = CurrentBranch;
@@ -878,13 +978,24 @@
                 currentBranchLocal = CurrentBranch;
                 // Reload lists after a page job (Fetch or remove-external-worktree) finishes so the overlay path can persist then re-read.
                 if (busyJustEnded)
-                    await ReloadListsAfterPageJobAsync();
+                    await ReloadListsAsync();
             }
         }
         else
         {
             _prevVisible = false;
         }
+    }
+
+    /// <summary>Nothing of the former opening is left: no branch, no selection, and nothing that still runs for it.</summary>
+    private void StartOpening()
+    {
+        _opening++;
+        isLoading = isRefreshing = isDeleting = isCleaningUpWorktree = _referenceRunning = false;
+        ApplyBranchLists(null);
+        _occupancy = new Dictionary<string, BranchOccupancyBadge>(StringComparer.OrdinalIgnoreCase);
+        selectedBranch = null;
+        showReturnToDefaultButton = false;
     }
 
     private async Task OnFetchClicked()
@@ -894,23 +1005,62 @@
         await OnFetchBranches.InvokeAsync();
     }
 
-    private async Task ReloadListsAfterPageJobAsync()
+    /// <summary>Reads the stored branch lists and the live worktree occupancy again, without a fetch: after a page job, a delete or the removal of an external worktree.</summary>
+    /// <returns>False when the lists could not be read, null when the dialog went on.</returns>
+    private async Task<bool?> ReloadListsAsync()
     {
+        var opening = _opening;
         try
         {
             var outcome = await BranchOperations.GetBranchesAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId);
-            if (outcome.IsSuccessStatus)
+            if (opening != _opening)
+                return null;
+            if (!outcome.IsSuccessStatus)
             {
-                ApplyBranchLists(outcome.Body);
-                selectedBranch = !string.IsNullOrWhiteSpace(currentTag) && activeTab == "tags" ? currentTag : currentBranchLocal;
-                showReturnToDefaultButton = remoteBranches.Count > 0 && ShouldShowReturnToDefaultButton();
-                await LoadOccupancyAsync();
+                Logger.LogWarning("Could not reload the branches: {StatusCode}, {Error}", outcome.StatusCode, outcome.ErrorText);
+                return false;
             }
+
+            ApplyBranchLists(outcome.Body);
+            selectedBranch = !string.IsNullOrWhiteSpace(currentTag) && activeTab == "tags" ? currentTag : currentBranchLocal;
+            showReturnToDefaultButton = remoteBranches.Count > 0 && ShouldShowReturnToDefaultButton();
+            await LoadOccupancyAsync();
+            StateHasChanged();
+            return opening == _opening ? true : null;
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Could not reload branches after fetch");
+            Logger.LogWarning(ex, "Could not reload the branches");
+            return opening == _opening ? false : null;
         }
+    }
+
+    /// <summary>
+    /// A branch or a worktree is gone. The dialog reads its lists again when it is about that repository, in a later
+    /// opening too, and the page hears of it in every case: it shows the branches also without the dialog.
+    /// </summary>
+    /// <returns>True when the dialog shows the lists of now.</returns>
+    /// <param name="opening">The opening of the click. A later one says nothing about it, the message corner does.</param>
+    /// <param name="done">What is done, for the message when only the look at what is left fails.</param>
+    private async Task<bool> ShowBranchesChangedAsync((int, int, int, WorkspaceFeatureContextId?) subject, int opening, ConfirmedWork work, string done)
+    {
+        var isRead = Shows(subject) ? await ReloadListsAsync() : null;
+        var notRead = isRead == false ? "The branches could not be read again." : null;
+        try
+        {
+            await OnBranchChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The page could not be read again after a change of the branches");
+            notRead ??= "The repositories could not be read again.";
+        }
+
+        if (notRead is not null && opening == _opening)
+            errorMessage = $"{done} {notRead}";
+        else if (notRead is not null)
+            SayAfterClosing(work, "Not everything could be read again", [$"{done} {notRead}"], MessageSeverity.Warning);
+        return isRead == true;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -989,13 +1139,18 @@
         showReturnToDefaultButton = false;
         StateHasChanged();
 
+        var opening = _opening;
         try
         {
             var outcome = await BranchOperations.GetBranchesAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId);
+            if (opening != _opening)
+                return;
             if (outcome.IsSuccessStatus)
             {
                 ApplyBranchLists(outcome.Body);
                 await LoadOccupancyAsync();
+                if (opening != _opening)
+                    return;
 
                 // Default the selection: tag tab pre-selects the current tag, otherwise pre-select the current branch.
                 if (!string.IsNullOrWhiteSpace(currentTag))
@@ -1028,36 +1183,18 @@
         }
         catch (Exception ex)
         {
-            errorMessage = "An error occurred while loading branches.";
+            if (opening == _opening)
+                errorMessage = "An error occurred while loading branches.";
             Logger.LogError(ex, "Error loading branches");
         }
         finally
         {
-            isLoading = false;
-            StateHasChanged();
-        }
-    }
-
-    /// <summary>Reload branch lists from persistence and live worktree occupancy without running fetch. Used after delete or external worktree remove so the dialog reflects git and persistence.</summary>
-    private async Task ReloadBranchesFromPersistenceAsync()
-    {
-        try
-        {
-            var outcome = await BranchOperations.GetBranchesAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId);
-            if (outcome.IsSuccessStatus)
+            if (opening == _opening)
             {
-                ApplyBranchLists(outcome.Body);
-                selectedBranch = !string.IsNullOrWhiteSpace(currentTag) && activeTab == "tags" ? currentTag : currentBranchLocal;
-                showReturnToDefaultButton = remoteBranches.Count > 0 && ShouldShowReturnToDefaultButton();
-                await LoadOccupancyAsync();
-                await OnBranchChanged.InvokeAsync();
+                isLoading = false;
+                StateHasChanged();
             }
         }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Error reloading branches from persistence");
-        }
-        StateHasChanged();
     }
 
     private void SetActiveTab(string tab)
@@ -1210,13 +1347,16 @@
 
     private async Task LoadOccupancyAsync()
     {
+        var opening = _opening;
         _occupancy = new Dictionary<string, BranchOccupancyBadge>(StringComparer.OrdinalIgnoreCase);
         if (WorkspaceRepositoryId <= 0 || ViewingContextId is null)
             return;
         try
         {
-            _occupancy = await OccupancyService.GetBadgesForRepositoryAsync(
+            var occupancy = await OccupancyService.GetBadgesForRepositoryAsync(
                 WorkspaceId, WorkspaceRepositoryId, ViewingContextId.Value);
+            if (opening == _opening)
+                _occupancy = occupancy;
         }
         catch (Exception ex)
         {
@@ -1350,9 +1490,11 @@
             return;
         }
 
-        // Close dialog and let parent show full-page overlay and run create
-        await OnCreateBranch.InvokeAsync((RepositoryId, RepositoryName, name, baseBranch, createWithUpstream));
-        await OnCancel.InvokeAsync();
+        // Let the page show its overlay and run the create, and close the dialog.
+        var opening = _opening;
+        await OnCreateBranch.InvokeAsync((RepositoryId, RepositoryName, name, baseBranch, createWithUpstream, ViewingContextId));
+        if (opening == _opening)
+            await OnCancel.InvokeAsync();
     }
 
     private void DismissBranchExistsConfirmation()
@@ -1380,10 +1522,10 @@
         if (string.IsNullOrWhiteSpace(_pendingCreateName))
             return;
 
-        var branchToCheckout = _pendingCreateName;
+        var checkout = (RepositoryId, _pendingCreateName, false, ViewingContextId);
         DismissBranchExistsConfirmation();
         await OnCancel.InvokeAsync();
-        await OnCheckoutBranch.InvokeAsync((RepositoryId, branchToCheckout, false));
+        await OnCheckoutBranch.InvokeAsync(checkout);
     }
 
     private async Task RequestFeatureCleanup(BranchOccupancyBadge occupancy)
@@ -1396,9 +1538,9 @@
 
     private void RequestDeleteBranch(string branch, bool isRemote)
     {
+        ClearDeleteQuestion();
         branchToDelete = branch;
         deleteIsRemote = isRemote;
-        _awaitingForceDeleteConfirmation = false;
         deleteConfirmMessage = isRemote
             ? $"Delete remote branch '{GetRemoteBranchDisplayName(branch)}'?"
             : $"Delete branch '{branch}'?";
@@ -1409,10 +1551,16 @@
 
     private void DismissDeleteConfirmation()
     {
+        ClearDeleteQuestion();
+        StateHasChanged();
+    }
+
+    private void ClearDeleteQuestion()
+    {
+        _deleteQuestion++;
         branchToDelete = null;
         deleteConfirmMessage = "";
         _awaitingForceDeleteConfirmation = false;
-        StateHasChanged();
     }
 
     /// <summary>
@@ -1423,55 +1571,85 @@
     /// </summary>
     private async Task RequestExternalWorktreeCleanupAsync(string branch, BranchOccupancyBadge occupancy)
     {
+        ClearExternalWorktreeCleanup();
         worktreeCleanupBranch = branch;
-        _worktreeCleanupPlan = null;
-        _awaitingForceWorktreeCleanupConfirmation = false;
-        _alsoDeleteLocalBranch = false;
         errorMessage = null;
         _scrollToWorktreeCleanupConfirm = true;
         StateHasChanged();
 
         if (string.IsNullOrWhiteSpace(occupancy.WorktreePath))
         {
-            _worktreeCleanupPlan = new GrayMoon.Application.Features.ExternalWorktreeCleanupPlan
+            ApplyWorktreeCleanupPlan(new GrayMoon.Application.Features.ExternalWorktreeCleanupPlan
             {
                 Success = false,
                 Error = "Worktree path is unknown."
-            };
-            StateHasChanged();
+            });
             return;
         }
 
+        var generation = _worktreeCleanupGeneration;
+        var cts = _worktreeCleanupCts = new CancellationTokenSource();
+        var token = cts.Token;
+        GrayMoon.Application.Features.ExternalWorktreeCleanupPlan plan;
         try
         {
-            _worktreeCleanupPlan = await ExternalWorktreeOperations.AnalyzeExternalWorktreeCleanupAsync(
-                WorkspaceId, WorkspaceRepositoryId, occupancy.WorktreePath);
+            plan = await ExternalWorktreeOperations.AnalyzeExternalWorktreeCleanupAsync(
+                WorkspaceId, WorkspaceRepositoryId, occupancy.WorktreePath, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "AnalyzeExternalWorktreeCleanup failed for {WorktreePath}", occupancy.WorktreePath);
-            _worktreeCleanupPlan = new GrayMoon.Application.Features.ExternalWorktreeCleanupPlan
+            plan = new GrayMoon.Application.Features.ExternalWorktreeCleanupPlan
             {
                 Success = false,
-                Error = "Could not inspect the external worktree.",
+                Error = WorkspaceExternalWorktreeOperations.InspectFailedError(ex.Message),
                 WorktreePath = occupancy.WorktreePath
             };
         }
-        StateHasChanged();
+
+        if (generation == _worktreeCleanupGeneration)
+            ApplyWorktreeCleanupPlan(plan);
     }
 
-    private void DismissExternalWorktreeCleanup()
+    /// <summary>Shows a review. The consents were given for what another one showed, so they end here.</summary>
+    private void ApplyWorktreeCleanupPlan(GrayMoon.Application.Features.ExternalWorktreeCleanupPlan plan)
     {
-        worktreeCleanupBranch = null;
-        _worktreeCleanupPlan = null;
+        _worktreeCleanupPlan = plan;
+        _scrollToWorktreeCleanupConfirm = true;
         _awaitingForceWorktreeCleanupConfirmation = false;
         _alsoDeleteLocalBranch = false;
         StateHasChanged();
     }
 
-    private bool CanOfferAlsoDeleteLocalBranch()
-        => _worktreeCleanupPlan != null
-           && (_worktreeCleanupPlan.Success || CanForceDeleteUninspectedWorktree(_worktreeCleanupPlan));
+    private void DismissExternalWorktreeCleanup()
+    {
+        ClearExternalWorktreeCleanup();
+        StateHasChanged();
+    }
+
+    /// <summary>Ends the question about an external worktree: its review, its plan and every consent given for it.</summary>
+    private void ClearExternalWorktreeCleanup()
+    {
+        _worktreeCleanupGeneration++;
+        var review = Interlocked.Exchange(ref _worktreeCleanupCts, null);
+        review?.Cancel();
+        review?.Dispose();
+        worktreeCleanupBranch = null;
+        _worktreeCleanupPlan = null;
+        _awaitingForceWorktreeCleanupConfirmation = false;
+        _alsoDeleteLocalBranch = false;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _opening++;
+        ClearExternalWorktreeCleanup();
+    }
 
     private RenderFragment AlsoDeleteLocalBranchCheckbox() => __builder =>
     {
@@ -1489,20 +1667,6 @@
         </div>
     };
 
-    private static bool CanForceDeleteUninspectedWorktree(GrayMoon.Application.Features.ExternalWorktreeCleanupPlan plan)
-        => !plan.Success
-           && !string.IsNullOrWhiteSpace(plan.WorktreePath)
-           && !string.Equals(
-               plan.Error,
-               WorkspaceExternalWorktreeOperations.FeatureOwnedError,
-               StringComparison.Ordinal);
-
-    private Task ProceedWithForceExternalWorktreeCleanupAsync()
-    {
-        _awaitingForceWorktreeCleanupConfirmation = true;
-        return ProceedWithExternalWorktreeCleanupAsync();
-    }
-
     private async Task ProceedWithExternalWorktreeCleanupAsync()
     {
         if (_worktreeCleanupPlan is null)
@@ -1512,13 +1676,18 @@
         if (string.IsNullOrWhiteSpace(plan.WorktreePath))
             return;
 
-        // Successful analyze: normal remove (or dirty after "Remove Anyway").
-        // Failed analyze: only when the user explicitly force-authorized (stray / uninspectable worktree).
-        if (!plan.Success && !_awaitingForceWorktreeCleanupConfirmation)
-            return;
-        if (!plan.Success && !CanForceDeleteUninspectedWorktree(plan))
+        // Normal remove, or dirty after "Remove Anyway". What could not be inspected is not removed.
+        if (!plan.Success)
             return;
 
+        // The answer can come after the dialog went on to something else; it then ends no other question.
+        var (subject, opening) = (Subject, _opening);
+        var generation = _worktreeCleanupGeneration;
+        var cleanedBranch = worktreeCleanupBranch;
+        var alsoDeleteBranch = _alsoDeleteLocalBranch && !string.IsNullOrWhiteSpace(cleanedBranch);
+        var (work, branchWork) = (Confirmed("worktree", cleanedBranch), Confirmed("delete", cleanedBranch));
+        const string Failed = "Worktree was not removed";
+        const string Removed = "The worktree was removed.";
         isCleaningUpWorktree = true;
         errorMessage = null;
         StateHasChanged();
@@ -1531,47 +1700,87 @@
                 plan.WorktreePath,
                 new GrayMoon.Application.Features.ExternalWorktreeCleanupOptions
                 {
-                    AllowForceRemoveDirty = _awaitingForceWorktreeCleanupConfirmation
+                    AllowForceRemoveDirty = plan.RequiresForce && _awaitingForceWorktreeCleanupConfirmation,
+                    ReviewedWorkingTreeFingerprint = plan.WorkingTreeFingerprint,
+                    ReviewedHeadCommit = plan.HeadCommit
                 });
+
+            if (generation == _worktreeCleanupGeneration)
+                DismissExternalWorktreeCleanup();
+            if (opening != _opening)
+            {
+                if (!result.Success)
+                {
+                    SayAfterClosing(work, Failed, [result.Error ?? "Failed to remove the external worktree."]);
+                    return;
+                }
+
+                SayBranchKept();
+                await ShowBranchesChangedAsync(subject, opening, work, Removed);
+                return;
+            }
 
             if (result.Success)
             {
-                var cleanedBranch = worktreeCleanupBranch;
-                var alsoDeleteBranch = _alsoDeleteLocalBranch;
-                DismissExternalWorktreeCleanup();
-                await ReloadBranchesFromPersistenceAsync();
-                if (alsoDeleteBranch)
-                    await DeleteLocalBranchAfterWorktreeRemovedAsync(cleanedBranch);
+                var isRead = await ShowBranchesChangedAsync(subject, opening, work, Removed);
+                if (opening != _opening)
+                    SayBranchKept();
+                else if (alsoDeleteBranch)
+                    await DeleteLocalBranchAfterWorktreeRemovedAsync(cleanedBranch!, isRead);
             }
             else
             {
+                // What is there may have changed since: the person looks again before anything is discarded.
                 errorMessage = result.Error ?? "Failed to remove the external worktree.";
             }
         }
         catch (Exception ex)
         {
-            errorMessage = "An error occurred while removing the external worktree.";
+            const string Error = "An error occurred while removing the external worktree.";
+            if (opening == _opening)
+                errorMessage = Error;
+            else
+                SayAfterClosing(work, Failed, [Error]);
             Logger.LogError(ex, "Error removing external worktree");
         }
         finally
         {
-            isCleaningUpWorktree = false;
-            StateHasChanged();
+            if (opening == _opening)
+            {
+                isCleaningUpWorktree = false;
+                StateHasChanged();
+            }
+        }
+
+        // The dialog itself deletes the branch, after it looked at the lists again.
+        void SayBranchKept()
+        {
+            if (alsoDeleteBranch)
+                SayAfterClosing(branchWork, BranchNotDeleted, ["Its worktree was removed. The branch was kept, because the dialog was closed before."]);
         }
     }
 
-    private async Task DeleteLocalBranchAfterWorktreeRemovedAsync(string? branch)
+    private const string BranchNotDeleted = "Branch was not deleted";
+
+    /// <summary>The branch goes only when the lists of now show it without another worktree. When it stays, the dialog says why.</summary>
+    private async Task DeleteLocalBranchAfterWorktreeRemovedAsync(string branch, bool isRead)
     {
-        if (string.IsNullOrWhiteSpace(branch))
+        if (!isRead)
+        {
+            errorMessage = $"The worktree was removed. Branch '{branch}' was not deleted, because the branches could not be read again.";
             return;
+        }
         if (!localBranches.Any(b => string.Equals(b, branch, StringComparison.OrdinalIgnoreCase)))
             return;
         if (TryGetOccupancy(branch, out var occ) && occ.RequiresExternalCleanup)
+        {
+            errorMessage = $"The worktree was removed. Branch '{branch}' was not deleted, because another worktree uses it.";
             return;
+        }
 
+        ClearDeleteQuestion();
         branchToDelete = branch;
         deleteIsRemote = false;
-        _awaitingForceDeleteConfirmation = false;
         await DeleteBranchAsync(force: false);
     }
 
@@ -1593,26 +1802,39 @@
         if (string.IsNullOrWhiteSpace(branchToDelete))
             return;
 
+        var (subject, opening, question, isRemote) = (Subject, _opening, _deleteQuestion, deleteIsRemote);
+        var work = Confirmed("delete", branchToDelete);
+        var deleted = $"Branch '{branchToDelete}' was deleted.";
         isDeleting = true;
         errorMessage = null;
         StateHasChanged();
 
         try
         {
-            var outcome = await BranchOperations.DeleteBranchAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId, branchToDelete, deleteIsRemote, force);
+            var outcome = await BranchOperations.DeleteBranchAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId, branchToDelete, isRemote, force);
+            if (opening != _opening)
+            {
+                if (outcome is { IsSuccessStatus: true, Body: DeleteBranchApiResult { Success: true } })
+                    await ShowBranchesChangedAsync(subject, opening, work, deleted);
+                else
+                    SayAfterClosing(work, BranchNotDeleted, [(outcome.Body as DeleteBranchApiResult)?.Error ?? outcome.ErrorText ?? "Failed to delete branch."]);
+                return;
+            }
+
             if (outcome.IsSuccessStatus)
             {
                 var data = outcome.Body as DeleteBranchApiResult;
                 if (data != null && data.Success)
                 {
-                    DismissDeleteConfirmation();
-                    await ReloadBranchesFromPersistenceAsync();
+                    if (question == _deleteQuestion)
+                        DismissDeleteConfirmation();
+                    await ShowBranchesChangedAsync(subject, opening, work, deleted);
                 }
                 else
                 {
                     var err = data?.Error ?? "Failed to delete branch.";
                     // Intercept only git "not fully merged" after branch -d; offer force delete step (local only).
-                    if (!deleteIsRemote && !force && IsGitBranchNotFullyMergedError(err))
+                    if (question == _deleteQuestion && !isRemote && !force && IsGitBranchNotFullyMergedError(err))
                     {
                         _awaitingForceDeleteConfirmation = true;
                         _scrollToDeleteConfirm = true;
@@ -1631,13 +1853,20 @@
         }
         catch (Exception ex)
         {
-            errorMessage = "An error occurred while deleting the branch.";
+            const string Error = "An error occurred while deleting the branch.";
+            if (opening == _opening)
+                errorMessage = Error;
+            else
+                SayAfterClosing(work, BranchNotDeleted, [Error]);
             Logger.LogError(ex, "Error deleting branch");
         }
         finally
         {
-            isDeleting = false;
-            StateHasChanged();
+            if (opening == _opening)
+            {
+                isDeleting = false;
+                StateHasChanged();
+            }
         }
     }
 
@@ -1646,20 +1875,23 @@
         if (string.IsNullOrWhiteSpace(_pendingCreateName) || string.IsNullOrWhiteSpace(_pendingCreateBaseBranch))
             return;
 
-        // Close dialog and let parent show full-page overlay and run create
-        await OnCreateBranch.InvokeAsync((RepositoryId, RepositoryName, _pendingCreateName, _pendingCreateBaseBranch, _pendingCreateSetUpstream));
-        await OnCancel.InvokeAsync();
+        // Let the page show its overlay and run the create, and close the dialog.
+        var opening = _opening;
+        await OnCreateBranch.InvokeAsync((RepositoryId, RepositoryName, _pendingCreateName, _pendingCreateBaseBranch, _pendingCreateSetUpstream, ViewingContextId));
+        if (opening == _opening)
+            await OnCancel.InvokeAsync();
     }
+
     private async Task CheckoutAsync()
     {
         if (string.IsNullOrWhiteSpace(selectedBranch))
             return;
 
-        var isTag = activeTab == "tags";
-
-        // Close modal immediately and trigger checkout from parent
+        // Close the dialog at once and let the page check out. The page forgets the repository with the dialog, so what the
+        // answer says is taken before.
+        var checkout = (RepositoryId, selectedBranch, activeTab == "tags", ViewingContextId);
         await OnCancel.InvokeAsync();
-        await OnCheckoutBranch.InvokeAsync((RepositoryId, selectedBranch, isTag));
+        await OnCheckoutBranch.InvokeAsync(checkout);
     }
 
     private async Task HandleBranchFilterKeyDown(KeyboardEventArgs e)
@@ -1695,9 +1927,11 @@
         if (string.IsNullOrWhiteSpace(currentBranchLocal) || string.IsNullOrWhiteSpace(defaultBranch))
             return;
 
-        // Close dialog and let parent show full-page overlay and run sync
-        await OnReturnToDefault.InvokeAsync((RepositoryId, RepositoryName, currentBranchLocal, defaultBranch));
-        await OnCancel.InvokeAsync();
+        // Let the page show its overlay and start, and close the dialog.
+        var opening = _opening;
+        await OnReturnToDefault.InvokeAsync((RepositoryId, RepositoryName, currentBranchLocal, defaultBranch, ViewingContextId));
+        if (opening == _opening)
+            await OnCancel.InvokeAsync();
     }
 
     /// <summary>Checks the repository back out to the Feature's own branch (I2, 09 SB-1).</summary>
@@ -1707,8 +1941,9 @@
             return;
 
         // Close modal immediately and trigger checkout from parent, same as an ordinary checkout.
+        var checkout = (RepositoryId, FeatureBranchName, false, ViewingContextId);
         await OnCancel.InvokeAsync();
-        await OnCheckoutBranch.InvokeAsync((RepositoryId, FeatureBranchName, false));
+        await OnCheckoutBranch.InvokeAsync(checkout);
     }
 
     private string GetPullRequestUrl()
@@ -1742,6 +1977,7 @@
             return;
 
         // If already loading (from LoadBranchesAsync), keep isLoading true instead of isRefreshing
+        var opening = _opening;
         var wasLoading = isLoading;
         if (!wasLoading)
         {
@@ -1755,42 +1991,46 @@
             var outcome = await BranchOperations.RefreshBranchesAsync(WorkspaceId, ViewingContextId!.Value, RepositoryId);
             if (outcome.IsSuccessStatus)
             {
-                ApplyBranchLists(outcome.Body);
+                if (opening == _opening)
+                {
+                    ApplyBranchLists(outcome.Body);
 
-                // Pre-select the current item on the active tab.
-                if (activeTab == "tags")
-                    selectedBranch = currentTag;
-                else
-                    selectedBranch = currentBranchLocal;
+                    // Pre-select the current item on the active tab.
+                    if (activeTab == "tags")
+                        selectedBranch = currentTag;
+                    else
+                        selectedBranch = currentBranchLocal;
 
-                showReturnToDefaultButton = ShouldShowReturnToDefaultButton();
-                await LoadOccupancyAsync();
+                    showReturnToDefaultButton = ShouldShowReturnToDefaultButton();
+                    await LoadOccupancyAsync();
+                }
 
-                // Refresh workspace data
+                // The page shows what was fetched also when the dialog is gone.
                 await OnBranchChanged.InvokeAsync();
             }
             else
             {
-                errorMessage = outcome.ErrorText ?? $"Failed to refresh branches: {outcome.StatusCode}";
+                if (opening == _opening)
+                    errorMessage = outcome.ErrorText ?? $"Failed to refresh branches: {outcome.StatusCode}";
                 Logger.LogError("Failed to refresh branches: {StatusCode}, {Error}", outcome.StatusCode, outcome.ErrorText);
             }
         }
         catch (Exception ex)
         {
-            errorMessage = "An error occurred while refreshing branches.";
+            if (opening == _opening)
+                errorMessage = "An error occurred while refreshing branches.";
             Logger.LogError(ex, "Error refreshing branches");
         }
         finally
         {
-            if (wasLoading)
+            if (opening == _opening)
             {
-                isLoading = false;
+                if (wasLoading)
+                    isLoading = false;
+                else
+                    isRefreshing = false;
+                StateHasChanged();
             }
-            else
-            {
-                isRefreshing = false;
-            }
-            StateHasChanged();
         }
     }
 

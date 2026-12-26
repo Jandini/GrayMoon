@@ -3,6 +3,7 @@ using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services;
+using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
@@ -15,6 +16,9 @@ using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Components.Pages;
 
+// A choice in the selector reaches the address only after the page has shown the context. A new page then would lose what was
+// clicked in between and read the files a second time.
+[KeepsInstanceOnQueryChange]
 public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 {
     [Parameter] public int WorkspaceId { get; set; }
@@ -56,7 +60,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     [Inject] private MarkdownImageEmbedder MarkdownImageEmbedder { get; set; } = default!;
 
     private int? _loadedWorkspaceId;
-    private int? _loadedContextQuery;
+    private readonly PageContextBinding _contextBinding = new();
     private Workspace? _workspace;
     private WorkspaceGitChangesView? _view;
     private List<GitChangesTreeRow> _rows = [];
@@ -106,17 +110,18 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// <summary>Idempotently applies `?q=` to the filter box. Guarding on `_appliedFilterQuery` keeps this
     /// safe to call from every OnParametersSetAsync pass (including the frequent, typing-independent ones
     /// triggered by GitChangesUpdated/job-service activity) without repeatedly clobbering text the user has
-    /// since typed - mirrors WorkspaceActions.Search.cs's ApplyIncomingSearchQuery.</summary>
+    /// since typed - mirrors WorkspaceActions.Search.cs's ApplyIncomingSearchQuery. An address without `?q=` says nothing about
+    /// the filter: the page drops it from its address when another context is chosen, and the filter stays.</summary>
     private void ApplyIncomingFilterQuery()
     {
-        var incoming = IncomingFilterQuery ?? string.Empty;
-        if (string.Equals(incoming, _appliedFilterQuery, StringComparison.Ordinal))
+        if (IncomingFilterQuery is not { Length: > 0 } incoming || string.Equals(incoming, _appliedFilterQuery, StringComparison.Ordinal))
         {
             return;
         }
 
         _appliedFilterQuery = incoming;
         _filterQuery = incoming;
+        _isFilterAskedFor = true;
         if (_view != null)
         {
             // Summary mode cannot filter unhydrated paths in-circuit: the filter runs as a server-side search.
@@ -156,7 +161,11 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
         }
 
-        _ = InvokeAsync(StateHasChanged);
+        _ = InvokeAsync(() =>
+        {
+            StartAskedScan();
+            StateHasChanged();
+        });
     }
 
     protected override async Task OnParametersSetAsync()
@@ -189,12 +198,19 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         ApplyIncomingFilterQuery();
         EnsureActivitySubscription();
 
-        var contextChanged = _loadedContextQuery != ContextQuery;
-        if (_loadedWorkspaceId == WorkspaceId && _view != null && _view.WorkspaceId == WorkspaceId && !contextChanged)
+        if (_loadedWorkspaceId == WorkspaceId && _contextBinding.QueryChanged(ContextQuery))
+        {
+            await FollowAddressAsync();
             return;
+        }
+
+        if (_loadedWorkspaceId == WorkspaceId && _view != null && _view.WorkspaceId == WorkspaceId)
+        {
+            ShowFilesOfTheLink();
+            return;
+        }
 
         _loadedWorkspaceId = WorkspaceId;
-        _loadedContextQuery = ContextQuery;
         // The menu is also (re)read when it was never read for this Workspace (first parameters had no id).
         ResetAiForScopeChange(reloadMenu: workspaceChanged || _aiMenuWorkspaceId != WorkspaceId);
         await ResolveContextAndStartLoadAsync();
@@ -213,66 +229,96 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// </summary>
     private void StartInitialLoadJob()
     {
-        if (_initialLoadTask is { IsCompleted: false })
+        // A load of another context does not count: its result is dropped when this one begins.
+        if (_initialLoadTask is { IsCompleted: false } && _initialLoadContextId == _selectedContextId)
         {
             return;
         }
 
+        _initialLoadContextId = _selectedContextId;
         _initialLoadTask = LoadAsync();
     }
 
+    private WorkspaceFeatureContextId? _initialLoadContextId;
+
     /// <summary>
-    /// Set when LoadAsync prepared a remembered file selection but deferred the Worker diff fetch until
-    /// after the first splitter paint (diff must not gate that paint).
+    /// The context whose files the tree shows. After a change of context that is the one before until the new files are read;
+    /// nothing is started from the tree meanwhile.
     /// </summary>
-    private bool _loadRestoredDiffAfterPaint;
+    private WorkspaceFeatureContextId? _treeContextId;
 
     // Reads the persisted SQLite projection only - never sends a Worker command. Opening or reloading
     // this page must never trigger a status scan.
     private async Task LoadAsync()
     {
-        _errorMessage = null;
-        _loadRestoredDiffAfterPaint = false;
-
-        // Wider-review preference + pending-hide must be known before LoadProjectionAsync: Summary mode
-        // calls RefreshTreeAsync while hydrating, and any of those paints would flash the file tree if
-        // DiffReviewHidesFileTree is still false.
-        await EnsureDiffReviewExpandedLoadedAsync();
-        await ApplyPendingRestoreHideAsync();
-
-        // Fetched before the StateHasChanged below (rather than after, alongside the heavier git-status
-        // read further down) so the header's Workspace name is already correct by the time this
-        // intermediate render happens. Otherwise WorkspaceFeatureSelector briefly renders its
-        // special-workspace fallback label ("Workspace") for the ~100-300ms the git status read takes,
-        // before flipping to the real name - a longer, more noticeable flicker than the other workspace
-        // pages show (they resolve the name via a similarly-fast, separate query before their own
-        // heavier grid loads).
-        await using (var db = await DbContextFactory.CreateDbContextAsync())
-        {
-            _workspace = await db.Workspaces.AsNoTracking().FirstOrDefaultAsync(w => w.WorkspaceId == WorkspaceId);
-        }
-
-        StateHasChanged();
-
+        // From here on every step after an await asks whether this is still the newest load.
+        var generation = ++_loadGeneration;
+        // What was reported before is stored, so this load reads it.
+        _reportedWhileLoading.Clear();
+        _isLoadRunning = true;
         try
         {
-            await LoadProjectionAsync();
+            await LoadFilesAsync(generation);
+        }
+        finally
+        {
+            if (generation == _loadGeneration)
+                _isLoadRunning = false;
+        }
 
-            ClearFilterIfNoChangesRemain();
-            RebuildRows();
+        await ReadReportedWhileLoadingAsync(generation);
+    }
+
+    private async Task LoadFilesAsync(int generation)
+    {
+        _errorMessage = null;
+        try
+        {
+            // Wider-review preference + pending-hide must be known before LoadProjectionAsync: Summary mode
+            // calls RefreshTreeAsync while hydrating, and any of those paints would flash the file tree if
+            // DiffReviewHidesFileTree is still false.
+            await EnsureDiffReviewExpandedLoadedAsync();
+            await ApplyPendingRestoreHideAsync(generation);
+
+            // Fetched before the StateHasChanged below (rather than after, alongside the heavier git-status
+            // read further down) so the header's Workspace name is already correct by the time this
+            // intermediate render happens. Otherwise WorkspaceFeatureSelector briefly renders its
+            // special-workspace fallback label ("Workspace") for the ~100-300ms the git status read takes,
+            // before flipping to the real name - a longer, more noticeable flicker than the other workspace
+            // pages show (they resolve the name via a similarly-fast, separate query before their own
+            // heavier grid loads).
+            await using (var db = await DbContextFactory.CreateDbContextAsync())
+            {
+                var workspace = await db.Workspaces.AsNoTracking().FirstOrDefaultAsync(w => w.WorkspaceId == WorkspaceId);
+                if (generation != _loadGeneration)
+                    return; // A newer load took over, and with it everything below.
+
+                _workspace = workspace;
+            }
+
+            StateHasChanged();
+
+            var (contextBefore, hadSelection) = (_treeContextId, _selectedRow is not null);
+            if (!await LoadProjectionAsync(generation))
+                return;
+
             await ClearSelectionIfStaleAsync();
+            if (generation != _loadGeneration)
+                return;
 
             // Select the remembered file before the splitter paints so wider review never shows the
-            // tree then hides it. Only the Worker diff fetch stays until after paint.
-            if (_errorMessage == null && await TryPrepareRestoredSelectionAsync())
+            // tree then hides it. Only the Worker diff fetch stays until after paint (IsDiffOwed).
+            var isRestored = await TryPrepareRestoredSelectionAsync(generation);
+            if (generation != _loadGeneration)
+                return;
+
+            _hideTreePendingRestore = false;
+            if (!isRestored)
             {
-                _isDiffLoading = true;
-                _hideTreePendingRestore = false;
-                _loadRestoredDiffAfterPaint = true;
-            }
-            else
-            {
-                _hideTreePendingRestore = false;
+                // The file of the context before is not in this one, so its diff goes too.
+                if (hadSelection && contextBefore != _treeContextId && _selectedRow is null)
+                    await ClearSelectionQuietlyAsync(clearMemory: false);
+
                 // Remembered file is gone (or unrestorable): tree is forced visible - treat like the
                 // user showed it, so the next file click does not hide it again from the old preference.
                 await CollapseDiffReviewWhenTreeForcedVisibleAsync();
@@ -281,9 +327,14 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to load Git Changes for workspace {WorkspaceId}", WorkspaceId);
+            if (generation != _loadGeneration)
+                return;
+
             _errorMessage = "Failed to load Changes.";
+            // Files of another context are not shown under the name of this one.
+            if (!IsTreeOfShownContext)
+                ShowFiles(null, null, GitChangesHydrationMode.Full);
             _hideTreePendingRestore = false;
-            _loadRestoredDiffAfterPaint = false;
         }
 
         StateHasChanged();
@@ -291,10 +342,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private async Task CompletePendingPaintAsync()
     {
-        if (!_loadRestoredDiffAfterPaint)
+        if (!IsDiffOwed || !IsWorkingShown || !IsTreeOfShownContext)
             return;
-
-        _loadRestoredDiffAfterPaint = false;
 
         // Diff fetch is a real Worker command - never gate the tree/splitter paint above.
         if (_selectedRow is not { Kind: GitChangesTreeRowKind.File } row)
@@ -320,7 +369,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// When wider review is on and a remembered file will be restored, hide the tree for every paint
     /// until that file is selected (including Summary hydration's intermediate RefreshTreeAsync paints).
     /// </summary>
-    private async Task ApplyPendingRestoreHideAsync()
+    private async Task ApplyPendingRestoreHideAsync(int generation)
     {
         _hideTreePendingRestore = false;
         if (_disposed
@@ -331,8 +380,12 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         // Circuit memory covers SPA navigate-away-and-back; localStorage covers F5.
-        _hideTreePendingRestore = SelectionMemory.TryGet(WorkspaceId, out _)
+        var isRemembered = SelectionMemory.TryGet(WorkspaceId, out _)
             || await LoadPersistedSelectionAsync() is not null;
+        if (generation != _loadGeneration)
+            return;
+
+        _hideTreePendingRestore = isRemembered;
         if (_hideTreePendingRestore)
             await SyncDiffReviewEscListenerAsync();
     }
@@ -387,7 +440,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// </summary>
     internal const string DiffNeedsWorkerText = "Worker not connected. Start the GrayMoon Worker to view diffs.";
 
-    private bool DiffNeedsWorker => !WorkerBridge.IsWorkerConnected && _selectedDiff == null && !_isDiffLoading;
+    private bool DiffNeedsWorker => !WorkerBridge.IsWorkerConnected && _selectedDiff == null && !IsDiffLoading;
 
     /// <summary>
     /// The diff pane follows the Worker: a drop shows the Worker line in it, and when the Worker is back the selected
@@ -443,7 +496,11 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
         }
 
-        if (await SelectionStillExistsAsync(row.WorkspaceRepositoryId, row.FilePath!, row.IsStagedSection))
+        // The answer is about this row in this tree: not about what was loaded or selected while it was looked for.
+        var generation = _loadGeneration;
+        if (await SelectionStillExistsAsync(row.WorkspaceRepositoryId, row.FilePath!, row.IsStagedSection)
+            || generation != _loadGeneration
+            || _selectedRow?.Key != row.Key)
         {
             return;
         }
@@ -475,7 +532,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// Skipped when this page instance already has a selection (e.g. post-mutation reload).
     /// Returns true when a file was selected and the caller should load its diff after paint.
     /// </summary>
-    private async Task<bool> TryPrepareRestoredSelectionAsync()
+    private async Task<bool> TryPrepareRestoredSelectionAsync(int generation)
     {
         try
         {
@@ -486,19 +543,25 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             if (!SelectionMemory.TryGet(WorkspaceId, out var remembered))
             {
                 var persisted = await LoadPersistedSelectionAsync();
-                if (persisted is null || _disposed)
+                if (persisted is null || _disposed || generation != _loadGeneration)
                     return false;
 
                 remembered = persisted;
             }
 
-            if (!await SelectionStillExistsAsync(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection))
+            var exists = await SelectionStillExistsAsync(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection);
+            if (generation != _loadGeneration)
+                return false;
+
+            if (!exists)
             {
                 ForgetSelection();
                 return false;
             }
 
             await EnsureAncestorsExpandedAsync(remembered.FilePath, remembered.WorkspaceRepositoryId, remembered.IsStagedSection);
+            if (generation != _loadGeneration)
+                return false;
 
             var row = FindFileRow(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection);
             if (row == null)
@@ -515,6 +578,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Failed to restore Git Changes selection for workspace {WorkspaceId}", WorkspaceId);
+            if (generation != _loadGeneration)
+                return false;
+
             try
             {
                 await ClearSelectionQuietlyAsync(clearMemory: true);
@@ -566,17 +632,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private void ExpandAncestorKeys(string filePath, int workspaceRepositoryId, bool isStagedSection)
     {
-        var section = isStagedSection ? "staged" : "changed";
-        var current = $"{section}/{workspaceRepositoryId}";
-        _collapsedKeys.Remove(section);
-        _collapsedKeys.Remove(current);
-
-        var segments = filePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        for (var i = 0; i < segments.Length - 1; i++)
-        {
-            current = $"{current}/{segments[i]}";
-            _collapsedKeys.Remove(current);
-        }
+        foreach (var key in GitChangesTreeBuilder.AncestorKeysOf(filePath, workspaceRepositoryId, isStagedSection))
+            _collapsedKeys.Remove(key);
     }
 
     private async Task HydrateAncestorsForSelectionAsync(
@@ -610,7 +667,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         if (_hydrationMode == GitChangesHydrationMode.Summary
             && repo.Changes.Count == 0
-            && _selectedContextId is WorkspaceFeatureContextId ctxId)
+            && _treeContextId is { } ctxId)
         {
             if (isStagedSection ? repo.StagedCount <= 0 : repo.ChangedCount <= 0)
                 return false;
@@ -689,8 +746,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     private async Task ClearSelectionQuietlyAsync(bool clearMemory)
     {
         _selectedRow = null;
-        _selectedDiff = null;
-        _diffError = null;
+        ForgetDiff();
         ResetMarkdownLinkState(keepHistory: false);
         _scrollSelectionIntoViewPending = false;
         _hideTreePendingRestore = false;
@@ -710,9 +766,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         await CollapseDiffReviewWhenTreeForcedVisibleAsync();
     }
 
-    /// <summary>Fixed tree row height in px; must match <c>GitChangesTree.razor</c> and the scroll helper's index maths.</summary>
-    private const int TreeRowHeightPx = 28;
-
     /// <summary>Renders to wait for the selected row to appear in the flattened list before giving up on the scroll.</summary>
     private const int MaxScrollSelectionAttempts = 12;
 
@@ -725,7 +778,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// </summary>
     private async Task ScrollSelectionIntoViewIfPendingAsync()
     {
-        if (!_scrollSelectionIntoViewPending || _disposed || _selectedRow is not { Kind: GitChangesTreeRowKind.File } selected)
+        if (!_scrollSelectionIntoViewPending || _disposed || !IsWorkingShown || _selectedRow is not { Kind: GitChangesTreeRowKind.File } selected)
         {
             return;
         }
@@ -744,7 +797,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         try
         {
-            var inView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, TreeRowHeightPx);
+            var inView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, GitChangesTree.RowHeightPx);
             if (inView || ++_scrollSelectionAttempts >= MaxScrollSelectionAttempts)
             {
                 _scrollSelectionIntoViewPending = false;
@@ -791,7 +844,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     private void SelectFile(GitChangesFileSelectEventArgs args)
     {
         var row = args.Row;
-        if (row.Kind != GitChangesTreeRowKind.File)
+        // A file of the context before, while the files of the chosen one are read, is nothing that can be opened there.
+        if (row.Kind != GitChangesTreeRowKind.File || !IsTreeOfShownContext)
         {
             return;
         }
@@ -815,8 +869,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         // The row is selected either way; without the Worker its diff is not read and the Worker card says why.
         if (WorkerNotice.RefuseIfUnavailable())
         {
-            _selectedDiff = null;
-            _diffError = null;
+            AskForDiff(row, isRead: false);
             return;
         }
 
@@ -902,32 +955,33 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     // it gets the same overlay+terminal treatment as commit and the section-wide bulk actions.
     private Task StageAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
+        if (StartMutation() is not { } mutation)
+            return Task.CompletedTask;
         if (scope == GitChangeOperationScope.Repository)
-            return RunRepositoryScopedMutationJobAsync(workspaceRepositoryId, isStage: true);
+            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: true);
 
-        // Captured at the click, so a context switch while the mutation runs cannot retarget it.
-        var contextId = RequireSelectedContextId();
-        return RunMutationAsync(workspaceRepositoryId, rowKey, isDiscard: false, async (_, _, _, repositoryId, _) =>
+        return RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: false, async checkout =>
         {
-            var result = await GitChangesOperations.StageAsync(WorkspaceId, contextId, repositoryId, scope, paths, CancellationToken.None);
-            await PersistMutationResultAsync(workspaceRepositoryId, repositoryId, result.Success, result.Snapshot, result.ErrorMessage);
+            var result = await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, CancellationToken.None);
+            await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
         });
     }
 
     private Task UnstageAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
+        if (StartMutation() is not { } mutation)
+            return Task.CompletedTask;
         if (scope == GitChangeOperationScope.Repository)
-            return RunRepositoryScopedMutationJobAsync(workspaceRepositoryId, isStage: false);
+            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: false);
 
-        var contextId = RequireSelectedContextId();
-        return RunMutationAsync(workspaceRepositoryId, rowKey, isDiscard: false, async (_, _, _, repositoryId, _) =>
+        return RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: false, async checkout =>
         {
-            var result = await GitChangesOperations.UnstageAsync(WorkspaceId, contextId, repositoryId, scope, paths, CancellationToken.None);
-            await PersistMutationResultAsync(workspaceRepositoryId, repositoryId, result.Success, result.Snapshot, result.ErrorMessage);
+            var result = await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, CancellationToken.None);
+            await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
         });
     }
 
-    private Task RunRepositoryScopedMutationJobAsync(int workspaceRepositoryId, bool isStage)
+    private Task RunRepositoryScopedMutationJobAsync(PageMutation mutation, int workspaceRepositoryId, bool isStage)
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
@@ -937,33 +991,33 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return Task.CompletedTask;
         }
 
-        var jobContextId = RequireSelectedContextId();
         StartPageJob(
+            mutation,
             isStage ? "Staging repository..." : "Unstaging repository...",
             isStage ? OperationDescriptors.ChangesStage : OperationDescriptors.ChangesUnstage,
             async (job, ct) =>
             {
-                var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-                if (resolved == null)
+                var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+                if (checkout is null)
                 {
-                    ToastService.ShowError("Repository not found or workspace root is not configured.");
+                    await SayFailureAsync(mutation, refusal);
                     return;
                 }
 
                 var result = isStage
-                    ? await GitChangesOperations.StageAsync(WorkspaceId, jobContextId, resolved.Value.RepositoryId, GitChangeOperationScope.Repository, [], ct)
-                    : await GitChangesOperations.UnstageAsync(WorkspaceId, jobContextId, resolved.Value.RepositoryId, GitChangeOperationScope.Repository, [], ct);
+                    ? await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct)
+                    : await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct);
 
                 // reload:false - StartPageJob's own ReloadOnSuccess (properly dispatcher-marshalled via
                 // InvokeAsync) does the final LoadAsync() once this job body returns; calling LoadAsync's
                 // StateHasChanged directly from here would run off the Blazor circuit's sync context.
-                await PersistMutationResultAsync(workspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+                await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
             });
 
         return Task.CompletedTask;
     }
 
-    private async Task RunMutationAsync(int workspaceRepositoryId, string rowKey, bool isDiscard, Func<string, string, string, int, string?, Task> action)
+    private async Task RunMutationAsync(PageMutation mutation, int workspaceRepositoryId, string rowKey, bool isDiscard, Func<MutationCheckout, Task> action)
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return;
@@ -979,19 +1033,16 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         try
         {
-            var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-            if (resolved == null)
-            {
-                ToastService.ShowError("Repository not found or workspace root is not configured.");
-                return;
-            }
-
-            await action(resolved.Value.Root, resolved.Value.WorkspaceName, resolved.Value.RepositoryName, resolved.Value.RepositoryId, resolved.Value.WorkspaceRepositoryName);
+            var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+            if (checkout is null)
+                await SayFailureAsync(mutation, refusal);
+            else
+                await action(checkout);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Git Changes mutation failed for workspace-repository {WorkspaceRepositoryId}", workspaceRepositoryId);
-            ToastService.ShowError("Operation failed. See logs for details.");
+            await SayFailureAsync(mutation, "Operation failed. See logs for details.");
         }
         finally
         {
@@ -1000,6 +1051,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             _mutatingIsDiscardByRepository.Remove(workspaceRepositoryId);
             StateHasChanged();
         }
+
+        await SayContextGoneAsync(mutation);
     }
 
     /// <summary>
@@ -1011,11 +1064,15 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// </summary>
     /// <param name="showError">False for the multi-repository operations, which name the repository and the reason in
     /// their own summary instead of one anonymous toast per failure.</param>
-    private async Task PersistMutationResultAsync(int workspaceRepositoryId, int repositoryId, bool success, GitChangeSnapshot? snapshot, string? errorMessage, bool reload = true, bool showError = true)
+    private async Task PersistMutationResultAsync(MutationCheckout checkout, bool success, GitChangeSnapshot? snapshot, string? errorMessage, bool reload = true, bool showError = true)
     {
-        if (!success && showError)
+        if (success)
         {
-            ToastService.ShowError(errorMessage ?? "Operation failed.");
+            checkout.Mutation.Progress.Done(checkout);
+        }
+        else if (showError)
+        {
+            await SayFailureAsync(checkout.Mutation, errorMessage ?? "Operation failed.");
         }
 
         if (snapshot == null)
@@ -1023,27 +1080,12 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
         }
 
-        // RepositoryPath is required for Feature attribution; null path falls back to special Workspace only.
-        string? repositoryPath = null;
-        if (_selectedContextId is WorkspaceFeatureContextId contextId)
-        {
-            try
-            {
-                repositoryPath = await PathResolver.GetRepositoryPathAsync(contextId, workspaceRepositoryId);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogWarning(ex,
-                    "Could not resolve repository path for WorkspaceRepository {WorkspaceRepositoryId}; snapshot may attribute to Workspace context",
-                    workspaceRepositoryId);
-            }
-        }
-
+        // The path says which context the snapshot belongs to: it is the one the mutation was made in, resolved before it.
         await GitChangesWriteQueue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification
         {
-            WorkspaceId = WorkspaceId,
-            RepositoryId = repositoryId,
-            RepositoryPath = repositoryPath,
+            WorkspaceId = checkout.Mutation.WorkspaceId,
+            RepositoryId = checkout.RepositoryId,
+            RepositoryPath = checkout.Path,
             Snapshot = snapshot,
         }, CancellationToken.None);
 
@@ -1051,7 +1093,107 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             await LoadAsync();
     }
 
-    private async Task<(string Root, string WorkspaceName, string RepositoryName, int RepositoryId, string? WorkspaceRepositoryName)?> ResolveRepositoryAsync(int workspaceRepositoryId)
+    /// <summary>The checkout a mutation is for, with everything that is needed to reach it and to store what came of it.</summary>
+    private sealed record MutationCheckout(PageMutation Mutation, int RepositoryId, string RepositoryName, string Path, WorkerWorkspaceArgs Worker);
+
+    /// <summary>
+    /// The checkout in the context of the click, or why there is none. A context that is gone meanwhile is a refusal: the
+    /// repository exists in the Workspace too, where nobody asked for anything.
+    /// </summary>
+    private async Task<(MutationCheckout? Checkout, string Refusal)> ResolveCheckoutAsync(PageMutation mutation, int workspaceRepositoryId)
+    {
+        MutationCheckout checkout;
+        try
+        {
+            if (await ResolveRepositoryAsync(mutation.ContextId, workspaceRepositoryId) is not { } repository)
+                return (null, "Repository not found or workspace root is not configured.");
+
+            checkout = new MutationCheckout(
+                mutation,
+                repository.RepositoryId,
+                repository.RepositoryName,
+                await PathResolver.GetRepositoryPathAsync(mutation.ContextId, workspaceRepositoryId),
+                new WorkerWorkspaceArgs(repository.Root, repository.WorkspaceName, repository.WorkspaceRepositoryName));
+        }
+        catch (InvalidOperationException ex)
+        {
+            // A context that is gone has no path. Everything else is an error of its own.
+            if (!await IsContextGoneAsync(mutation))
+                throw;
+            Logger.LogInformation(ex, "The context {ContextId} was removed before its repository could be found", mutation.ContextId.Value);
+            return (null, ContextGoneReason);
+        }
+
+        // Asked after everything was read, so what was read was still true.
+        if (await IsContextGoneAsync(mutation))
+            return (null, ContextGoneReason);
+
+        mutation.Progress.Sent(checkout);
+        return (checkout, string.Empty);
+    }
+
+    /// <summary>For the terminal and the log, beside the name of a repository. The person reads one message for the whole mutation.</summary>
+    private const string ContextGoneReason = "This Feature was removed.";
+
+    private async Task<bool> IsContextGoneAsync(PageMutation mutation)
+    {
+        if (mutation.Progress.IsContextGone)
+            return true;
+
+        await using var db = await DbContextFactory.CreateDbContextAsync();
+        var isThere = await db.WorkspaceFeatureContexts.AsNoTracking()
+            .AnyAsync(c => c.WorkspaceFeatureContextId == mutation.ContextId.Value && c.WorkspaceId == mutation.WorkspaceId);
+        if (!isThere)
+            mutation.Progress.ContextIsGone();
+        return !isThere;
+    }
+
+    /// <summary>
+    /// What went wrong in a mutation, in words for the person. When the context is gone that is the reason for everything that
+    /// fails from then on, and <see cref="SayContextGoneAsync"/> says it once.
+    /// </summary>
+    private async Task SayFailureAsync(PageMutation mutation, string text)
+    {
+        if (!await IsFoundGoneAsync(mutation))
+            await InvokeAsync(() => ToastService.ShowError(text));
+    }
+
+    /// <summary><see cref="IsContextGoneAsync"/> while something failed already: a question that fails does not replace that failure.</summary>
+    private async Task<bool> IsFoundGoneAsync(PageMutation mutation)
+    {
+        try
+        {
+            return await IsContextGoneAsync(mutation);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not find out whether the context {ContextId} still exists", mutation.ContextId.Value);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The last thing a mutation does. On the dispatcher, and also when the page was left meanwhile: the message belongs to the
+    /// work and not to the page. How the mutation ended does not depend on it: when it cannot be shown, the log has it.
+    /// </summary>
+    private async Task SayContextGoneAsync(PageMutation mutation)
+    {
+        if (!mutation.Progress.IsContextGone)
+            return;
+
+        var text = mutation.Progress.ContextGoneText();
+        try
+        {
+            await InvokeAsync(() => ToastService.ShowError(text));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not show the message: {Message}", text);
+        }
+    }
+
+    private async Task<(string Root, string WorkspaceName, string RepositoryName, int RepositoryId, string? WorkspaceRepositoryName)?> ResolveRepositoryAsync(
+        WorkspaceFeatureContextId contextId, int workspaceRepositoryId)
     {
         await using var db = await DbContextFactory.CreateDbContextAsync();
         var link = await db.WorkspaceRepositories
@@ -1059,12 +1201,12 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             .Include(l => l.Repository)
             .FirstOrDefaultAsync(l => l.WorkspaceRepositoryId == workspaceRepositoryId);
 
-        if (link?.Workspace == null || link.Repository == null || _selectedContextId is null)
+        if (link?.Workspace == null || link.Repository == null)
         {
             return null;
         }
 
-        var workerArgs = await PathResolver.GetWorkerArgsAsync(_selectedContextId.Value);
+        var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId);
         var root = workerArgs.WorkspaceRoot;
         var folderName = workerArgs.WorkspaceFolderName;
         var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
@@ -1079,6 +1221,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         _disposed = true;
+        // Before the first await: the page that replaces this one opens the same bridge.
+        _activitySubscription?.Dispose();
+        ActivityBridge.Close();
         CancelFilterReload();
         CommitGeneration.Changed -= OnCommitGenerationChanged;
         WorkerConnectionTracker.RemoveStateChanged(OnAiWorkerStateChanged);
@@ -1096,8 +1241,10 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     {
         // Never throws: an exception here is unhandled in the parameter lifecycle and ends the circuit.
         var workspaceId = WorkspaceId;
+        var asked = _contextBinding.Ask();
+        _contextBinding.OpenedWith(ContextQuery);
         var info = await ContextNavigation.TryResolveForPageAsync(workspaceId, ContextQuery);
-        if (_disposed || workspaceId != WorkspaceId)
+        if (_disposed || workspaceId != WorkspaceId || !_contextBinding.IsNewest(asked))
             return;
 
         if (info is null)
@@ -1106,7 +1253,19 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
         }
 
+        // As in OnSelectedContextChangedAsync. The key of a scan belongs to its Workspace, so another Workspace has none to abort.
+        if (_modeContext is { } before && before.ContextId != info.ContextId)
+        {
+            if (before.WorkspaceId == workspaceId)
+                AbortScan();
+            else
+                _isScanAsked = false;
+        }
+
         _selectedContextId = info.ContextId;
+        _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
+        SelectModeContext(info.ContextId);
+        ShowFilesOfTheLink();
         _isSpecialWorkspace = info.IsSpecialWorkspace;
         RestoreWorkspaceCommitMessage();
         StartInitialLoadJob();
@@ -1116,23 +1275,42 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         => _selectedContextId
            ?? throw new InvalidOperationException("Workspace Feature context is not resolved for this page.");
 
+    /// <summary>Browser back and forward, and the address that follows a choice in the selector. That one names what is shown already.</summary>
+    private async Task FollowAddressAsync()
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked));
+        if (_disposed || !_contextBinding.IsNewest(asked))
+            return;
+
+        if (info is not null && info.ContextId != _selectedContextId)
+            await OnSelectedContextChangedAsync(info.ContextId);
+        ShowFilesOfTheLink();
+    }
+
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
     {
+        var asked = _contextBinding.Ask();
         // Scans keep a captured context id; abort so a warm-up/Refresh for the previous context
         // cannot keep writing snapshots after the user switched. Page overlay mutations stay
         // blocked via IsOwnPageJobRunning on the selector instead (RequireSelectedContextId
         // mid-commit would retarget writes).
         AbortScan();
         _selectedContextId = contextId;
+        SelectModeContext(contextId);
         _isSpecialWorkspace = true;
-        _loadedContextQuery = contextId.Value;
+        _contextBinding.Bind(contextId, isSpecialWorkspace: false);
         _aiLocalError = null;
         RestoreWorkspaceCommitMessage();
         StartInitialLoadJob();
         var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
         // Another context can have been selected meanwhile.
-        if (_selectedContextId == contextId)
-            _isSpecialWorkspace = info.IsSpecialWorkspace;
+        if (_disposed || !_contextBinding.IsNewest(asked))
+            return;
+
+        _isSpecialWorkspace = info.IsSpecialWorkspace;
+        _contextBinding.Bind(contextId, info.IsSpecialWorkspace);
         await InvokeAsync(StateHasChanged);
     }
 }

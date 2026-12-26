@@ -163,7 +163,8 @@ public sealed class RemoveFeatureOptions
     /// The live details the user reviewed in the Remove dialog, when they did. Remove never analyzes on its own.
     /// Without it nothing is forced: <see cref="AllowDiscardUncommitted"/>, <see cref="AllowUnlockWorktrees"/> and
     /// <see cref="AllowForceDeleteLocalBranches"/> apply only to the repositories this plan showed with that risk,
-    /// at the commit it showed.
+    /// at the commit it showed, and a discard only to the uncommitted changes it showed
+    /// (<see cref="RemoveFeatureRepositoryPlan.WorkingTreeFingerprint"/>).
     /// </summary>
     public RemoveFeaturePlan? AnalyzedPlan { get; init; }
 }
@@ -208,6 +209,31 @@ public sealed class RemoveFeatureRepositoryPlan
     public bool HasUncommittedChanges { get; init; }
     public bool HasStagedChanges { get; init; }
     public bool HasConflicts { get; init; }
+    /// <summary>
+    /// The uncommitted changes this review saw, as one opaque value of the Worker. A discard sends it back, and the Worker
+    /// discards nothing when they are others by then. Null when they could not be read: then this review authorizes no
+    /// discard, and <see cref="DiscardUnavailableReason"/> says why.
+    /// </summary>
+    public string? WorkingTreeFingerprint { get; init; }
+    /// <summary>What a discard would delete, by name. Null when the review could not name the changes.</summary>
+    public UncommittedChanges? Changes { get; init; }
+    /// <summary>Why the uncommitted changes of this repository cannot be discarded; null when they can, or when there are none.</summary>
+    public string? DiscardUnavailableReason { get; init; }
+    /// <summary>
+    /// True when a consent to discard can cover this repository: a discard is bound to the commit and the changes that were
+    /// reviewed, so without one of them there is nothing to agree to.
+    /// </summary>
+    public bool CanDiscard => DiscardUnavailableReason is null
+        && !string.IsNullOrWhiteSpace(WorkingTreeFingerprint)
+        && !string.IsNullOrWhiteSpace(HeadCommit);
+    /// <summary>
+    /// True when the folder is there but Git no longer knows it as a worktree of the repository (cloned again, for example).
+    /// Nobody can tell what it holds, so the removal keeps it, unless it <see cref="IsRemovalLeftover"/>.
+    /// <see cref="Warning"/> says what happens to it.
+    /// </summary>
+    public bool IsUnregisteredFolder { get; init; }
+    /// <summary>For such a folder: true when it is the rest of an earlier removal, which the removal deletes.</summary>
+    public bool IsRemovalLeftover { get; init; }
     /// <summary>
     /// True when a live Feature-worktree status scan succeeded. Unknown or failed status is never
     /// treated as clean for automatic-safe classification.

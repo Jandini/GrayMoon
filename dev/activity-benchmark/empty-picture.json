@@ -1,0 +1,18 @@
+{
+  "measured": "2026-12-25",
+  "seconds": 20,
+  "rows": [
+    {"run":1,"picture":"2d","pace":"timer","frames":1200,"p50":16.6,"p95":18.1,"longest":22.3,"over16_7":47,"processor":0.39},
+    {"run":1,"picture":"webgl2","pace":"timer","frames":1200,"p50":16.7,"p95":18.1,"longest":21.1,"over16_7":48,"processor":0.33},
+    {"run":1,"picture":"2d","pace":"exact","frames":1200,"p50":16.7,"p95":17.4,"longest":25.1,"over16_7":43,"processor":0.48},
+    {"run":1,"picture":"webgl2","pace":"exact","frames":1187,"p50":16.7,"p95":17.8,"longest":46,"over16_7":43,"processor":0.63},
+    {"run":2,"picture":"webgl2","pace":"timer","frames":1199,"p50":16.6,"p95":18.1,"longest":40.2,"over16_7":48,"processor":0.57},
+    {"run":2,"picture":"2d","pace":"timer","frames":1179,"p50":16.7,"p95":18.5,"longest":64.9,"over16_7":48,"processor":0.66},
+    {"run":2,"picture":"webgl2","pace":"exact","frames":1171,"p50":16.7,"p95":20.8,"longest":53.2,"over16_7":40,"processor":0.63},
+    {"run":2,"picture":"2d","pace":"exact","frames":1196,"p50":16.7,"p95":17.3,"longest":55.9,"over16_7":42,"processor":0.41},
+    {"run":3,"picture":"2d","pace":"timer","frames":1200,"p50":16.6,"p95":18.1,"longest":25.2,"over16_7":47,"processor":0.86},
+    {"run":3,"picture":"webgl2","pace":"timer","frames":1170,"p50":16.7,"p95":22.6,"longest":68.7,"over16_7":49,"processor":0.8},
+    {"run":3,"picture":"2d","pace":"exact","frames":1196,"p50":16.7,"p95":17.2,"longest":45.7,"over16_7":40,"processor":0.45},
+    {"run":3,"picture":"webgl2","pace":"exact","frames":1181,"p50":16.7,"p95":18.3,"longest":55.2,"over16_7":40,"processor":0.87}
+  ]
+}

@@ -248,8 +248,13 @@ public sealed partial class WorkspaceGitChanges
         StateHasChanged();
     }
 
+    /// <summary>Counts what the preview was asked to show. One that waited for its pictures shows nothing once another was asked for.</summary>
+    private int _previewVersion;
+
     private async Task PushMarkdownPreviewAsync()
     {
+        var version = ++_previewVersion;
+        var contextId = _selectedContextId;
         _markdownPreviewError = null;
 
         if (!IsMarkdownFile || _selectedDiff == null || !RendersInMonaco(_selectedDiff.State))
@@ -293,12 +298,15 @@ public sealed partial class WorkspaceGitChanges
             var html = result.Html ?? string.Empty;
             if (_selectedRow is { FilePath: { } mdPath, WorkspaceRepositoryId: var wrId })
             {
-                html = await EmbedPreviewImagesAsync(html, wrId, mdPath);
+                html = await EmbedPreviewImagesAsync(contextId, html, wrId, mdPath);
             }
             else if (!string.IsNullOrEmpty(html))
             {
                 html = MarkdownImageEmbedder.RewriteUnembeddedRemoteImages(html);
             }
+
+            if (version != _previewVersion)
+                return;
 
             // A followed link names the heading once; a later mode switch shows the document from its top.
             var heading = _pendingMdHeading;
@@ -311,21 +319,22 @@ public sealed partial class WorkspaceGitChanges
         }
         finally
         {
-            _isMarkdownPreviewLoading = false;
+            if (version == _previewVersion)
+                _isMarkdownPreviewLoading = false;
             StateHasChanged();
         }
     }
 
     /// <summary>Embeds the images of a rendered markdown file of the repository (relative to that file).</summary>
-    private async Task<string> EmbedPreviewImagesAsync(string html, int workspaceRepositoryId, string markdownPath)
+    private async Task<string> EmbedPreviewImagesAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId? context, string html, int workspaceRepositoryId, string markdownPath)
     {
         if (string.IsNullOrEmpty(html))
         {
             return html;
         }
 
-        var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-        if (resolved is not { } repo)
+        if (context is not { } contextId
+            || await ResolveRepositoryAsync(contextId, workspaceRepositoryId) is not { } repo)
         {
             return MarkdownImageEmbedder.RewriteUnembeddedRemoteImages(html);
         }
@@ -369,6 +378,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task ClearMarkdownViewerAsync()
     {
+        _previewVersion++;
         _markdownPreviewError = null;
         _isMarkdownPreviewLoading = IsMarkdownFile;
         if (_markdownViewerRef != null)

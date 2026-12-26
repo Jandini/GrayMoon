@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.App.Components.Modals;
 using GrayMoon.Application.Repositories.Policy;
@@ -19,6 +20,28 @@ public sealed partial class WorkspaceRepositories
     private MergePullRequestModalState _mergePrModal = new();
     private int _mergeReviewDetailsRequestId;
 
+    /// <summary>The dialog on screen is still the one of this pull request. It is not after it was closed, or opened for another one.</summary>
+    private bool IsMergeDialogOf(int repositoryId, int prNumber) =>
+        !_disposed && _mergePrModal.IsVisible && _mergePrModal.RepositoryId == repositoryId && _mergePrModal.PrNumber == prNumber;
+
+    /// <summary>A repository has the same id in every context, and the list can be open for another one by now.</summary>
+    private bool IsDrillInOf(WorkspaceFeatureContextId contextId, int repositoryId) =>
+        _bulkMergeModal.ContextId == contextId && _bulkMergeModal.DrillInRepositoryId == repositoryId;
+
+    /// <summary>Why a pull request was not merged or closed: in its dialog, or in the message corner when that or the page is gone.</summary>
+    private void ShowMergeFailure(ConfirmedWork confirmed, int repositoryId, int prNumber, string message)
+    {
+        if (_disposed || !IsMergeDialogOf(repositoryId, prNumber))
+            PostToCorner(confirmed, [new CornerLine(confirmed.NameOf(repositoryId), message)]);
+        else
+            _mergePrModal = _mergePrModal with { IsMerging = false, ErrorMessage = message };
+        if (!_disposed)
+            StateHasChanged();
+    }
+
+    private ConfirmedWork ConfirmedInMergeDialog(string action, string failure) =>
+        Confirmed($"{action}:{_mergePrModal.PrNumber}", failure, _mergePrModal.Details?.HeadRef, _mergePrModal.RepositoryId, _mergePrModal.RepositoryName);
+
     private async Task OpenMergeDialogAsync(WorkspaceRepositoryLink link)
     {
         var prInfo = GetPrInfoForRepository(link.RepositoryId);
@@ -29,9 +52,11 @@ public sealed partial class WorkspaceRepositories
         if (prNumber <= 0)
             return;
 
+        var contextId = RequireSelectedContextId();
         _mergePrModal = new MergePullRequestModalState
         {
             IsVisible = true,
+            ContextId = contextId,
             RepositoryId = link.RepositoryId,
             RepositoryName = link.Repository?.RepositoryName,
             PrNumber = prNumber,
@@ -63,7 +88,7 @@ public sealed partial class WorkspaceRepositories
             Logger.LogWarning(ex, "Failed to load merge snapshot for repo {RepositoryId}, PR #{PrNumber}", link.RepositoryId, prNumber);
         }
 
-        if (_disposed || !_mergePrModal.IsVisible || _mergePrModal.RepositoryId != link.RepositoryId)
+        if (!IsMergeDialogOf(link.RepositoryId, prNumber))
             return;
 
         _mergePrModal = _mergePrModal with
@@ -108,6 +133,7 @@ public sealed partial class WorkspaceRepositories
         var repositoryId = _mergePrModal.RepositoryId;
         var prNumber = _mergePrModal.PrNumber;
         var headSha = _mergePrModal.Details?.HeadSha;
+        var contextId = _mergePrModal.ContextId;
         if (repositoryId <= 0 || prNumber <= 0 || !_mergePrModal.IsVisible || _mergePrModal.IsMerging)
             return;
 
@@ -122,14 +148,14 @@ public sealed partial class WorkspaceRepositories
         try
         {
             review = await ScopedExecutor.ExecuteAsync<WorkspacePullRequestService, PullRequestMergeReviewDetails?>(
-                svc => svc.GetMergeReviewDetailsAsync(WorkspaceId, repositoryId, prNumber, headSha));
+                svc => svc.GetMergeReviewDetailsAsync(WorkspaceId, contextId, repositoryId, prNumber, headSha));
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Failed to load merge review details for repo {RepositoryId}, PR #{PrNumber}", repositoryId, prNumber);
         }
 
-        if (_disposed || !_mergePrModal.IsVisible || _mergePrModal.RepositoryId != repositoryId || requestId != _mergeReviewDetailsRequestId)
+        if (!IsMergeDialogOf(repositoryId, prNumber) || requestId != _mergeReviewDetailsRequestId)
             return;
 
         _mergePrModal = _mergePrModal with
@@ -147,10 +173,11 @@ public sealed partial class WorkspaceRepositories
                     Checks = review.Checks,
                     AllowedMergeMethods = review.AllowedMergeMethods,
                     DefaultMergeMethod = review.DefaultMergeMethod,
-                    HasUncommittedChanges = review.HasUncommittedChanges,
-                    UncommittedChangesCount = review.UncommittedChangesCount,
-                    UnpushedCommitsCount = review.UnpushedCommitsCount,
-                    IncomingCommitsCount = review.IncomingCommitsCount
+                    IsLocalStateKnown = review.Local.IsKnown,
+                    HasUncommittedChanges = review.Local.UncommittedChangesCount > 0,
+                    UncommittedChangesCount = review.Local.UncommittedChangesCount,
+                    UnpushedCommitsCount = review.Local.UnpushedCommitsCount,
+                    IncomingCommitsCount = review.Local.IncomingCommitsCount
                 },
             ErrorMessage = review == null ? "Could not load review/check status from GitHub." : null
         };
@@ -164,6 +191,7 @@ public sealed partial class WorkspaceRepositories
         if (repositoryId <= 0 || prNumber <= 0 || !_mergePrModal.IsVisible || _mergePrModal.IsMerging)
             return;
 
+        var confirmed = ConfirmedInMergeDialog("pull-request-title", $"The title of pull request #{prNumber} was not changed");
         MergeResult result;
         try
         {
@@ -176,15 +204,14 @@ public sealed partial class WorkspaceRepositories
             result = new MergeResult(false, ex.Message);
         }
 
-        if (_disposed || !_mergePrModal.IsVisible || _mergePrModal.RepositoryId != repositoryId)
-            return;
-
         if (!result.Success)
         {
-            _mergePrModal = _mergePrModal with { ErrorMessage = result.Message ?? "Could not update the pull request title on GitHub." };
-            StateHasChanged();
+            ShowMergeFailure(confirmed, repositoryId, prNumber, result.Message ?? "Could not update the pull request title on GitHub.");
             return;
         }
+
+        if (_disposed || !IsMergeDialogOf(repositoryId, prNumber))
+            return;
 
         if (_mergePrModal.Details != null)
         {
@@ -266,7 +293,7 @@ public sealed partial class WorkspaceRepositories
         }
         finally
         {
-            if (!_disposed && _mergePrModal.IsVisible && _mergePrModal.RepositoryId == repositoryId)
+            if (IsMergeDialogOf(repositoryId, prNumber))
                 await RefreshMergeDialogDetailsAsync(repositoryId, prNumber);
         }
     }
@@ -312,10 +339,11 @@ public sealed partial class WorkspaceRepositories
     private async Task RefreshMergeDialogDetailsAsync(int repositoryId, int prNumber)
     {
         PullRequestMergeDetails? details = null;
+        var contextId = _mergePrModal.ContextId;
         try
         {
             details = await ScopedExecutor.ExecuteAsync<WorkspacePullRequestService, PullRequestMergeDetails?>(
-                svc => svc.GetMergeDetailsAsync(WorkspaceId, repositoryId, prNumber));
+                svc => svc.GetMergeDetailsAsync(WorkspaceId, contextId, repositoryId, prNumber));
         }
         catch (Exception ex)
         {
@@ -324,7 +352,7 @@ public sealed partial class WorkspaceRepositories
 
         // If the user closed the dialog mid-sync, IsVisible is already false - leave it closed rather than
         // reopening it once the background job finishes.
-        if (_disposed || !_mergePrModal.IsVisible || _mergePrModal.RepositoryId != repositoryId)
+        if (!IsMergeDialogOf(repositoryId, prNumber))
             return;
 
         _mergePrModal = _mergePrModal with
@@ -398,6 +426,8 @@ public sealed partial class WorkspaceRepositories
         if (repositoryId <= 0 || prNumber <= 0 || _mergePrModal.IsMerging || IsJobRunning)
             return;
 
+        var jobContextId = RequireSelectedContextId();
+        var confirmed = ConfirmedInMergeDialog("pull-request-close", $"Pull request #{prNumber} was not closed");
         _mergePrModal = _mergePrModal with { IsMerging = true, ErrorMessage = null };
         StateHasChanged();
 
@@ -413,20 +443,20 @@ public sealed partial class WorkspaceRepositories
             result = new MergeResult(false, ex.Message);
         }
 
-        if (_disposed)
-            return;
-
         if (!result.Success)
         {
-            _mergePrModal = _mergePrModal with { IsMerging = false, ErrorMessage = result.Message ?? "The pull request could not be closed." };
-            StateHasChanged();
+            ShowMergeFailure(confirmed, repositoryId, prNumber, result.Message ?? "The pull request could not be closed.");
             return;
         }
 
-        _mergePrModal = new MergePullRequestModalState();
-        ClearRepositoryError(repositoryId);
+        if (_disposed)
+            return;
+
+        if (IsMergeDialogOf(repositoryId, prNumber))
+            _mergePrModal = new MergePullRequestModalState();
+        ClearRepositoryError(jobContextId, repositoryId);
         ToastService.Show($"Closed pull request #{prNumber}.");
-        if (_bulkMergeModal.DrillInRepositoryId == repositoryId)
+        if (IsDrillInOf(jobContextId, repositoryId))
         {
             ReflectBulkMergeDrillInResult(repositoryId, BulkMergeRowStatus.Skipped);
             _bulkMergeModal.DrillInRepositoryId = null;
@@ -467,11 +497,14 @@ public sealed partial class WorkspaceRepositories
         if (repositoryId <= 0 || prNumber <= 0 || _mergePrModal.IsMerging || IsJobRunning)
             return Task.CompletedTask;
 
+        var confirmed = ConfirmedInMergeDialog("pull-request-merge", $"Pull request #{prNumber} was not merged");
+        var confirmedReturn = ConfirmedReturn(repositoryId, _mergePrModal.RepositoryName, _mergePrModal.Details?.HeadRef);
+        var isMerged = false;
         _mergePrModal = _mergePrModal with { IsMerging = true, ErrorMessage = null };
         StateHasChanged();
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Merging pull requests…", async (job, ct) =>
+        StartPageJob("Merging pull requests…", jobContextId, async (job, ct) =>
         {
             try
             {
@@ -487,26 +520,21 @@ public sealed partial class WorkspaceRepositories
                     result = new MergeResult(false, ex.Message);
                 }
 
-                if (_disposed)
-                    return;
-
                 if (!result.Success)
                 {
-                    SafeInvoke(() =>
-                    {
-                        _mergePrModal = _mergePrModal with { IsMerging = false, ErrorMessage = result.Message ?? "The merge could not be completed." };
-                        StateHasChanged();
-                    });
+                    ApplyAlso(() => ShowMergeFailure(confirmed, repositoryId, prNumber, result.Message ?? "The merge could not be completed."));
                     return;
                 }
 
+                isMerged = true;
                 job.ReportProgress("Merged 1 of 1 pull requests…");
                 SafeInvoke(() =>
                 {
-                    _mergePrModal = new MergePullRequestModalState();
-                    ClearRepositoryError(repositoryId);
+                    if (IsMergeDialogOf(repositoryId, prNumber))
+                        _mergePrModal = new MergePullRequestModalState();
+                    ClearRepositoryError(jobContextId, repositoryId);
                     ToastService.Show($"Merged pull request #{prNumber}.");
-                    if (_bulkMergeModal.DrillInRepositoryId == repositoryId)
+                    if (IsDrillInOf(jobContextId, repositoryId))
                     {
                         ReflectBulkMergeDrillInResult(repositoryId, BulkMergeRowStatus.Merged);
                         if (!returnToDefault)
@@ -519,19 +547,22 @@ public sealed partial class WorkspaceRepositories
                 {
                     SafeInvoke(() =>
                     {
-                        if (_bulkMergeModal.DrillInRepositoryId == repositoryId)
+                        if (IsDrillInOf(jobContextId, repositoryId))
                             ReflectBulkMergeDrillInResult(repositoryId, BulkMergeRowStatus.ReturningToDefault);
                     });
 
                     var syncResult = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, UnattendedReturnToDefaultResult>(
                         svc => svc.ReturnToDefaultAsync(WorkspaceId, jobContextId, [repositoryId], job.ToOperationProgress(), ct));
 
+                    if (!syncResult.Completed && syncResult.AbortReason != null)
+                        SayFailed(confirmedReturn, repositoryId, syncResult.AbortReason);
+                    else
+                        SayWarnings(confirmedReturn, ReturnedWithWarnings, syncResult.Warnings, repositoryId: repositoryId);
                     SafeInvoke(() =>
                     {
-                        var isBulkMergeDrillIn = _bulkMergeModal.DrillInRepositoryId == repositoryId;
+                        var isBulkMergeDrillIn = IsDrillInOf(jobContextId, repositoryId);
                         if (!syncResult.Completed && syncResult.AbortReason != null)
                         {
-                            SetRepositoryError(repositoryId, syncResult.AbortReason);
                             if (isBulkMergeDrillIn)
                                 ReflectBulkMergeDrillInResult(repositoryId, BulkMergeRowStatus.ReturnFailed, syncResult.AbortReason);
                         }
@@ -540,10 +571,8 @@ public sealed partial class WorkspaceRepositories
                             ReflectBulkMergeDrillInResult(repositoryId, BulkMergeRowStatus.ReturnedToDefault);
                         }
 
-                        // Returned, but the branch could not be deleted: say so. Otherwise name a repository that was left out.
-                        if (syncResult.Completed && ReturnToDefaultWarnings.Summarize(syncResult.Warnings) is { } returnWarning)
-                            ToastService.ShowWarning(returnWarning);
-                        else if (syncResult.Completed && RepositorySkipSummary.Describe(syncResult.Skipped) is { } returnSkipped)
+                        // Without a warning, name a repository that was left out.
+                        if (syncResult is { Completed: true, Warnings.Count: 0 } && RepositorySkipSummary.Describe(syncResult.Skipped) is { } returnSkipped)
                             ToastService.Show(returnSkipped);
 
                         if (isBulkMergeDrillIn)
@@ -563,7 +592,8 @@ public sealed partial class WorkspaceRepositories
                 // ever interrupts the optional return-to-default step, never a half-completed merge.
                 SafeInvoke(() =>
                 {
-                    _mergePrModal = _mergePrModal with { IsMerging = false };
+                    if (IsMergeDialogOf(repositoryId, prNumber))
+                        _mergePrModal = _mergePrModal with { IsMerging = false };
                     StateHasChanged();
                 });
                 throw;
@@ -573,7 +603,19 @@ public sealed partial class WorkspaceRepositories
             NeedsWorker = false,
             RefreshOnSuccess = false,
             CancelToast = "Merge cancelled.",
-            OnError = ex => Logger.LogError(ex, "Merge pull request job failed for repo {RepositoryId}, PR #{PrNumber}", repositoryId, prNumber)
+            OnNotRun = () =>
+            {
+                if (IsMergeDialogOf(repositoryId, prNumber))
+                    _mergePrModal = _mergePrModal with { IsMerging = false };
+                StateHasChanged();
+            },
+            OnError = ex =>
+            {
+                Logger.LogError(ex, "Merge pull request job failed for repo {RepositoryId}, PR #{PrNumber}", repositoryId, prNumber);
+                // The merge reports its own failure; what is left is the return after it.
+                if (isMerged && returnToDefault)
+                    SayFailed(confirmedReturn, repositoryId, ex.Message);
+            }
         });
 
         return Task.CompletedTask;
@@ -582,6 +624,8 @@ public sealed partial class WorkspaceRepositories
     private sealed record MergePullRequestModalState
     {
         public bool IsVisible { get; init; }
+        /// <summary>The context whose checkout the dialog describes.</summary>
+        public WorkspaceFeatureContextId ContextId { get; init; }
         public int RepositoryId { get; init; }
         public string? RepositoryName { get; init; }
         public int PrNumber { get; init; }

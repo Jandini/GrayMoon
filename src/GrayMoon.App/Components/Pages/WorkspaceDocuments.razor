@@ -354,6 +354,7 @@
                             <div class="git-diff-markdown-loading text-muted">Loading document...</div>
                         }
                         <MarkdownDiffViewer @ref="_viewer"
+                                            IsolateDiagrams="false"
                                             FileName="@_current?.Name"
                                             FilePath="@_current?.RelativePath"
                                             SideLabel="@SideLabel"

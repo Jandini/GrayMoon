@@ -11,6 +11,35 @@ internal sealed class InspectWorktreeWorkerResponse
     [JsonPropertyName("exists")]
     public bool Exists { get; set; }
 
+    /// <summary>Whether Git lists the folder as a worktree of the repository. Null from a Worker that does not say.</summary>
+    [JsonPropertyName("isRegistered")]
+    public bool? IsRegistered { get; set; }
+
+    /// <summary>
+    /// True for a folder Git no longer knows as a worktree. What was read in it says nothing then: Git answers from
+    /// whatever repository is around the folder, or not at all.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsUnregisteredFolder => Exists && IsRegistered == false;
+
+    /// <summary>
+    /// For such a folder: true when it is a leftover of GrayMoon's own recorded removal or has no files, false when nobody knows
+    /// what it holds, null while it is being removed right now.
+    /// </summary>
+    [JsonPropertyName("isRemovalLeftover")]
+    public bool? IsRemovalLeftover { get; set; }
+
+    /// <summary>
+    /// Whether a registered worktree is complete. Registered alone says only that Git has an entry for the path, also after a
+    /// create that was cut off or when the folder was deleted. Null when Git could not read it, or from an older Worker.
+    /// </summary>
+    [JsonPropertyName("isFinished")]
+    public bool? IsFinished { get; set; }
+
+    /// <summary>The changes behind the fingerprint, by name. Null when they are not known: an older Worker, no fingerprint asked for, or a state that could not be read.</summary>
+    [JsonPropertyName("uncommitted")]
+    public GrayMoon.Application.Features.UncommittedChanges? Uncommitted { get; set; }
+
     /// <summary>Full sha of HEAD, or null when it could not be read.</summary>
     [JsonPropertyName("headSha")]
     public string? HeadSha { get; set; }
@@ -44,7 +73,7 @@ internal sealed class InspectWorktreeWorkerResponse
     [JsonPropertyName("conflictCount")]
     public int? ConflictCount { get; set; }
 
-    /// <summary>True while a merge, rebase or cherry-pick is unfinished in the worktree; null when it could not be read.</summary>
+    /// <summary>True while a merge, rebase, cherry-pick, revert or bisect is unfinished in the worktree; null when it could not be read.</summary>
     [JsonPropertyName("hasOperationInProgress")]
     public bool? HasOperationInProgress { get; set; }
 
@@ -60,9 +89,20 @@ internal sealed class InspectWorktreeWorkerResponse
     [JsonPropertyName("aheadOfDefault")]
     public int? AheadOfDefault { get; set; }
 
-    /// <summary>Null on success; otherwise a short description of what could not be determined.</summary>
+    /// <summary>The uncommitted changes in one opaque value, when they were asked for and could be read. A forced removal sends it back.</summary>
+    [JsonPropertyName("workingTreeFingerprint")]
+    public string? WorkingTreeFingerprint { get; set; }
+
+    /// <summary>
+    /// Null on success; otherwise a short description of what could not be determined. The counts are still right when only
+    /// the fingerprint is missing (<see cref="HasStatus"/>).
+    /// </summary>
     [JsonPropertyName("error")]
     public string? Error { get; set; }
+
+    /// <summary>Whether the changes of an existing worktree were read, with or without a fingerprint.</summary>
+    [JsonIgnore]
+    public bool HasStatus => string.IsNullOrWhiteSpace(Error) || (Exists && IsDirty is not null);
 
     /// <summary>
     /// True when HEAD is contained in a remote-tracking branch. Reported only when the branch has no upstream or HEAD

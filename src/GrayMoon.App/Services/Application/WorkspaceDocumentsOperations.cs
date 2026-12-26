@@ -6,6 +6,7 @@ using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Documents;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,7 @@ namespace GrayMoon.App.Services.Application;
 /// <summary>
 /// Documents: the catalog and the files come from the Worker (three commands on a context root), the Git layer from
 /// the stored Git Changes projection of the context. Nothing here runs git, starts a watcher or writes the App
-/// database. Each call creates its own short-lived <see cref="AppDbContext"/>.
+/// database. Only a scan writes: the Worker's index file below the context root. Each call creates its own short-lived <see cref="AppDbContext"/>.
 /// </summary>
 public sealed class WorkspaceDocumentsOperations(
     IWorkerBridge workerBridge,
@@ -22,6 +23,7 @@ public sealed class WorkspaceDocumentsOperations(
     IDbContextFactory<AppDbContext> dbContextFactory,
     IGitChangesWorkerClient gitChangesWorkerClient,
     IGitChangesWorkspaceScanner gitChangesScanner,
+    IWorkspaceOperationLock operationLock,
     ILogger<WorkspaceDocumentsOperations> logger) : IWorkspaceDocumentsOperations
 {
     /// <summary>Rows asked for per catalog page. The Worker caps it at the same number.</summary>
@@ -102,6 +104,11 @@ public sealed class WorkspaceDocumentsOperations(
         if (workerBridge.GetUnavailableReason() is { } unavailable)
             return FailedScan(DocumentStates.Unavailable, unavailable);
 
+        // The scan writes its index into the folder of the Feature, without a lock.
+        if (!operationLock.TryEnterContextUse(contextId, "Scanning documents...", out var use))
+            return FailedScan(DocumentStates.RemovalInProgress, AdmissionRefusals.ContextRemovingText);
+
+        using var _ = use;
         var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
         WorkerCommandResponse response;
         // Progress lines only keep the command alive; they are not a command log for an overlay terminal.

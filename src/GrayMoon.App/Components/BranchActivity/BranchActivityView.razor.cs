@@ -1,0 +1,368 @@
+using GrayMoon.App.Services.BranchActivity;
+using GrayMoon.App.Services.Ui;
+using GrayMoon.Application.Features;
+using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
+
+namespace GrayMoon.App.Components.BranchActivity;
+
+/// <summary>
+/// Branch Activity of one context. The map runs in the browser (<c>activity-host.js</c>) and reports what this component shows around it.
+/// The page opens the context in <see cref="BranchActivityBridge"/> and says there whether Activity is in view; this component listens to the bridge itself,
+/// loads newer commits, and tells it which commits were seen. A change of <see cref="ContextId"/> starts another map.
+/// </summary>
+/// <remarks>The scripts of <c>wwwroot/js/activity</c> have to be in the page, not prerendered: model, layout, scene, camera, playback, state, renderer, host.</remarks>
+public sealed partial class BranchActivityView(
+    IJSRuntime js, BranchActivityBridge bridge, WorkerNoticeService workerNotice, ILogger<BranchActivityView> logger) : IAsyncDisposable
+{
+    private const int MostNames = 8;
+
+    [Parameter, EditorRequired] public int WorkspaceId { get; set; }
+    [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
+
+    /// <summary>
+    /// False while the page shows something else in place of the map and keeps it, for example the review of a moment. Nothing is loaded or drawn then, and
+    /// everything is as it was afterwards. The page hides the element around this component.
+    /// </summary>
+    [Parameter] public bool IsShown { get; set; } = true;
+
+    /// <summary>The text of the search box of the page. Empty ends the search, and the map goes back to where it was before it.</summary>
+    [Parameter] public string SearchText { get; set; } = "";
+
+    /// <summary>What was found, when it changed; null when there is no search. For the count and the previous and next buttons of the page.</summary>
+    [Parameter] public EventCallback<BranchActivitySearch?> OnSearchChanged { get; set; }
+
+    /// <summary>The person pressed the key of the search: the page gives the focus to its box.</summary>
+    [Parameter] public EventCallback OnSearchRequested { get; set; }
+
+    /// <summary>The person did something here on purpose. Said at least once for a map, and not for what only passes over it.</summary>
+    [Parameter] public EventCallback OnUsed { get; set; }
+
+    /// <summary>"Review": the page opens the read-only Changes and sets <see cref="IsShown"/> to false. The playback is paused already.</summary>
+    [Parameter] public EventCallback<BranchActivityReview> OnReviewRequested { get; set; }
+
+    private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
+    private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
+    private ElementReference _root;
+    private BranchActivityTimeline? _timeline;
+    private BranchActivityReport _report = new();
+    private BranchActivityStatus? _status;
+    private BranchActivityStatus? _latest; // of whatever context the bridge spoke last
+    private BranchActivityScript? _script;
+    private IJSObjectReference? _timelineModule;
+    private DotNetObjectReference<BranchActivityView>? _self;
+    private IDisposable? _subscription;
+    private (int, WorkspaceFeatureContextId)? _context;
+    private int _mapNumber;
+    private int _startedNumber = -1;
+    private (int Number, WorkspaceFeatureContextId ContextId)? _ending; // a map that is ending has a last word
+    private string? _startError;
+    private string? _refreshError;
+    private bool _showsOutline;
+    private bool _listsCommits;
+    private bool _hasNews;
+    private bool _isShownThere = true;
+    private string _searchThere = "";
+    private bool _isDisposed;
+
+    private bool IsOpen => _report.Phase is BranchActivityPhase.Open;
+
+    /// <summary>The map is on its way. One that could not start is not, whatever the last report says.</summary>
+    private bool IsWaiting => _startError is null && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
+
+    /// <summary>The panel is there, or comes as soon as the data is loaded: its place is kept then, so that the map does not change its size at once.</summary>
+    private bool HasPanel => _report.IsInspectorOpen && _report.Phase is BranchActivityPhase.Open or BranchActivityPhase.Loading;
+
+    /// <summary>One failed repository is said where it is; when it is all of them the page has nothing else to show.</summary>
+    private bool HasFailedCompletely => IsOpen && _report.RepositoryCount > 0 && _status is { Repositories.Count: > 0 } status && status.Repositories.All(r => r.State == "Failed");
+
+    private bool HasStrips => _startError is not null || _report.RendererError is not null || _report.LoadError is not null || _refreshError is not null
+        || _status is { IsReadFailed: true } || HasFailedCompletely || _report.Notice is not null;
+
+    private string? NoticeText => _report.Notice switch
+    {
+        "earlier" => "The commit you were at is no longer on the branch. This is the last one before it.",
+        "end" => "The commit you were at is no longer on the branch. This is the newest one.",
+        "rewritten" => "The commit you were at is no longer on the branch: its history was rewritten. This is the last one before it.",
+        _ => null,
+    };
+
+    private string WaitingTitle => _status?.Monitoring switch
+    {
+        BranchActivityMonitoring.Paused => "GrayMoon is creating or removing these folders",
+        // That the Worker is away is said by its card.
+        BranchActivityMonitoring.WorkerAway => "Not read yet",
+        _ => "Reading the history of " + BranchActivityText.Count(_report.WaitingFor.Count, "repository", "repositories"),
+    };
+
+    private static string Bool(bool value) => value ? "true" : "false";
+
+    protected override void OnInitialized() => _subscription = bridge.Subscribe(InvokeAsync, OnUpdateAsync);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var context = (WorkspaceId, ContextId);
+        if (_context != context)
+        {
+            var before = _context;
+            _context = context;
+            var ending = before is { } old ? EndMapAsync(old.Item2) : Task.CompletedTask;
+            // The bridge can have been told of the context before this component was.
+            _status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
+            await ending;
+        }
+
+        await TellAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_startedNumber == _mapNumber || _isDisposed)
+            return;
+        _startedNumber = _mapNumber;
+        await StartMapAsync(_mapNumber);
+    }
+
+    private async Task StartMapAsync(int number)
+    {
+        BranchActivityScript? script = null;
+        try
+        {
+            _timelineModule ??= await js.InvokeAsync<IJSObjectReference>("import", "./Components/BranchActivity/BranchActivityTimeline.razor.js");
+            if (_isDisposed)
+            {
+                await ReleaseModuleAsync();
+                return;
+            }
+
+            if (number != _mapNumber)
+                return;
+            _self ??= DotNetObjectReference.Create(this);
+            script = new BranchActivityScript(
+                await js.InvokeAsync<IJSObjectReference>("grayMoonActivity.host.mount", _root, new
+                {
+                    workspaceId = WorkspaceId,
+                    contextId = ContextId.Value,
+                    visit = _visit,
+                    calls = _self,
+                    number,
+                    timeline = _timelineModule,
+                    timelineElement = _timeline!.Element,
+                }),
+                logger);
+        }
+        catch (Exception ex) when (BranchActivityScript.IsGone(ex))
+        {
+            logger.LogDebug(ex, "Branch Activity: the browser went away while the map started");
+            return;
+        }
+        catch (JSException ex)
+        {
+            logger.LogError(ex, "Branch Activity could not start the map");
+            if (number != _mapNumber || _isDisposed)
+                return;
+            _startError = "A script of this page is missing or failed. Reload the page if it happens again.";
+            StateHasChanged();
+            return;
+        }
+
+        if (_isDisposed || number != _mapNumber)
+        {
+            await script.DisposeAsync(); // The page went on while it started.
+            return;
+        }
+
+        _script = script;
+        (_isShownThere, _searchThere) = (true, "");
+        if (_status is { } status)
+            await TellPendingAsync(status);
+        if (_hasNews)
+            await RunAsync("load");
+        await TellAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>Ends this map. The next render has new elements, and another map starts in them.</summary>
+    private async Task EndMapAsync(WorkspaceFeatureContextId contextId)
+    {
+        var (script, number, hadSearch) = (_script, _mapNumber, _report.Search is not null);
+        _script = null;
+        _mapNumber++;
+        _report = new BranchActivityReport();
+        _status = null;
+        _startError = _refreshError = null;
+        _hasNews = false;
+        await EndScriptAsync(script, number, contextId, hadSearch);
+    }
+
+    /// <summary>What was found belongs to the map that ends, and so does the last word about what was seen.</summary>
+    private async Task EndScriptAsync(BranchActivityScript? script, int number, WorkspaceFeatureContextId contextId, bool hadSearch)
+    {
+        // Said before the wait: when the script has ended, the next map can have a search of its own.
+        var telling = hadSearch ? OnSearchChanged.InvokeAsync(null) : Task.CompletedTask;
+        if (script is not null)
+        {
+            _ending = (number, contextId);
+            await script.DisposeAsync();
+            if (_ending?.Number == number)
+                _ending = null;
+        }
+
+        await telling;
+    }
+
+    private async Task RestartAsync()
+    {
+        var status = _status;
+        var ending = EndMapAsync(ContextId);
+        _status = status;
+        await ending;
+    }
+
+    private bool IsOfThisContext(BranchActivityStatus status) => status.WorkspaceId == WorkspaceId && status.ContextId == ContextId.Value;
+
+    /// <summary>Passes on the parameters that are for the script.</summary>
+    private async Task TellAsync()
+    {
+        if (_script is null)
+            return;
+        if (_isShownThere != IsShown)
+        {
+            _isShownThere = IsShown;
+            await RunAsync("setShown", IsShown);
+        }
+
+        var text = SearchText.Trim();
+        if (_searchThere != text)
+        {
+            _searchThere = text;
+            await RunAsync("search", text);
+        }
+    }
+
+    private Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
+
+    private Task TryAgainAsync() => RunAsync("tryAgain");
+
+    private Task ShowOutlineAsync()
+    {
+        _showsOutline = true;
+        return _report.IsInspectorOpen ? Task.CompletedTask : RunAsync("setInspectorOpen", true);
+    }
+
+    /// <summary>The next result of the search, or the one before.</summary>
+    public Task ShowNextResultAsync() => RunAsync("stepResult", 1);
+
+    /// <inheritdoc cref="ShowNextResultAsync"/>
+    public Task ShowPreviousResultAsync() => RunAsync("stepResult", -1);
+
+    /// <summary>Checks the histories against the checkouts, for the Refresh of the page too. One repository, or all of them.</summary>
+    public async Task RefreshAsync(int? repositoryId = null)
+    {
+        if (workerNotice.RefuseIfUnavailable())
+            return;
+        // The page can go on to another context while this is on its way.
+        var (number, contextId) = (_mapNumber, ContextId);
+        _refreshError = null;
+        try
+        {
+            await bridge.RefreshAsync(repositoryId is { } id ? [id] : null);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Branch Activity could not refresh the histories of context {ContextId}", contextId);
+            if (number == _mapNumber && !_isDisposed)
+                _refreshError = "The log has the reason.";
+        }
+
+        if (!_isDisposed)
+            StateHasChanged();
+    }
+
+    private async Task OnUpdateAsync(BranchActivityUpdate update)
+    {
+        if (_isDisposed)
+            return;
+        _latest = update.Status;
+        if (!IsOfThisContext(update.Status))
+            return;
+        _status = update.Status;
+        StateHasChanged();
+        if (_script is null)
+        {
+            // The map loads what is there when it starts; this can have come after that.
+            _hasNews |= update.HistoryChanged && _startedNumber == _mapNumber;
+            return;
+        }
+
+        await TellPendingAsync(update.Status);
+        if (update.HistoryChanged)
+            await RunAsync("load");
+    }
+
+    private Task TellPendingAsync(BranchActivityStatus status) =>
+        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount }).ToList());
+
+    // Calls of the script. A map that ended can still have one on its way: it has another number.
+
+    [JSInvokable]
+    public async Task OnReport(int number, BranchActivityReport report)
+    {
+        if (_isDisposed || number != _mapNumber)
+            return;
+        var before = _report.Search;
+        _report = report;
+        StateHasChanged();
+        var isSame = before is null || report.Search is null
+            ? before == report.Search
+            : (before.Text, before.Total, before.Index) == (report.Search.Text, report.Search.Total, report.Search.Index);
+        if (!isSame)
+            await OnSearchChanged.InvokeAsync(report.Search);
+    }
+
+    [JSInvokable]
+    public Task OnReview(int number, BranchActivityReview review) =>
+        _isDisposed || number != _mapNumber ? Task.CompletedTask : OnReviewRequested.InvokeAsync(review);
+
+    [JSInvokable]
+    public Task OnFocusSearch(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnSearchRequested.InvokeAsync();
+
+    [JSInvokable("OnUsed")]
+    public Task OnUsedAsync(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnUsed.InvokeAsync();
+
+    [JSInvokable]
+    public void OnLastSeen(int number, IReadOnlyList<BranchActivityLastSeen> lastSeen)
+    {
+        if (_ending is { } ending && number == ending.Number)
+            bridge.SetLastSeen(ending.ContextId, lastSeen);
+        else if (!_isDisposed && number == _mapNumber)
+            bridge.SetLastSeen(ContextId, lastSeen);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_isDisposed)
+            return;
+        _isDisposed = true;
+        _subscription?.Dispose();
+        await EndScriptAsync(_script, _mapNumber, ContextId, _report.Search is not null);
+        await ReleaseModuleAsync();
+        _self?.Dispose();
+    }
+
+    private async Task ReleaseModuleAsync()
+    {
+        var module = _timelineModule;
+        _timelineModule = null;
+        if (module is null)
+            return;
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (BranchActivityScript.IsGone(ex) || ex is JSException)
+        {
+            logger.LogDebug(ex, "Branch Activity: the browser could not release the script of the timeline");
+        }
+    }
+}

@@ -90,21 +90,27 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         Operations.Changed += OnOperationChanged;
     }
 
-    private async Task ResolveSelectedContextAsync()
+    /// <summary>False when another context was chosen while this one was resolved; that choice loads the grid.</summary>
+    private async Task<bool> ResolveSelectedContextAsync()
     {
+        var asked = ++_contextAsked;
         try
         {
             var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
+            if (!IsNewestChoice(asked))
+                return false;
             ApplySelectedContext(info);
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Failed to resolve Feature context for workspace {WorkspaceId}", WorkspaceId);
             var special = await FeatureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId);
-            _selectedContextId = special;
-            _isFeatureContext = false;
-            _isReadOnlyContext = false;
+            if (!IsNewestChoice(asked))
+                return false;
+            ApplySelectedContext(special, isFeature: false, isReadOnly: false, featureName: null);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -117,14 +123,6 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
     private WorkspaceFeatureContextId RequireSelectedContextId()
         => _selectedContextId
            ?? throw new InvalidOperationException("Workspace Feature context is not resolved for this page.");
-
-    private void ApplySelectedContext(WorkspaceFeatureContextInfo info)
-    {
-        _selectedContextId = info.ContextId;
-        _isFeatureContext = !info.IsSpecialWorkspace;
-        _isReadOnlyContext = FeatureSelectorPresentation.IsReadOnlyContext(info);
-        _selectedFeatureName = info.IsSpecialWorkspace ? null : info.FeatureName;
-    }
 
     /// <summary>
     /// The branch the Switch Branch dialog's repository is expected to be on in the viewed Feature:
@@ -160,9 +158,16 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
                 hasRecordedState: !string.IsNullOrEmpty(link.HeadCommit),
                 isReferenceSnapshot: link.IsReferenceSnapshot);
 
-    private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
+    /// <summary>A choice in the context bar, which has stored it.</summary>
+    private Task TakeStoredContextAsync(WorkspaceFeatureContextId contextId) => SelectContextAsync(contextId, isStored: true);
+
+    private Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId) => SelectContextAsync(contextId, isStored: false);
+
+    private async Task SelectContextAsync(WorkspaceFeatureContextId contextId, bool isStored)
     {
+        var asked = ++_contextAsked;
         WorkspaceFeatureContextInfo info;
+        var isGone = false;
         try
         {
             info = await FeatureContextResolver.GetRequiredAsync(contextId, WorkspaceId);
@@ -173,30 +178,40 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
             // this Feature). Fall back to the special Workspace context instead of letting the resolver's
             // exception bubble up and tear down the circuit.
             Logger.LogWarning(ex, "Selected context {ContextId} could not be resolved for workspace {WorkspaceId}; falling back to Workspace.", contextId.Value, WorkspaceId);
+            if (!IsNewestChoice(asked))
+                return;
+            isGone = true;
             ToastService.Show("That Feature no longer exists. Switched back to Workspace.");
             info = await FeatureContextResolver.GetRequiredAsync(
                 await FeatureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId),
                 WorkspaceId);
-            var fallbackPath = new Uri(NavigationManager.Uri).GetLeftPart(UriPartial.Path);
-            NavigationManager.NavigateTo(fallbackPath, replace: true);
         }
+
+        if (!IsNewestChoice(asked))
+            return;
 
         ApplySelectedContext(info);
         _boundContextQuery = BoundContextQueryFromSelection();
-        Interlocked.Increment(ref _contextGeneration);
+        var chosen = ShownContext;
+        if (isGone)
+        {
+            _errors.Remove(contextId);
+            NavigationManager.NavigateTo(new Uri(NavigationManager.Uri).GetLeftPart(UriPartial.Path), replace: true);
+        }
+
         // A refresh still waiting belongs to the context being left; the load below replaces it.
         CancelPendingGridRefresh();
-        ClearRepositoryErrors();
         ApplyStoredOperationOutcome();
         // Drop Feature/Workspace rows immediately so the selector label and grid cannot disagree
         // while LoadWorkspaceAsync is still queued (InvokeAsync runs after the current turn).
         // Keep header action flags so Branch/Create PR does not flash during the reload.
         ClearGridState(clearHeaderState: false);
         isInitialLoading = true;
-        await SelectedFeatureContextService.SetSelectedAsync(WorkspaceId, info.ContextId);
+        if (!isStored || isGone)
+            await SelectedFeatureContextService.SetSelectedAsync(WorkspaceId, info.ContextId);
         await InvokeAsync(async () =>
         {
-            if (_disposed) return;
+            if (!IsShown(chosen)) return;
             LogGridLoad("context selected");
             await LoadWorkspaceAsync();
             ApplySyncStateFromLoadedItems();
@@ -206,35 +221,23 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
 
     /// <summary>
     /// Applies a URL <c>?context=</c> change that was not already handled by
-    /// <see cref="OnSelectedContextChangedAsync"/> (browser back/forward, or the selector's
+    /// <see cref="TakeStoredContextAsync"/> (browser back/forward, or the selector's
     /// <c>NavigateTo</c> after the EventCallback). Empty query means Workspace - do not revive a
     /// stored Feature preference or the grid stays on Feature branches after switching away.
     /// </summary>
     private async Task SyncContextFromQueryAsync()
     {
-        WorkspaceFeatureContextId desired;
-        try
-        {
-            if (ContextQuery is int q && q > 0)
-            {
-                var info = await FeatureContextResolver.GetRequiredAsync(new WorkspaceFeatureContextId(q), WorkspaceId);
-                desired = info.ContextId;
-            }
-            else
-            {
-                desired = await FeatureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Failed to sync context from query for workspace {WorkspaceId}", WorkspaceId);
-            desired = await FeatureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId);
-        }
-
-        if (_selectedContextId is { } current && current.Value == desired.Value)
+        var asked = ++_contextAsked;
+        var query = ContextQuery;
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, query, BoundContextQueryFromSelection(), () => IsNewestChoice(asked));
+        if (info is null)
             return;
 
-        await OnSelectedContextChangedAsync(desired);
+        // The address named a Feature that is gone.
+        if (query is > 0 && query != info.ContextId.Value)
+            _errors.Remove(new WorkspaceFeatureContextId(query.Value));
+        if (IsNewestChoice(asked) && _selectedContextId != info.ContextId)
+            await TakeStoredContextAsync(info.ContextId);
     }
 
     private Task OnRemoveFeatureAsync()
@@ -308,19 +311,25 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
 
     private async Task OnFeatureStatusChangedAsync()
     {
-        if (_selectedContextId is { } selected)
+        var shown = ShownContext;
+        if (shown.Id is { } selected)
         {
             try
             {
-                ApplySelectedContext(await FeatureContextResolver.GetRequiredAsync(selected, WorkspaceId));
+                var info = await FeatureContextResolver.GetRequiredAsync(selected, WorkspaceId);
+                if (!IsShown(shown))
+                    return;
+                ApplySelectedContext(info);
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("was not found", StringComparison.Ordinal))
             {
                 // The Feature was rolled back: leave it the same way Remove does.
                 var special = await FeatureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId);
+                if (!IsShown(shown))
+                    return;
                 await OnSelectedContextChangedAsync(special);
-                var path = new Uri(NavigationManager.Uri).GetLeftPart(UriPartial.Path);
-                NavigationManager.NavigateTo(path, replace: true);
+                if (!_disposed && _selectedContextId == special)
+                    NavigationManager.NavigateTo(new Uri(NavigationManager.Uri).GetLeftPart(UriPartial.Path), replace: true);
                 return;
             }
         }
@@ -347,7 +356,8 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         // Select first, navigate second (the order of WorkspaceContextBar.SelectContextAsync): the page instance
         // survives the navigation, and its parameter update must find the context already bound, or it loads again.
         await OnSelectedContextChangedAsync(leave.Workspace!.ContextId);
-        NavigationManager.NavigateTo(leave.Path, replace: true);
+        if (!_disposed && _selectedContextId == leave.Workspace.ContextId)
+            NavigationManager.NavigateTo(leave.Path, replace: true);
     }
 
     /// <summary>Reads the saved tbody scroll offset for the current WorkspaceId from sessionStorage, consumed by the next ResetAndLoadFromTopAsync(restoreScroll: true) call. Best-effort: malformed or missing storage falls back to no restore (top of grid), matching current behavior.</summary>
@@ -415,7 +425,8 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
             FeatureFolderCleanup.RequestSweep(WorkspaceId);
             // graymoon.local.json may have been edited or pulled while the page was closed.
             GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestHooks.ReconcileLocalSettingsInBackground(ServiceScopeFactory, Logger, WorkspaceId);
-            errorMessage = null;
+            _loadError = null;
+            _errors.Clear();
             hasLoadedOnce = false;
             // Drop the previous workspace name so the selector shows a placeholder until the new
             // header is read â€” never the generic "Workspace" fallback.
@@ -432,20 +443,29 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
 
         // Header first so WorkspaceName is ready before the feature selector resolves its options.
         await LoadWorkspaceHeaderAsync();
-        await ResolveSelectedContextAsync();
+        if (!await ResolveSelectedContextAsync())
+        {
+            await LoadClientPreferencesAsync();
+            return;
+        }
+
         _boundContextQuery = BoundContextQueryFromSelection();
+        var context = ShownContext;
         await LoadClientPreferencesAsync();
         await LoadPendingRestoreScrollTopAsync();
+        if (!IsShown(context))
+            return;
         if (workspace == null)
         {
             isInitialLoading = false;
             return;
         }
 
+        var load = ++_gridLoads;
         try
         {
             isInitialLoading = true;
-            errorMessage = null;
+            _loadError = null;
             CancelBackgroundWork();
             _backgroundWorkCts = new CancellationTokenSource();
             LogGridLoad("page opened");
@@ -453,13 +473,12 @@ public sealed partial class WorkspaceRepositories : IAsyncDisposable, IDisposabl
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error loading workspace {WorkspaceId}", WorkspaceId);
-            SetPageError("Failed to load workspace. Please try again later.");
-            ClearGridState();
+            ShowLoadFailure(ex, load);
         }
         finally
         {
-            isInitialLoading = false;
+            if (load == _gridLoads)
+                isInitialLoading = false;
         }
 
         ApplySyncStateFromLoadedItems();

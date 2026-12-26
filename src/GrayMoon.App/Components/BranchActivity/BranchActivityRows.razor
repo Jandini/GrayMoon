@@ -1,0 +1,79 @@
+@typeparam TRow
+@* A list that stays in the browser, shown from its start and longer on request. *@
+@if (_part is { Total: 0 })
+{
+    <p class="branch-activity-panel__quiet">@EmptyText</p>
+}
+else if (_part is not null)
+{
+    <ul class="branch-activity-panel__list" aria-label="@Label">
+        @foreach (var row in _part.Rows)
+        {
+            <li>@RowTemplate(row)</li>
+        }
+    </ul>
+    @if (_part.Rows.Count < _part.Total)
+    {
+        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowMoreAsync">Show more (@((_part.Total - _part.Rows.Count).ToString("N0", System.Globalization.CultureInfo.InvariantCulture)))</button>
+    }
+}
+
+@code {
+    internal const int PageSize = 50;
+
+    /// <summary>What the list belongs to. For another one it begins at the start again.</summary>
+    [Parameter, EditorRequired] public string Subject { get; set; } = "";
+
+    /// <summary>Another text means that the rows can be other ones.</summary>
+    [Parameter] public string Version { get; set; } = "";
+
+    /// <summary>Returns the rows from an offset on, at most as many as asked for.</summary>
+    [Parameter, EditorRequired] public Func<int, int, Task<BranchActivityPart<TRow>>> Load { get; set; } = null!;
+
+    [Parameter, EditorRequired] public RenderFragment<TRow> RowTemplate { get; set; } = null!;
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string EmptyText { get; set; } = "";
+
+    private BranchActivityPart<TRow>? _part;
+    private (string Subject, string Version)? _shown;
+    private int _wanted = PageSize;
+    private int _load;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_shown == (Subject, Version))
+            return;
+        if (_shown?.Subject != Subject)
+        {
+            _wanted = PageSize;
+            _part = null;
+        }
+
+        _shown = (Subject, Version);
+        await ReadAsync();
+    }
+
+    private Task ShowMoreAsync()
+    {
+        _wanted += PageSize;
+        return ReadAsync();
+    }
+
+    private async Task ReadAsync()
+    {
+        var load = ++_load;
+        var rows = new List<TRow>();
+        int total;
+        do
+        {
+            var part = await Load(rows.Count, _wanted - rows.Count);
+            if (load != _load)
+                return; // A newer one is on its way.
+            rows.AddRange(part.Rows);
+            total = part.Rows.Count == 0 ? rows.Count : part.Total;
+        }
+        while (rows.Count < Math.Min(_wanted, total));
+
+        _part = new BranchActivityPart<TRow>(total, rows);
+    }
+}

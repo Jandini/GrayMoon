@@ -83,7 +83,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
     public async Task A_traversal_repository_name_never_writes_outside_the_workspace_folder()
     {
         // Before the check, ".." resolved to the folder above the workspace and the file was written there.
-        await Assert.ThrowsAsync<ArgumentException>(() => new WriteRepositoryFileCommand().ExecuteAsync(new WriteRepositoryFileRequest
+        await Assert.ThrowsAsync<ArgumentException>(() => new WriteRepositoryFileCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new WriteRepositoryFileRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",
@@ -106,7 +106,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
     private string Expand(string path) => path == "{ROOTED}" ? _outsideCsproj : path;
 
     private static SyncRepositoryDependenciesCommand SyncCommand() => new(
-        new CsProjFileService(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), NullLogger<CsProjFileService>.Instance),
+        new CsProjFileService(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance),
         NullLogger<SyncRepositoryDependenciesCommand>.Instance);
 
     private SyncRepositoryDependenciesRequest SyncRequest(params string[] projectPaths) => new()
@@ -231,7 +231,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
         var versionFile = Path.Combine(_outsideDir, "versions.env");
         await File.WriteAllTextAsync(versionFile, "VERSION=old\n");
 
-        var write = await new WriteRepositoryFileCommand().ExecuteAsync(new WriteRepositoryFileRequest
+        var write = await new WriteRepositoryFileCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new WriteRepositoryFileRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",
@@ -239,7 +239,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
             FilePath = "out/written.txt",
             Content = "x",
         });
-        var update = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var update = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",

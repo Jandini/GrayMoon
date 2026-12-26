@@ -180,7 +180,7 @@ internal static class McpMerge
 
     /// <summary>The Feature's removal at the end of a run, as the person reads it before approving: the same in a merge and a wrap.</summary>
     public static string RemovalText(string where) =>
-        $"{where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named.";
+        $"{where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named. {UncommittedChanges.IgnoredFilesNote}";
 
     /// <summary>What the run does to the checkouts, in the words the person and the agent read before the run.</summary>
     public static string Effects(bool isWorkspaceContext, bool usesDependencyLevels = true, bool removesFeature = false) =>
@@ -580,17 +580,21 @@ public sealed class MergeTool(
 
         if (With(FeatureRemovalRiskKinds.Uncommitted) is { Count: > 0 } uncommitted)
         {
-            // The review names the repositories; the stored state may know how many files.
-            string Count(string name) => plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name) is { } t ? $" ({t.UncommittedChanges})" : "";
+            // The review read the changes just now. The stored state is older and speaks only where the review could not name them.
+            string Count(string name) => ChangesOf(review, name) is { PathCount: > 0 } read ? $" ({read.PathCount})"
+                : plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name) is { } t ? $" ({t.UncommittedChanges})" : "";
+            string Files(string name) => ChangesOf(review, name) is { } read ? read.PathCount == 0 ? "no file is changed" : read.Describe()
+                : plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name && t.UncommittedPaths.Count > 0) is { } t ? WorkspaceMergeOperations.UncommittedPathsText(t.UncommittedChanges, t.UncommittedPaths)
+                : "not known";
             var notToCommit = With(FeatureRemovalRiskKinds.NotToCommit);
             var toCommit = uncommitted.Except(notToCommit).ToList();
             return McpResult.Refused("UncommittedChanges", McpNextAction.AskUser,
-                $"{string.Join(", ", uncommitted.Select(name => name + Count(name)))} {(uncommitted.Count == 1 ? "has" : "have")} uncommitted changes{(notToCommit.Count > 0 ? " or conflicts" : "")}. "
+                $"{string.Join(", ", uncommitted.Select(name => name + Count(name)))} {(uncommitted.Count == 1 ? "has" : "have")} uncommitted changes{(notToCommit.Count > 0 ? ", conflicts or an unfinished operation" : "")}. "
                 + "They would be lost with the Feature's worktree. "
-                + WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)
+                + $"Files: {string.Join("; ", uncommitted.Select(name => $"{name}: {Files(name)}"))}. {UncommittedChanges.IgnoredFilesNotListedNote} "
                 + "Ask the user before anything starts. "
                 + (toCommit.Count == 0 ? "" : $"In {string.Join(", ", toCommit)}: commit them (gm_changes_commit) and open a pull request (gm_pull_request_create) if they should be kept. ")
-                + (notToCommit.Count == 0 ? "" : $"In {string.Join(", ", notToCommit)}: do not commit (conflicts, or a repository that is read only or on a tag); ask the user what to do. ")
+                + (notToCommit.Count == 0 ? "" : $"In {string.Join(", ", notToCommit)}: do not commit (conflicts or an unfinished merge, rebase, revert or bisect, or a repository that is read only or on a tag); ask the user what to do. ")
                 + "Then plan again. Or a person removes the Feature in GrayMoon. Nothing was requested. "
                 + WorkspaceMergeOperations.OwnFilesNote,
                 new { Targets = TargetsOf(plan) });
@@ -604,6 +608,9 @@ public sealed class MergeTool(
         return McpResult.Refused("NeedsPullRequest", McpNextAction.FixArguments,
             $"{string.Join(". ", steps)}, then plan again. Nothing was requested.", new { Targets = TargetsOf(plan) });
     }
+
+    private static UncommittedChanges? ChangesOf(LeftoverFeaturePlan review, string repositoryName) =>
+        review.Risks.FirstOrDefault(r => r.RepositoryName == repositoryName)?.Changes;
 
     /// <summary>
     /// A Feature with no open and pushed pull request: one authorization for its removal alone when nothing can be lost,
@@ -622,16 +629,17 @@ public sealed class MergeTool(
             return (null, unfinished);
         if (!review.CanRemove)
         {
-            var files = plan.Uncommitted.Count == 0 ? "" : $" {WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted)}{WorkspaceMergeOperations.OwnFilesNote}";
+            var files = plan.Uncommitted.Count == 0 && (review.Kinds & FeatureRemovalRiskKinds.Uncommitted) == 0 ? ""
+                : $" {WorkspaceMergeOperations.UncommittedFiles(plan.Uncommitted.Where(t => ChangesOf(review, t.RepositoryName) is null))}{WorkspaceMergeOperations.OwnFilesNote}";
             return (null, McpResult.Refused("RemovalCouldLoseWork", McpNextAction.AskUser,
                 $"{nothingToMerge} The Feature is not removed, because that could lose work: {review.RiskText}. Nothing was requested. "
-                + $"Tell the user: work that should be merged first needs a commit and a pull request (gm_pull_request_create); otherwise a person removes the Feature in GrayMoon, from its menu.{files}",
+                + $"Tell the user: work that should be merged first needs a commit and a pull request (gm_pull_request_create); otherwise a person removes the Feature in GrayMoon, from its menu. {(files == "" ? UncommittedChanges.IgnoredFilesNote : UncommittedChanges.IgnoredFilesNotListedNote)}{files}",
                 new { Risks = review.Risks.Select(r => new { Repository = r.RepositoryName, r.Risks }), Targets = TargetsOf(plan) }));
         }
 
         var leftover = new LeftoverFeatureRemoval(review.DeletesRemoteBranches);
         var branches = leftover.DeleteRemoteBranches ? "its pushed branches are deleted on the remote" : "no branch is deleted on the remote";
-        var effects = $"The run only removes the Feature: its worktrees and local branches are deleted, and {branches}. It checks again first and keeps the whole Feature when anything could be lost.";
+        var effects = $"The run only removes the Feature: its worktrees and local branches are deleted, and {branches}. It checks again first and keeps the whole Feature when anything could be lost. {UncommittedChanges.IgnoredFilesNote}";
         var methods = new Dictionary<int, MergeMethod>();
         return (new Proposal([], methods, maxWaves, ReturnToDefault: false, Wrap: false, McpMerge.PlanLines(plan, leftover),
             $"Remove Feature {context.FeatureName} of {context.Workspace.Name}. No pull request is open, so nothing is merged. {effects}", new

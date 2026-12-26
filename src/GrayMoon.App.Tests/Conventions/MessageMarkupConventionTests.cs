@@ -88,7 +88,7 @@ public sealed class MessageMarkupConventionTests
             var text = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal);
             var methods = Regex.Split(text, "\n(?=    (?:private|internal|public|protected)[^\n]*\\()");
             offenders.AddRange(methods
-                .Where(method => method.Contains("JobService.StartJob(PageJobKey", StringComparison.Ordinal)
+                .Where(method => Regex.IsMatch(method, @"(?<!private void )StartStructuralJob\(|JobService\.StartJob\((?!PageJobKey, label, async)")
                                  && !method.Contains("WorkerNotice.RefuseIfUnavailable()", StringComparison.Ordinal))
                 .Select(method => $"{Path.GetFileName(file)}: {method.Split('\n')[0].Trim()}"));
         }

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -95,6 +96,72 @@ public sealed class AotWorkerSmokeTests
             var current = branches.GetProperty("data").GetProperty("currentBranch").GetString();
             Assert.False(string.IsNullOrWhiteSpace(current), branches.GetRawText());
             Assert.Contains(current, branches.GetProperty("data").GetProperty("localBranches").EnumerateArray().Select(b => b.GetString()));
+
+            // Branch Activity: refs, trees and contents in process, the log with the git CLI, nested records both ways.
+            var range = new { stickyAnchorSha = (string?)null };
+            var history = await Send(WorkerHubMethods.GetGitBranchHistory, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", range });
+            Assert.True(history.GetProperty("success").GetBoolean(), history.GetRawText());
+            var read = history.GetProperty("data").GetProperty("history");
+            var commit = Assert.Single(read.GetProperty("commits").EnumerateArray().ToList());
+            var sha = commit.GetProperty("sha").GetString();
+            Assert.Equal("README.md", commit.GetProperty("files")[0].GetProperty("path").GetString());
+            var known = await Send(WorkerHubMethods.GetGitBranchHistory, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", range = new { knownRangeKey = read.GetProperty("rangeKey").GetString() } });
+            Assert.True(known.GetProperty("data").GetProperty("history").GetProperty("notModified").GetBoolean(), known.GetRawText());
+            var comparison = await Send(WorkerHubMethods.CompareGitRevisions, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", toSha = sha });
+            Assert.Equal("README.md", comparison.GetProperty("data").GetProperty("comparison").GetProperty("files")[0].GetProperty("path").GetString());
+            var diff = await Send(WorkerHubMethods.GetGitRevisionFileDiff, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", toSha = sha, path = "README.md" });
+            Assert.Equal("x\n", diff.GetProperty("data").GetProperty("diff").GetProperty("document").GetProperty("modifiedContent").GetString());
+            var tree = await Send(WorkerHubMethods.GetGitRevisionTree, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", sha });
+            Assert.Equal("README.md", tree.GetProperty("data").GetProperty("page").GetProperty("entries")[0].GetProperty("name").GetString());
+            var file = await Send(WorkerHubMethods.GetGitRevisionFile, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", sha, path = "README.md" });
+            Assert.Equal("eAo=", file.GetProperty("data").GetProperty("contentBase64").GetString());
+
+            // A commit that is not there: the App tells it apart by its code.
+            var gone = await Send(WorkerHubMethods.CompareGitRevisions, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", toSha = new string('a', 40) });
+            Assert.False(gone.GetProperty("success").GetBoolean(), gone.GetRawText());
+            Assert.Equal(GitRevisionErrorCodes.CommitMissing, gone.GetProperty("data").GetProperty("errorCode").GetString());
+
+            // No index in this Workspace: the answer says so whether CodeGraph is installed here or not.
+            var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", kind = (int)CodeSymbolQueryKind.Search, text = "Main" });
+            Assert.True(symbols.GetProperty("success").GetBoolean(), symbols.GetRawText());
+            Assert.Contains((CodeSymbolOutcome)symbols.GetProperty("data").GetProperty("outcome").GetInt32(), new[] { CodeSymbolOutcome.NotInstalled, CodeSymbolOutcome.NotIndexed });
+
+            // What Remove Feature names before a discard: nested objects in a list, and a second process for the folder.
+            var repo = Path.Combine(root, "ws", "repo");
+            var notes = Path.Combine(repo, "notes");
+            Directory.CreateDirectory(notes);
+            File.WriteAllText(Path.Combine(notes, "a.txt"), "a");
+            File.WriteAllText(Path.Combine(notes, "b.txt"), "b");
+            var inspected = await Send("InspectWorktree", new { mainRepositoryPath = repo, worktreePath = repo, includeWorkingTreeFingerprint = true });
+            Assert.True(inspected.GetProperty("success").GetBoolean(), inspected.GetRawText());
+            Assert.False(string.IsNullOrEmpty(inspected.GetProperty("data").GetProperty("workingTreeFingerprint").GetString()), inspected.GetRawText());
+            var uncommitted = inspected.GetProperty("data").GetProperty("uncommitted");
+            Assert.Equal(2, uncommitted.GetProperty("pathCount").GetInt32());
+            var lost = Assert.Single(uncommitted.GetProperty("entries").EnumerateArray().ToList());
+            Assert.Equal("notes/", lost.GetProperty("path").GetString());
+            Assert.Equal("untrackedFolder", lost.GetProperty("kind").GetString());
+            Assert.Equal(2, lost.GetProperty("fileCount").GetInt32());
+            Directory.Delete(notes, recursive: true);
+
+            // A version update replaces an existing file (File.Replace on Windows). A plain move would lose the hidden attribute.
+            var versionFile = Path.Combine(root, "ws", "repo", "version.txt");
+            File.WriteAllText(versionFile, "name=x\r\nversion=1.0.0\r\n");
+            File.SetAttributes(versionFile, File.GetAttributes(versionFile) | FileAttributes.Hidden);
+            var versions = await Send("UpdateFileVersions", new
+            {
+                workspaceRoot = root,
+                workspaceName = "ws",
+                repositoryName = "repo",
+                filePath = "version.txt",
+                versionPattern = "version={@Pkg}",
+                tokenValues = new Dictionary<string, string> { ["@Pkg"] = "2.0.0" },
+            });
+            Assert.True(versions.GetProperty("success").GetBoolean(), versions.GetRawText());
+            Assert.Equal(1, versions.GetProperty("data").GetProperty("updatedCount").GetInt32());
+            Assert.Equal("name=x\r\nversion=2.0.0\r\n", File.ReadAllText(versionFile));
+            if (OperatingSystem.IsWindows())
+                Assert.True(File.GetAttributes(versionFile).HasFlag(FileAttributes.Hidden));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(versionFile)!, "*.graymoon-tmp"));
 
             // A response that reports failure must reach the hub as failed, with its message (ICommandOutcome).
             var checkout = await Send("CheckoutBranch", new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", branchName = "no-such-branch" });

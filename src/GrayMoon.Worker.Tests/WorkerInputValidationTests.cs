@@ -48,7 +48,7 @@ public sealed class FileVersionCommandPathValidationTests : IDisposable
     [MemberData(nameof(EscapingPaths))]
     public async Task UpdateFileVersions_never_writes_a_file_outside_the_repository(string path)
     {
-        var response = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var response = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",
@@ -101,7 +101,7 @@ public sealed class FileVersionCommandPathValidationTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         await File.WriteAllTextAsync(full, "VERSION=old\n");
 
-        var update = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var update = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",

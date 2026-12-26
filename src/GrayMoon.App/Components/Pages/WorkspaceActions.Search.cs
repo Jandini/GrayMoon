@@ -6,10 +6,13 @@ namespace GrayMoon.App.Components.Pages;
 
 public sealed partial class WorkspaceActions
 {
+    /// <summary>
+    /// Takes over a <c>?q=</c> once. An address without one says nothing about the filter: the page drops it from its address
+    /// when another context is chosen, and the filter stays.
+    /// </summary>
     private void ApplyIncomingSearchQuery()
     {
-        var incoming = SearchQuery ?? string.Empty;
-        if (string.Equals(incoming, _appliedSearchQuery, StringComparison.Ordinal))
+        if (SearchQuery is not { Length: > 0 } incoming || string.Equals(incoming, _appliedSearchQuery, StringComparison.Ordinal))
             return;
 
         _appliedSearchQuery = incoming;
@@ -136,6 +139,11 @@ public sealed partial class WorkspaceActions
             await WorkspaceRepository.UpdateExcludeAiWorkflowsAsync(WorkspaceId, exclude);
             workspace.ExcludeAiWorkflows = exclude;
             SyncSuccessFilterWithRunning();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Storing the filter for AI workflows failed for workspace {WorkspaceId}", WorkspaceId);
+            ToastService.ShowError("Could not store the filter for AI workflows.");
         }
         finally
         {

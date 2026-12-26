@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Models;
@@ -13,7 +14,10 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || !HasRepositories || IsJobRunning)
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         var repoIdsWithIncoming = allLinks
             .Where(wr =>
                 Allows(wr, RepositoryOperation.Pull)
@@ -60,14 +64,19 @@ public sealed partial class WorkspaceRepositories
         return false;
     }
 
-    private async Task SyncCommitsForLevelAsync(int? levelKey) =>
-        SyncCommitsForIds(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task SyncCommitsForLevelAsync(int? levelKey) => ForLevelAsync(levelKey, ids =>
+    {
+        SyncCommitsForIds(ids);
+        return Task.CompletedTask;
+    });
 
-    private async Task ReturnToDefaultForLevelAsync(int? levelKey) =>
-        await ReturnToDefaultForIdsAsync(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task ReturnToDefaultForLevelAsync(int? levelKey) => ForLevelAsync(levelKey, ReturnToDefaultForIdsAsync);
 
-    private async Task SyncLevelForLevelAsync(int? levelKey) =>
-        SyncRepositoriesForIds(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task SyncLevelForLevelAsync(int? levelKey) => ForLevelAsync(levelKey, ids =>
+    {
+        SyncRepositoriesForIds(ids);
+        return Task.CompletedTask;
+    });
 
     /// <summary>Header-menu "Sync Commits" over an explicit repository id set (Workspace / Repositories headers of a flat grid).</summary>
     private void SyncCommitsForIds(IReadOnlyList<int> repositoryIds) => ShowConfirmSyncCommitsLevel(repositoryIds.ToList());
@@ -103,14 +112,15 @@ public sealed partial class WorkspaceRepositories
         }
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Synchronizing commits...", async (job, ct) =>
+        var confirmed = ConfirmedPull([repositoryId]);
+        StartPageJob("Synchronizing commits...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(svc =>
                 svc.PullAsync(WorkspaceId, jobContextId, repositoryId, job.ToOperationProgress(), ct));
-            ApplyPullResult(result);
+            ApplyPullResult(confirmed, result);
             if (result.Success)
-                SafeInvoke(() => ClearRepositoryError(repositoryId));
-        }, new PageJobOptions { RefreshOnCancel = true });
+                SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
+        }, PullOptions(confirmed));
 
         return Task.CompletedTask;
     }
@@ -128,38 +138,56 @@ public sealed partial class WorkspaceRepositories
         }
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Synchronizing commits...", async (job, ct) =>
+        var confirmed = ConfirmedPull(repositoryIds);
+        StartPageJob("Synchronizing commits...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(svc =>
                 svc.PullLevelAsync(WorkspaceId, jobContextId, repositoryIds, job.ToOperationProgress(), ct));
-            ApplyPullResult(result);
+            ApplyPullResult(confirmed, result);
             SafeInvoke(() =>
             {
                 foreach (var id in repositoryIds)
                 {
                     if (result.RepoErrors is null || !result.RepoErrors.ContainsKey(id))
-                        ClearRepositoryError(id);
+                        ClearRepositoryError(jobContextId, id);
                 }
             });
-        }, new PageJobOptions { RefreshOnCancel = true });
+        }, PullOptions(confirmed));
 
         return Task.CompletedTask;
     }
 
-    private void ApplyPullResult(OperationResult result)
+    private ConfirmedWork ConfirmedPull(IReadOnlyCollection<int> repositoryIds)
+    {
+        var contextId = RequireSelectedContextId();
+        return ConfirmedIn((contextId, ShownContextName), "pull", "Commits were not synchronized", branch: null,
+            repositoryIds.Select(id => (id, TryGetLink(id)?.Repository?.RepositoryName)));
+    }
+
+    private PageJobOptions PullOptions(ConfirmedWork confirmed) => new()
+    {
+        RefreshOnCancel = true,
+        OnError = ex =>
+        {
+            Logger.LogError(ex, "Synchronizing commits failed for workspace {WorkspaceId}", WorkspaceId);
+            SayFailed(confirmed, "An error occurred while synchronizing commits.");
+        }
+    };
+
+    private void ApplyPullResult(ConfirmedWork confirmed, OperationResult result)
     {
         // A pull of the Workspace repository may have added repositories from its definition, or left some out.
         SafeInvoke(InvalidateManifestDriftDetails);
-        if (result.HasWarnings && !string.IsNullOrWhiteSpace(result.WarningSummary))
-            SafeInvoke(() => ToastService.ShowError(result.WarningSummary));
+        if (result.HasWarnings)
+            SayWarnings(confirmed, "Commits were synchronized with warnings", result.Warnings!, result.WarningSummary);
 
         if (result.RepoErrors is { Count: > 0 })
         {
-            SafeInvoke(() => ApplyRepositoryErrors(result.RepoErrors));
+            SayFailed(confirmed, result.RepoErrors);
             return;
         }
 
         if (!result.Success && !string.IsNullOrWhiteSpace(result.Error))
-            SafeInvoke(() => SetPageError(result.Error));
+            SayFailed(confirmed, result.Error);
     }
 }

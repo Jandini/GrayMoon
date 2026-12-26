@@ -100,6 +100,7 @@ public sealed class WorkspacePullRequestServiceTests
     public async Task Local_git_state_ignores_a_stale_legacy_row_when_the_context_has_no_status()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SetCommitsAsync(ctx, null, outgoing: 0, incoming: 0, hasUpstream: true);
         await SeedLegacyStatusAsync(ctx, staged: 4, changed: 4);
 
         var state = await GetLocalGitStateAsync(ctx);
@@ -120,11 +121,72 @@ public sealed class WorkspacePullRequestServiceTests
         Assert.Equal(0, state.UncommittedChangesCount);
     }
 
-    private static async Task<LocalGitState> GetLocalGitStateAsync(SyncStateTestContext ctx)
+    /// <summary>The merge dialogs of a Feature described the main checkout: its changes were a false warning, and the Feature's own were not said.</summary>
+    [Fact]
+    public async Task Local_git_state_is_that_of_the_context()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SetCommitsAsync(ctx, null, outgoing: 2, incoming: 4, hasUpstream: true);
+        await SeedContextStatusAsync(ctx, staged: 1, changed: 7);
+        var feature = await SeedFeatureWithContextPrAsync(ctx, prNumber: 1, state: "open");
+        await SetCommitsAsync(ctx, feature, outgoing: 0, incoming: 3, hasUpstream: true);
+
+        Assert.Equal(new LocalGitState(true, 8, 2, 4), await GetLocalGitStateAsync(ctx));
+        Assert.Equal(new LocalGitState(true, 0, 0, 3), await GetLocalGitStateAsync(ctx, feature));
+
+        await SeedContextStatusAsync(ctx, staged: 0, changed: 5, feature);
+        await SetCommitsAsync(ctx, feature, outgoing: 6, incoming: 3, hasUpstream: false);
+
+        Assert.Equal(new LocalGitState(true, 5, 6, 0), await GetLocalGitStateAsync(ctx, feature));
+    }
+
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(0, 2)]
+    public async Task Commits_that_only_one_side_has_are_a_local_warning(int outgoing, int incoming)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SetCommitsAsync(ctx, null, outgoing, incoming, hasUpstream: true);
+
+        Assert.True((await GetLocalGitStateAsync(ctx)).HasLocalWarning);
+    }
+
+    [Fact]
+    public async Task Local_git_state_of_a_Feature_that_has_no_state_of_the_repository_is_not_known()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var feature = await SeedFeatureWithContextPrAsync(ctx, prNumber: 1, state: "open");
+        await using (var scope = ctx.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceRepositoryContextStates.Where(s => s.WorkspaceFeatureContextId == feature).ExecuteDeleteAsync();
+
+        Assert.False((await GetLocalGitStateAsync(ctx, feature)).IsKnown);
+    }
+
+    /// <summary>In the link for the main checkout, in its own row for a Feature.</summary>
+    private static async Task SetCommitsAsync(SyncStateTestContext ctx, int? featureContextId, int outgoing, int incoming, bool hasUpstream)
     {
         await using var scope = ctx.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        if (featureContextId is not { } contextId)
+        {
+            await db.WorkspaceRepositories.ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.OutgoingCommits, outgoing).SetProperty(r => r.IncomingCommits, incoming).SetProperty(r => r.BranchHasUpstream, hasUpstream));
+            return;
+        }
+
+        var state = await db.WorkspaceRepositoryContextStates.SingleOrDefaultAsync(s => s.WorkspaceFeatureContextId == contextId);
+        if (state is null)
+            db.WorkspaceRepositoryContextStates.Add(state = new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = ctx.WorkspaceRepositoryId });
+        (state.OutgoingCommits, state.IncomingCommits, state.BranchHasUpstream) = (outgoing, incoming, hasUpstream);
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<LocalGitState> GetLocalGitStateAsync(SyncStateTestContext ctx, int? featureContextId = null)
+    {
+        var contextId = featureContextId is { } id ? new WorkspaceFeatureContextId(id) : await ctx.GetSpecialContextIdAsync();
+        await using var scope = ctx.CreateScope();
         return await scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>()
-            .GetLocalGitStateAsync(ctx.WorkspaceId, ctx.RepositoryId);
+            .GetLocalGitStateAsync(ctx.WorkspaceId, contextId, ctx.RepositoryId);
     }
 
     private static async Task SeedLegacyStatusAsync(SyncStateTestContext ctx, int staged, int changed)

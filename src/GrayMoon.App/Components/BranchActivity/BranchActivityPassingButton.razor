@@ -1,0 +1,5 @@
+@if (IsNeeded || _hasFocus)
+{
+    @* A click with the mouse leaves the focus where it is, for example in the search box. *@
+    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="@Title" aria-disabled="@(IsBusy || !IsNeeded ? "true" : null)" @onmousedown:preventDefault @onfocus="() => OnFocusChanged(true)" @onblur="() => OnFocusChanged(false)" @onclick="ClickAsync">@_text</button>
+}

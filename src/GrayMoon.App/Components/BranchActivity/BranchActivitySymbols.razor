@@ -1,0 +1,77 @@
+@using GrayMoon.App.Services.BranchActivity
+@using GrayMoon.Common.Git
+@* What CodeGraph knows about one file. It is asked only while this is open: an answer can take the Worker a while. *@
+<div class="branch-activity-panel__more">
+    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" aria-expanded="@(_isOpen ? "true" : "false")" @onclick="ToggleAsync">
+        <i class="bi @(_isOpen ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> Symbols
+    </button>
+    @if (_isOpen)
+    {
+        <div>
+            @* It can get the focus from a button, and then Enter and the arrows are not keys of the map. *@
+            <p @ref="_status" tabindex="-1" data-activity-keys @onmousedown:preventDefault class="@(_result is not null && MayShow && _result.Availability is CodeSymbolAvailability.Ok ? "branch-activity-symbols__label" : "branch-activity-panel__quiet")" role="status">@StatusText</p>
+            <BranchActivityPassingButton Text="Try again" IsNeeded="_result is null ? _isBehind && !IsMoving : CanAskAgain(_result.Availability)" IsBusy="_result is null && !_isBehind" OnClick="ReadAgainAsync" Next="Next" />
+            <BranchActivityPassingButton Text="Show current symbols" IsNeeded="HasSymbols && !MayShow" IsBusy="_result is null" OnClick="() => _showsCurrent = true" Next="Next" />
+            @if (HasSymbols && MayShow)
+            {
+                <ul class="branch-activity-panel__list" aria-label="Symbols of the file">
+                    @for (var i = 0; i < _result!.Symbols.Count; i++)
+                    {
+                        var index = i;
+                        var symbol = _result.Symbols[i];
+                        <li>
+                            <button type="button" class="branch-activity-panel__item" @ref="_rows[index]" aria-expanded="@(symbol == _chosen ? "true" : "false")" disabled="@(!IsCurrentCode || IsMoving)" title="@(IsCurrentCode ? "Who uses it, and what it uses" : null)" @onclick="() => ShowUsesAsync(symbol)">
+                                <span class="branch-activity-panel__name"><bdi>@symbol.Name</bdi></span>
+                                <span class="branch-activity-panel__detail">@symbol.Kind, line @symbol.Line</span>
+                            </button>
+                            @if (symbol == _chosen)
+                            {
+                                <div class="branch-activity-symbols__uses">
+                                    <p class="branch-activity-symbols__label">Current code</p>
+                                    @Uses("Used by", _callers)
+                                    @Uses("Uses", _callees)
+                                </div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+            <BranchActivityPassingButton Text="Show uses in the current code" Title="Who uses a symbol is known for the current code only" IsNeeded="HasSymbols && MayShow && !IsCurrentCode" IsBusy="_result is null" OnClick="() => _showsCurrent = true" Next="Next" />
+        </div>
+    }
+</div>
+
+@code {
+    private RenderFragment Uses(string title, CodeSymbolResult? result) =>
+        @<div>
+            <div class="branch-activity-panel__label">@title</div>
+            @if (result is null)
+            {
+                <p class="branch-activity-panel__quiet">Reading...</p>
+            }
+            else if (result.Availability is not CodeSymbolAvailability.Ok)
+            {
+                <p class="branch-activity-panel__quiet">@Unavailable(result.Availability)</p>
+            }
+            else if (result.Symbols.Count == 0)
+            {
+                <p class="branch-activity-panel__quiet">Nothing found.</p>
+            }
+            else
+            {
+                <ul class="branch-activity-panel__list" aria-label="@title">
+                    @foreach (var symbol in result.Symbols)
+                    {
+                        <li class="branch-activity-panel__entry">
+                            <span class="branch-activity-panel__text"><span class="branch-activity-panel__name"><bdi>@symbol.Name</bdi></span> <span class="branch-activity-panel__below"><FilePath Path="@symbol.Path" /></span></span>
+                            <span class="branch-activity-panel__kind">line @symbol.Line</span>
+                        </li>
+                    }
+                </ul>
+                @if (result.IsTruncated)
+                {
+                    <p class="branch-activity-panel__quiet">There are more than these.</p>
+                }
+            }
+        </div>;
+}

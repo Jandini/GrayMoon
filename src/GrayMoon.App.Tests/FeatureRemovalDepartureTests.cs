@@ -123,6 +123,14 @@ public sealed class FeatureRemovalDepartureTests
             remove { }
         }
 
+        public event Action? Waiting
+        {
+            add { }
+            remove { }
+        }
+
+        public IReadOnlyList<FeatureRemovalWaiting> ListWaiting() => [];
+
         public bool IsPending(WorkspaceFeatureContextId featureContextId) => false;
 
         public Task<bool> TryEnqueueAsync(

@@ -115,7 +115,7 @@ public sealed class ReferenceMarkupRenderTests
         RenderAsync<WorkspaceRepositoriesRow>(
             new() { ["WorkspaceId"] = 1, ["Link"] = link },
             // The row only uses it on a click.
-            services => services.AddSingleton(new WorkspaceContextNavigationService(null!, null!, null!, null!)));
+            services => services.AddSingleton(new WorkspaceContextNavigationService(null!, null!, null!, null!, null!)));
 
     [Fact]
     public async Task A_read_only_repository_shows_the_padlock_after_its_name_and_no_readonly_badge()

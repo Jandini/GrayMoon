@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -21,6 +22,23 @@ public sealed partial class WorkspaceFeatureOperations
 {
     /// <summary>Shown for a repository that was clean in the reviewed details and has uncommitted work when the removal runs.</summary>
     internal const string ChangedSinceCheckMessage = "changed since the check, run Remove again.";
+
+    internal const string PushedAfterReviewMessage =
+        "The branch was pushed after the details were reviewed, so its remote branch was kept. Delete it yourself if you no longer need it.";
+
+    /// <summary>Says before a removal what the Worker does with such a folder: it keeps it.</summary>
+    internal const string UnregisteredFolderMessage = UnregisteredFolderKept + CheckAndRunRemoveAgain;
+
+    private const string UnregisteredFolderKept =
+        "Its folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. It is kept. ";
+    private const string CheckAndRunRemoveAgain = "Check it, delete it yourself, and run Remove again.";
+    private const string CheckAndRollBackAgain = "Check it, delete it yourself, and roll back again.";
+
+    private const string ThenRemoveAgain = "Then remove the Feature again.";
+    private const string ThenRollBackAgain = "Then roll back again.";
+
+    /// <summary>For such a folder with nothing in it that GrayMoon did not account for.</summary>
+    internal const string RemovalLeftoverMessage = "Its folder holds only the rest of an earlier removal. GrayMoon deletes it.";
 
     /// <summary>Appended to the result when the Workspace repository's worktree waits for the repositories inside it.</summary>
     internal const string RootKeptMessage = "Workspace repository worktree kept until all repository worktrees are removed.";
@@ -120,7 +138,8 @@ public sealed partial class WorkspaceFeatureOperations
             using var monitoringPause = gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value);
 
             // The whole removal, including dropping the Feature's rows, takes no Workspace lock and does not
-            // synchronize the Workspace. A caller that queues the removal waits for a free slot first.
+            // synchronize the Workspace. FeatureRemovalQueue has reserved this context, waited for the work that ran in
+            // it and for a free slot; the reservation keeps every new start out until this returns.
             var run = await RunRemovalAsync(featureContextId, info, options, progress, cancellationToken);
             var outcome = run.Incomplete
                 ?? await FinalizeFeatureRemovalAsync(featureContextId, info, run, cancellationToken);
@@ -139,7 +158,8 @@ public sealed partial class WorkspaceFeatureOperations
 
     /// <summary>
     /// Removes the worktrees and branches. Deliberately takes no Workspace operation lock: a removal running in the
-    /// background must never stop Sync or any other operation from starting. It does not analyze the Feature first:
+    /// background must never stop Sync or any other operation of the rest of the Workspace from starting. Work in this
+    /// Feature is kept out by the queue's reservation (<see cref="IWorkspaceOperationLock.TryBeginClosing"/>). It does not analyze the Feature first:
     /// reviewed details (<see cref="RemoveFeatureOptions.AnalyzedPlan"/>) are only the evidence a discard, an unlock
     /// or a forced branch delete was authorized for, repository by repository.
     /// </summary>
@@ -234,7 +254,7 @@ public sealed partial class WorkspaceFeatureOperations
 
         var paths = await ResolveRemovalPathsAsync(featureContextId, specialContextId, cancellationToken);
         var context = new RemovalContext(
-            featureContextId, specialContextId, info, options, plan, planByWrId, linkByWrId, recordedUpstreamByWrId, paths, records, removedWrIds);
+            featureContextId, specialContextId, info, options, plan, planByWrId, linkByWrId, recordedUpstreamByWrId, paths, records, removedWrIds, rows);
 
         // The Workspace-role root worktree is removed last, alone, and only when every Source worktree is gone
         // (git worktree remove on a root that still holds Source worktrees would fail or need --force).
@@ -277,7 +297,17 @@ public sealed partial class WorkspaceFeatureOperations
                 var sourcesLeft = rows.Count(r => r != rootRow && !removedWrIds.ContainsKey(r.WorkspaceRepositoryId));
                 if (sourcesLeft == 0)
                 {
-                    await RunRowAsync(rootRow, removeWorktree: true);
+                    if (await FindFolderThatKeepsTheRootAsync(
+                            rows.Where(r => r != rootRow).ToList(), context.RepositoryName, CheckAndRunRemoveAgain, specialContextId, cancellationToken) is { } kept)
+                    {
+                        logger.FeatureRepositoryFailed("Remove", info.WorkspaceId, info.FeatureName, context.RepositoryName(rootRow), kept.Message ?? kept.ReasonCode);
+                        await StoreStepAsync(context, rootRow, kept, lastError: kept.Message, cancellationToken);
+                        progress.Report($"Removed feature from {Interlocked.Increment(ref completed)} of {total} repositories", completed, total);
+                    }
+                    else
+                    {
+                        await RunRowAsync(rootRow, removeWorktree: true);
+                    }
                 }
                 else
                 {
@@ -309,11 +339,17 @@ public sealed partial class WorkspaceFeatureOperations
         // empty, so a file outside every worktree (codegraph.json, .codegraph) would leave the folder behind and
         // block the next Create of the same name. The Worker's cleaner re-checks the folder and refuses anything
         // that is not this Feature's folder under the managed root.
+        // It is told only which removals it confirmed in this run: files can have been written since an earlier one, and
+        // what that one left behind carries the Worker's own marker.
         string? pendingDeletionFolder = null;
+        KeptFeatureFolder? keptFolder = null;
         if (allWorktreesRemoved)
         {
-            pendingDeletionFolder = await CleanupFeatureFolderForNameAsync(
-                info.WorkspaceId, info.FeatureName, onlyIfMarked: false, cancellationToken);
+            (pendingDeletionFolder, keptFolder) = await CleanupFeatureFolderForNameAsync(
+                info.WorkspaceId, info.FeatureName, onlyIfMarked: false, cancellationToken,
+                removedWorktreePaths: worktreeRows.Where(r => removedWrIds.ContainsKey(r.WorkspaceRepositoryId)).Select(r => r.WorktreePath).ToList(),
+                isFeatureGone: unresolvedBranches.Count == 0,
+                nextStep: unresolvedBranches.Count == 0 ? null : ThenRemoveAgain);
         }
 
         var report = rows
@@ -323,9 +359,11 @@ public sealed partial class WorkspaceFeatureOperations
         var outcome = BuildOutcome(operationId, info, featureContextId, rows, linkByWrId, records);
 
         if (allWorktreesRemoved && unresolvedBranches.Count == 0)
-            return new RemovalRun(null, report, pendingDeletionFolder, specialContextId, outcome);
+            return new RemovalRun(null, report, pendingDeletionFolder, specialContextId, outcome) { KeptFolder = keptFolder };
 
         var summary = DescribeIncompleteRemoval(rows, linkByWrId, records, removedWrIds.Count, rootRow);
+        if (keptFolder is not null)
+            summary = $"{summary} {keptFolder.Message}";
         await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
         {
             // The Feature still owns worktrees or branches that were asked to go: keep everything for a retry.
@@ -361,9 +399,13 @@ public sealed partial class WorkspaceFeatureOperations
         var planRow = context.PlanByWrId.GetValueOrDefault(row.WorkspaceRepositoryId);
 
         // Force and unlock are consents for what the user saw: only a repository the reviewed details listed as
-        // changed (or locked) gets them, and a forced removal is bound to the commit that was reviewed
-        // (review 2026-11-10, finding 18). AllowForceDeleteLocalBranches does not imply discard permission.
-        var force = context.Options.AllowDiscardUncommitted && RemovePlanShowedUncommittedWork(planRow);
+        // changed (or locked) gets them, and a forced removal is bound to the commit (review 2026-11-10, finding 18) and to
+        // the uncommitted changes that were reviewed: work this removal waited for, or another program, can have added
+        // some. Changes the review could not read are never discarded. AllowForceDeleteLocalBranches does not imply
+        // discard permission.
+        var force = context.Options.AllowDiscardUncommitted
+            && RemovePlanShowedUncommittedWork(planRow)
+            && planRow!.CanDiscard;
         var unlock = context.Options.AllowUnlockWorktrees && planRow?.IsLocked == true;
 
         if (workerBridge.GetUnavailableReason() is { } unavailable)
@@ -376,6 +418,7 @@ public sealed partial class WorkspaceFeatureOperations
         }
 
         var mainPath = await pathResolver.GetRepositoryPathAsync(context.SpecialContextId, row.WorkspaceRepositoryId, cancellationToken);
+        // Force needs both values: a consent is for one commit with one set of changes.
         var response = await workerBridge.SendCommandAsync(
             WorkerHubMethods.RemoveGitWorktree,
             new
@@ -384,49 +427,46 @@ public sealed partial class WorkspaceFeatureOperations
                 worktreePath = row.WorktreePath,
                 force,
                 expectedHeadSha = force ? planRow?.HeadCommit : null,
-                // The root removal deletes the directory itself; Worker residue cleanup must not run.
-                featureRootPath = isRootRow ? null : context.Paths.FeatureRootPath,
-                featureStorageRoot = isRootRow ? null : context.Paths.FeatureStorageRoot,
+                expectedWorkingTreeFingerprint = force ? planRow?.WorkingTreeFingerprint : null,
+                featureRootPath = context.Paths.FeatureRootPath,
+                featureStorageRoot = context.Paths.FeatureStorageRoot,
                 unlock,
+                repositoryFolderPaths = isRootRow ? RepositoryFoldersIn(row, context.Rows) : null,
             },
             cancellationToken);
-
-        var result = response.Data is null
-            ? null
-            : WorkerResponseJson.DeserializeWorkerResponse<RemoveGitWorktreeResult>(response.Data);
+        var result = response.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<RemoveGitWorktreeResult>(response.Data);
 
         if (!response.Success && result is null)
         {
             // No answer from the command (a timeout, a dropped connection): git may or may not have run. Ask what is
-            // true now instead of assuming either, and never run the removal a second time to find out.
-            var registered = await IsWorktreeRegisteredAsync(mainPath, row.WorktreePath, cancellationToken);
-            if (registered == false)
-            {
-                logger.LogWarning(
-                    "RemoveGitWorktree gave no answer for {Path} ({Error}), and the worktree is no longer registered: treated as removed. Repository={Repository}",
-                    row.WorktreePath, FeatureOperationLog.Redact(response.Error), repoName);
-                response = new WorkerCommandResponse(true, null, null);
-            }
-            else
+            // true now instead of assuming either, and never run the removal a second time to find out. "Not listed" may
+            // have been true before the command, and then the folder can hold work: only the Worker can tell.
+            var left = await FindWhatIsLeftAsync(mainPath, row.WorktreePath, cancellationToken);
+            logger.LogWarning(
+                "RemoveGitWorktree gave no answer for {Path}: {Error}. Found={Left} Repository={Repository} FeatureName={FeatureName}",
+                row.WorktreePath, FeatureOperationLog.Redact(response.Error), left, repoName, context.Info.FeatureName);
+            if (left != WorktreeLeft.Nothing)
             {
                 var cause = string.IsNullOrWhiteSpace(response.Error) ? "The Worker did not answer." : response.Error.Trim();
-                var step = registered == true
-                    ? OperationStepOutcome.Failed(RemoveFeatureSteps.Worktree, cause)
-                    : OperationStepOutcome.Unknown(
-                        RemoveFeatureSteps.Worktree,
-                        $"{cause} Whether the folder was removed could not be checked.",
-                        OperationFactGroups.WorktreeRegistration | OperationFactGroups.WorkingTree);
-                logger.LogWarning(
-                    "RemoveGitWorktree gave no answer for {Path}: {Error}. StillRegistered={Registered} Repository={Repository} FeatureName={FeatureName}",
-                    row.WorktreePath, FeatureOperationLog.Redact(response.Error), registered, repoName, context.Info.FeatureName);
+                var facts = OperationFactGroups.WorktreeRegistration | OperationFactGroups.WorkingTree;
+                var step = left switch
+                {
+                    WorktreeLeft.Worktree => OperationStepOutcome.Failed(RemoveFeatureSteps.Worktree, cause),
+                    WorktreeLeft.UnknownContent => OperationStepOutcome.Blocked(
+                        RemoveFeatureSteps.Worktree, OperationReasonCodes.DisconnectedFolder, UnregisteredFolderMessage) with { Observed = facts },
+                    _ => OperationStepOutcome.Unknown(
+                        RemoveFeatureSteps.Worktree, $"{cause} Whether the folder was removed could not be checked.", facts),
+                };
                 await StoreStepAsync(context, row, step, lastError: step.Message, cancellationToken);
                 return false;
             }
+
+            response = new WorkerCommandResponse(true, null, null);
         }
 
         if (!response.Success)
         {
-            var refusal = MapWorktreeRefusal(result, response.Error, repoName, row.WorktreePath, reviewed: planRow is not null);
+            var refusal = MapWorktreeRefusal(result, response.Error, repoName, row.WorktreePath, planRow);
             logger.FeatureRepositoryFailed("Remove", context.Info.WorkspaceId, context.Info.FeatureName, repoName, refusal.Message ?? refusal.ReasonCode);
             await StoreStepAsync(context, row, refusal, lastError: refusal.Message, cancellationToken);
             return false;
@@ -473,28 +513,34 @@ public sealed partial class WorkspaceFeatureOperations
     /// evidence (its error code), never from message text; each of them keeps the worktree.
     /// </summary>
     private static OperationStepOutcome MapWorktreeRefusal(
-        RemoveGitWorktreeResult? refusal, string? responseError, string repoName, string? worktreePath, bool reviewed)
+        RemoveGitWorktreeResult? refusal, string? responseError, string repoName, string? worktreePath, RemoveFeatureRepositoryPlan? reviewed)
     {
         var detail = FirstNonBlank(refusal?.ErrorMessage, responseError) ?? $"Failed to remove worktree {worktreePath}.";
         const string step = RemoveFeatureSteps.Worktree;
         var observed = OperationFactGroups.WorktreeRegistration | OperationFactGroups.WorkingTree;
+        // The Worker classifies these as a plain refusal; only the code tells them apart. The folder is not lost, only out of
+        // reach, so git's entry stays for it and no consent is asked.
+        if (refusal?.ErrorCode is OperationReasonCodes.WorktreeMoved or OperationReasonCodes.DriveNotConnected or OperationReasonCodes.WorktreeUnreadable)
+            return OperationStepOutcome.Blocked(step, refusal.ErrorCode, WithNextStep(detail, ThenRemoveAgain)) with { Observed = OperationFactGroups.WorktreeRegistration };
+
         return refusal?.FailureKind switch
         {
             "UncommittedChanges" => OperationStepOutcome.Blocked(
                 step, OperationReasonCodes.UncommittedChanges,
-                // Reviewed and shown clean: the changes are newer than the review.
-                reviewed
-                    ? string.IsNullOrWhiteSpace(repoName) ? ChangedSinceCheckMessage : $"{repoName}: {ChangedSinceCheckMessage}"
+                // Reviewed and shown clean: the changes are newer than the review. Reviewed and not readable: never discarded.
+                reviewed is { DiscardUnavailableReason: { } unreadable } ? $"{unreadable.TrimEnd('.')}, so the folder was kept."
+                    : reviewed is not null ? string.IsNullOrWhiteSpace(repoName) ? ChangedSinceCheckMessage : $"{repoName}: {ChangedSinceCheckMessage}"
                     : "It has uncommitted changes, so the folder was kept. Commit them, or review the details to discard them.",
                 OperationAuthorizations.DiscardUncommittedChanges) with { Observed = observed },
             "WorktreeLocked" => OperationStepOutcome.Blocked(
                 step, OperationReasonCodes.WorktreeLocked, $"{detail.TrimEnd('.')}. Unlock it, or review the details to unlock it here.",
                 OperationAuthorizations.UnlockWorktree) with { Observed = OperationFactGroups.WorktreeRegistration },
             "OperationInProgress" => OperationStepOutcome.Blocked(
-                step, OperationReasonCodes.OperationInProgress, detail, OperationAuthorizations.DiscardUncommittedChanges) with { Observed = observed },
-            "UnpreservedCommits" => OperationStepOutcome.Blocked(step, OperationReasonCodes.UnpreservedCommits, detail) with { Observed = observed },
-            "NestedRepository" => OperationStepOutcome.Blocked(step, OperationReasonCodes.NestedRepository, detail) with { Observed = observed },
-            "ChangedSinceReview" => OperationStepOutcome.Blocked(step, OperationReasonCodes.ChangedSinceReview, detail) with { Observed = observed },
+                step, OperationReasonCodes.OperationInProgress, WithNextStep(detail, ThenRemoveAgain), OperationAuthorizations.DiscardUncommittedChanges) with { Observed = observed },
+            "UnpreservedCommits" => OperationStepOutcome.Blocked(step, OperationReasonCodes.UnpreservedCommits, WithNextStep(detail, ThenRemoveAgain)) with { Observed = observed },
+            "NestedRepository" => OperationStepOutcome.Blocked(step, OperationReasonCodes.NestedRepository, WithNextStep(detail, ThenRemoveAgain)) with { Observed = observed },
+            "DisconnectedFolder" => OperationStepOutcome.Blocked(step, OperationReasonCodes.DisconnectedFolder, WithNextStep(detail, ThenRemoveAgain)) with { Observed = observed },
+            "ChangedSinceReview" => OperationStepOutcome.Blocked(step, OperationReasonCodes.ChangedSinceReview, ReviewThenRemoveAgain(detail)) with { Observed = observed },
             "PathInUse" => OperationStepOutcome.Failed(step, detail, OperationReasonCodes.PathInUse),
             "AccessDenied" => OperationStepOutcome.Failed(step, detail, OperationReasonCodes.AccessDenied),
             _ => OperationStepOutcome.Failed(step, detail),
@@ -502,31 +548,147 @@ public sealed partial class WorkspaceFeatureOperations
     }
 
     /// <summary>
-    /// Whether the worktree is still in the repository's worktree list: true, false, or null when the list could not
-    /// be read. One read of one repository; it changes nothing.
+    /// The refusals after which a person has to do something in the folder. The Worker says what; it does not know whether
+    /// Remove or Roll back asked, so the step after it comes from here.
     /// </summary>
-    private async Task<bool?> IsWorktreeRegisteredAsync(string? mainRepositoryPath, string worktreePath, CancellationToken cancellationToken)
+    private static bool NeedsWorkInTheFolder(string? errorCode) => errorCode is
+        OperationReasonCodes.NestedRepository or OperationReasonCodes.OperationInProgress or OperationReasonCodes.UnpreservedCommits
+        or OperationReasonCodes.ChangedSinceReview or OperationReasonCodes.DisconnectedFolder
+        or OperationReasonCodes.WorktreeMoved or OperationReasonCodes.DriveNotConnected or OperationReasonCodes.WorktreeUnreadable;
+
+    private static string WithNextStep(string workerMessage, string nextStep) => $"{workerMessage.Trim().TrimEnd('.')}. {nextStep}";
+
+    /// <summary>The Worker's text for changes can end with the first half of the step already.</summary>
+    private static string ReviewThenRemoveAgain(string workerMessage)
     {
-        if (string.IsNullOrWhiteSpace(mainRepositoryPath))
-            return null;
+        const string review = "Review the details.";
+        var reason = workerMessage.Trim();
+        return WithNextStep(reason.EndsWith(review, StringComparison.Ordinal) ? reason[..^review.Length] : reason, "Review the details, then remove the Feature again.");
+    }
 
-        try
-        {
-            var response = await workerBridge.SendCommandAsync(
-                WorkerHubMethods.ListGitWorktrees, new { mainRepositoryPath }, cancellationToken);
-            if (!response.Success || response.Data is null)
-                return null;
+    /// <summary>What there is at the path of a worktree that was, or may have been, removed.</summary>
+    private enum WorktreeLeft
+    {
+        /// <summary>No folder, or one that may be deleted: a leftover of GrayMoon's own removal, or without files.</summary>
+        Nothing,
+        Worktree,
+        /// <summary>A folder git does not know, with files nobody can account for.</summary>
+        UnknownContent,
+        NotKnown,
+    }
 
-            var payload = WorkerResponseJson.DeserializeWorkerResponse<ListWorktreesWorkerResponse>(response.Data);
-            if (payload?.Worktrees is null)
-                return null;
-            return payload.Worktrees.Any(wt => WorkspaceFeatureReconciler.PathsEqualNormalized(wt.WorktreePath, worktreePath));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+    /// <summary>
+    /// The Worker says "being removed right now" while its own removal of the folder still runs, which ends soon and cannot be
+    /// waited for from here. Asked again after these pauses; then it counts as not known, and the next Remove asks again.
+    /// </summary>
+    private static readonly TimeSpan[] BeingRemovedPauses =
+        [TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4)];
+
+    /// <summary>One read of one path; it changes nothing.</summary>
+    private async Task<WorktreeLeft> FindWhatIsLeftAsync(string? mainRepositoryPath, string worktreePath, CancellationToken cancellationToken)
+    {
+        for (var asked = 0; ; asked++)
         {
-            logger.LogWarning(ex, "ListGitWorktrees failed while checking {Path}", worktreePath);
-            return null;
+            InspectWorktreeWorkerResponse? found;
+            try
+            {
+                var response = await workerBridge.SendCommandAsync(
+                    WorkerHubMethods.InspectWorktree, new { mainRepositoryPath, worktreePath }, cancellationToken);
+                found = response.Success && response.Data is not null
+                    ? WorkerResponseJson.DeserializeWorkerResponse<InspectWorktreeWorkerResponse>(response.Data)
+                    : null;
+                if (found is null)
+                    logger.LogWarning("InspectWorktree gave no answer for {Path}: {Error}", worktreePath, FeatureOperationLog.Redact(response.Error));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "InspectWorktree failed for {Path}", worktreePath);
+                return WorktreeLeft.NotKnown;
+            }
+
+            switch (found)
+            {
+                case { IsRegistered: true }:
+                    return WorktreeLeft.Worktree;
+                // Without a folder an error says that git could not be asked, not that the worktree is gone.
+                case { IsRegistered: false, Exists: false, Error: null or "" }:
+                case { IsUnregisteredFolder: true, IsRemovalLeftover: true }:
+                    return WorktreeLeft.Nothing;
+                case { IsUnregisteredFolder: true, IsRemovalLeftover: false }:
+                    return WorktreeLeft.UnknownContent;
+                case { IsUnregisteredFolder: true } when asked < BeingRemovedPauses.Length:
+                    await Task.Delay(BeingRemovedPauses[asked], cancellationToken);
+                    continue;
+                default:
+                    return WorktreeLeft.NotKnown;
+            }
         }
+    }
+
+    /// <summary>
+    /// Asked directly before the worktree of the Workspace repository goes, about every repository folder in it. Those worktrees
+    /// were removed, in this run or an earlier one, and a person or a program can have written files there since. git deletes
+    /// ignored folders together with a worktree, and the repository folders are ignored there, so such a folder keeps the
+    /// root. Null when none does; otherwise why, naming the repositories. <paramref name="whatToDo"/> ends the text for files
+    /// nobody knows.
+    /// </summary>
+    private async Task<OperationStepOutcome?> FindFolderThatKeepsTheRootAsync(
+        IReadOnlyList<WorkspaceFeatureRepository> removed,
+        Func<WorkspaceFeatureRepository, string> nameOf,
+        string whatToDo,
+        WorkspaceFeatureContextId specialContextId,
+        CancellationToken cancellationToken)
+    {
+        using var gate = new SemaphoreSlim(MaxParallel);
+        var found = await Task.WhenAll(removed.Select(async row =>
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                var mainPath = await pathResolver.GetRepositoryPathAsync(specialContextId, row.WorkspaceRepositoryId, cancellationToken);
+                return (Name: nameOf(row), Left: await FindWhatIsLeftAsync(mainPath, row.WorktreePath, cancellationToken));
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+
+        string? Names(WorktreeLeft left) =>
+            string.Join(", ", found.Where(f => f.Left == left).Select(f => f.Name).Order(StringComparer.OrdinalIgnoreCase)) is { Length: > 0 } names ? names : null;
+
+        const string step = RemoveFeatureSteps.Worktree;
+        if (Names(WorktreeLeft.UnknownContent) is { } unknown)
+            return OperationStepOutcome.Blocked(step, OperationReasonCodes.DisconnectedFolder, $"Kept because of {unknown}: {UnregisteredFolderKept}{whatToDo}");
+        if (Names(WorktreeLeft.Worktree) is { } again)
+        {
+            return OperationStepOutcome.Blocked(
+                step, OperationReasonCodes.PrerequisiteNotMet,
+                $"Kept because of {again}: Its folder is a worktree again. Check it for work you want to keep, then remove that worktree yourself and try again.");
+        }
+
+        return Names(WorktreeLeft.NotKnown) is { } notKnown
+            ? OperationStepOutcome.Unknown(
+                step, $"Kept because of {notKnown}: Whether its folder holds files could not be checked. Try again.", OperationFactGroups.WorkingTree)
+            : null;
+    }
+
+    /// <summary>
+    /// The folders of the other repositories inside the worktree of the Workspace repository. The Worker looks at them once more
+    /// directly before git deletes that worktree, because files can be written after <see cref="FindFolderThatKeepsTheRootAsync"/>
+    /// asked. A worktree somewhere else does not go with the root, and the Worker refuses its path.
+    /// Without a .gitignore for them git reports these folders as repositories in the root. They are removed before it, so they are
+    /// no change of it: every inspection names them too, and the Worker leaves them out of its list and its fingerprint.
+    /// </summary>
+    private static List<string> RepositoryFoldersIn(WorkspaceFeatureRepository root, IReadOnlyList<WorkspaceFeatureRepository> rows)
+    {
+        var comparison = WorkerPath.IsPosix(root.WorktreePath) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var parent = WorkerPath.Normalize(root.WorktreePath);
+        return rows
+            .Where(r => r != root && WorkerPath.Normalize(r.WorktreePath) is var path
+                && path.StartsWith(parent, comparison) && path.Length > parent.Length && path[parent.Length] is '\\' or '/')
+            .Select(r => r.WorktreePath)
+            .ToList();
     }
 
     // ---------------------------------------------------------------- the branch steps
@@ -572,20 +734,26 @@ public sealed partial class WorkspaceFeatureOperations
             && !string.IsNullOrWhiteSpace(context.Paths.WorkspaceFolderName);
         var planRow = context.PlanByWrId.GetValueOrDefault(row.WorkspaceRepositoryId);
 
+        bool? hasUpstreamNow = null;
         if (record.IsUnresolved(RemoveFeatureSteps.LocalBranch))
         {
-            record = await RunLocalBranchStepAsync(context, row, record, branchName, repoName, canAddress, planRow, cancellationToken);
+            (record, hasUpstreamNow) = await RunLocalBranchStepAsync(context, row, record, branchName, repoName, canAddress, planRow, cancellationToken);
             await StoreRecordAsync(context, row, record, cancellationToken);
         }
 
+        // A branch the person keeps is not read again; what the last push or scan recorded says whether it was pushed.
+        if (!context.Options.DeleteLocalBranches && planRow?.FeatureBranchExists != false)
+            hasUpstreamNow = context.RecordedUpstreamByWrId.GetValueOrDefault(row.WorkspaceRepositoryId);
+
         if (record.IsUnresolved(RemoveFeatureSteps.RemoteBranch))
         {
-            record = await RunRemoteBranchStepAsync(context, row, record, branchName, repoName, canAddress ? link : null, planRow, cancellationToken);
+            record = await RunRemoteBranchStepAsync(context, row, record, branchName, repoName, canAddress ? link : null, planRow, hasUpstreamNow, cancellationToken);
             await StoreRecordAsync(context, row, record, cancellationToken);
         }
     }
 
-    private async Task<FeatureRepositoryRemovalRecord> RunLocalBranchStepAsync(
+    /// <summary>The local branch step, and whether the branch has an upstream as this step just read it; null when it did not.</summary>
+    private async Task<(FeatureRepositoryRemovalRecord Record, bool? HasUpstreamNow)> RunLocalBranchStepAsync(
         RemovalContext context,
         WorkspaceFeatureRepository row,
         FeatureRepositoryRemovalRecord record,
@@ -597,7 +765,7 @@ public sealed partial class WorkspaceFeatureOperations
     {
         const string step = RemoveFeatureSteps.LocalBranch;
         if (!context.Options.DeleteLocalBranches)
-            return record.With(OperationStepOutcome.Skipped(step, OperationReasonCodes.NotRequested, "Local Feature branch kept (delete not selected)."));
+            return (record.With(OperationStepOutcome.Skipped(step, OperationReasonCodes.NotRequested, "Local Feature branch kept (delete not selected).")), null);
 
         if (!canAddress)
         {
@@ -605,7 +773,7 @@ public sealed partial class WorkspaceFeatureOperations
             logger.LogWarning(
                 "Could not resolve repository details to delete local Feature branch {Branch} for WorkspaceRepository {WorkspaceRepositoryId}.",
                 branchName, row.WorkspaceRepositoryId);
-            return record.With(OperationStepOutcome.Failed(step, "Could not resolve repository details to delete the local branch."));
+            return (record.With(OperationStepOutcome.Failed(step, "Could not resolve repository details to delete the local branch.")), null);
         }
 
         // A forced delete needs evidence for this branch at this commit: the user authorized it for a repository the
@@ -628,13 +796,13 @@ public sealed partial class WorkspaceFeatureOperations
         if (delete.Success)
         {
             await RemovePersistedBranchAsync(row.WorkspaceRepositoryId, branchName, isRemote: false, cancellationToken);
-            return record.With(OperationStepOutcome.Succeeded(step, observed: OperationFactGroups.LocalBranches));
+            return (record.With(OperationStepOutcome.Succeeded(step, observed: OperationFactGroups.LocalBranches)), delete.Payload?.HasUpstream);
         }
 
         logger.LogWarning(
             "Delete local Feature branch {Branch} was not done for {Repo}: {Kind} {Error}",
             branchName, repoName, delete.Payload?.FailureKind, FeatureOperationLog.Redact(delete.Error));
-        return record.With(delete.Payload?.FailureKind switch
+        record = record.With(delete.Payload?.FailureKind switch
         {
             "NotFound" => OperationStepOutcome.NoOp(step, "The local Feature branch was already gone.", OperationFactGroups.LocalBranches),
             "NotFullyMerged" => OperationStepOutcome.Blocked(
@@ -650,6 +818,7 @@ public sealed partial class WorkspaceFeatureOperations
                 step, delete.Error ?? "The Worker did not answer.", OperationFactGroups.LocalBranches),
             _ => OperationStepOutcome.Failed(step, delete.Error ?? "Local branch delete failed."),
         });
+        return (record, delete.Payload?.HasUpstream);
     }
 
     private async Task<FeatureRepositoryRemovalRecord> RunRemoteBranchStepAsync(
@@ -660,15 +829,35 @@ public sealed partial class WorkspaceFeatureOperations
         string repoName,
         WorkspaceRepositoryLink? link,
         RemoveFeatureRepositoryPlan? planRow,
+        bool? hasUpstreamNow,
         CancellationToken cancellationToken)
     {
         const string step = RemoveFeatureSteps.RemoteBranch;
+
+        // This remote branch was not there when the person looked, so they could neither keep nor delete it.
+        if (planRow?.FeatureBranchHasUpstream == false && hasUpstreamNow == true)
+        {
+            return record.With(OperationStepOutcome.Blocked(
+                step, OperationReasonCodes.ChangedSinceReview, PushedAfterReviewMessage, canRetry: false) with { Observed = OperationFactGroups.LocalBranches });
+        }
 
         // Whether the branch was ever pushed: the reviewed details, else what the local delete read, else what
         // GrayMoon last recorded for this Feature. Not pushed means there is nothing to delete.
         var hasUpstream = planRow?.FeatureBranchHasUpstream
             ?? record.BranchHasUpstream
             ?? context.RecordedUpstreamByWrId.GetValueOrDefault(row.WorkspaceRepositoryId);
+        var local = record.Step(RemoveFeatureSteps.LocalBranch);
+        // The local delete also says whether the branch was pushed. Without its answer this step stays open for the retry.
+        if (context.Options.DeleteRemoteBranches && planRow?.FeatureBranchHasUpstream is null && local is { Status: OperationOutcomeStatus.Unknown })
+            return record;
+        if (context.Options.DeleteRemoteBranches && hasUpstream is null && local is { Status: OperationOutcomeStatus.NoOp })
+        {
+            return record.With(OperationStepOutcome.Blocked(
+                step, OperationReasonCodes.PrerequisiteNotMet,
+                "The local branch was already gone, so whether it was pushed is not known. If there is a remote branch you no longer need, delete it yourself.",
+                canRetry: false));
+        }
+
         if (hasUpstream != true)
             return record.With(OperationStepOutcome.Skipped(step, OperationReasonCodes.NotApplicable));
 
@@ -692,12 +881,11 @@ public sealed partial class WorkspaceFeatureOperations
         // Without reviewed details nobody saw what this branch holds. Its remote copy goes only when the local
         // branch was deleted as merged (git, or a merged pull request, vouched for the commits); a branch that was
         // kept keeps its remote copy too.
-        var local = record.Step(RemoveFeatureSteps.LocalBranch);
         if (planRow is null && local is not { Status: OperationOutcomeStatus.Succeeded })
         {
             return record.With(OperationStepOutcome.Blocked(
                 step, OperationReasonCodes.UnmergedCommits,
-                "Remote branch kept because the local branch was not deleted as merged. Review the details to delete it.",
+                "The local branch was not deleted as merged, so its remote branch was kept. Delete it yourself if you no longer need it.",
                 OperationAuthorizations.DeleteRemoteBranch, canRetry: false));
         }
 
@@ -906,7 +1094,20 @@ public sealed partial class WorkspaceFeatureOperations
             tracked.State = newState;
         tracked.LastError = string.IsNullOrWhiteSpace(lastError) ? null : Truncate(lastError.Trim(), 2000);
         tracked.RemovalOutcomeJson = record.ToJson();
+        if (state != WorkspaceFeatureRepositoryState.Removed)
+        {
+            await rowDb.SaveChangesAsync(CancellationToken.None);
+            return;
+        }
+
+        // The Feature can stay with its other repositories, so the history of this checkout does not wait for its end.
+        await using var transaction = await rowDb.Database.BeginTransactionAsync(CancellationToken.None);
         await rowDb.SaveChangesAsync(CancellationToken.None);
+        await BranchHistoryRows.DeleteAsync(
+            rowDb,
+            h => h.WorkspaceFeatureContextId == row.WorkspaceFeatureContextId && h.WorkspaceRepositoryId == row.WorkspaceRepositoryId,
+            CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
     }
 
     /// <summary>The text a removed row shows while a branch step is not resolved; null when its branches are settled.</summary>
@@ -947,6 +1148,7 @@ public sealed partial class WorkspaceFeatureOperations
             { Status: OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp } => RemoveFeatureRemoteBranchOutcome.Deleted,
             { Status: OperationOutcomeStatus.Skipped, ReasonCode: OperationReasonCodes.NotRequested } => RemoveFeatureRemoteBranchOutcome.Kept,
             { Status: OperationOutcomeStatus.Skipped } => RemoveFeatureRemoteBranchOutcome.NotApplicable,
+            { Status: OperationOutcomeStatus.Blocked, ReasonCode: OperationReasonCodes.ChangedSinceReview } => RemoveFeatureRemoteBranchOutcome.PushedAfterReview,
             { Status: OperationOutcomeStatus.Blocked, ReasonCode: OperationReasonCodes.LeaseRefused } => RemoveFeatureRemoteBranchOutcome.RefusedLease,
             { Status: OperationOutcomeStatus.Blocked, ReasonCode: OperationReasonCodes.UnmergedCommits } => RemoveFeatureRemoteBranchOutcome.Kept,
             _ => RemoveFeatureRemoteBranchOutcome.Failed,
@@ -1109,7 +1311,8 @@ public sealed partial class WorkspaceFeatureOperations
         IReadOnlyDictionary<int, bool?> RecordedUpstreamByWrId,
         RemovalPaths Paths,
         ConcurrentDictionary<int, FeatureRepositoryRemovalRecord> Records,
-        ConcurrentDictionary<int, byte> RemovedWrIds)
+        ConcurrentDictionary<int, byte> RemovedWrIds,
+        IReadOnlyList<WorkspaceFeatureRepository> Rows)
     {
         public string RepositoryName(WorkspaceFeatureRepository row)
             => LinkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link) ? link.Repository?.RepositoryName ?? "" : "";
@@ -1123,6 +1326,9 @@ public sealed partial class WorkspaceFeatureOperations
         WorkspaceFeatureContextId SpecialContextId,
         OperationOutcome? Outcome)
     {
+        /// <summary>The Feature folder when it was kept; null when it is gone or waits for its deletion.</summary>
+        public KeptFeatureFolder? KeptFolder { get; init; }
+
         public static RemovalRun Failed(OperationResult result) => new(result, [], null, default, result.Outcome);
     }
 

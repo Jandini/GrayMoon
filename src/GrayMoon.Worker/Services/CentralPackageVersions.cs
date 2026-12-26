@@ -1,6 +1,6 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.Worker.Services;
 
@@ -88,20 +88,17 @@ public static partial class CentralPackageVersions
     /// Rewrites the <c>Version</c> of each listed <c>PackageVersion</c> that already exists in the file, preserving every other byte.
     /// Returns true when the file changed.
     /// </summary>
-    public static async Task<bool> UpdateAsync(string propsPath, IReadOnlyDictionary<string, string> packageIdToNewVersion, CancellationToken cancellationToken = default)
+    public static async Task<bool> UpdateAsync(string propsPath, IReadOnlyDictionary<string, string> packageIdToNewVersion, ILogger? logger, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(propsPath) || !File.Exists(propsPath) || packageIdToNewVersion.Count == 0)
             return false;
 
         var lookup = new Dictionary<string, string>(packageIdToNewVersion, StringComparer.OrdinalIgnoreCase);
 
-        Encoding encoding;
-        string content;
+        TextFileRewrite file;
         try
         {
-            using var reader = new StreamReader(propsPath, detectEncodingFromByteOrderMarks: true);
-            content = await reader.ReadToEndAsync(cancellationToken);
-            encoding = reader.CurrentEncoding;
+            file = await TextFileRewrite.ReadAsync(propsPath, cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -109,7 +106,7 @@ public static partial class CentralPackageVersions
         }
 
         var modified = false;
-        var newContent = PackageVersionElementRegex.Replace(content, match =>
+        var newContent = PackageVersionElementRegex.Replace(file.Content, match =>
         {
             var element = match.Value;
             var include = IncludeAttributeRegex.Match(element);
@@ -125,7 +122,7 @@ public static partial class CentralPackageVersions
         });
 
         if (modified)
-            await File.WriteAllTextAsync(propsPath, newContent, encoding, cancellationToken);
+            await file.WriteAsync(newContent, logger, cancellationToken);
 
         return modified;
     }

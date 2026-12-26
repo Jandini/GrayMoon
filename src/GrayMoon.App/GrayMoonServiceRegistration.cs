@@ -321,6 +321,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<IGitChangesAuditScheduler>(sp => sp.GetRequiredService<GitChangesAuditScheduler>());
         services.AddHostedService(sp => sp.GetRequiredService<GitChangesAuditScheduler>());
         services.AddHostedService<GitChangesWatcherKeeper>();
+        services.AddBranchActivity(configuration);
 
         // Connector services
         services.AddTransient<GitHubOverlayLoggingHandler>();

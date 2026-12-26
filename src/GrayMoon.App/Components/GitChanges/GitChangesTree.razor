@@ -26,7 +26,7 @@
           }
           else
           {
-            <div class="git-changes-tree__row git-changes-tree__row--@(row.Kind.ToString().ToLowerInvariant()) @(IsSelected(row) ? "git-changes-tree__row--selected" : "") @(row.Kind == GitChangesTreeRowKind.File && IsMultiSelected(row) ? "git-changes-tree__row--multi-selected" : "")"
+            <div class="git-changes-tree__row git-changes-tree__row--@(row.Kind.ToString().ToLowerInvariant()) @(IsSelected(row) ? "git-changes-tree__row--selected" : "") @(!IsReadOnly && row.Kind == GitChangesTreeRowKind.File && IsMultiSelected(row) ? "git-changes-tree__row--multi-selected" : "")"
                  style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
                  @key="@(row.IsLoadingChildren ? row.Key + ":loading" : row.Key)">
 
@@ -88,9 +88,12 @@
                     </span>
                 }
 
-                <span class="git-changes-tree__actions">
-                    @RenderActions(row)
-                </span>
+                @if (!IsReadOnly)
+                {
+                    <span class="git-changes-tree__actions">
+                        @RenderActions(row)
+                    </span>
+                }
             </div>
           }
         </Virtualize>
@@ -156,9 +159,14 @@
         _searchingDelayCts?.Dispose();
     }
     /// <summary>Fixed row height for <see cref="Virtualize{TItem}"/> (must match CSS).</summary>
-    private const float RowHeightPx = 28f;
+    internal const float RowHeightPx = 28f;
 
     [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
+    /// <summary>
+    /// The rows are the files of commits: nothing that stages, unstages or discards is rendered, whatever callbacks are
+    /// given, and there is no multi-selection.
+    /// </summary>
+    [Parameter] public bool IsReadOnly { get; set; }
     [Parameter] public bool IsFilterActive { get; set; }
     [Parameter] public bool HasChanges { get; set; }
     /// <summary>Total match count line shown above the rows while a server-side search is showing results (large inventories).</summary>

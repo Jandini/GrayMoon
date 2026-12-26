@@ -49,7 +49,7 @@ public sealed class FeatureVersionStage(
     internal static readonly TimeSpan MaxDuration = TimeSpan.FromMinutes(10);
 
     private readonly object _gate = new();
-    private readonly List<Task> _running = [];
+    private readonly List<(WorkspaceFeatureContextId ContextId, CancellationTokenSource Stop, Task<bool> Stage)> _running = [];
     private readonly CancellationTokenSource _stopping = new();
 
     /// <summary>The key of a Feature's hold on the Worker's deferred Checkout syncs.</summary>
@@ -62,20 +62,37 @@ public sealed class FeatureVersionStage(
     public void Start(int workspaceId, WorkspaceFeatureContextId contextId, string featureName)
     {
         var barrier = finalizationCoordinator.Arm(contextId.Value);
-        Task stage;
+        var stop = new CancellationTokenSource();
+        Task<bool> stage;
         lock (_gate)
         {
-            stage = Task.Run(() => RunAsync(workspaceId, contextId, featureName, barrier));
-            _running.Add(stage);
+            stage = Task.Run(() => RunAsync(workspaceId, contextId, featureName, barrier, stop.Token));
+            _running.Add((contextId, stop, stage));
         }
 
         _ = stage.ContinueWith(
             t =>
             {
                 lock (_gate)
-                    _running.Remove(t);
+                    _running.RemoveAll(r => r.Stage == t);
             },
             TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Ends the calculation of a Feature that is about to be removed and completes when it has ended; at once when none
+    /// runs. What it would have written goes with the Feature, and it can work in the Feature's folders for minutes.
+    /// Returns whether one was cut short: it has to start again when the Feature is not removed after all.
+    /// </summary>
+    public async Task<bool> StopAsync(WorkspaceFeatureContextId contextId)
+    {
+        (WorkspaceFeatureContextId ContextId, CancellationTokenSource Stop, Task<bool> Stage)[] running;
+        lock (_gate)
+            running = [.. _running.Where(r => r.ContextId == contextId)];
+
+        foreach (var (_, stop, _) in running)
+            await stop.CancelAsync();
+        return (await Task.WhenAll(running.Select(r => r.Stage))).Contains(true);
     }
 
     /// <summary>Completes when no stage is running. Used by tests.</summary>
@@ -85,7 +102,7 @@ public sealed class FeatureVersionStage(
         {
             Task[] snapshot;
             lock (_gate)
-                snapshot = [.. _running];
+                snapshot = [.. _running.Select(r => r.Stage)];
             if (snapshot.Length == 0)
                 return;
 
@@ -94,13 +111,15 @@ public sealed class FeatureVersionStage(
         }
     }
 
-    private async Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, string featureName, IDisposable barrier)
+    /// <summary>Returns whether <paramref name="stop"/> cut it short.</summary>
+    private async Task<bool> RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, string featureName, IDisposable barrier, CancellationToken stop)
     {
         var started = Stopwatch.GetTimestamp();
         var outcome = "Resolved";
+        var stopped = false;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
             timeout.CancelAfter(MaxDuration);
             await using var scope = scopeFactory.CreateAsyncScope();
             var resolver = scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Versions.EffectiveVersionResolver>();
@@ -110,6 +129,11 @@ public sealed class FeatureVersionStage(
             // recompute of the context runs beside it.
             await scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Workspaces.WorkspaceStateRecomputeScope>()
                 .RecomputeDependencyStatsAsync(workspaceId, contextId, timeout.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            outcome = "StoppedForRemoval";
+            stopped = true;
         }
         catch (OperationCanceledException)
         {
@@ -143,6 +167,8 @@ public sealed class FeatureVersionStage(
         {
             logger.LogDebug(ex, "ContextSynced after the version stage was not sent. ContextId={ContextId}", contextId.Value);
         }
+
+        return stopped;
     }
 
     /// <summary>Never throws: the hold only decides when the syncs run, and the Worker ends it by itself after ten minutes.</summary>

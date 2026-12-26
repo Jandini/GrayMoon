@@ -128,6 +128,66 @@
     color: var(--text-primary);
 }
 
+/* The Activity toggle and Refresh: segments at the end of the search box, inside its frame. */
+.git-changes-header__segment {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 0 0.75rem;
+    border: 0;
+    border-left: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--text-secondary);
+}
+
+.git-changes-header__segment:last-child {
+    border-radius: 0 0.375rem 0.375rem 0;
+}
+
+.git-changes-header__segment:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.git-changes-header__segment[aria-pressed="true"] {
+    background-color: var(--accent-blue-light);
+    color: var(--text-primary);
+}
+
+/* Over the frame of .btn:focus and .btn:active:focus (app.css), which stays after a click. */
+.git-changes-header__segment:focus,
+.git-changes-header__segment:active:focus {
+    box-shadow: none;
+}
+
+/* Where the keyboard is: a line below, as the box itself has no frame inside. */
+.git-changes-header__segment:focus-visible,
+.git-changes-header__segment:active:focus-visible {
+    box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
+    color: var(--text-primary);
+}
+
+/* The other view has news: commits not seen yet, or uncommitted changes. */
+.git-changes-header__dot {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.45rem;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 50%;
+    background-color: var(--info);
+}
+
+.git-changes-header__matches {
+    align-self: center;
+    flex: 0 0 auto;
+    padding: 0 0.75rem;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
 /* Match other workspace grids: body height matches shared max-height so the
    splitter frame ends above the viewport bottom like the repositories card. */
 .git-changes-page.page-container.grid-page {
@@ -140,7 +200,7 @@
 }
 
 /* Match workspace-repos-header-actions margins (the actions row - context selector + filter/nav -
-   is always present now; only the change-nav/refresh buttons within it are gated on HasChanges). */
+   is always present now; only the change-nav buttons within it are gated on HasChanges). */
 .git-changes-page .git-changes-header {
     margin-bottom: 0.75rem;
 }
@@ -165,11 +225,17 @@
 
 .git-changes-page .grid-page-body > .gm-callout,
 .git-changes-page .grid-page-body > .git-changes-empty,
+.git-changes-page .grid-page-body > .git-changes-activity,
 .git-changes-page .grid-page-body > .graymoon-splitter {
     flex: 1 1 0;
     min-height: 0;
 }
 
+/* Around Branch Activity, which fills it. */
+.git-changes-activity {
+    display: flex;
+    flex-direction: column;
+}
 
 .git-changes-tree > .gm-callout {
     margin: 0.35rem 0.5rem 0.5rem;
@@ -210,12 +276,12 @@
     color: var(--text-muted);
 }
 
-.git-changes-empty__refresh {
+.git-changes-empty__abort {
     color: var(--text-muted);
     border-color: var(--border-color);
 }
 
-.git-changes-empty__refresh:hover {
+.git-changes-empty__abort:hover {
     color: var(--text-primary);
 }
 
@@ -526,6 +592,17 @@
     overflow: hidden;
 }
 
+/* Seen only when Monaco takes a while: it normally starts in less than this delay. */
+.git-diff-viewer-loading {
+    padding: 0.5rem 0.75rem;
+    animation: git-diff-viewer-loading-appear 0s 0.3s both;
+}
+
+@keyframes git-diff-viewer-loading-appear {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
 .git-diff-viewer {
     flex: 1 1 auto;
     min-height: 0;
@@ -573,6 +650,24 @@
 
 .git-changes-tree::-webkit-scrollbar-thumb:hover {
     background: #6a6a6a;
+}
+
+/* The number of files above the tree of read-only Changes, in the line that the panel of the map has too (.branch-activity-panel__switches).
+   One line high: a number that has no room goes to the next line, out of sight, and is never cut into another number. */
+.git-changes-tree__header-count {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    min-width: 0;
+    height: 1lh;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--text-secondary);
+}
+
+.git-changes-tree__header-count::before {
+    content: "";
+    height: 1lh;
 }
 
 .git-changes-tree__empty {

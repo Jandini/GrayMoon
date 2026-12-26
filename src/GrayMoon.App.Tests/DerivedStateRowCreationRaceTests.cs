@@ -3,6 +3,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application.Features;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +14,8 @@ namespace GrayMoon.App.Tests;
 /// The dependency stats and the file-version counters are stored on the per-context state row, and both create
 /// that row when the context has none for a repository. So does the state writer, on another scope. Two of them
 /// that read "no row" at the same time both add it; the unique index on (context, link) lets one through and the
-/// other save failed as a whole. The one that loses now writes its values onto the row that was stored.
+/// other save failed as a whole. The dependency stats write their values onto the row that was stored meanwhile; the
+/// file-version counters read and add it under the write lock, so another writer comes before them or after them.
 /// </summary>
 public sealed class DerivedStateRowCreationRaceTests
 {
@@ -44,13 +46,24 @@ public sealed class DerivedStateRowCreationRaceTests
     [Fact]
     public async Task File_version_counters_are_stored_on_the_row_another_writer_added_first()
     {
-        var race = new StoreStateRowFirst();
+        var race = new StoreStateRowBeforeTheTransaction();
         await using var ctx = await SyncStateTestContext.CreateAsync(configureDb: o => o.AddInterceptors(race));
         var special = await ctx.GetSpecialContextIdAsync();
         await RemoveStateRowsAsync(ctx);
         // Counters a check must clear: the Workspace has no configured version file.
         await ctx.MutateLinkAsync(link => link.OutOfDateFileRepos = 4);
-        race.Bind(ctx.Resolve<IDbContextFactory<AppDbContext>>(), state => state.OutOfDateFileRepos = 4);
+        race.Store = async () =>
+        {
+            await using var other = await ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            other.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = special.Value,
+                WorkspaceRepositoryId = ctx.WorkspaceRepositoryId,
+                BranchName = StoreStateRowFirst.Branch,
+                OutOfDateFileRepos = 4,
+            });
+            await other.SaveChangesAsync();
+        };
 
         await using (var scope = ctx.CreateScope())
         {
@@ -110,16 +123,11 @@ public sealed class DerivedStateRowCreationRaceTests
         public const string Branch = "stored-by-the-other-writer";
 
         private IDbContextFactory<AppDbContext>? _factory;
-        private Action<WorkspaceRepositoryContextState>? _alsoSet;
         private int _fired;
 
         public int Fired => Volatile.Read(ref _fired);
 
-        public void Bind(IDbContextFactory<AppDbContext> factory, Action<WorkspaceRepositoryContextState>? alsoSet = null)
-        {
-            _alsoSet = alsoSet;
-            _factory = factory;
-        }
+        public void Bind(IDbContextFactory<AppDbContext> factory) => _factory = factory;
 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
@@ -137,14 +145,12 @@ public sealed class DerivedStateRowCreationRaceTests
                     await using var other = await factory.CreateDbContextAsync(cancellationToken);
                     foreach (var (contextId, linkId) in added)
                     {
-                        var row = new WorkspaceRepositoryContextState
+                        other.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
                         {
                             WorkspaceFeatureContextId = contextId,
                             WorkspaceRepositoryId = linkId,
                             BranchName = Branch,
-                        };
-                        _alsoSet?.Invoke(row);
-                        other.WorkspaceRepositoryContextStates.Add(row);
+                        });
                     }
 
                     await other.SaveChangesAsync(cancellationToken);
@@ -152,6 +158,30 @@ public sealed class DerivedStateRowCreationRaceTests
             }
 
             return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
+    /// <summary>The last moment another writer can still store the row first: the transaction takes the write lock when it begins.</summary>
+    private sealed class StoreStateRowBeforeTheTransaction : DbTransactionInterceptor
+    {
+        public Func<Task>? Store { get; set; }
+
+        public int Fired { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Store is { } store)
+            {
+                Store = null;
+                Fired++;
+                await store();
+            }
+
+            return result;
         }
     }
 }

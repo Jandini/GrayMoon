@@ -43,11 +43,16 @@ internal sealed class PageContextBinding
     private bool _bound;
     private int? _boundQuery;
     private int _generation;
+    private int _asked;
+    private (bool IsStillSet, int? Query) _openedWith;
     private Task? _running;
     private Func<Task>? _next;
 
     /// <summary>Counts context binds. A load that began under an older one must not assign its result.</summary>
     public int Generation => _generation;
+
+    /// <summary>The <c>?context=</c> value of what the page shows: null for the Workspace.</summary>
+    public int? BoundQuery => _boundQuery;
 
     /// <summary>Binds the page to a context and starts a new generation.</summary>
     public int Bind(GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, bool isSpecialWorkspace)
@@ -58,13 +63,38 @@ internal sealed class PageContextBinding
     }
 
     /// <summary>
+    /// The value the page was opened with. Without one the page opens the stored selection and rewrites its address, which
+    /// reaches the page later; until then the old value is still set, and that is no change.
+    /// </summary>
+    public void OpenedWith(int? contextQuery) => _openedWith = (true, contextQuery is > 0 ? contextQuery : null);
+
+    /// <summary>
+    /// A context was chosen, with the selector or the URL, and has to be looked up before it is bound. Of two that are
+    /// looked up at once <see cref="IsNewest"/> holds only for the last one, whichever answer comes first.
+    /// </summary>
+    public int Ask() => ++_asked;
+
+    public bool IsNewest(int asked) => asked == _asked;
+
+    /// <summary>
     /// True when the URL names another context than the page is bound to. Never true before the first bind: until
     /// the page has resolved its context there is nothing to compare with, and the first resolve reads the URL itself.
     /// </summary>
     public bool QueryChanged(int? contextQuery)
-        => _bound && _boundQuery != (contextQuery is > 0 ? contextQuery : null);
+    {
+        var query = contextQuery is > 0 ? contextQuery : null;
+        if (!_bound || _openedWith.IsStillSet && _openedWith.Query == query)
+            return false;
 
-    public bool IsCurrent(int generation, bool disposed = false)
+        _openedWith = default;
+        return _boundQuery != query;
+    }
+
+    /// <param name="disposed">
+    /// Whether the page was left. Not optional: a page that was left shares the scoped services with the one shown next, and
+    /// one that forgets to say so goes on reading.
+    /// </param>
+    public bool IsCurrent(int generation, bool disposed)
         => PageStateApplyGuard.ShouldApply(disposed, generation, _generation);
 
     /// <summary>

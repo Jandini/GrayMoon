@@ -24,5 +24,6 @@ internal static class TestOperations
             overlayKey,
             displayMessage,
             contextId: null,
-            TimeProvider.System);
+            TimeProvider.System,
+            NullLogger.Instance);
 }

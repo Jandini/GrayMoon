@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
@@ -13,7 +14,10 @@ public sealed partial class WorkspaceGitChanges
 
     private GitDiffViewer? _diffViewerRef;
     private GitDiffDocument? _selectedDiff;
-    private bool _isDiffLoading;
+    private bool _isDiffReading;
+
+    /// <summary>The file, and the context it is in, whose diff was asked for last. Everything about "still to be read" follows from it.</summary>
+    private (WorkspaceFeatureContextId? ContextId, string Key)? _diffAskedFor;
     private string? _diffError;
 
     /// <summary>When true, the file tree column is hidden so the diff/preview can use full width.</summary>
@@ -45,6 +49,33 @@ public sealed partial class WorkspaceGitChanges
         state is GitDiffContentState.Normal or GitDiffContentState.NewFile or GitDiffContentState.DeletedFile;
 
     private int _diffRequestVersion;
+
+    /// <summary>
+    /// The selected file has no diff yet and nobody asked for it: a file that was remembered, or one that is selected in the
+    /// context the page changed to. It is read once Working Changes is shown (<see cref="CompletePendingPaintAsync"/>).
+    /// </summary>
+    private bool IsDiffOwed =>
+        _selectedRow is { Kind: GitChangesTreeRowKind.File } row && _diffAskedFor != (_selectedContextId, row.Key);
+
+    private bool IsDiffLoading => _isDiffReading || IsDiffOwed;
+
+    /// <summary>From now on this file's diff is the one that counts; the answer to an earlier request is dropped.</summary>
+    private int AskForDiff(GitChangesTreeRow row, bool isRead)
+    {
+        ForgetDiff();
+        _diffAskedFor = (_selectedContextId, row.Key);
+        _isDiffReading = isRead;
+        return _diffRequestVersion;
+    }
+
+    private void ForgetDiff()
+    {
+        _diffRequestVersion++;
+        _diffAskedFor = null;
+        _isDiffReading = false;
+        _selectedDiff = null;
+        _diffError = null;
+    }
 
     private async Task EnsureDiffReviewExpandedLoadedAsync()
     {
@@ -129,7 +160,7 @@ public sealed partial class WorkspaceGitChanges
 
         try
         {
-            if (DiffReviewHidesFileTree)
+            if (IsWorkingShown && DiffReviewHidesFileTree)
             {
                 _diffReviewEscDotNetRef ??= DotNetObjectReference.Create(this);
                 await Js.InvokeVoidAsync("graymoonGitChangesBindDiffReviewEscape", _diffReviewEscDotNetRef);
@@ -186,20 +217,25 @@ public sealed partial class WorkspaceGitChanges
     private async Task LoadDiffAsync(
         GitChangesTreeRow row, DiffLanding landing = DiffLanding.Default, bool followedLink = false, string? heading = null)
     {
-        var requestVersion = ++_diffRequestVersion;
+        // A row of the context before: its diff stays owed until the tree shows the files of this one.
+        if (!IsTreeOfShownContext)
+        {
+            return;
+        }
+
+        var contextId = _selectedContextId;
+        // Without the Worker nothing is read: the pane shows DiffNeedsWorkerText and the diff loads when it is back.
+        var canRead = WorkerBridge.IsWorkerConnected;
+        var requestVersion = AskForDiff(row, canRead);
 
         // Any other way to a file (the tree, the change walk, the restored selection) starts a new history.
         ResetMarkdownLinkState(keepHistory: followedLink);
         _pendingMdHeading = heading;
 
-        _selectedDiff = null;
-        _diffError = null;
         _markdownPreviewError = null;
 
-        // Without the Worker nothing is read: the pane shows DiffNeedsWorkerText and the diff loads when it is back.
-        if (!WorkerBridge.IsWorkerConnected)
+        if (!canRead)
         {
-            _isDiffLoading = false;
             StateHasChanged();
             return;
         }
@@ -207,8 +243,6 @@ public sealed partial class WorkspaceGitChanges
         // Load before the loading paint so a persisted wider-review preference does not flash the
         // file tree while the Worker fetches the diff (including on navigate-back restore).
         await EnsureDiffReviewExpandedLoadedAsync();
-
-        _isDiffLoading = true;
         StateHasChanged();
 
         try
@@ -235,13 +269,13 @@ public sealed partial class WorkspaceGitChanges
                 return;
             }
 
-            if (link?.Workspace == null || link.Repository == null || _selectedContextId is null)
+            if (link?.Workspace == null || link.Repository == null || contextId is null)
             {
                 _diffError = "Repository not found.";
                 return;
             }
 
-            var workerArgs = await PathResolver.GetWorkerArgsAsync(_selectedContextId.Value);
+            var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId.Value);
             var root = workerArgs.WorkspaceRoot;
             var folderName = workerArgs.WorkspaceFolderName;
             var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
@@ -286,7 +320,7 @@ public sealed partial class WorkspaceGitChanges
             if (RendersInMonaco(_selectedDiff.State))
             {
                 // Reveal the active surface before pushing content so layout/observers see non-zero size.
-                _isDiffLoading = false;
+                _isDiffReading = false;
                 StateHasChanged();
 
                 if (_diffViewerRef != null)
@@ -308,13 +342,16 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to load diff for {Path}", row.FilePath);
+            // Another file was chosen meanwhile: it says for itself how its own reading went.
+            if (requestVersion != _diffRequestVersion)
+                return;
             _diffError = "Failed to load diff.";
         }
         finally
         {
             if (requestVersion == _diffRequestVersion)
             {
-                _isDiffLoading = false;
+                _isDiffReading = false;
                 StateHasChanged();
             }
         }

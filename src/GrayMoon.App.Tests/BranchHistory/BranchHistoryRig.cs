@@ -1,0 +1,279 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Data;
+using GrayMoon.App.Models;
+using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Worker;
+using GrayMoon.Application.Features;
+using GrayMoon.Common.Git;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace GrayMoon.App.Tests.BranchHistory;
+
+/// <summary>What the Worker says about one checkout. Answers as the real Worker does, <c>notModified</c> included.</summary>
+internal sealed class FakeCheckout
+{
+    public string? Branch { get; set; } = "feature/x";
+    public GitHistoryCoverage Coverage { get; set; } = GitHistoryCoverage.Complete;
+    public GitHistoryRangePolicy Policy { get; set; } = GitHistoryRangePolicy.ParentBranch;
+    public string? Reason { get; set; }
+    public string[] Excluded { get; set; } = [];
+    public string[] Boundary { get; set; } = [];
+    public string[] Integration { get; set; } = [];
+
+    /// <summary>Newest first.</summary>
+    public GitHistoryCommit[] Commits { get; set; } = [];
+    public string? Head { get; set; }
+
+    /// <summary>Replaces the whole answer when set. The number is the call, from 1.</summary>
+    public Func<GitBranchHistoryRequest, int, Task<object>>? Override { get; set; }
+    public List<GitBranchHistoryRequest> Requests { get; } = [];
+
+    public string? HeadSha => Head ?? Commits.FirstOrDefault()?.Sha;
+
+    public GitBranchHistory Answer(GitBranchHistoryRequest request)
+    {
+        var isUnresolved = Coverage is GitHistoryCoverage.Deferred or GitHistoryCoverage.Unavailable;
+        if (isUnresolved)
+            return new GitBranchHistory { RangeKey = "", Coverage = Coverage, Reason = Reason, BranchName = Branch, HeadSha = HeadSha };
+
+        var key = Rig.Sha($"{Policy}|{(Policy == GitHistoryRangePolicy.None ? Coverage : null)}|{HeadSha}|{string.Join('|', Excluded)}|{string.Join('|', Boundary)}");
+        var notModified = key == request.KnownRangeKey;
+        return new GitBranchHistory
+        {
+            NotModified = notModified,
+            RangeKey = key,
+            Coverage = Coverage,
+            Reason = Reason,
+            RangePolicy = Policy,
+            ParentSource = request.ParentBranch is null ? GitHistoryParentSource.DetectedDefault : GitHistoryParentSource.Recorded,
+            BranchName = Branch,
+            HeadSha = HeadSha,
+            ParentRef = "refs/remotes/origin/" + (request.ParentBranch ?? "main"),
+            ExcludedShas = Excluded,
+            ShallowBoundaryShas = Boundary,
+            IntegrationMergeShas = notModified ? [] : Integration,
+            Commits = notModified ? [] : Commits,
+        };
+    }
+}
+
+/// <summary>
+/// The real services over the in-memory database, with a Worker that answers from <see cref="FakeCheckout"/>s and a clock
+/// that stands still.
+/// </summary>
+internal sealed class Rig : IAsyncDisposable
+{
+    private readonly Dictionary<(string Folder, string Repository), FakeCheckout> _checkouts = [];
+
+    public required SyncStateTestContext Ctx { get; init; }
+    public ManualClock Clock { get; } = new(new DateTimeOffset(2026, 12, 25, 9, 0, 0, TimeSpan.Zero));
+
+    /// <summary>How far the clock of the Worker is ahead of the one of the App: they can be two computers.</summary>
+    public TimeSpan WorkerClockOffset { get; set; }
+    public WorkspaceFeatureContextId Workspace { get; private set; }
+    public List<BranchHistoryChange> Changes { get; } = [];
+    public CapturingLogger<BranchHistoryHydrator> Log { get; } = new();
+
+    public BranchHistoryHydrator Hydrator => Ctx.Resolve<BranchHistoryHydrator>();
+    public BranchHistoryStore Store => Ctx.Resolve<BranchHistoryStore>();
+    public IBranchHistoryCache Cache => Ctx.Resolve<IBranchHistoryCache>();
+
+    public static async Task<Rig> CreateAsync(bool start = true, Action<DbContextOptionsBuilder>? configureDb = null)
+    {
+        Rig? rig = null;
+        var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
+        {
+            services.AddBranchActivity(new ConfigurationBuilder().Build());
+            services.AddSingleton<TimeProvider>(_ => rig!.Clock);
+            services.AddSingleton<ILogger<BranchHistoryHydrator>>(_ => rig!.Log);
+        }, configureDb: configureDb);
+        rig = new Rig { Ctx = ctx };
+        rig.Workspace = await ctx.GetSpecialContextIdAsync();
+        ctx.WorkerBridge.RespondAsync(WorkerHubMethods.GetGitBranchHistory, rig.RespondAsync);
+        ctx.Resolve<IBranchHistoryNotifier>().Changed += change =>
+        {
+            lock (rig.Changes)
+                rig.Changes.Add(change);
+        };
+        if (start)
+            await rig.Hydrator.StartAsync(CancellationToken.None);
+        return rig;
+    }
+
+    /// <summary>The checkout of the seeded repository in the Workspace.</summary>
+    public FakeCheckout WorkspaceCheckout => Checkout("test-ws");
+
+    public FakeCheckout Checkout(string contextFolder, string repository = "graymoon-api")
+    {
+        lock (_checkouts)
+        {
+            if (!_checkouts.TryGetValue((contextFolder, repository), out var checkout))
+                _checkouts[(contextFolder, repository)] = checkout = new FakeCheckout();
+            return checkout;
+        }
+    }
+
+    private async Task<WorkerCommandResponse> RespondAsync(object args, CancellationToken cancellationToken)
+    {
+        // Over JSON, as on the hub.
+        var json = JsonSerializer.SerializeToElement(args);
+        var request = json.GetProperty("range").Deserialize<GitBranchHistoryRequest>()!;
+        var checkout = Checkout(json.GetProperty("workspaceName").GetString()!, json.GetProperty("repositoryName").GetString()!);
+        int call;
+        lock (checkout.Requests)
+        {
+            checkout.Requests.Add(request);
+            call = checkout.Requests.Count;
+        }
+
+        var answer = checkout.Override is { } respond ? await respond(request, call).WaitAsync(cancellationToken) : checkout.Answer(request);
+        return answer switch
+        {
+            WorkerCommandResponse response => response,
+            GitBranchHistory history => Success(history),
+            _ => new WorkerCommandResponse(true, answer, null),
+        };
+    }
+
+    public static WorkerCommandResponse Success(GitBranchHistory? history) =>
+        new(true, JsonSerializer.SerializeToElement(new { success = true, history }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), null);
+
+    /// <summary>Opens Activity for the context and waits until everything is read.</summary>
+    public async Task OpenAsync(WorkspaceFeatureContextId contextId)
+    {
+        await Cache.EnsureWatchedAsync(contextId);
+        await SettleAsync();
+    }
+
+    public Task SettleAsync() => Hydrator.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+    /// <summary>Stores what a status scan of the checkout saw and reports it, as the snapshot handler does.</summary>
+    public async Task ScanAsync(WorkspaceFeatureContextId contextId, string? head, string? branch, bool isDetached = false, int changedFiles = 0)
+    {
+        await using (var db = await OpenDbAsync())
+        {
+            var status = await db.WorkspaceGitContextRepositoryStatuses.SingleOrDefaultAsync(
+                s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == Ctx.WorkspaceRepositoryId);
+            if (status is null)
+            {
+                status = new WorkspaceGitContextRepositoryStatus { WorkspaceFeatureContextId = contextId.Value, WorkspaceRepositoryId = Ctx.WorkspaceRepositoryId };
+                db.WorkspaceGitContextRepositoryStatuses.Add(status);
+            }
+
+            status.HeadCommit = head;
+            status.BranchName = branch;
+            status.IsDetachedHead = isDetached;
+            status.IsUnbornBranch = head is null;
+            status.ChangedCount = changedFiles;
+            status.SnapshotVersion++;
+            status.WorkerScannedAt = Clock.GetUtcNow() + WorkerClockOffset;
+            await db.SaveChangesAsync();
+        }
+
+        Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(Ctx.WorkspaceId, contextId.Value);
+    }
+
+    public async Task<WorkspaceFeatureContextId> AddFeatureAsync(
+        string name, string? parentBranch = "main", string baseSha = "", string? pinnedTag = null, bool isSnapshot = false)
+    {
+        await using var db = await OpenDbAsync();
+        var feature = new WorkspaceFeature
+        {
+            WorkspaceId = Ctx.WorkspaceId,
+            Name = name,
+            LifecycleState = WorkspaceFeatureLifecycleState.Ready,
+            BaseKind = WorkspaceFeatureBaseKind.CurrentWorkspace,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        };
+        var context = new WorkspaceFeatureContext { WorkspaceId = Ctx.WorkspaceId, Kind = WorkspaceFeatureContextKind.Feature, WorkspaceFeature = feature, CreatedAt = DateTime.UtcNow };
+        db.WorkspaceFeatureContexts.Add(context);
+        await db.SaveChangesAsync();
+        db.WorkspaceFeatureRepositories.Add(new WorkspaceFeatureRepository
+        {
+            WorkspaceFeatureContextId = context.WorkspaceFeatureContextId,
+            WorkspaceRepositoryId = Ctx.WorkspaceRepositoryId,
+            WorktreePath = $@"C:\Users\test\.graymoon\test-ws\features\{name}\graymoon-api",
+            BaseCommitSha = baseSha,
+            ParentBranchName = parentBranch,
+            PinnedTag = pinnedTag,
+            IsReferenceSnapshot = isSnapshot,
+            State = WorkspaceFeatureRepositoryState.Ready,
+        });
+        await db.SaveChangesAsync();
+        return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
+    }
+
+    /// <summary>Adds a repository to the Workspace, as adding it on the page does. Returns its link.</summary>
+    public async Task<WorkspaceRepositoryLink> AddRepositoryAsync(string name)
+    {
+        await using var db = await OpenDbAsync();
+        var connectorId = await db.Connectors.Select(c => c.ConnectorId).FirstAsync();
+        var link = new WorkspaceRepositoryLink
+        {
+            WorkspaceId = Ctx.WorkspaceId,
+            Repository = new Repository { ConnectorId = connectorId, RepositoryName = name, OrgName = "acme", CloneUrl = $"https://example/{name}.git" },
+        };
+        db.WorkspaceRepositories.Add(link);
+        await db.SaveChangesAsync();
+        return link;
+    }
+
+    public Task<AppDbContext> OpenDbAsync() => Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+
+    public async Task<WorkspaceGitContextBranchHistory> RowAsync(WorkspaceFeatureContextId contextId)
+    {
+        await using var db = await OpenDbAsync();
+        return await db.WorkspaceGitContextBranchHistories.AsNoTracking().SingleAsync(h => h.WorkspaceFeatureContextId == contextId.Value);
+    }
+
+    /// <summary>The stored commits of the context, oldest first, with their files.</summary>
+    public async Task<List<WorkspaceGitContextCommit>> CommitsAsync(WorkspaceFeatureContextId contextId)
+    {
+        await using var db = await OpenDbAsync();
+        return await db.WorkspaceGitContextCommits.AsNoTracking()
+            .Include(c => c.Files.OrderBy(f => f.Seq))
+            .Where(c => c.History!.WorkspaceFeatureContextId == contextId.Value)
+            .OrderBy(c => c.Ordinal)
+            .ToListAsync();
+    }
+
+    public async Task<string[]> SubjectsAsync(WorkspaceFeatureContextId contextId) => (await CommitsAsync(contextId)).Select(c => c.Subject).ToArray();
+
+    public async Task SetRowAsync(WorkspaceFeatureContextId contextId, Action<WorkspaceGitContextBranchHistory> change)
+    {
+        await using var db = await OpenDbAsync();
+        change(await db.WorkspaceGitContextBranchHistories.SingleAsync(h => h.WorkspaceFeatureContextId == contextId.Value));
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>A full commit id that is always the same for a name.</summary>
+    public static string Sha(string name) => Convert.ToHexStringLower(SHA1.HashData(Encoding.UTF8.GetBytes(name)));
+
+    /// <summary>A commit named <paramref name="name"/> that changed one file of the same name.</summary>
+    public static GitHistoryCommit Commit(string name, params string[] parents) => new()
+    {
+        Sha = Sha(name),
+        Parents = parents.Select(Sha).ToList(),
+        AuthorName = "Ada",
+        AuthoredAt = new DateTimeOffset(2026, 12, 1, 8, 0, 0, TimeSpan.Zero),
+        CommittedAt = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero),
+        Subject = name,
+        Files = [File($"src/{name}.cs")],
+    };
+
+    public static GitRevisionFileChange File(string path) => new() { Kind = GitChangeKind.Added, Path = path, NewMode = "100644", NewBlob = Sha("blob " + path) };
+
+    public async ValueTask DisposeAsync()
+    {
+        await Hydrator.StopAsync(CancellationToken.None);
+        await Ctx.DisposeAsync();
+    }
+}

@@ -86,7 +86,7 @@ public sealed class ModalAndSharedUiGuardTests
         Assert.DoesNotContain("_jobs.Clear()", modal);
         // After every await that can outlive the open: connector, job list, each job log.
         Assert.True(CountOf(load, "if (!_load.IsCurrent(generation)) return;") >= 3);
-        Assert.Contains("public void Dispose() => _load.Dispose();", modal);
+        Assert.Contains("_load.Dispose();", MethodBody(modal, "public void Dispose()"));
     }
 
     [Fact]
@@ -151,7 +151,7 @@ public sealed class ModalAndSharedUiGuardTests
     }
 
     [Fact]
-    public void Notification_popup_reads_the_selected_context_and_not_the_capped_rows_or_the_workspace_link()
+    public void Notification_popup_works_in_the_context_of_its_card_and_not_on_the_capped_rows_or_the_workspace_link()
     {
         var panel = ReadComponent("Shared", "WorkspaceActionNotificationPanel.razor");
 
@@ -164,29 +164,24 @@ public sealed class ModalAndSharedUiGuardTests
         {
             var body = MethodBody(panel, signature);
             Assert.DoesNotContain("n.Repos", body);
-            Assert.Contains("TryLoadSelectedContextLinksAsync(", body);
+            Assert.Contains("TryLoadCardLinksAsync(n, ", body);
         }
 
-        var update = MethodBody(panel, "private async Task StartUpdateJobAsync(int workspaceId, WorkspaceFeatureContextId contextId)");
-        var pull = MethodBody(panel, "private async Task RunPullAsync(int workspaceId)");
+        var update = MethodBody(panel, "private async Task StartUpdateJobAsync(CardContext card)");
+        var pull = MethodBody(panel, "private async Task RunPullAsync(WorkspaceNotification n)");
         foreach (var body in new[] { update, pull })
         {
             Assert.DoesNotContain("wr.IsOnTag", body);
             Assert.Contains("LoadContextLinksAsync(scope.ServiceProvider, workspaceId, contextId, ct)", body);
         }
 
-        // The context of these jobs is fixed before the job is queued.
-        foreach (var body in new[]
-        {
-            update,
-            JobLambda(pull),
-            MethodBody(panel, "private Task StartPushJobAsync(int workspaceId, WorkspaceFeatureContextId contextId)"),
-            MethodBody(panel, "private Task StartUndoPushJobAsync(int workspaceId, WorkspaceFeatureContextId contextId, bool keepChanges)"),
-            MethodBody(panel, "private async Task ExecutePushAsync("),
-        })
-        {
-            Assert.DoesNotContain("ResolveOperationContextAsync(", body);
-        }
+        // The selected context, which another tab can change, decides which card is refreshed and never where an action
+        // works. Every job names the card's context, so it is refused while that Feature is being removed.
+        Assert.Equal(2, Count(panel, "ResolveSelectedContextAsync("));
+        Assert.Contains("ResolveSelectedContextAsync(", MethodBody(panel, "private async Task RefreshForSelectedContextAsync("));
+        Assert.Equal(1, Count(panel, "JobService.StartJob("));
+        Assert.Contains("workingContextId: card.ContextId", MethodBody(panel, "private void StartCardJob("));
+        Assert.DoesNotContain("ResolveCardContextAsync(", JobLambda(pull));
     }
 
     [Fact]
@@ -372,6 +367,8 @@ public sealed class ModalAndSharedUiGuardTests
     }
 
     /// <summary>The body of the job lambda passed to <c>JobService.StartJob</c> in a method.</summary>
+    private static int Count(string source, string text) => source.Split(text).Length - 1;
+
     private static string JobLambda(string method)
     {
         var start = method.IndexOf("async (job, ct) =>", StringComparison.Ordinal);

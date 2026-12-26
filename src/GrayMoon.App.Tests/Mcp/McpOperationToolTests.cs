@@ -50,6 +50,9 @@ public sealed class McpOperationToolTests
             return new GitChangesMutationResult { Success = true };
         }
 
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         private async Task RunAsync(string kind, GitChangeOperationScope scope, IReadOnlyList<string> paths, string? message)
         {
             Interlocked.Increment(ref Calls);
@@ -248,6 +251,32 @@ public sealed class McpOperationToolTests
         Assert.Equal("user_ui", details.GetProperty("startedBy").GetString());
         Assert.DoesNotContain(human.Id!.Value.Value, McpResultReader.Read(refused).Payload.GetRawText());
         release.SetResult();
+    }
+
+    [Theory]
+    [InlineData("gm_changes_commit")] // locks its context
+    [InlineData("gm_workspace_refresh")] // locks the whole Workspace and names the context it works for
+    public async Task A_start_in_a_Feature_that_is_being_removed_is_refused_and_leaves_no_operation(string tool)
+    {
+        await using var f = await StartAsync();
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
+        Assert.True(f.Coordinator.TryBeginClosing(new WorkspaceFeatureContextId(f.ContextId), f.WorkspaceId, out var closing));
+
+        var refused = await Call(client, tool, tool == "gm_changes_commit"
+            ? Commit(f)
+            : new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 0 });
+
+        Assert.Equal("ContextRemoving", Reason(refused));
+        var payload = McpResultReader.Read(refused).Payload;
+        Assert.StartsWith("This Feature is being removed.", payload.GetProperty("message").GetString());
+        Assert.Equal("list_contexts", payload.GetProperty("nextAction").GetString());
+        Assert.Empty(f.Coordinator.ListActive(f.WorkspaceId));
+        Assert.Empty(f.Changes.Seen);
+
+        // The removal failed and its reservation ended: the same call is a new request, not a replay.
+        closing.Dispose();
+        if (tool == "gm_changes_commit")
+            OperationId(await Call(client, tool, Commit(f)));
     }
 
     [Fact]

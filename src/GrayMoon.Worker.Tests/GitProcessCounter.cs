@@ -17,6 +17,9 @@ internal sealed class GitProcessCounter(ICommandLineService inner) : ICommandLin
 
     public int Count => _calls.Count;
 
+    /// <summary>Runs before each process is started, for something that happens in the middle of an operation.</summary>
+    public Action<string>? BeforeRun { get; set; }
+
     public void Clear() => _calls.Clear();
 
     /// <summary>How many recorded processes carry <paramref name="marker"/> in their arguments (for example "worktree list").</summary>
@@ -61,6 +64,7 @@ internal sealed class GitProcessCounter(ICommandLineService inner) : ICommandLin
         TimeSpan? idleTimeout = null)
     {
         _calls.Enqueue(new GitProcessCall(fileName, string.Join(' ', arguments), workingDirectory));
+        BeforeRun?.Invoke(string.Join(' ', arguments));
         return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
     }
 

@@ -1,0 +1,72 @@
+@*
+    The controls of the playback. A button raises an event of the parent, which passes it to activity-playback.js. "Play" is shown as on while
+    commits are played and is grey at the newest one, "Stop" holds the commit that is shown, and "Go live" is a switch: pressed again it stays at the commit that is shown.
+    What is marked with data-activity-timeline belongs to the browser: BranchActivityTimeline.razor.js writes the position, its text, the number of new
+    commits and the density, and handles the scrubber, all without a round trip. That markup is therefore constant - nothing in it is rendered from a
+    value, so a render that arrives late cannot move the scrubber under the hand of the person.
+*@
+<div class="branch-activity-timeline" role="group" aria-label="Playback" @ref="Element">
+    <div class="branch-activity-timeline__row">
+        <div class="branch-activity-timeline__scrubber">
+            <svg class="branch-activity-timeline__track" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <path class="branch-activity-timeline__density" data-activity-timeline="density"></path>
+                <path class="branch-activity-timeline__borders" data-activity-timeline="borders"></path>
+            </svg>
+            <input type="range" class="form-range branch-activity-timeline__range" min="0" max="0" step="1" aria-label="Position in the branch"
+                   disabled="@IsEmpty" data-activity-timeline="range" />
+        </div>
+        <div class="btn-group flex-shrink-0" role="group" aria-label="Steps">
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="To the start of the branch (Home)" aria-label="First commit"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtStart)" @onclick="() => RaiseAsync(OnFirst)">
+                <i class="bi bi-chevron-bar-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="Previous commit ([)" aria-label="Previous commit"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtStart)" @onclick="() => RaiseAsync(OnPrevious)">
+                <i class="bi bi-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn btn-sm @(IsMoving ? "btn-secondary active" : "btn-outline-secondary")" title="Play from here (Space)" aria-label="Play"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || IsUpToDate)" aria-pressed="@AriaBool(IsMoving)" aria-describedby="@(IsUpToDate ? _noteId : null)" @onclick="() => RaiseAsync(OnPlay)">
+                <i class="bi bi-play-fill" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="Stop at this commit (Space)" aria-label="Stop"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || !Status.IsPlaying)" @onclick="() => RaiseAsync(OnPause)">
+                <i class="bi bi-stop-fill" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="Next commit (])" aria-label="Next commit"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtEnd)" @onclick="() => RaiseAsync(OnNext)">
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="To the newest commit (End)" aria-label="Last commit"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtEnd)" @onclick="() => RaiseAsync(OnLast)">
+                <i class="bi bi-chevron-bar-right" aria-hidden="true"></i>
+            </button>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0" title="Play from the start" aria-label="Replay" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(OnReplay)">
+            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+        </button>
+        <select class="form-select form-select-sm w-auto flex-shrink-0" title="Speed" aria-label="Speed" disabled="@IsEmpty"
+                value="@Invariant(Status.Speed)" @onchange="ChangeSpeedAsync">
+            @foreach (var speed in Speeds)
+            {
+                <option value="@Invariant(speed)">@(Invariant(speed))x</option>
+            }
+        </select>
+        <button type="button" class="btn btn-sm text-nowrap flex-shrink-0 @(IsLive ? "btn-secondary" : "btn-outline-secondary")"
+                title="@(IsLive ? "New commits appear as they are made. Press to stay at the commit that is shown." : "Go to the newest commit and follow new ones")"
+                aria-pressed="@AriaBool(IsLive)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">
+            <i class="bi bi-broadcast" aria-hidden="true"></i> <span class="branch-activity-timeline__live" aria-hidden="true">@(IsLive ? "Live" : "Go live")</span><span class="visually-hidden">Go live</span>
+            <span class="badge branch-activity-timeline__unseen" aria-hidden="true" data-activity-timeline="unseen"></span><span class="visually-hidden" data-activity-timeline="unseenText"></span>
+        </button>
+    </div>
+    <div class="branch-activity-timeline__position text-muted small">
+        <span class="text-nowrap flex-shrink-0" data-activity-timeline="count"></span>
+        <span class="text-nowrap flex-shrink-0" data-activity-timeline="time"></span>
+        <bdi class="branch-activity-timeline__repository" data-activity-timeline="repository"></bdi>
+        <bdi class="branch-activity-timeline__subject" data-activity-timeline="subject"></bdi>
+        @if (IsUpToDate)
+        {
+            <span class="text-nowrap flex-shrink-0 ms-auto" id="@_noteId">New commits appear here</span>
+        }
+    </div>
+    <span class="visually-hidden" role="status" data-activity-timeline="announcement"></span>
+</div>

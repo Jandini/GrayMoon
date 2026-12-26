@@ -8,28 +8,43 @@
  * The saved width is a percentage, so it naturally stays proportional as the window/container is
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
+ *
+ * Splitters with the same "data-width-of" have one width: it is kept under that name in place of the id, and a drag of one
+ * reaches the others that are in the page.
+ *
+ * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
  */
 (function () {
     const STORAGE_PREFIX = 'graymoon-splitter-width-';
-    const MIN_WIDTH_PERCENT = 20;
+    const DEFAULT_MIN_WIDTH_PERCENT = 20;
     const MAX_WIDTH_PERCENT = 70;
 
     function getStorageKey(container) {
         const workspaceId = container.dataset.workspaceId;
-        const baseId = container.id || 'default';
+        const baseId = container.dataset.widthOf || container.id || 'default';
         return STORAGE_PREFIX + baseId + (workspaceId ? '-workspace-' + workspaceId : '');
     }
 
-    function readSavedPercent(key) {
+    function clampPercent(container, percent) {
+        const min = parseFloat(container.dataset.minWidthPercent) || DEFAULT_MIN_WIDTH_PERCENT;
+        return Math.max(min, Math.min(MAX_WIDTH_PERCENT, percent));
+    }
+
+    function readSavedPercent(container, key) {
         try {
             const raw = localStorage.getItem(key);
             if (!raw) return null;
             const parsed = parseFloat(raw);
             if (!Number.isFinite(parsed)) return null;
-            return Math.max(MIN_WIDTH_PERCENT, Math.min(MAX_WIDTH_PERCENT, parsed));
+            return clampPercent(container, parsed);
         } catch (_) {
             return null;
         }
+    }
+
+    /** What a percentage in the style is a part of: the width without the frame. */
+    function innerWidthOf(container) {
+        return container.getBoundingClientRect().width - (container.offsetWidth - container.clientWidth);
     }
 
     function applyWidth(left, percent) {
@@ -39,7 +54,7 @@
 
     function applySavedOrDefaultWidth(container, left) {
         const key = getStorageKey(container);
-        const savedPercent = readSavedPercent(key);
+        const savedPercent = readSavedPercent(container, key);
         if (savedPercent !== null) {
             applyWidth(left, savedPercent);
         } else {
@@ -70,31 +85,41 @@
         if (container.dataset.splitterDragBound === '1') return;
         container.dataset.splitterDragBound = '1';
 
-        let dragging = false;
+        // The document outlives the splitter, so it is listened to only during a drag. The listener of the handle goes with the handle.
+        function endDrag() {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            document.body.style.userSelect = '';
+        }
+
+        function onMove(e) {
+            if (!container.isConnected) { endDrag(); return; } // the page was left under the hand
+            const rect = container.getBoundingClientRect();
+            applyWidth(left, clampPercent(container, ((e.clientX - rect.left) / innerWidthOf(container)) * 100));
+        }
+
+        function onUp() {
+            endDrag();
+            if (!container.isConnected) return;
+            try {
+                const percent = (left.getBoundingClientRect().width / innerWidthOf(container)) * 100;
+                const key = getStorageKey(container);
+                if (container.dataset.widthOf) {
+                    document.querySelectorAll('.graymoon-splitter').forEach(function (other) {
+                        const side = other !== container && getStorageKey(other) === key ? other.querySelector('.graymoon-splitter__left') : null;
+                        if (side) applyWidth(side, clampPercent(other, percent));
+                    });
+                }
+                localStorage.setItem(key, String(percent));
+            } catch (_) { /* ignore */ }
+        }
 
         handle.addEventListener('mousedown', function (e) {
-            dragging = true;
+            endDrag(); // a button that was let go outside of the window was not heard
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
             document.body.style.userSelect = 'none';
             e.preventDefault();
-        });
-
-        document.addEventListener('mousemove', function (e) {
-            if (!dragging) return;
-            const rect = container.getBoundingClientRect();
-            let percent = ((e.clientX - rect.left) / rect.width) * 100;
-            percent = Math.max(MIN_WIDTH_PERCENT, Math.min(MAX_WIDTH_PERCENT, percent));
-            applyWidth(left, percent);
-        });
-
-        document.addEventListener('mouseup', function () {
-            if (!dragging) return;
-            dragging = false;
-            document.body.style.userSelect = '';
-            try {
-                const rect = container.getBoundingClientRect();
-                const percent = (left.getBoundingClientRect().width / rect.width) * 100;
-                localStorage.setItem(getStorageKey(container), String(percent));
-            } catch (_) { /* ignore */ }
         });
     }
 

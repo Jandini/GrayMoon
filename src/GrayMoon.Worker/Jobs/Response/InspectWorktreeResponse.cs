@@ -104,7 +104,74 @@ public sealed class InspectWorktreeResponse
     [JsonPropertyName("headOnRemote")]
     public bool? HeadOnRemote { get; set; }
 
-    /// <summary>True while a merge, rebase or cherry-pick is unfinished in the worktree; null when it could not be read.</summary>
+    /// <summary>True while a merge, rebase, cherry-pick, revert or bisect is unfinished in the worktree; null when it could not be read.</summary>
     [JsonPropertyName("hasOperationInProgress")]
     public bool? HasOperationInProgress { get; set; }
+
+    /// <summary>
+    /// The uncommitted state of the worktree in one opaque value, also when it is clean. A forced removal sends it back
+    /// as <c>expectedWorkingTreeFingerprint</c>. Null when it was not requested, when the folder does not exist, and
+    /// when it could not be determined (then <see cref="Error"/> says why).
+    /// </summary>
+    [JsonPropertyName("workingTreeFingerprint")]
+    public string? WorkingTreeFingerprint { get; set; }
+
+    /// <summary>
+    /// Tells what is left of a worktree that git no longer knows (<see cref="Exists"/> true, <see cref="IsRegistered"/>
+    /// false), for example after the answer to a removal was lost. True: a leftover of GrayMoon's own recorded removal, or
+    /// a folder without files; it may be deleted. False: the content is unknown and the folder has to be kept. Null: the
+    /// folder is gone, still registered, or being removed right now (then <see cref="Error"/> is set; ask again).
+    /// </summary>
+    [JsonPropertyName("isRemovalLeftover")]
+    public bool? IsRemovalLeftover { get; set; }
+
+    /// <summary>
+    /// Whether a registered worktree is complete and can be used. <see cref="IsRegistered"/> only says that git has an entry
+    /// for the path, and <see cref="Exists"/> only that there is a folder. True: the folder has a <c>.git</c> file of its own
+    /// that git can follow, and an index, which git writes at the end of the first checkout. False: the folder is gone or empty, has files
+    /// but no <c>.git</c> file, or has no index (its create was cut off, or the index was lost). Null: the path is not
+    /// registered, or git could not read the folder (then <see cref="Error"/> says why), or an older Worker answered.
+    /// </summary>
+    [JsonPropertyName("isFinished")]
+    public bool? IsFinished { get; set; }
+
+    /// <summary>
+    /// What a forced removal would discard, read from the same git output as <see cref="WorkingTreeFingerprint"/>. Null: not known
+    /// (it was not requested, it could not be read, or an older Worker answered), never "nothing". A clean worktree has no entries.
+    /// Ignored files are not named, although a removal deletes them too.
+    /// </summary>
+    [JsonPropertyName("uncommitted")]
+    public UncommittedChangesResponse? Uncommitted { get; set; }
+}
+
+/// <summary>The uncommitted changes of a worktree, for display.</summary>
+public sealed class UncommittedChangesResponse
+{
+    /// <summary>All changed paths, each untracked file counted.</summary>
+    [JsonPropertyName("pathCount")]
+    public int PathCount { get; set; }
+
+    /// <summary>At most 20: untracked ones first, then added ones, then the rest, by path in each group.</summary>
+    [JsonPropertyName("entries")]
+    public List<UncommittedChangeResponse> Entries { get; set; } = [];
+}
+
+/// <summary>One file or folder of <see cref="UncommittedChangesResponse"/>.</summary>
+public sealed class UncommittedChangeResponse
+{
+    /// <summary>Relative to the worktree, with <c>/</c>; a folder ends in it. Control and invisible characters are escaped, so this is only for display.</summary>
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = "";
+
+    /// <summary><c>untracked</c>, <c>untrackedFolder</c>, <c>nestedRepository</c>, <c>added</c>, <c>modified</c>, <c>deleted</c>, <c>renamed</c>, <c>copied</c> or <c>conflicted</c>.</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    /// <summary>How many of the <see cref="UncommittedChangesResponse.PathCount"/> paths this entry stands for; more than 1 only for <c>untrackedFolder</c>.</summary>
+    [JsonPropertyName("fileCount")]
+    public int FileCount { get; set; }
+
+    /// <summary>The path before a rename or copy, else null.</summary>
+    [JsonPropertyName("oldPath")]
+    public string? OldPath { get; set; }
 }

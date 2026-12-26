@@ -13,6 +13,7 @@ public static class ApiEndpointRegistration
         routes.MapBranchEndpoints();
         routes.MapWorkspaceEndpoints();
         routes.MapWorkspaceOperationsEndpoints();
+        routes.MapBranchActivityEndpoints();
         routes.MapSettingsEndpoints();
         return routes;
     }

@@ -63,12 +63,45 @@ public sealed class WorkspaceFeatureRepairTests
         Assert.Equal(4, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.CreateGitWorktree));
     }
 
+    /// <summary>
+    /// The Worker kept a folder and says what a person has to do there. That text is what they read, and nothing is removed or
+    /// tried again before they did it.
+    /// </summary>
+    [Theory]
+    [InlineData("WorktreeUnfinished", "The worktree has no index, so it was kept with its files. Run 'git reset' in that folder, then try again.")]
+    [InlineData("WorktreeMoved", "The worktree folder 'web' is now at 'web-old' and still uses the entry git has for the old place, so nothing was changed. Move it back, then try again.")]
+    [InlineData("WorktreeUnreadable", "Git cannot read the worktree. To connect it, run 'git worktree repair' in 'C:\\ws\\web'.")]
+    [InlineData("BranchOccupied", "Branch 'feat-refresh' is being rebased in 'C:\\other'. Finish or abort that, then try again.")]
+    [InlineData("PathUnderRemoval", "Worktree path is being removed. Try again when the removal has finished.")]
+    [InlineData("PendingDeleteMarkerInUse", "'feat-refresh.pending' is in use by another program.")]
+    public async Task Repair_shows_why_the_Worker_kept_a_folder_and_leaves_it_alone(string errorCode, string text)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedBrokenFeatureWithTwoReposAsync(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, args => GetWorktreePath(args) == WebWorktreePath
+            ? new WorkerCommandResponse(true, new { success = false, errorCode, errorMessage = text }, null)
+            : new WorkerCommandResponse(true, new { success = true, worktreePath = ApiWorktreePath }, null));
+
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var result = await ops.RepairFeatureAsync(featureContextId);
+
+        Assert.False(result.Success);
+        Assert.Equal(text, result.Error);
+        Assert.Equal(text, Assert.Single(result.Repositories, r => r.Outcome == FeatureRepositoryOperationOutcome.Failed).Message);
+        var status = await ops.GetFeatureStatusAsync(featureContextId);
+        Assert.Equal(text, Assert.Single(status!.Repositories, r => r.LastError is not null).LastError);
+        Assert.Equal(2, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.CreateGitWorktree));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);
+    }
+
     [Fact]
     public async Task Repair_all_repos_Ready_but_Feature_NeedsRepair_seeds_once_with_zero_CreateGitWorktree()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
         await SetFeatureLifecycleAsync(ctx, featureContextId, WorkspaceFeatureLifecycleState.NeedsRepair);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { isRegistered = true, exists = true, isFinished = true });
 
         await using var scope = ctx.CreateScope();
         var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
@@ -86,6 +119,46 @@ public sealed class WorkspaceFeatureRepairTests
         Assert.Equal(WorkspaceFeatureLifecycleState.Ready, feature.LifecycleState);
         Assert.True(await db.WorkspaceRepositoryContextStates.AnyAsync(
             s => s.WorkspaceFeatureContextId == featureContextId.Value));
+    }
+
+    /// <summary>A recorded Ready is no proof: its folder can have been deleted since.</summary>
+    [Fact]
+    public async Task Repair_creates_the_deleted_folder_of_a_Ready_repository_again()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
+        await SetFeatureLifecycleAsync(ctx, featureContextId, WorkspaceFeatureLifecycleState.NeedsRepair);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(
+            true, new { isRegistered = true, exists = GetWorktreePath(args) == ApiWorktreePath, isFinished = GetWorktreePath(args) == ApiWorktreePath }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, args => new WorkerCommandResponse(true, new { success = true, worktreePath = GetWorktreePath(args) }, null));
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RepairFeatureAsync(featureContextId);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(WebWorktreePath, GetWorktreePath(Assert.Single(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CreateGitWorktree).Args));
+        Assert.Equal(
+            [FeatureRepositoryOperationOutcome.Skipped, FeatureRepositoryOperationOutcome.Succeeded], result.Repositories.Select(r => r.Outcome));
+    }
+
+    [Fact]
+    public async Task Repair_without_an_answer_says_so_and_changes_nothing()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, null, success: false, error: "Worker not connected");
+
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var result = await ops.RepairFeatureAsync(featureContextId);
+
+        Assert.False(result.Success);
+        Assert.StartsWith("Whether its worktree is complete could not be checked.", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Repositories, r => r.Message == "Already ready.");
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CreateGitWorktree);
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(WorkspaceFeatureLifecycleState.Ready, (await db.WorkspaceFeatures.AsNoTracking().SingleAsync(f => f.Name == FeatureName)).LifecycleState);
+        Assert.All(await db.WorkspaceFeatureRepositories.AsNoTracking().ToListAsync(), r => Assert.Equal(WorkspaceFeatureRepositoryState.Ready, r.State));
     }
 
     [Fact]
@@ -220,11 +293,19 @@ public sealed class WorkspaceFeatureRepairTests
         var result = await ops.RollbackFeatureAsync(featureContextId);
 
         Assert.True(result.Success, result.Error);
+        if (cleanupAnswers)
+            Assert.Null(result.KeptFolder);
+        else
+            Assert.Contains("disk problem", result.KeptFolder?.Message, StringComparison.Ordinal);
         var cleanup = Assert.Single(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CleanupFeatureFolder);
         Assert.Equal(storageRoot + @"\" + FeatureName, GetArg(cleanup.Args, "featureRootPath"));
         Assert.Equal(storageRoot, GetArg(cleanup.Args, "featureStorageRoot"));
         Assert.Equal(false, GetArg(cleanup.Args, "onlyIfMarked"));
         Assert.Equal(false, GetArg(cleanup.Args, "checkOnly"));
+        // Only what this roll back removed may be deleted when it is no longer connected to its repository.
+        Assert.Equal(
+            [ApiWorktreePath, WebWorktreePath],
+            Assert.IsAssignableFrom<IEnumerable<string>>(GetArg(cleanup.Args, "removedWorktreePaths")).Order());
 
         // The folder is cleaned only after every worktree is gone.
         var calls = ctx.WorkerBridge.Calls.Select(c => c.Command).ToList();
@@ -264,6 +345,58 @@ public sealed class WorkspaceFeatureRepairTests
         await using var read = ctx.CreateScope();
         var db = read.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.True(await db.WorkspaceFeatures.AnyAsync(f => f.Name == FeatureName));
+    }
+
+    /// <summary>
+    /// The Worker was ended during a create: git reports every file of that folder as a change, and nobody can commit or discard it.
+    /// Repair writes it again, and then the roll back goes on. A real change next to it is still called one.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rollback_of_a_folder_that_was_not_finished_leads_through_Repair_to_the_end(bool isOtherDirty)
+    {
+        const string changes = "One or more repositories have uncommitted changes. Commit or discard them before roll back.";
+        const string notFinished = "One or more folders were not finished. Use Repair, then roll back. If Repair fails, copy files you changed there to another place and use Remove.";
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
+        var isDirty = isOtherDirty;
+        bool Called(string command, object? args) => ctx.WorkerBridge.Calls.Any(c => c.Command == command && GetWorktreePath(c.Args) == GetWorktreePath(args));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(true,
+            Called(WorkerHubMethods.RemoveGitWorktree, args) ? new { exists = false, isRegistered = false }
+            : GetWorktreePath(args) == WebWorktreePath && !Called(WorkerHubMethods.CreateGitWorktree, args)
+                ? new { exists = true, isRegistered = true, isFinished = false, isDirty = true, branch = FeatureName }
+            : (object)new { exists = true, isRegistered = true, isFinished = true, isDirty, branch = FeatureName }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, args =>
+            new WorkerCommandResponse(true, new { success = true, worktreePath = GetWorktreePath(args) }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, args => new WorkerCommandResponse(true, new
+        {
+            worktrees = new object[]
+            {
+                new { worktreePath = GetMainRepositoryPath(args), branchName = "main", isBare = false },
+                new { worktreePath = ApiWorktreePath, branchName = FeatureName, isBare = false },
+                new { worktreePath = WebWorktreePath, branchName = FeatureName, isBare = false },
+            },
+        }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
+        ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+
+        var refused = await ops.RollbackFeatureAsync(featureContextId);
+
+        Assert.False(refused.Success);
+        Assert.Equal(isOtherDirty ? $"{changes} {notFinished}" : notFinished, refused.Error);
+        Assert.Equal("Its folder was not finished. It can also hold changes of yours.", refused.Repositories.Single(r => r.RepositoryName == "graymoon-web").Message);
+        Assert.Equal(isOtherDirty ? ["Has uncommitted changes."] : [], refused.Repositories.Where(r => r.RepositoryName != "graymoon-web").Select(r => r.Message!));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);
+
+        var repaired = await ops.RepairFeatureAsync(featureContextId);
+        Assert.True(repaired.Success, repaired.Error);
+        isDirty = false;
+        var rolledBack = await ops.RollbackFeatureAsync(featureContextId);
+
+        Assert.True(rolledBack.Success, rolledBack.Error);
     }
 
     [Fact]

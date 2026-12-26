@@ -51,6 +51,18 @@ public sealed record WorktreeInspectionResult(
     // True when HEAD is contained in a remote-tracking branch. Probed only when the current branch has no upstream or
     // HEAD is detached; null otherwise, and when git could not say.
     bool? HeadOnRemote = null,
-    // True while a merge, rebase or cherry-pick is unfinished in this worktree; null when its git directory could not
+    // True while a merge, rebase, cherry-pick, revert or bisect is unfinished in this worktree; null when its git directory could not
     // be found. A rebase can be in progress with a clean working tree, so IsDirty alone does not show it.
-    bool? HasOperationInProgress = null);
+    bool? HasOperationInProgress = null,
+    // The uncommitted state in one opaque value (WorkingTreeFingerprint). Null when it was not requested, when the folder
+    // does not exist, and when it could not be determined; Error says why in the last case.
+    string? WorkingTreeFingerprint = null,
+    // Only for an existing folder that is not registered: true when nothing in it can be somebody's work, because
+    // GrayMoon recorded its own removal of the worktree or the folder has no files; false when the content is unknown.
+    bool? IsRemovalLeftover = null,
+    // Whether this is a complete worktree: registered, with a .git of its own, and its first checkout ended. False when one of
+    // these is known not to be so; null when the folder is not registered or it could not be determined (Error says why).
+    bool? IsFinished = null,
+    // What a forced removal would discard, from the same git output as WorkingTreeFingerprint. Null when the fingerprint is null
+    // or the entries could not be told apart: not known, never "nothing".
+    UncommittedChanges? Uncommitted = null);

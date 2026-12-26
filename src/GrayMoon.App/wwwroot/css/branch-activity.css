@@ -1,0 +1,560 @@
+/*
+   Branch Activity: the view of the map with its states and tools, and the panel with details, search and outline. The splitter between the two and the
+   letters of the kinds of change are those of Changes (git-changes.css); the thin scrollbar is .gm-thin-scrollbar (ai-generation.css).
+   One file, because the components in Components/BranchActivity share these rules. The playback has its own file next to it.
+   Only variables of the theme: the map takes the same ones (theme() of its renderer), so both follow a new theme together.
+*/
+
+.branch-activity {
+    container: branch-activity / inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+}
+
+/* The map. */
+
+.branch-activity__stage {
+    position: relative;
+    container: branch-activity-stage / size; /* what lies over the map follows the height of the map, not of the window */
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 12rem;
+    overflow: hidden;
+    background: var(--bg-primary);
+    cursor: grab;
+    touch-action: none; /* one finger moves the map, two zoom it */
+    user-select: none;
+}
+
+.branch-activity__stage:active {
+    cursor: grabbing;
+}
+
+.branch-activity__stage:focus-visible,
+.branch-activity-outline__rows:focus-visible {
+    outline: 2px solid var(--focus-ring-outer);
+    outline-offset: -2px;
+}
+
+.branch-activity__canvas {
+    position: absolute;
+    inset: 0;
+}
+
+.branch-activity__author {
+    position: absolute;
+    left: 0.75rem;
+    bottom: 0.5rem;
+    max-width: 50%;
+    padding: 0 0.375rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border-radius: 0.25rem;
+    background: var(--bg-secondary); /* names of the map can lie below it */
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    pointer-events: none;
+}
+
+.branch-activity__author:empty {
+    display: none;
+}
+
+.branch-activity__minimap {
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.5rem;
+    width: 10.5rem;
+    height: 7rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.25rem;
+    background: var(--bg-secondary);
+    cursor: pointer;
+}
+
+.branch-activity__minimap[hidden],
+.branch-activity__state[hidden] {
+    display: none;
+}
+
+.branch-activity__minimap-map {
+    fill: var(--border-light);
+}
+
+.branch-activity__minimap-window {
+    fill: none;
+    stroke: var(--text-primary);
+    stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke;
+}
+
+/* Above the place of the minimap. What does not fit there goes on in another column to the left, however many buttons there are. */
+.branch-activity__tools {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    display: flex;
+    flex-flow: column wrap-reverse;
+    max-height: calc(100% - 8.5rem); /* the minimap, and a gap above and below both */
+    gap: 0.25rem;
+    cursor: default;
+}
+
+.branch-activity__state {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    width: min(28rem, calc(100% - 2rem));
+    transform: translate(-50%, -50%);
+    cursor: default;
+}
+
+.branch-activity__state-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.branch-activity__state-text {
+    margin: 0;
+    text-align: center;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.branch-activity__state-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+}
+
+.branch-activity__waiting {
+    margin-right: 0.75rem;
+}
+
+.branch-activity__progress {
+    width: 14rem;
+    max-width: 100%;
+    height: 0.25rem;
+    overflow: hidden;
+    border-radius: 0.125rem;
+    background: var(--bg-active);
+}
+
+.branch-activity__progress-bar {
+    width: 0;
+    height: 100%;
+    background: var(--accent-blue);
+}
+
+/* The panel: details, search results and outline. */
+
+/* The left side of the splitter: the panel of the map, and the files of the read-only Changes, which are always as wide. Narrower than the tree of
+   Changes until the person makes it wider. Must win over .git-changes-splitter__left (git-changes.css), which has the width and the least width of that tree. */
+.git-changes-splitter > .branch-activity-side {
+    flex: 0 0 22rem;
+    min-width: 20.5rem; /* both switches and "Review" in one line */
+}
+
+.branch-activity-panel {
+    padding-bottom: 0.5rem;
+    font-size: 0.8125rem;
+}
+
+/* The first line of both, with all of its measures here: "Review" and "Back" stand at the same place. */
+.branch-activity-panel__switches {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem;
+    font-size: 0.8125rem;
+}
+
+.branch-activity-switch {
+    display: flex;
+    gap: 0.125rem;
+}
+
+.branch-activity-switch__option {
+    padding: 0.125rem 0.5rem;
+    border: 0;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--text-secondary);
+}
+
+.branch-activity-switch__option:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.branch-activity-switch__option[aria-pressed="true"] {
+    background: var(--accent-blue-light);
+    color: var(--text-primary);
+}
+
+.branch-activity-switch__option:disabled {
+    background: transparent;
+    color: var(--text-secondary);
+    opacity: 0.5;
+}
+
+/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as small as they are, at the
+   right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
+.branch-activity-switch__action {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: 0.125rem 0.5rem;
+    border: 0;
+    font-size: inherit;
+}
+
+/* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
+   Here nothing stays after a click, and a line below says where the keyboard is, as in the search box (.git-changes-header__segment). For every button
+   of the map, and of the line that the read-only Changes have too. As strong as those rules, so this stylesheet has to come after them. */
+:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option):focus {
+    outline: none;
+    box-shadow: none;
+}
+
+:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option):focus-visible {
+    box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
+}
+
+:is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
+    background-color: var(--bg-tertiary);
+    border-color: var(--border-color);
+}
+
+.branch-activity-details__summary {
+    list-style: none; /* the triangle of the browser */
+}
+
+/* The same in Safari. */
+.branch-activity-details__summary::-webkit-details-marker {
+    display: none;
+}
+
+.branch-activity-details__chevron {
+    display: inline-block;
+    width: 1rem;
+    color: var(--text-secondary);
+    text-align: center;
+}
+
+details[open] > .branch-activity-details__summary > .branch-activity-details__chevron {
+    transform: rotate(90deg);
+}
+
+.branch-activity-panel__content {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding-inline: 0.5rem; /* the scrollbar is at the edge */
+    overflow-y: auto;
+}
+
+.branch-activity-panel__section {
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--border-color);
+}
+
+.branch-activity-panel__section:first-child {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.branch-activity-panel__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.branch-activity-panel__title {
+    margin: 0 0 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.branch-activity-panel__close {
+    flex-shrink: 0;
+    font-size: 0.625rem;
+}
+
+.branch-activity-panel__facts {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.125rem 0.75rem;
+    margin: 0 0 0.5rem;
+}
+
+.branch-activity-panel__facts dt {
+    font-weight: 400;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.branch-activity-panel__facts dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.branch-activity-panel__more {
+    margin-top: 0.5rem;
+}
+
+.branch-activity-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0.5rem 0;
+}
+
+.branch-activity-panel__label {
+    margin-top: 0.25rem;
+    color: var(--text-secondary);
+}
+
+.branch-activity-panel__list {
+    margin: 0.25rem 0;
+    padding: 0;
+    list-style: none;
+}
+
+/* The letters of the legend in one column. */
+.branch-activity-panel__list .git-changes-tree__status {
+    display: inline-block;
+}
+
+.branch-activity-panel__item,
+.branch-activity-panel__entry {
+    display: flex;
+    align-items: baseline;
+    gap: 0.375rem;
+    width: 100%;
+    padding: 0.1875rem 0.25rem;
+}
+
+.branch-activity-panel__item {
+    border: 0;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--text-primary);
+    text-align: left;
+}
+
+.branch-activity-panel__item:hover:not(:disabled) {
+    background: var(--bg-hover);
+}
+
+.branch-activity-panel__item--current {
+    background: var(--bg-active);
+}
+
+.branch-activity-panel__name,
+.branch-activity-outline__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The title of the selection: all of its path is shown, over several lines. */
+.branch-activity-panel__path {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* A row with a second line, for a path that belongs to it. */
+.branch-activity-panel__text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.branch-activity-panel__text > .branch-activity-panel__name {
+    display: block;
+}
+
+.branch-activity-panel__below {
+    display: flex;
+    gap: 0.25rem;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+/* A word or two, the type of a symbol for example: all of it is always there. */
+.branch-activity-panel__kind {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+/* All hashes are as wide as each other, so they stand in one column. Gold, as code is, only under the pointer. */
+.branch-activity-panel__sha {
+    flex: 0 0 auto;
+}
+
+:where(.branch-activity-outline__row, .branch-activity-panel__item):not(:hover) > .branch-activity-panel__sha {
+    color: var(--text-secondary);
+}
+
+/* The number of files, or the repository of a commit: a name that is too long gives way. */
+.branch-activity-outline__detail {
+    flex: 0 0 auto;
+}
+
+.branch-activity-panel__detail {
+    flex: 0 1 auto;
+}
+
+.branch-activity-panel__detail,
+.branch-activity-outline__detail {
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+.branch-activity-panel__quiet {
+    margin: 0.25rem 0;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.branch-activity-panel__total {
+    display: inline-block;
+    margin-right: 0.75rem;
+    white-space: nowrap;
+}
+
+.branch-activity-panel__note {
+    padding: 0.25rem 0;
+}
+
+.branch-activity-symbols__label {
+    margin: 0.5rem 0 0.25rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.branch-activity-symbols__uses {
+    padding-left: 1rem;
+}
+
+.branch-activity-outline {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    height: 100%;
+}
+
+.branch-activity-outline__rows {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.branch-activity-outline__row {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.25rem;
+    cursor: pointer;
+}
+
+.branch-activity-outline__row:hover {
+    background: var(--bg-hover);
+}
+
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__row--active,
+.branch-activity-outline__row[aria-selected="true"] {
+    background: var(--bg-active);
+}
+
+/* Changed by the shown commit. */
+.branch-activity-outline__row--current {
+    box-shadow: inset 2px 0 0 var(--info);
+}
+
+.branch-activity-outline__row--ahead {
+    color: var(--text-secondary);
+}
+
+.branch-activity-outline__toggle {
+    flex: 0 0 1rem;
+    color: var(--text-secondary);
+}
+
+.branch-activity-outline__new {
+    background: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.branch-activity-outline__pages {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    color: var(--text-secondary);
+}
+
+/* "The same again" and "added and removed again" have no letter in Git and no color of a change. */
+.branch-activity-letter--quiet {
+    color: var(--text-secondary);
+}
+
+/* The panel goes below the map when there is no room beside it. Measured in the view and in rem, as the panel is: a window with large text has less room. */
+@container branch-activity (max-width: 43rem) {
+    .branch-activity__body:not(.git-changes-splitter--review-expanded) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(12rem, 3fr) minmax(6rem, 2fr); /* the least height of the map, so that it never lies over the panel */
+        overflow-y: auto;
+    }
+
+    .branch-activity__body > .git-changes-splitter__handle {
+        display: none;
+    }
+
+    .branch-activity__body > .branch-activity__stage {
+        grid-row: 1;
+    }
+
+    .branch-activity__body > .branch-activity-panel {
+        grid-row: 2;
+        min-width: 100%; /* over the width that the splitter wrote for the two beside each other */
+        border-top: 1px solid var(--border-color);
+        border-right: 0;
+    }
+}
+
+@container branch-activity-stage (max-height: 25rem) {
+    .branch-activity__minimap {
+        width: 6rem;
+        height: 4rem;
+    }
+
+    .branch-activity__tools {
+        max-height: calc(100% - 5.5rem);
+    }
+}

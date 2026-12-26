@@ -1,6 +1,7 @@
 using GrayMoon.Common.Manifest;
 using GrayMoon.Worker.Services;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.Worker.Tests;
 
@@ -12,7 +13,7 @@ public sealed class CsProjFileServiceNameCollisionTests : IDisposable
 
     public CsProjFileServiceNameCollisionTests()
     {
-        _service = new CsProjFileService(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), _logger);
+        _service = new CsProjFileService(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), _logger);
         _repo.CommitInitial();
     }
 

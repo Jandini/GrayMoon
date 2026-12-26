@@ -9,6 +9,7 @@ public enum WorkerCommandPool
     Read,
     Diff,
     Ai,
+    CodeSymbol,
 }
 
 /// <summary>Chooses the pool for a command by name. Everything not listed here runs on the main pool.</summary>
@@ -21,7 +22,9 @@ public static class WorkerCommandPoolRouter
          WorkerHubMethods.GetGitChangesMonitoring, WorkerHubMethods.ListWorkspaceRootFolders, WorkerHubMethods.InspectWorkspaceFolder,
          // A scan of a context root for markdown files: long, and it never touches a working tree or an index. Not
          // on the main pool, whose queue status disables the Workspace's actions while it has work.
-         WorkerHubMethods.ReconcileDocumentCatalog];
+         WorkerHubMethods.ReconcileDocumentCatalog,
+         // Branch Activity: the history of one repository each, read in the background.
+         WorkerHubMethods.GetGitBranchHistory];
 
     /// <summary>Short reads that someone is waiting for get their own dedicated pool, separate from
     /// <see cref="ReadOnlyCommands"/>, so they never queue behind a workspace status rescan (which can fan out many
@@ -34,7 +37,10 @@ public static class WorkerCommandPoolRouter
          // Changes a flag in memory. On the main pool a release would wait behind the very work it is meant to follow.
          WorkerHubMethods.HoldWorktreeHookSyncs,
          // Documents: a page of the catalog and one file, both short reads the page waits for.
-         WorkerHubMethods.ReadDocumentCatalog, WorkerHubMethods.ReadDocumentFile];
+         WorkerHubMethods.ReadDocumentCatalog, WorkerHubMethods.ReadDocumentFile,
+         // Branch Activity: reads of Git objects that the page waits for.
+         WorkerHubMethods.CompareGitRevisions, WorkerHubMethods.GetGitRevisionFileDiff, WorkerHubMethods.GetGitRevisionTree,
+         WorkerHubMethods.GetGitRevisionFile];
 
     /// <summary>AI commands: bounded read-only Git evidence and one provider CLI process per generation. They get
     /// their own pool so a long CLI run never holds a main-pool slot (Sync, push, Update, hook syncs) or a read-pool
@@ -44,6 +50,10 @@ public static class WorkerCommandPoolRouter
 
     public static WorkerCommandPool Resolve(string command)
     {
+        // Several processes that compare the whole Workspace with its index, for up to a minute: one at a time, and
+        // never in a slot that a diff or the version-file check of a hook sync waits for.
+        if (command == WorkerHubMethods.QueryCodeSymbols)
+            return WorkerCommandPool.CodeSymbol;
         if (DiffCommands.Contains(command))
             return WorkerCommandPool.Diff;
         if (ReadOnlyCommands.Contains(command))

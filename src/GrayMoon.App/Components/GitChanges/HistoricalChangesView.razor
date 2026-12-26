@@ -1,0 +1,243 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.Application.GitChanges
+@using GrayMoon.Common.Git
+@implements IAsyncDisposable
+@* The Changes view of commits. Everything it shows comes from IHistoricalChangesReadService, which can only read commits.
+   See HistoricalChangesIsolationConventionTests before adding a service, a callback or a shared component here. *@
+@if (HasStrips)
+{
+    <div class="gm-strips">
+        @if (IsNoLongerOnBranch)
+        {
+            <Callout Strip="true" Severity="MessageSeverity.Warning" Title="This commit is no longer on the branch."
+                     Text="@NoLongerOnBranchText">
+                <Actions>
+                    <button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="OnBackToActivity">Return to current branch</button>
+                </Actions>
+            </Callout>
+        }
+        @if (Moment.Commit.IsParentMissing && Shown == HistoricalComparison.ThisCommit)
+        {
+            <Callout Strip="true" Severity="MessageSeverity.Info" Title="What this commit changed is not known."
+                     Text="@("The clone is shallow and does not have the commit before it.")" />
+        }
+        @if (Unreadable.Count > 0)
+        {
+            <Callout Strip="true" Severity="MessageSeverity.Error"
+                     Title="@($"{Counted(Unreadable.Count)} could not be read.")"
+                     Text="@string.Join(" ", Unreadable.Select(f => $"{f.Range.RepositoryName}: {Said(f.Error)}"))">
+                <Actions>
+                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryAsync">Try again</button>
+                </Actions>
+            </Callout>
+        }
+        @if (Shown == HistoricalComparison.BranchToHere)
+        {
+            @if (Incomplete.Count > 0)
+            {
+                <Callout Strip="true" Severity="MessageSeverity.Info"
+                         Title="@($"The history of {Counted(Incomplete.Count)} is not complete.")"
+                         Text="@string.Join(" ", Incomplete.Select(r => $"{r.Name}: {Said(r.Notice)}"))" />
+            }
+            @if (Merged.Count > 0)
+            {
+                <Callout Strip="true" Severity="MessageSeverity.Info" Title="Includes merged changes."
+                         Text="@($"The parent branch was merged into {string.Join(", ", Merged)}, and what it brought is part of the comparison.")" />
+            }
+        }
+    </div>
+}
+<div class="graymoon-splitter git-changes-splitter @(_expanded ? "git-changes-splitter--review-expanded" : null)" id="review-splitter" data-workspace-id="@Moment.WorkspaceId" data-width-of="activity" data-min-width-percent="10">
+    @* As wide as the panel of the map, and with the same line at the top: "Back" stands where "Review" was. *@
+    <div class="graymoon-splitter__left git-changes-splitter__left branch-activity-side">
+        <div class="branch-activity-panel__switches">
+            <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
+                                  FirstTitle="What the commit changed"
+                                  SecondTitle="@(Moment.IsWorkspaceMoment
+                                      ? "Everything that changed in all repositories from the start of the branch to this moment"
+                                      : "The Workspace was never in the state of this commit")"
+                                  IsSecond="@(Shown == HistoricalComparison.BranchToHere)" IsSecondDisabled="@(!Moment.IsWorkspaceMoment)"
+                                  IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
+            <span class="git-changes-tree__header-count">
+                @if (HasFiles)
+                {
+                    <span>@(_shownFileCount < FileCount ? $"{_shownFileCount} of " : "")@FileCount @(FileCount == 1 ? "file" : "files")</span>
+                }
+            </span>
+            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Back to Branch Activity" aria-label="Back to Branch Activity" @onclick="OnBackToActivity">Back</button>
+        </div>
+        @{ var showsEmptyTree = false; }
+        @if (_isLoading)
+        {
+            <div class="text-muted small px-2 py-1" role="status">@LoadingText</div>
+        }
+        else if (_loadError is not null)
+        {
+            <Callout Severity="MessageSeverity.Error" Text="@_loadError" Class="m-2">
+                <Actions>
+                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryAsync">Try again</button>
+                </Actions>
+            </Callout>
+        }
+        else if (NotRead.Count > 0)
+        {
+            <div class="text-muted small px-2 py-1" role="status">
+                The files of @Counted(NotRead.Count) were not read yet.
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="RetryAsync">Try again</button>
+            </div>
+        }
+        else if (WhyUnknown is { } why)
+        {
+            <div class="text-muted small px-2 py-1" role="status">@why</div>
+        }
+        else
+        {
+            showsEmptyTree = true;
+        }
+        @if (_rows.Count > 0 || showsEmptyTree)
+        {
+            <GitChangesTree IsReadOnly="true"
+                            Rows="_rows"
+                            IsFilterActive="@(!string.IsNullOrWhiteSpace(FilterQuery))"
+                            HasChanges="@HasFiles"
+                            SelectedRow="_selected?.Row"
+                            IsMutating="_ => false"
+                            IsRowMutating="(_, _) => false"
+                            IsMultiSelected="_ => false"
+                            OnToggleExpand="ToggleExpanded"
+                            OnSelectFile="args => SelectRowAsync(args.Row, reveal: false)"
+                            OnCopyPath="CopyPathAsync" />
+        }
+    </div>
+
+    <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
+
+    <div class="graymoon-splitter__right git-changes-splitter__right">
+        @if (_selected is null)
+        {
+            <div class="git-changes-diff-placeholder text-muted"><div>Select a file to view its diff</div></div>
+        }
+        else if (_isDiffLoading)
+        {
+            <div class="git-changes-diff-placeholder text-muted">Loading diff...</div>
+        }
+        else if (_isDiffNotRead)
+        {
+            <div class="git-changes-diff-placeholder text-muted">
+                <div>The diff was not read yet.</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap mt-2" @onclick="RetryDiffAsync">Try again</button>
+            </div>
+        }
+        else if (_diffError is not null)
+        {
+            <Callout Severity="MessageSeverity.Error" Text="@Said(_diffError)" Class="m-2">
+                <Actions>
+                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryDiffAsync">Try again</button>
+                </Actions>
+            </Callout>
+        }
+        else
+        {
+            @if (_linked is null && _diff?.Note is { } note)
+            {
+                <Callout Severity="MessageSeverity.Info" Text="@note" Class="m-2" />
+            }
+            @if (!HasText)
+            {
+                <div class="git-changes-diff-placeholder text-muted">
+                    @switch (_diff?.Document.State)
+                    {
+                        case GitDiffContentState.Binary:
+                            <div>
+                                Binary file changed.
+                                <div>@(_diff.Document.OriginalSizeBytes ?? 0) bytes &rarr; @(_diff.Document.ModifiedSizeBytes ?? 0) bytes</div>
+                            </div>
+                            break;
+                        case GitDiffContentState.TooLarge:
+                            <div>File is too large to diff automatically.</div>
+                            break;
+                        case GitDiffContentState.UnsupportedEncoding:
+                            <div>File encoding is not supported for preview.</div>
+                            break;
+                        default:
+                            <div>@(_diff?.Document.ErrorMessage ?? "Unable to display this diff.")</div>
+                            break;
+                    }
+                </div>
+            }
+            else if (IsMarkdown)
+            {
+                <div class="git-diff-chrome">
+                    <div class="git-diff-chrome__tools">
+                        @if (_linked is null)
+                        {
+                            <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown surface">
+                                <button type="button" class="btn btn-sm text-nowrap @Pressed(!_preferPreview)" aria-pressed="@AriaPressed(!_preferPreview)" @onclick="() => SetPreviewAsync(false)">Source</button>
+                                <button type="button" class="btn btn-sm text-nowrap @Pressed(_preferPreview)" aria-pressed="@AriaPressed(_preferPreview)" @onclick="() => SetPreviewAsync(true)">Preview</button>
+                            </div>
+                            @if (_preferPreview)
+                            {
+                                <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown preview mode">
+                                    @foreach (var mode in Modes)
+                                    {
+                                        <button type="button" class="btn btn-sm text-nowrap @Pressed(Mode == mode)" aria-pressed="@AriaPressed(Mode == mode)" disabled="@(!IsAvailable(mode))"
+                                                @onclick="() => SetModeAsync(mode)">@mode</button>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                    <div class="git-diff-chrome__actions">
+                        @if (ShowPreview)
+                        {
+                            <button type="button" class="git-diff-expand-btn text-nowrap" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
+                                <i class="bi bi-zoom-in" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="git-diff-expand-btn text-nowrap" title="Zoom out document (Ctrl+wheel)" aria-label="Zoom out document" @onclick="@(() => ZoomAsync("out"))">
+                                <i class="bi bi-zoom-out" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="git-diff-expand-btn text-nowrap" title="Reset document zoom to 100% (Ctrl+0)" aria-label="Reset document zoom" @onclick="@(() => ZoomAsync("reset"))">
+                                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                            </button>
+                        }
+                        <button type="button" class="git-diff-expand-btn text-nowrap flex-shrink-0" title="@ExpandLabel" aria-label="@ExpandLabel" @onclick="ToggleExpandedReview">
+                            <i class="bi @ExpandIcon" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <button type="button" class="git-diff-expand-btn git-diff-expand-btn--float text-nowrap" title="@ExpandLabel" aria-label="@ExpandLabel" @onclick="ToggleExpandedReview">
+                    <i class="bi @ExpandIcon" aria-hidden="true"></i>
+                </button>
+            }
+            @if (_previewError is not null && ShowPreview)
+            {
+                <Callout Severity="MessageSeverity.Error" Text="@_previewError" Class="m-2" />
+            }
+        }
+
+        @* Both viewers stay in the page: they are created once and take a moment to start. *@
+        <div class="git-diff-viewer-container" style="display:@(ShowSource ? "flex" : "none")">
+            <GitDiffViewer @ref="_diffViewer"
+                           FileName="@FileNameOf(_selected?.File.Change.Path)"
+                           OriginalSideLabel="@BeforeLabel"
+                           ModifiedSideLabel="@AfterLabel" />
+        </div>
+        <div class="git-diff-viewer-container git-diff-markdown-container" style="display:@(ShowPreview ? "flex" : "none")">
+            @if (_isPreviewLoading)
+            {
+                <div class="git-diff-markdown-loading text-muted">Loading document...</div>
+            }
+            <MarkdownDiffViewer @ref="_markdownViewer"
+                                IsolateDiagrams="true"
+                                FileName="@FileNameOf(PreviewSide?.Path)"
+                                FilePath="@PreviewSide?.Path"
+                                SideLabel="@PreviewLabel"
+                                CanGoBack="@(_back.Count > 0)"
+                                OnGoBack="GoBackAsync"
+                                OnOpenLink="OpenLinkAsync" />
+        </div>
+    </div>
+</div>

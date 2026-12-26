@@ -91,6 +91,86 @@ public sealed record PendingDeleteMarker(string Folder, string? Workspace, strin
         }
     }
 
+    /// <summary>True when the marker was written for <paramref name="folder"/>; a copied or forged one names another folder.</summary>
+    public bool Names(string folder)
+    {
+        try
+        {
+            return string.Equals(Normalize(Folder), Normalize(folder), RepositoryPathKey.DeletionComparison);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether GrayMoon recorded that <paramref name="folder"/> is only waiting to be deleted: by a marker for it or for a
+    /// folder above it. The marker of a Feature folder is at its top and has a copy in each repository folder, which
+    /// stays when the one at the top is gone.
+    /// </summary>
+    public static bool Covers(string folder) =>
+        IsRecordedInside(folder) || SelfAndAncestors(folder).Any(f => TryRead(f)?.Names(f) == true);
+
+    /// <summary>Whether the marker in <paramref name="folder"/> itself was written for it or for a folder above it.</summary>
+    public static bool IsRecordedInside(string folder) =>
+        TryRead(folder) is { } own && SelfAndAncestors(folder).Any(own.Names);
+
+    /// <summary>
+    /// Ends every record that covers <paramref name="folder"/>, because it is a live worktree now: its own marker and the
+    /// ones above it. A leftover beside it that has its own copy stays recorded; what only the marker above recorded is
+    /// kept and named from now on. Returns the marker that could not be deleted with the reason, or null.
+    /// </summary>
+    public static string? Withdraw(string folder)
+    {
+        foreach (var current in SelfAndAncestors(folder))
+        {
+            var path = Path.Combine(current, FileName);
+            if (current != Normalize(folder) && TryRead(current)?.Names(current) != true && !IsUnreadable(path))
+                continue;
+
+            try
+            {
+                File.Delete(path);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // No folder, no marker.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"'{path}' says that this folder is waiting to be deleted, and it could not be removed: {ex.Message} Delete that file yourself, then try again.";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A marker nobody can read now can be readable later, and then vouch for the new worktree.</summary>
+    private static bool IsUnreadable(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private static IEnumerable<string> SelfAndAncestors(string folder)
+    {
+        for (var current = Normalize(folder); !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            yield return current;
+    }
+
+    private static string Normalize(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
     /// <summary>Keeps a value on one line and out of the comment terminator, so the block always parses back.</summary>
     private static string OneLine(string value) =>
         value.Replace('\r', ' ').Replace('\n', ' ').Replace(BlockEnd, "- ->", StringComparison.Ordinal).Trim();

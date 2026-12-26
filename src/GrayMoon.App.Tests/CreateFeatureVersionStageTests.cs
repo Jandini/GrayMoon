@@ -9,6 +9,7 @@ using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
@@ -203,6 +204,123 @@ public sealed class CreateFeatureVersionStageTests
         Assert.Equal(EffectiveVersionScenario.ParentVersion, producer.EffectiveVersion);
         Assert.Equal(workspaceConsumer.UnmatchedDeps, (await s.ReadStateAsync(s.ConsumerLinkId, contextId)).UnmatchedDeps);
         Assert.Contains(s.Ctx.Broadcasts, b => b.Method == "ContextSynced" && Equals(b.Args[1], contextId.Value));
+    }
+
+    [Fact]
+    public async Task The_version_calculation_of_a_Feature_has_ended_before_its_removal_begins()
+    {
+        // The calculation can take minutes, holds no lock, and works in the folders the removal deletes.
+        await using var s = await EffectiveVersionScenario.CreateAsync(configureServices: services => services.AddSingleton<FeatureVersionStage>());
+        await s.ResolveAsync();
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.GetHeadCommits, new
+        {
+            commits = new Dictionary<string, string>
+            {
+                [EffectiveVersionScenario.ProducerName] = EffectiveVersionScenario.BaseSha,
+                [EffectiveVersionScenario.ConsumerName] = EffectiveVersionScenario.ConsumerSha,
+            },
+            branches = new Dictionary<string, string> { [EffectiveVersionScenario.ProducerName] = "feature/x", [EffectiveVersionScenario.ConsumerName] = "feature/x" },
+        });
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, new { success = true, worktreePath = @"C:wt" });
+        var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.HoldWorktreeHookSyncs, args =>
+        {
+            order.Enqueue(System.Text.Json.JsonSerializer.SerializeToElement(args).GetProperty("hold").GetBoolean() ? "created" : "calculation ended");
+            return new WorkerCommandResponse(true, new { success = true }, null);
+        });
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ =>
+        {
+            order.Enqueue("removed");
+            return new WorkerCommandResponse(true, new { success = true }, null);
+        });
+        s.Ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+        s.Ctx.WorkerBridge.RespondAsync(WorkerHubMethods.GetGitVersionAtBranchPoint, async (_, ct) =>
+        {
+            await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            return new WorkerCommandResponse(false, null, "never");
+        });
+        var created = await CreateAsync(s.Ctx, "tape-readers");
+        Assert.True(created.Success, created.Error);
+        await Wait.UntilAsync(() => s.Ctx.WorkerBridge.Calls.ToArray().Any(c => c.Command == WorkerHubMethods.GetGitVersionAtBranchPoint));
+
+        using var queue = ActivatorUtilities.CreateInstance<FeatureRemovalQueue>(s.Ctx.Resolve<IServiceProvider>(), new NoFolderCleanup(), new NoRefresh());
+        var completed = new TaskCompletionSource<FeatureRemovalCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.Completed += c => completed.TrySetResult(c);
+        await queue.StartAsync(CancellationToken.None);
+        Assert.True(await queue.TryEnqueueAsync(created.ContextId!.Value, new RemoveFeatureOptions()));
+        var removed = await completed.Task.WaitAsync(Timeout);
+        await queue.StopAsync(CancellationToken.None);
+
+        Assert.True(removed.Result.Success, removed.Result.Error);
+        Assert.Equal(["created", "calculation ended", "removed"], order.Distinct());
+    }
+
+    /// <summary>The calculation was stopped for a removal that then kept a repository, so the Feature still needs its versions.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_calculation_stopped_for_a_removal_that_did_not_finish_starts_again(bool removalFinishes)
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var s = await EffectiveVersionScenario.CreateAsync(configureServices: services =>
+        {
+            services.AddSingleton<FeatureVersionStage>();
+            services.AddSingleton<ILogger<FeatureVersionStage>>(new ListLogger<FeatureVersionStage>(log));
+            services.AddSingleton<ILogger<FeatureRemovalQueue>>(new ListLogger<FeatureRemovalQueue>(log));
+        });
+        await s.ResolveAsync();
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.HoldWorktreeHookSyncs, new { success = true });
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ => removalFinishes
+            ? new WorkerCommandResponse(true, new { success = true }, null)
+            : new WorkerCommandResponse(false, new { success = false, failureKind = "UncommittedChanges", errorMessage = "changes" }, "changes"));
+        s.Ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+        var calculations = 0;
+        s.Ctx.WorkerBridge.RespondAsync(WorkerHubMethods.GetGitVersionAtBranchPoint, async (_, ct) =>
+        {
+            Interlocked.Increment(ref calculations);
+            await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            return new WorkerCommandResponse(false, null, "never");
+        });
+        var feature = await s.AddFeatureAsync("tape-readers");
+        s.Ctx.Resolve<FeatureVersionStage>().Start(s.Ctx.WorkspaceId, feature, "tape-readers");
+        await Wait.UntilAsync(() => Volatile.Read(ref calculations) > 0);
+        var before = Volatile.Read(ref calculations);
+
+        using var queue = ActivatorUtilities.CreateInstance<FeatureRemovalQueue>(s.Ctx.Resolve<IServiceProvider>(), new NoFolderCleanup(), new NoRefresh());
+        var completed = new TaskCompletionSource<FeatureRemovalCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.Completed += c => completed.TrySetResult(c);
+        await queue.StartAsync(CancellationToken.None);
+        Assert.True(await queue.TryEnqueueAsync(feature, new RemoveFeatureOptions()));
+        var removed = await completed.Task.WaitAsync(Timeout);
+        await queue.StopAsync(CancellationToken.None);
+
+        Assert.Equal(removalFinishes, removed.Result.Success);
+        if (!removalFinishes)
+            await Wait.UntilAsync(() => Volatile.Read(ref calculations) > before);
+        else
+            Assert.Equal(before, Volatile.Read(ref calculations));
+        Assert.Contains(log, l => l.Contains("Outcome=StoppedForRemoval", StringComparison.Ordinal));
+        Assert.Equal(!removalFinishes, log.Any(l => l.Contains("version calculation starts again", StringComparison.Ordinal)));
+    }
+
+    private sealed class ListLogger<T>(System.Collections.Concurrent.ConcurrentQueue<string> lines) : ILogger<T>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            lines.Enqueue(formatter(state, exception));
+    }
+
+    private sealed class NoFolderCleanup : IFeatureFolderCleanupService
+    {
+        public void RequestSweep(int workspaceId) { }
+        public Task SweepAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public void ArmRetry(int workspaceId) { }
+    }
+
+    private sealed class NoRefresh : IWorkspaceRemoteRefresh
+    {
+        public Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     [Fact]

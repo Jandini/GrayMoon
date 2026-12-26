@@ -1,0 +1,287 @@
+using System.Text.RegularExpressions;
+using GrayMoon.App.Components.GitChanges;
+using GrayMoon.App.Services.GitChanges;
+using GrayMoon.Application.Ai;
+using GrayMoon.Common.Ai;
+using GrayMoon.Common.Git;
+using Microsoft.Extensions.Options;
+using static GrayMoon.App.Tests.ChangesPage.ChangesPageFixture;
+
+namespace GrayMoon.App.Tests.ChangesPage;
+
+/// <summary>
+/// Nothing that changes a checkout starts while the page shows Activity or a reviewed commit, and a question is answered only
+/// for what the page showed when it asked.
+/// </summary>
+public sealed class ChangesPageMutationTests
+{
+    /// <summary>Every way to start a mutation: what is raised, whether a dialog asks first, and what then reaches the checkout.</summary>
+    public static readonly TheoryData<string> Ways =
+    [
+        "stage file", "stage folder", "stage repository", "unstage file", "unstage folder", "unstage repository",
+        "stage selected", "unstage selected", "stage all", "unstage all",
+        "discard file", "discard folder", "discard repository", "discard selected", "discard all",
+        "commit all", "commit all and push", "commit staged", "commit staged and push", "commit on the default branch",
+    ];
+
+    internal static readonly GitChangeEntry[] Files = [Changed("src/a.cs"), Changed("src/b.cs"), Staged("lib/c.cs")];
+
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task It_works_in_working_changes(string way)
+    {
+        await using var page = await OpenChangedAsync(way);
+
+        await StartAsync(page, way);
+        await AnswerAsync(page, way);
+
+        await page.UntilAsync(() => page.Mutations.Count > 0, way);
+    }
+
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task It_does_nothing_in_activity(string way)
+    {
+        await using var page = await OpenChangedAsync(way);
+        await page.ToggleAsync();
+
+        await StartAsync(page, way);
+
+        await AssertNothingAsync(page);
+    }
+
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task It_does_nothing_while_a_commit_is_reviewed(string way)
+    {
+        await using var page = await OpenChangedAsync(way);
+        await page.ToggleAsync();
+        await page.ReviewAsync();
+        Assert.True(ShowsReview(await page.Renderer.HtmlAsync()));
+
+        await StartAsync(page, way);
+
+        await AssertNothingAsync(page);
+    }
+
+    [Theory]
+    [InlineData("discard file", "OnConfirmModalYesAsync")]
+    [InlineData("discard folder", "OnConfirmModalYesAsync")]
+    [InlineData("discard repository", "OnConfirmModalYesAsync")]
+    [InlineData("discard selected", "OnConfirmModalYesAsync")]
+    [InlineData("discard all", "OnConfirmModalYesAsync")]
+    [InlineData("commit on the default branch", "OnDefaultBranchWarningProceedAsync")]
+    public async Task An_answer_that_comes_after_the_page_showed_something_else_does_nothing(string way, string answer)
+    {
+        await using var page = await OpenChangedAsync(way);
+        await StartAsync(page, way);
+        var question = page.Field<object>("_confirmModal");
+        var warning = page.Field<object>("_defaultBranchWarningModal");
+
+        await page.ToggleAsync();
+        Assert.DoesNotContain("modal-dialog", await page.Renderer.HtmlAsync());
+        await page.ToggleAsync();
+        // The click was on its way when the dialog closed: it finds the question as it was.
+        SetField(page, "_confirmModal", question);
+        SetField(page, "_defaultBranchWarningModal", warning);
+        await page.CallAsync(answer);
+
+        await AssertNothingAsync(page);
+    }
+
+    [Fact]
+    public async Task An_answer_for_one_context_does_nothing_in_another()
+    {
+        await using var page = await OpenChangedAsync("discard file");
+        var feature = await page.AddFeatureAsync("other");
+        await page.ScanAsync(feature, files: Files);
+        await StartAsync(page, "discard file");
+        var question = page.Field<object>("_confirmModal");
+
+        await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(feature));
+        Assert.DoesNotContain("modal-dialog", await page.WhenAsync(ShowsWorking));
+        SetField(page, "_confirmModal", question);
+        await page.CallAsync("OnConfirmModalYesAsync");
+
+        await AssertNothingAsync(page);
+    }
+
+    [Fact]
+    public async Task No_dialog_opens_when_the_page_showed_something_else_while_the_paths_were_read()
+    {
+        // Only a large inventory reads them: a small one is held by the page.
+        await using var page = await OpenChangedAsync("discard folder", isLarge: true);
+        var held = page.Hold<IReadOnlyList<string>>();
+        page.Reads.Answers["GetEntryPathsAsync"] = _ => held.Task;
+        var discard = StartAsync(page, "discard folder");
+        await page.UntilAsync(() => page.Reads.Named("GetEntryPathsAsync").Any(), "the paths are asked for");
+
+        await page.ToggleAsync();
+        held.SetResult(["src/a.cs", "src/b.cs"]);
+        await discard;
+
+        Assert.DoesNotContain("modal-dialog", await page.Renderer.HtmlAsync());
+        await AssertNothingAsync(page);
+    }
+
+    [Fact]
+    public async Task A_commit_that_waits_for_its_message_is_made_after_the_person_went_to_the_history()
+    {
+        await using var page = await OpenChangedAsync("commit with ai", message: null);
+        var written = page.Hold<AiGenerationResult<GeneratedCommitMessage>>();
+        page.Ai.Answers["GenerateCommitMessageAsync"] = _ => written.Task;
+
+        await page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, false);
+        await page.ToggleAsync();
+        written.SetResult(new AiGenerationResult<GeneratedCommitMessage>(new GeneratedCommitMessage("Written", ""), null, "claude", null));
+
+        await page.UntilAsync(() => page.Mutations.Contains("CommitAsync"), "the commit");
+        Assert.Equal("Written", page.Operations.Named("CommitAsync")[0][3]);
+    }
+
+    [Theory]
+    [InlineData("commit all")]
+    [InlineData("commit staged")]
+    public async Task Nothing_is_said_about_the_message_of_a_commit_that_may_not_start(string way)
+    {
+        await using var page = await OpenChangedAsync(way, message: null);
+        await page.ToggleAsync();
+
+        await StartAsync(page, way);
+
+        await AssertNothingAsync(page);
+    }
+
+    [Fact]
+    public async Task No_message_is_written_for_a_commit_that_may_not_start()
+    {
+        await using var page = await OpenChangedAsync("commit with ai", message: null);
+        await page.ToggleAsync();
+
+        await page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, false);
+
+        await AssertNothingAsync(page);
+        Assert.Empty(page.Ai.Named("GenerateCommitMessageAsync"));
+    }
+
+    /// <summary>
+    /// A new way to change a checkout is seen here, whatever service does it: a call that does not say that it only reads or
+    /// shows something is listed, and each has a row in <see cref="Ways"/>. All of them go through StartPageJobFor or
+    /// RunMutationAsync, which demand the click.
+    /// </summary>
+    [Fact]
+    public void The_page_changes_a_checkout_only_in_the_known_places()
+    {
+        var calls = Directory.EnumerateFiles(Path.Combine(AppSource(), "Components", "Pages"), "WorkspaceGitChanges*.cs")
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file), $@"\b(?:\w+\.(?!{Harmless})(\w+Async)\(|ScopedExecutor\.ExecuteAsync<(\w+))")
+                .Select(m => $"{Path.GetFileName(file)} {m.Groups[1].Value}{m.Groups[2].Value}"))
+            .GroupBy(call => call).Select(g => $"{g.Key} {g.Count()}").Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(
+        [
+            "WorkspaceGitChanges.Ai.cs IWorkspaceAiGenerationOperations 2",
+            "WorkspaceGitChanges.Discard.cs DiscardAsync 1",
+            "WorkspaceGitChanges.MultiRepo.cs CommitAsync 1",
+            "WorkspaceGitChanges.MultiRepo.cs IWorkspacePushOperations 1",
+            "WorkspaceGitChanges.MultiRepo.cs PushAsync 1",
+            "WorkspaceGitChanges.MultiRepo.cs StageAsync 1",
+            "WorkspaceGitChanges.MultiRepo.cs UnstageAsync 1",
+            "WorkspaceGitChanges.MultiSelect.cs StageAsync 1",
+            "WorkspaceGitChanges.MultiSelect.cs UnstageAsync 1",
+            "WorkspaceGitChanges.razor.cs StageAsync 2",
+            "WorkspaceGitChanges.razor.cs UnstageAsync 2",
+        ], calls);
+    }
+
+    /// <summary>Names of calls that read, or change only what is shown or stored in the App.</summary>
+    private const string Harmless =
+        "Get|Search|EntryExists|Resolve|TryResolve|IsOnBranch|Open|Show|GoTo|Scroll|Clear|SetDiff|SetHtml|Invoke|CreateDbContext|Dispose|Wait|"
+        + "Scan|Refresh|Enqueue|Embed|Generate|PinProvider|WithOverlay|TryStart";
+
+    internal static async Task<ChangesPageFixture> OpenChangedAsync(string way, string? message = "Message", bool isLarge = false)
+    {
+        var page = await CreateAsync();
+        if (isLarge)
+            page.Ctx.Resolve<IOptions<GitChangesOptions>>().Value.FullHydrationMaxEntries = 0;
+        if (way == "commit with ai")
+        {
+            page.Ai.Answers["GetProvidersAsync"] = _ => Task.FromResult(new AiProviderMenu([new AiProviderOption("claude", "Claude", "", true, null, null, false, null)], "claude", null));
+            page.Ctx.Resolve<WorkspaceGitChangesGenerateMessageOnCommitMemory>().Set(page.Ctx.WorkspaceId, true);
+        }
+
+        page.Ctx.Resolve<WorkspaceGitChangesCommitMessageMemory>().Set(page.Ctx.WorkspaceId, page.Workspace.Value, message ?? "");
+        await page.ScanAsync(null, way == "commit on the default branch" ? "main" : "feature/x", Files);
+        await page.OpenAsync();
+        await page.WhenAsync(ShowsWorking);
+        await SelectAsync(page, way);
+        return page;
+    }
+
+    internal static async Task SelectAsync(ChangesPageFixture page, string way)
+    {
+        if (way.EndsWith("selected", StringComparison.Ordinal))
+        {
+            var isStaged = way.StartsWith("unstage", StringComparison.Ordinal);
+            foreach (var row in page.Tree.Rows.Where(r => r.Kind == GitChangesTreeRowKind.File && r.IsStagedSection == isStaged).ToList())
+                await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new GitChangesFileSelectEventArgs(row, true, false)));
+        }
+    }
+
+    /// <summary>What the click does. In Activity its element is gone, but a click can be on its way when the view changes.</summary>
+    internal static Task StartAsync(ChangesPageFixture page, string way)
+    {
+        var link = page.Ctx.WorkspaceRepositoryId;
+        var tree = page.Tree;
+        GitChangesStageEventArgs File(string path) => new(link, GitChangeOperationScope.ExplicitPaths, [path], "f");
+        GitChangesStageEventArgs Folder(string path) => new(link, GitChangeOperationScope.Folder, [path], "d");
+        var repository = new GitChangesStageEventArgs(link, GitChangeOperationScope.Repository, [], "r");
+        return way switch
+        {
+            "stage file" => page.OnPageAsync(() => tree.OnStage.InvokeAsync(File("src/a.cs"))),
+            "stage folder" => page.OnPageAsync(() => tree.OnStage.InvokeAsync(Folder("src"))),
+            "stage repository" => page.OnPageAsync(() => tree.OnStage.InvokeAsync(repository)),
+            "unstage file" => page.OnPageAsync(() => tree.OnUnstage.InvokeAsync(File("lib/c.cs"))),
+            "unstage folder" => page.OnPageAsync(() => tree.OnUnstage.InvokeAsync(Folder("lib"))),
+            "unstage repository" => page.OnPageAsync(() => tree.OnUnstage.InvokeAsync(repository)),
+            "stage selected" => page.OnPageAsync(() => tree.OnStageSelected.InvokeAsync()),
+            "unstage selected" => page.OnPageAsync(() => tree.OnUnstageSelected.InvokeAsync()),
+            "stage all" => page.OnPageAsync(() => tree.OnStageAllChanged.InvokeAsync()),
+            "unstage all" => page.OnPageAsync(() => tree.OnUnstageAllStaged.InvokeAsync()),
+            "discard file" => page.OnPageAsync(() => tree.OnDiscard.InvokeAsync(File("src/a.cs"))),
+            "discard folder" => page.OnPageAsync(() => tree.OnDiscard.InvokeAsync(Folder("src"))),
+            "discard repository" => page.OnPageAsync(() => tree.OnDiscard.InvokeAsync(repository)),
+            "discard selected" => page.OnPageAsync(() => tree.OnDiscardSelected.InvokeAsync()),
+            "discard all" => page.OnPageAsync(() => tree.OnDiscardAllChanged.InvokeAsync()),
+            "commit all" or "commit on the default branch" => page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, false),
+            "commit all and push" => page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, true),
+            "commit staged" => page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.Staged, false),
+            "commit staged and push" => page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.Staged, true),
+            _ => throw new ArgumentOutOfRangeException(nameof(way), way, null),
+        };
+    }
+
+    internal static async Task AnswerAsync(ChangesPageFixture page, string way)
+    {
+        if (way.StartsWith("discard", StringComparison.Ordinal))
+            await page.CallAsync("OnConfirmModalYesAsync");
+        else if (way == "commit on the default branch")
+            await page.CallAsync("OnDefaultBranchWarningProceedAsync");
+    }
+
+    /// <summary>A job is there as soon as the call that starts it returns, so there is nothing to wait for.</summary>
+    private static async Task AssertNothingAsync(ChangesPageFixture page)
+    {
+        Assert.False(page.IsJobRunning);
+        Assert.Empty(page.Mutations);
+        // Nothing is asked and nothing is said about something that may not start.
+        Assert.DoesNotContain("modal-dialog", await page.Renderer.HtmlAsync());
+        Assert.Empty(page.Toasts.Toasts);
+        await page.CallAsync("OnConfirmModalYesAsync");
+        await page.CallAsync("OnDefaultBranchWarningProceedAsync");
+        Assert.False(page.IsJobRunning);
+        Assert.Empty(page.Mutations);
+    }
+
+    internal static void SetField(ChangesPageFixture page, string name, object? value) =>
+        page.Page.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(page.Page, value);
+}

@@ -1,4 +1,5 @@
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,7 +14,7 @@ public sealed class WorkspaceContextNavigationServiceTests
         var resolver = new FakeResolver();
         var selected = new FakeSelected(new WorkspaceFeatureContextId(1));
         var navigation = new TestNavigationManager("http://localhost/workspaces/1/changes?context=34&q=repo:EDX1");
-        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.ResolveForPageAsync(workspaceId: 1, contextQuery: 34);
 
@@ -30,7 +31,7 @@ public sealed class WorkspaceContextNavigationServiceTests
         var resolver = new FakeResolver();
         var selected = new FakeSelected(new WorkspaceFeatureContextId(1));
         var navigation = new TestNavigationManager("http://localhost/workspaces/19/changes?context=34");
-        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.ResolveForPageAsync(workspaceId: 19, contextQuery: 34);
 
@@ -44,7 +45,7 @@ public sealed class WorkspaceContextNavigationServiceTests
         var resolver = new FakeResolver();
         var selected = new FakeSelected(new WorkspaceFeatureContextId(34));
         var navigation = new TestNavigationManager("http://localhost/workspaces/19/changes?q=repo:EDX1");
-        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var service = new WorkspaceContextNavigationService(resolver, selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.ResolveForPageAsync(workspaceId: 19, contextQuery: null);
 
@@ -64,7 +65,7 @@ public sealed class WorkspaceContextNavigationServiceTests
         var navigation = new TestNavigationManager(uri);
         var selected = new FakeSelected(null);
         var service = new WorkspaceContextNavigationService(
-            new FakeResolver(), selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+            new FakeResolver(), selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ResolveForPageAsync(workspaceId: 404, contextQuery: null));
 
@@ -79,7 +80,7 @@ public sealed class WorkspaceContextNavigationServiceTests
         var selected = new FakeSelected(null);
         var resolver = new FakeResolver();
         var service = new WorkspaceContextNavigationService(
-            resolver, selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+            resolver, selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.TryResolveForPageAsync(workspaceId: 0, contextQuery: 244);
 
@@ -97,7 +98,7 @@ public sealed class WorkspaceContextNavigationServiceTests
             new FakeResolver(),
             selected,
             new TestNavigationManager("http://localhost/workspaces/19/changes?context=34"),
-            NullLogger<WorkspaceContextNavigationService>.Instance);
+            new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.TryResolveForPageAsync(workspaceId: 19, contextQuery: 34);
 
@@ -112,7 +113,7 @@ public sealed class WorkspaceContextNavigationServiceTests
             new FakeResolver(),
             new FakeSelected(null),
             new TestNavigationManager("http://localhost/workspaces/19"),
-            NullLogger<WorkspaceContextNavigationService>.Instance);
+            new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         Assert.Equal(
             "/workspaces/19/changes?q=repo:api&context=34",
@@ -129,7 +130,7 @@ public sealed class WorkspaceContextNavigationServiceTests
             new FakeResolver(),
             new FakeSelected(new WorkspaceFeatureContextId(34)),
             new TestNavigationManager("http://localhost/workspaces"),
-            NullLogger<WorkspaceContextNavigationService>.Instance);
+            new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var href = await service.BuildWorkspaceEntryHrefAsync(19, "workspaces/19");
 
@@ -143,7 +144,7 @@ public sealed class WorkspaceContextNavigationServiceTests
             new FakeResolver(),
             new FakeSelected(new WorkspaceFeatureContextId(33)),
             new TestNavigationManager("http://localhost/workspaces"),
-            NullLogger<WorkspaceContextNavigationService>.Instance);
+            new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var href = await service.BuildWorkspaceEntryHrefAsync(19, "workspaces/19");
 
@@ -164,15 +165,106 @@ public sealed class WorkspaceContextNavigationServiceTests
     {
         var selected = new FakeSelected(new WorkspaceFeatureContextId(34));
         var navigation = new TestNavigationManager("http://localhost/workspaces/19/actions?q=repo:EDX1");
-        var service = new WorkspaceContextNavigationService(new FakeResolver(), selected, navigation, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var service = new WorkspaceContextNavigationService(new FakeResolver(), selected, navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
-        var info = await service.ResolveQueryChangeAsync(workspaceId: 19, contextQuery: query);
+        var info = await service.ResolveQueryChangeAsync(workspaceId: 19, contextQuery: query, shownQuery: 34, isNewest: () => true);
 
-        Assert.Equal(expected, info.ContextId.Value);
+        Assert.Equal(expected, info!.ContextId.Value);
         Assert.Equal(expected == 33, info.IsSpecialWorkspace);
         Assert.Equal([(19, expected)], selected.SetCalls);
-        // The URL is the user's: it is never rewritten here.
+        // The URL is the user's: one that names nothing that is gone is not rewritten.
         Assert.Equal("http://localhost/workspaces/19/actions?q=repo:EDX1", navigation.Uri);
+    }
+
+    /// <summary>Back to a Feature that was removed: its number stayed in the address, and every reload looked for it again.</summary>
+    [Theory]
+    [InlineData("http://localhost/workspaces/19/actions?context=999&q=repo:EDX1", "http://localhost/workspaces/19/actions?q=repo:EDX1")]
+    // The person went on to another page meanwhile, and its address names another context.
+    [InlineData("http://localhost/workspaces/19/changes?context=34", "http://localhost/workspaces/19/changes?context=34")]
+    public async Task A_context_that_is_gone_leaves_the_address(string address, string expected)
+    {
+        var navigation = new TestNavigationManager(address);
+        var service = new WorkspaceContextNavigationService(new FakeResolver(), new FakeSelected(null), navigation, new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
+
+        var info = await service.ResolveQueryChangeAsync(workspaceId: 19, contextQuery: 999, shownQuery: 34, isNewest: () => true);
+
+        Assert.True(info!.IsSpecialWorkspace);
+        Assert.Equal(expected, Uri.UnescapeDataString(navigation.Uri));
+    }
+
+    /// <summary>Back twice, quickly. The first one was stored and never shown, and the second one cannot be stored.</summary>
+    [Fact]
+    public async Task A_change_that_cannot_be_stored_leads_to_the_one_that_was_stored_before_it()
+    {
+        var selected = new FakeSelected(new WorkspaceFeatureContextId(33));
+        var navigation = new TestNavigationManager("http://localhost/workspaces/19/actions?context=34");
+        var toasts = new ToastService();
+        var service = new WorkspaceContextNavigationService(new FakeResolver(), selected, navigation, toasts, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var isFirstNewest = true;
+        selected.OnSet = _ => isFirstNewest = false;
+        Assert.Null(await service.ResolveQueryChangeAsync(19, contextQuery: 34, shownQuery: null, () => isFirstNewest));
+        navigation.NavigateTo("http://localhost/workspaces/19/actions?context=999");
+        selected.OnSet = _ => throw new IOException("disk is full");
+
+        Assert.Null(await service.ResolveQueryChangeAsync(19, contextQuery: 999, shownQuery: null, () => true));
+
+        Assert.Equal("http://localhost/workspaces/19/actions?context=34", navigation.Uri);
+        Assert.Equal("Could not switch to the Workspace.", Assert.Single(toasts.Toasts).Message);
+
+        // The page follows its address. What is stored already is not stored again: that could fail as well.
+        var info = await service.ResolveQueryChangeAsync(19, contextQuery: 34, shownQuery: null, () => true);
+
+        Assert.Equal(34, info?.ContextId.Value);
+        Assert.Equal([(19, 34)], selected.SetCalls);
+        Assert.Single(toasts.Toasts);
+    }
+
+    /// <summary>The first one is still being stored. Stored after the second one it would be what the next page opens.</summary>
+    [Fact]
+    public async Task Changes_are_stored_one_after_another_and_a_newer_one_takes_the_place_of_one_that_waits()
+    {
+        var selected = new FakeSelected(null);
+        var toasts = new ToastService();
+        var service = new WorkspaceContextNavigationService(new FakeResolver(), selected, new TestNavigationManager("http://localhost/workspaces/19/actions"),
+            toasts, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var newest = 1;
+        var held = selected.Held = new TaskCompletionSource();
+        var first = service.ResolveQueryChangeAsync(19, 34, shownQuery: null, () => newest == 1);
+        newest = 2;
+        var second = service.ResolveQueryChangeAsync(19, 34, shownQuery: null, () => newest == 2);
+        newest = 3;
+        var third = service.ResolveQueryChangeAsync(19, null, shownQuery: null, () => newest == 3);
+        Assert.Equal([(19, 34)], selected.SetCalls);
+
+        // Nobody waits for the first one any more, so its failure is not said.
+        held.SetException(new IOException("disk is full"));
+
+        Assert.Null(await first);
+        Assert.Null(await second);
+        Assert.Equal(33, (await third)?.ContextId.Value);
+        Assert.Equal([(19, 34), (19, 33)], selected.SetCalls);
+        Assert.Empty(toasts.Toasts);
+    }
+
+    /// <summary>The address was changed, and the page was left before the failure came.</summary>
+    [Fact]
+    public async Task A_failure_after_the_page_was_left_changes_no_address_and_says_nothing()
+    {
+        var selected = new FakeSelected(null);
+        var navigation = new TestNavigationManager("http://localhost/settings");
+        var toasts = new ToastService();
+        var service = new WorkspaceContextNavigationService(new FakeResolver(), selected, navigation, toasts, NullLogger<WorkspaceContextNavigationService>.Instance);
+        var isShown = true;
+        selected.OnSet = _ =>
+        {
+            isShown = false;
+            throw new IOException("disk is full");
+        };
+
+        Assert.Null(await service.ResolveQueryChangeAsync(19, contextQuery: null, shownQuery: 34, () => isShown));
+
+        Assert.Equal("http://localhost/settings", navigation.Uri);
+        Assert.Empty(toasts.Toasts);
     }
 
     [Theory]
@@ -182,7 +274,7 @@ public sealed class WorkspaceContextNavigationServiceTests
     {
         var selected = new FakeSelected(null);
         var service = new WorkspaceContextNavigationService(
-            new FakeResolver(), selected, new TestNavigationManager("http://localhost/workspaces/19/versions"), NullLogger<WorkspaceContextNavigationService>.Instance);
+            new FakeResolver(), selected, new TestNavigationManager("http://localhost/workspaces/19/versions"), new ToastService(), NullLogger<WorkspaceContextNavigationService>.Instance);
 
         var info = await service.ResolveSelectionAsync(19, new WorkspaceFeatureContextId(selectedId));
 
@@ -240,15 +332,30 @@ public sealed class WorkspaceContextNavigationServiceTests
 
     private sealed class FakeSelected(WorkspaceFeatureContextId? selected) : IWorkspaceSelectedFeatureContextService
     {
+        private WorkspaceFeatureContextId? _selected = selected;
+
         public List<(int WorkspaceId, int ContextId)> SetCalls { get; } = [];
 
-        public Task<WorkspaceFeatureContextId?> GetSelectedAsync(int workspaceId, CancellationToken cancellationToken = default)
-            => Task.FromResult(selected);
+        /// <summary>Runs before a choice is stored; one that throws keeps it from being stored.</summary>
+        public Action<int>? OnSet { get; set; }
 
-        public Task SetSelectedAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+        /// <summary>What the next choice waits for.</summary>
+        public TaskCompletionSource? Held { get; set; }
+
+        public Task<WorkspaceFeatureContextId?> GetSelectedAsync(int workspaceId, CancellationToken cancellationToken = default)
+            => Task.FromResult(_selected);
+
+        public async Task SetSelectedAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
         {
+            OnSet?.Invoke(contextId.Value);
             SetCalls.Add((workspaceId, contextId.Value));
-            return Task.CompletedTask;
+            if (Held is { } held)
+            {
+                Held = null;
+                await held.Task;
+            }
+
+            _selected = contextId;
         }
     }
 }

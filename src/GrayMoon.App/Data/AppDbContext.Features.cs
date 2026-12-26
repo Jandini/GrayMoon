@@ -260,5 +260,57 @@ public partial class AppDbContext
                 .HasForeignKey(s => s.FileId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+
+        modelBuilder.Entity<WorkspaceGitContextBranchHistory>(entity =>
+        {
+            entity.ToTable("WorkspaceGitContextBranchHistories");
+            entity.HasKey(h => h.Id);
+            entity.HasIndex(h => new { h.WorkspaceFeatureContextId, h.WorkspaceRepositoryId })
+                .IsUnique()
+                .HasDatabaseName("IX_WorkspaceGitContextBranchHistories_Context_Repo");
+            entity.HasIndex(h => h.WorkspaceRepositoryId)
+                .HasDatabaseName("IX_WorkspaceGitContextBranchHistories_WorkspaceRepositoryId");
+            entity.Property(h => h.RangePolicy).HasConversion<int>();
+            entity.Property(h => h.Coverage).HasConversion<int>();
+            entity.Property(h => h.ParentSource).HasConversion<int>();
+            entity.Property(h => h.State).HasConversion<int>();
+            entity.HasOne(h => h.WorkspaceFeatureContext)
+                .WithMany()
+                .HasForeignKey(h => h.WorkspaceFeatureContextId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(h => h.WorkspaceRepository)
+                .WithMany()
+                .HasForeignKey(h => h.WorkspaceRepositoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<WorkspaceGitContextCommit>(entity =>
+        {
+            entity.ToTable("WorkspaceGitContextCommits");
+            entity.HasKey(c => c.Id);
+            entity.HasIndex(c => new { c.HistoryId, c.Sha })
+                .IsUnique()
+                .HasDatabaseName("IX_WorkspaceGitContextCommits_History_Sha");
+            entity.HasIndex(c => new { c.HistoryId, c.Ordinal })
+                .HasDatabaseName("IX_WorkspaceGitContextCommits_History_Ordinal");
+            entity.Property(c => c.Flags).HasConversion<int>();
+            entity.HasOne(c => c.History)
+                .WithMany()
+                .HasForeignKey(c => c.HistoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<WorkspaceGitContextCommitFile>(entity =>
+        {
+            entity.ToTable("WorkspaceGitContextCommitFiles");
+            entity.HasKey(f => f.Id);
+            entity.HasIndex(f => new { f.CommitId, f.Seq })
+                .HasDatabaseName("IX_WorkspaceGitContextCommitFiles_Commit_Seq");
+            entity.Property(f => f.Kind).HasConversion<int>();
+            entity.HasOne(f => f.Commit)
+                .WithMany(c => c.Files)
+                .HasForeignKey(f => f.CommitId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
     }
 }

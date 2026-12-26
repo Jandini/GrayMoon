@@ -5,6 +5,8 @@
 // than spreading the pattern.
 
 const editors = new Map();
+// Viewers whose init() waits for Monaco. dispose() takes them out again.
+const starting = new Map();
 let monacoReadyPromise = null;
 let headObserver = null;
 const injectedHeadNodes = new Set();
@@ -260,7 +262,24 @@ export async function init(elementId, options) {
         return true;
     }
 
-    const monaco = await ensureMonacoLoaded();
+    // The component can go while Monaco loads. Its dispose() finds no editor then, so nobody would end one that is created
+    // here. Whether the element is still in the page says nothing about that: it can leave the page later than its component.
+    const start = {};
+    starting.set(elementId, start);
+    let monaco;
+    let isWanted;
+    try {
+        monaco = await ensureMonacoLoaded();
+    } finally {
+        isWanted = starting.get(elementId) === start;
+        if (isWanted) {
+            starting.delete(elementId);
+        }
+    }
+    if (!isWanted || !container.isConnected) {
+        return false;
+    }
+
     monaco.editor.setTheme('vs-dark');
 
     const renderSideBySide = options?.renderSideBySide ?? true;
@@ -320,6 +339,10 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
     }
 
     const monaco = await ensureMonacoLoaded();
+    // Nobody would dispose models that are created for an editor that ended meanwhile.
+    if (editors.get(elementId) !== entry) {
+        return;
+    }
 
     const resolvedLanguage = languageId || 'plaintext';
     const newOriginalModel = monaco.editor.createModel(originalContent ?? '', resolvedLanguage);
@@ -390,6 +413,7 @@ export function clear(elementId) {
 }
 
 export function dispose(elementId) {
+    starting.delete(elementId);
     const entry = editors.get(elementId);
     if (!entry) {
         return;

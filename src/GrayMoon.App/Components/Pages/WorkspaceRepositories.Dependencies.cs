@@ -75,9 +75,12 @@ public sealed partial class WorkspaceRepositories
         }
         try
         {
+            var clicked = ShownContext;
             var jobContextId = RequireSelectedContextId();
             var (payload, _) = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, (IReadOnlyList<SyncDependenciesRepoPayload> Payload, bool IsMultiLevel)>(
                 svc => svc.GetUpdatePlanAsync(WorkspaceId, jobContextId, new HashSet<int> { repositoryId }));
+            if (!IsStillShown(clicked))
+                return;
             if (payload == null || payload.Count == 0)
             {
                 if (HasOutOfDateFiles(repositoryId))
@@ -143,18 +146,17 @@ public sealed partial class WorkspaceRepositories
         var repositoryId = _updateSingleRepoModal.RepositoryId;
         CloseUpdateSingleRepositoryDependenciesModal();
 
-        repositoryErrors.Remove(repositoryId);
-
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Updating repository...", async (job, ct) =>
+        ClearRepositoryError(jobContextId, repositoryId);
+        StartPageJob("Updating repository...", jobContextId, async (job, ct) =>
         {
             await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations>(svc =>
                 svc.UpdateAsync(
                     WorkspaceId, jobContextId,
                     ct,
                     job.ToOperationProgress(),
-                    (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
-                    (level, msg) => SafeInvoke(() => SetLevelError(level, msg)),
+                    (repoId, msg) => SafeInvoke(() => SetRepositoryError(jobContextId, repoId, msg)),
+                    (level, msg) => SafeInvoke(() => SetLevelError(jobContextId, level, msg)),
                     repoIdsToUpdate: new HashSet<int> { repositoryId }));
         }, new PageJobOptions
         {
@@ -162,7 +164,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Update dependencies failed for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, ex.Message));
+                SafeInvoke(() => SetRepositoryError(jobContextId, repositoryId, ex.Message));
             }
         });
 
@@ -180,17 +182,16 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
         }
 
-        repositoryErrors.Remove(repositoryId);
-
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Updating repository...", async (job, ct) =>
+        ClearRepositoryError(jobContextId, repositoryId);
+        StartPageJob("Updating repository...", jobContextId, async (job, ct) =>
         {
             await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations>(svc =>
                 svc.UpdateSingleRepositoryAsync(
                     WorkspaceId, jobContextId,
                     repositoryId,
                     onProgressMessage: job.ReportProgress,
-                    onRepoError: (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
+                    onRepoError: (repoId, msg) => SafeInvoke(() => SetRepositoryError(jobContextId, repoId, msg)),
                     cancellationToken: ct));
         }, new PageJobOptions
         {
@@ -198,7 +199,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating repository {RepositoryId} in workspace {WorkspaceId}", repositoryId, WorkspaceId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, ex.Message));
+                SafeInvoke(() => SetRepositoryError(jobContextId, repositoryId, ex.Message));
             }
         });
 
@@ -219,6 +220,7 @@ public sealed partial class WorkspaceRepositories
         clickedDependencyBadges.Add(repositoryId);
         StateHasChanged();
 
+        var clicked = ShownContext;
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
@@ -228,7 +230,7 @@ public sealed partial class WorkspaceRepositories
 
             var workspaceData = await workspaceRepo.GetByIdAsync(WorkspaceId);
             var allLinks = workspaceData?.Repositories
-                ?? (await GetAllLinksForOperationAsync()).ToList();
+                ?? (await GetAllLinksForOperationAsync(clicked)).ToList();
 
             var implicitBySource = await projectRepo.GetImplicitReferencedRepoIdsBySourceAsync(WorkspaceId, repositoryId);
             var lockedIds = new HashSet<int>(implicitBySource.FromProject);
@@ -236,6 +238,9 @@ public sealed partial class WorkspaceRepositories
             lockedIds.UnionWith(implicitBySource.FromPackage);
             var circularRepoIds = await projectRepo.GetCircularCustomDependencyRepoIdsAsync(WorkspaceId, repositoryId);
             var savedCustomIds = await customDepRepo.GetCustomReferencedRepositoryIdsAsync(WorkspaceId, repositoryId);
+
+            if (!IsStillShown(clicked))
+                return;
 
             _customDependenciesModal = new CustomDependenciesModalState
             {
@@ -280,6 +285,8 @@ public sealed partial class WorkspaceRepositories
         if (!_customDependenciesModal.IsVisible || _customDependenciesModal.IsSaving)
             return;
 
+        // The dialog that was saved: it is gone when the context changes meanwhile, and another one may be open.
+        var dialog = _customDependenciesModal;
         var dependentRepoId = _customDependenciesModal.DependentRepositoryId;
         var locked = _customDependenciesModal.LockedReferencedRepoIds;
         var circular = _customDependenciesModal.CircularCustomDependencyRepoIds;
@@ -303,14 +310,20 @@ public sealed partial class WorkspaceRepositories
             await updateOperations.RecomputeAndBroadcastWorkspaceSyncedAsync(WorkspaceId, contextId);
             await ReloadWorkspaceDataFromFreshScopeAsync();
 
-            CloseCustomDependenciesModal();
+            if (_customDependenciesModal == dialog)
+                CloseCustomDependenciesModal();
             ToastService.Show("Custom dependencies saved.");
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Failed to save custom dependencies for repo {RepositoryId}", dependentRepoId);
-            _customDependenciesModal.IsSaving = false;
-            _customDependenciesModal.ErrorMessage = "Failed to save custom dependencies. Please try again.";
+            if (_customDependenciesModal != dialog)
+            {
+                ToastService.ShowError($"Failed to save the custom dependencies of {dialog.DependentRepoName}.");
+                return;
+            }
+            dialog.IsSaving = false;
+            dialog.ErrorMessage = "Failed to save custom dependencies. Please try again.";
             StateHasChanged();
         }
     }

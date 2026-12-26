@@ -1,7 +1,9 @@
 @using GrayMoon.Application.Features
+@using GrayMoon.App.Services.Features
 @inject IWorkspaceFeatureOperations FeatureOperations
 @inject ILogger<FeatureStatusPanel> Logger
 @inject WorkerNoticeService WorkerNotice
+@inject MessageCornerService Corner
 
 @if (IsVisible && FeatureContextId is { } contextId)
 {
@@ -88,6 +90,10 @@
                     }
                 </div>
                 <div class="modal-footer">
+                    @if (!_isRemoveIncomplete)
+                    {
+                        <p class="w-100 text-muted small mb-1">Roll back deletes the folders of this Feature. @UncommittedChanges.IgnoredFilesNote</p>
+                    }
                     @if (_isRemoveIncomplete)
                     {
                         <button type="button" class="btn btn-warning" data-default-action disabled="@_busy" @onclick="ContinueRemovalAsync">
@@ -96,7 +102,7 @@
                     }
                     else
                     {
-                        <button type="button" class="btn btn-primary" data-default-action disabled="@_busy" @onclick="RetryAsync">Retry</button>
+                        <button type="button" class="btn btn-primary" data-default-action disabled="@_busy" @onclick="RepairAsync">Repair</button>
                         <button type="button" class="btn btn-warning text-dark" disabled="@_busy" @onclick="RollbackAsync">Roll back</button>
                         <button type="button" class="btn btn-outline-secondary" disabled="@_busy" @onclick="RemoveAsync">Remove</button>
                     }
@@ -150,6 +156,8 @@
         try
         {
             var status = await FeatureOperations.GetFeatureStatusAsync(contextId);
+            if (!Shows(contextId))
+                return;
             _featureName = status?.FeatureName;
             _featureError = status?.LastError;
             _isRemoveIncomplete = status?.IsRemoveIncomplete ?? false;
@@ -158,16 +166,22 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to load Feature status panel");
+            if (!Shows(contextId))
+                return;
             _actionError = ex.Message;
             _rows = [];
         }
         finally
         {
-            _loading = false;
+            if (Shows(contextId))
+                _loading = false;
         }
     }
 
-    private async Task RetryAsync()
+    /// <summary>The panel can be closed, or show another Feature, while something of this one is awaited.</summary>
+    private bool Shows(WorkspaceFeatureContextId contextId) => IsVisible && FeatureContextId == contextId;
+
+    private async Task RepairAsync()
     {
         if (FeatureContextId is not { } contextId)
             return;
@@ -179,17 +193,23 @@
         try
         {
             var result = await FeatureOperations.RepairFeatureAsync(contextId);
+            if (!Shows(contextId))
+            {
+                await OnChanged.InvokeAsync();
+                return;
+            }
+
             _actionResults = result.Repositories;
             if (!result.Success)
                 _actionError = result.Error;
             await LoadAsync(keepActionFeedback: true);
             await OnChanged.InvokeAsync();
-            if (result.Success)
+            if (result.Success && Shows(contextId))
                 await CloseAsync();
         }
         catch (Exception ex)
         {
-            _actionError = ex.Message;
+            ShowFailure(contextId, ex);
         }
         finally
         {
@@ -205,9 +225,24 @@
             return;
         _busy = true;
         _actionError = null;
+        var featureName = _featureName;
         try
         {
             var result = await FeatureOperations.RollbackFeatureAsync(contextId);
+            // The Feature is gone, so this is the last time anyone hears about its folder and its branches, whatever the
+            // panel shows by now.
+            var keptBranches = result.Repositories
+                .Where(r => r.KeptBranch is not null)
+                .Select(r => new CornerLine(r.RepositoryName, r.Message))
+                .ToList();
+            if (result.Success && (result.KeptFolder is not null || keptBranches.Count > 0))
+                Corner.Post(FeatureRemovalQueue.BuildKeptCard($"Feature {featureName} rolled back.", result.KeptFolder, keptBranches));
+            if (!Shows(contextId))
+            {
+                await OnChanged.InvokeAsync();
+                return;
+            }
+
             _actionResults = result.Repositories;
             if (!result.Success)
             {
@@ -217,16 +252,24 @@
             }
 
             await OnChanged.InvokeAsync();
-            await CloseAsync();
+            if (Shows(contextId))
+                await CloseAsync();
         }
         catch (Exception ex)
         {
-            _actionError = ex.Message;
+            ShowFailure(contextId, ex);
         }
         finally
         {
             _busy = false;
         }
+    }
+
+    private void ShowFailure(WorkspaceFeatureContextId contextId, Exception ex)
+    {
+        Logger.LogError(ex, "Repair or roll back of Feature context {ContextId} failed", contextId.Value);
+        if (Shows(contextId))
+            _actionError = ex.Message;
     }
 
     private async Task RemoveAsync()

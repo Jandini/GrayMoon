@@ -41,7 +41,14 @@ public sealed record WorkspacePushRun(
     IReadOnlySet<string> RequiredPackageIds,
     IReadOnlySet<int>? SyncedRepoIds,
     bool RestorePackages,
-    string? RunId);
+    string? RunId)
+{
+    /// <summary>
+    /// Told about each repository whose push the Worker confirmed, from several threads. Only a parallel push reports it; a
+    /// synchronized push does not.
+    /// </summary>
+    public Action<int>? OnRepositoryPushed { get; init; }
+}
 
 /// <summary>Maps workspace capabilities to the push strategy that serves them.</summary>
 public sealed class WorkspacePushStrategySelector(

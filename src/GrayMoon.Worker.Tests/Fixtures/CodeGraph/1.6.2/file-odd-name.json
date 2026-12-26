@@ -1,0 +1,86 @@
+[
+  {
+    "node": {
+      "id": "method:a4dc8f7e8fd6750a639edb11a5dffb5f",
+      "kind": "method",
+      "name": "Go",
+      "qualifiedName": "Shop::Spaced::Go",
+      "filePath": "shop/src/My Shop & Co.cs",
+      "language": "csharp",
+      "startLine": 3,
+      "endLine": 3,
+      "startColumn": 22,
+      "endColumn": 42,
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275143
+    },
+    "score": 26
+  },
+  {
+    "node": {
+      "id": "class:c51eaa114f4cc87631f272babfefabe5",
+      "kind": "class",
+      "name": "Spaced",
+      "qualifiedName": "Shop::Spaced",
+      "filePath": "shop/src/My Shop & Co.cs",
+      "language": "csharp",
+      "startLine": 3,
+      "endLine": 3,
+      "startColumn": 0,
+      "endColumn": 44,
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275143
+    },
+    "score": 24
+  },
+  {
+    "node": {
+      "id": "namespace:38a2910bcc02acb9a1dd78fb690d397c",
+      "kind": "namespace",
+      "name": "Shop",
+      "qualifiedName": "Shop",
+      "filePath": "shop/src/My Shop & Co.cs",
+      "language": "csharp",
+      "startLine": 1,
+      "endLine": 1,
+      "startColumn": 0,
+      "endColumn": 15,
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275143
+    },
+    "score": 20
+  },
+  {
+    "node": {
+      "id": "file:shop/src/My Shop & Co.cs",
+      "kind": "file",
+      "name": "My Shop & Co.cs",
+      "qualifiedName": "shop/src/My Shop & Co.cs",
+      "filePath": "shop/src/My Shop & Co.cs",
+      "language": "csharp",
+      "startLine": 1,
+      "endLine": 4,
+      "startColumn": 0,
+      "endColumn": 0,
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275143
+    },
+    "score": 16
+  }
+]

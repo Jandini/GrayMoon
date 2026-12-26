@@ -15,14 +15,17 @@ public sealed partial class WorkspaceRepositories
 
         if (workspace == null || !HasRepositories)
             return;
+        var clicked = ShownContext;
         try
         {
-            await LoadCommonBranchesForBranchModalAsync(CancellationToken.None);
+            await LoadCommonBranchesForBranchModalAsync(clicked, CancellationToken.None);
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Could not load common branches for prepare workspace modal");
         }
+        if (!IsStillShown(clicked))
+            return;
         _prepareWorkspaceModal = _prepareWorkspaceModal with
         {
             IsVisible = true,
@@ -40,21 +43,42 @@ public sealed partial class WorkspaceRepositories
 
     private async Task HandlePrepareWorkspaceAsync(PrepareWorkspaceRequest request)
     {
-        if (workspace == null || IsJobRunning)
+        if (workspace == null || IsJobRunning || !IsAnswerForShown(request.ContextId))
             return;
 
         ClosePrepareWorkspaceModal();
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var jobContextId = RequireSelectedContextId();
+        var place = (jobContextId, ShownContextName);
+        var allLinks = await GetAllLinksForOperationAsync(ShownContext);
         var tagFilteredRepoIds = request.SkipReposOnTags
             ? allLinks.Where(wr => !wr.IsOnTag).Select(wr => wr.RepositoryId).ToHashSet()
             : (IReadOnlySet<int>?)null;
 
+        var confirmed = ConfirmedIn(place, "prepare", "Prepare Workspace stopped", request.NewBranchName, allLinks.Select(wr => (wr.RepositoryId, wr.Repository?.RepositoryName)));
+        // What the run reports while it goes. Its result can leave a part of that out, and the page can be gone.
+        var reported = new ContextErrors();
+
         // Branch creation (hooks suppressed, state persisted inline), then - only when every targeted repository is on
         // the new branch - the update, the push, or both as the shared combined Update and Push. A branch failure stops the
         // orchestrator before anything else runs and is reported through the error callbacks.
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Creating branches...", async (job, ct) =>
+        StartPageJob("Creating branches...", jobContextId, async (job, ct) =>
+        {
+            var startedUtc = DateTime.UtcNow;
+            string? stopped = null;
+            try
+            {
+                await RunAsync(job, ct, message => stopped = message);
+                SayPrepareFailed(confirmed, reported, startedUtc, stopped);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                SayPrepareFailed(confirmed, reported, startedUtc, ex.Message);
+                throw;
+            }
+        }, new PageJobOptions { RefreshOnSuccess = false });
+
+        async Task RunAsync(BackgroundJobHandle job, CancellationToken ct, Action<string> onStopped)
         {
             IReadOnlySet<int> syncedRepoIds = new HashSet<int>();
             var pipelined = false;
@@ -71,15 +95,19 @@ public sealed partial class WorkspaceRepositories
                         request.RestorePackages,
                         commitMessage: null,
                         progress: job.ToOperationProgress(),
-                        setRepositoryError: (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
-                        setLevelError: (level, msg) => SafeInvoke(() => SetLevelError(level, msg)),
+                        setRepositoryError: (repoId, msg) => ApplyAlso(() => { reported.AddRepository(repoId, msg); SetRepositoryError(jobContextId, repoId, msg); }),
+                        setLevelError: (level, msg) => ApplyAlso(() => { reported.AddLevel(level, msg); SetLevelError(jobContextId, level, msg); }),
                         cancellationToken: ct));
 
                 if (result.Combined is { } combined)
                 {
                     pipelined = true;
-                    await ApplyUpdateAndPushExecutionResultAsync(combined);
-                    PresentUpdateAndPushNotice(combined);
+                    await ApplyUpdateAndPushExecutionResultAsync(jobContextId, combined);
+                    await PresentUpdateAndPushNoticeAsync(jobContextId, combined);
+                    var notice = UpdateAndPushResultPresenter.Present(combined, errorsShownOnGrid: false);
+                    // A question needs the page. Without it the run ends there.
+                    if (notice.Kind == UpdateAndPushNoticeKind.Error || (notice.Kind == UpdateAndPushNoticeKind.Approval && _disposed))
+                        onStopped(notice.Message);
                     // After the notice, so a run that worked still says the branch was not created here.
                     if (combined.Success)
                         ShowBranchAlreadyExisted(request.NewBranchName, result);
@@ -96,7 +124,7 @@ public sealed partial class WorkspaceRepositories
 
                 if (result.Success)
                 {
-                    SafeInvoke(() => ClearRepositoryErrorsFor(result.SyncedRepoIds));
+                    SafeInvoke(() => ClearRepositoryErrorsFor(jobContextId, result.SyncedRepoIds));
                     // A branch that was already there is a warning; the repositories left out are information only.
                     if (!ShowBranchAlreadyExisted(request.NewBranchName, result))
                         ShowSkippedRepositories(result.Skipped);
@@ -115,7 +143,7 @@ public sealed partial class WorkspaceRepositories
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Prepare Workspace: orchestration failed for workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetLevelError(0, ex.Message));
+                SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
                 await ReloadWorkspaceDataAfterCancelAsync();
                 throw;
             }
@@ -125,9 +153,32 @@ public sealed partial class WorkspaceRepositories
                     await RefreshAfterPipelinedRunAsync();
             }
 
-            await PreparePushOnlyAsync(jobContextId, job, ct, syncedRepoIds, request.RestorePackages);
-        }, new PageJobOptions { RefreshOnSuccess = false });
+            await PreparePushOnlyAsync(jobContextId, job, ct, syncedRepoIds, request.RestorePackages, onStopped);
+        }
     }
+
+    /// <summary>
+    /// For a run whose rows nobody sees now. A run that got as far as an update or a push stored its own account, which the page
+    /// shows as the same card when it is opened again.
+    /// </summary>
+    private void SayPrepareFailed(ConfirmedWork confirmed, ContextErrors reported, DateTime startedUtc, string? stopped) => ApplyAlso(() =>
+    {
+        if (IsShowing(confirmed.ContextId))
+            return;
+
+        if (OperationOutcomes.Get(WorkspaceId, confirmed.ContextId) is { } outcome && outcome.StartedUtc >= startedUtc)
+        {
+            PostOutcome(confirmed.ContextId, outcome, confirmed.NameOf);
+            return;
+        }
+
+        var lines = reported.Levels.OrderBy(level => level.Key).Select(level => level.Key > 0 ? new CornerLine($"Level {level.Key}", level.Value) : new CornerLine(level.Value))
+            .Concat(reported.Repositories.Select(error => new CornerLine(confirmed.NameOf(error.Key), error.Value)))
+            .ToList();
+        if (lines.Count == 0 && !string.IsNullOrWhiteSpace(stopped))
+            lines.Add(new CornerLine(stopped));
+        PostToCorner(confirmed, lines);
+    });
 
     /// <summary>
     /// Warns that the branch was already there in some repositories and was checked out as it is. Returns false when
@@ -147,7 +198,7 @@ public sealed partial class WorkspaceRepositories
     /// reaches here - it runs as the shared combined operation, including its approval for a normal push.
     /// <paramref name="restorePackages"/> is the dialog's Restore packages choice.
     /// </summary>
-    private async Task PreparePushOnlyAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, BackgroundJobHandle job, CancellationToken ct, IReadOnlySet<int> syncedRepoIds, bool restorePackages)
+    private async Task PreparePushOnlyAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, BackgroundJobHandle job, CancellationToken ct, IReadOnlySet<int> syncedRepoIds, bool restorePackages, Action<string> onStopped)
     {
         // Phase 3: determine push plan and execute push. A local restore runs only when the dialog asked for one.
         job.ReportProgress("Preparing push...");
@@ -155,7 +206,7 @@ public sealed partial class WorkspaceRepositories
         IReadOnlySet<string> requiredPackageIds;
         try
         {
-            var plan = await BuildPushPlanAsync(jobContextId, "No repositories to push.", ct, progress: job.ToOperationProgress());
+            var plan = await BuildPushPlanAsync(jobContextId, "No repositories to push.", ct, progress: job.ToOperationProgress(), onStopped: onStopped);
             if (plan == null) return;
             (pushRepoIds, requiredPackageIds) = plan.Value;
         }
@@ -166,7 +217,7 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex)
         {
             Logger.LogError(ex, "Prepare Workspace: failed to get push plan for workspace {WorkspaceId}", WorkspaceId);
-            SafeInvoke(() => SetLevelError(0, ex.Message));
+            SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
             throw;
         }
 
@@ -177,7 +228,8 @@ public sealed partial class WorkspaceRepositories
         catch (SynchronizedPushNotPossibleException ex)
         {
             Logger.LogError(ex, "Prepare Workspace: synchronized push not possible for workspace {WorkspaceId}", WorkspaceId);
-            SafeInvoke(() => SetLevelError(0, ex.Message));
+            onStopped(ex.Message);
+            SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
             return;
         }
     }

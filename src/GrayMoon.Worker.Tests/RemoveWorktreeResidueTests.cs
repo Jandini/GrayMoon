@@ -20,16 +20,17 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("graymoon-wtr-").FullName;
     private readonly GitService _git;
     private GitCliRepositoryReader _reader = null!;
+    private WorktreeTestServices _services = null!;
     private GitWorktreeService _worktrees = null!;
     private readonly CreateGitWorktreeCommand _create;
     private readonly RemoveGitWorktreeCommand _remove;
 
     public RemoveWorktreeResidueTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new GrayMoon.Worker.Services.RepositoryAccess(NullLogger<GrayMoon.Worker.Services.RepositoryAccess>.Instance));
+        var services = _services = new WorktreeTestServices();
+        var runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _create = new CreateGitWorktreeCommand(_git, _worktrees);
         _remove = new RemoveGitWorktreeCommand(_worktrees);
@@ -152,7 +153,7 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
     // ---- Residue cleanup, real git -----------------------------------------------------------------
 
     [Fact]
-    public async Task Leftover_files_are_removed_when_worktree_already_unregistered()
+    public async Task A_folder_that_was_disconnected_outside_GrayMoon_is_kept_and_named_until_the_person_deletes_it()
     {
         var mainPath = Path.Combine(_root, "main1");
         Directory.CreateDirectory(mainPath);
@@ -172,8 +173,8 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
         Assert.True(created.Success, created.ErrorMessage);
         await File.WriteAllTextAsync(Path.Combine(worktreePath, "build.log"), "output\n");
 
-        // Simulate the worktree having become unregistered outside GrayMoon (for example a crash
-        // between an earlier remove's git step and its own cleanup), leaving the folder behind.
+        // The main repository was deleted and cloned again, or a removal was cut off before it could be recorded:
+        // nothing says whether build.log is residue or work.
         UnregisterWorktreeAdminFolder(mainPath);
         Assert.True(Directory.Exists(worktreePath));
 
@@ -185,14 +186,238 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
             FeatureStorageRoot = storageRoot,
         });
 
-        Assert.True(result.Success, result.ErrorMessage);
-        Assert.True(result.AlreadyRemoved);
-        Assert.False(result.ResidueRemaining);
-        Assert.Equal(0, result.ResidueFileCount);
-        Assert.Null(result.ResidueMessage);
-        Assert.False(Directory.Exists(worktreePath));
+        Assert.False(result.Success);
+        Assert.Equal("DisconnectedFolder", result.ErrorCode);
+        Assert.Equal("DisconnectedFolder", result.FailureKind);
+        Assert.Equal(
+            "This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. It was kept. "
+            + "Check it and delete it yourself.",
+            result.ErrorMessage);
+        Assert.True(result.ResidueRemaining);
+        Assert.Contains("build.log", result.ResidueSampleFiles!);
+        Assert.Equal("output\n", await File.ReadAllTextAsync(Path.Combine(worktreePath, "build.log")));
+
+        TestDirectory.Delete(worktreePath);
+        var again = await _remove.ExecuteAsync(new RemoveGitWorktreeRequest
+        {
+            MainRepositoryPath = mainPath,
+            WorktreePath = worktreePath,
+            FeatureRootPath = featureRoot,
+            FeatureStorageRoot = storageRoot,
+        });
+        Assert.True(again.Success, again.ErrorMessage);
+        Assert.True(again.AlreadyRemoved);
         // The Feature root had only this one repo folder, so it is now empty and removed too.
         Assert.False(Directory.Exists(featureRoot));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_disconnected_folder_is_kept_with_and_without_force_and_without_Feature_paths(bool force)
+    {
+        var (mainPath, worktreePath, _, _) = await NewDisconnectedWorktreeAsync("force-" + force);
+        await File.WriteAllTextAsync(Path.Combine(worktreePath, "work.txt"), "work\n");
+
+        var result = await _remove.ExecuteAsync(new RemoveGitWorktreeRequest { MainRepositoryPath = mainPath, WorktreePath = worktreePath, Force = force });
+
+        Assert.False(result.Success);
+        Assert.Equal("DisconnectedFolder", result.ErrorCode);
+        Assert.True(File.Exists(Path.Combine(worktreePath, "work.txt")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_disconnected_folder_with_the_record_of_an_earlier_removal_is_cleaned(bool markerOfTheWholeFeature)
+    {
+        var (mainPath, worktreePath, featureRoot, storageRoot) = await NewDisconnectedWorktreeAsync("recorded");
+        var marked = markerOfTheWholeFeature ? featureRoot : worktreePath;
+        WriteMarker(marked, marked);
+
+        var result = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.True(result.AlreadyRemoved);
+        Assert.False(Directory.Exists(worktreePath));
+    }
+
+    [Fact]
+    public async Task A_marker_that_names_another_folder_is_not_a_record()
+    {
+        var (mainPath, worktreePath, featureRoot, storageRoot) = await NewDisconnectedWorktreeAsync("copied");
+        WriteMarker(worktreePath, Path.Combine(storageRoot, "another"));
+
+        var result = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+
+        Assert.Equal("DisconnectedFolder", result.ErrorCode);
+        Assert.True(File.Exists(Path.Combine(worktreePath, "README.md")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("cloned-later")]
+    public async Task A_repository_in_a_marked_folder_is_never_deleted(string relative)
+    {
+        var (mainPath, worktreePath, featureRoot, storageRoot) = await NewDisconnectedWorktreeAsync("cloned");
+        TestDirectory.Delete(worktreePath);
+        GitScenarios.CommittedRepository(Path.Combine(worktreePath, relative));
+        WriteMarker(worktreePath, worktreePath);
+
+        var result = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+
+        Assert.False(result.Success);
+        Assert.Equal("NestedRepository", result.ErrorCode);
+        Assert.True(File.Exists(Path.Combine(worktreePath, relative, "README.md")));
+    }
+
+    [Fact]
+    public async Task An_empty_disconnected_folder_is_cleaned()
+    {
+        var (mainPath, worktreePath, featureRoot, storageRoot) = await NewDisconnectedWorktreeAsync("empty");
+        TestDirectory.Delete(worktreePath);
+        Directory.CreateDirectory(Path.Combine(worktreePath, "src", "empty"));
+
+        var result = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.False(Directory.Exists(worktreePath));
+    }
+
+    [Fact]
+    public async Task Files_a_removal_could_not_delete_are_recorded_and_cleaned_by_the_next_call()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Open files only block deletes on Windows.
+
+        var (mainPath, worktreePath, featureRoot, storageRoot) = await NewWorktreeAsync("own-residue");
+        await File.WriteAllTextAsync(Path.Combine(mainPath, ".git", "info", "exclude"), "open.log\n");
+        var open = Path.Combine(worktreePath, "open.log");
+        await File.WriteAllTextAsync(open, "x\n");
+        using (new FileStream(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var first = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+            Assert.True(first.Success, first.ErrorMessage);
+            Assert.True(first.ResidueRemaining);
+            Assert.Equal(1, first.ResidueFileCount);
+        }
+
+        var second = await RemoveFromFeatureAsync(mainPath, worktreePath, featureRoot, storageRoot);
+
+        Assert.True(second.Success, second.ErrorMessage);
+        Assert.True(second.AlreadyRemoved);
+        Assert.False(second.ResidueRemaining);
+        Assert.False(Directory.Exists(featureRoot));
+    }
+
+    [Fact]
+    public async Task An_inspection_tells_a_leftover_of_our_removal_from_a_gone_folder_and_from_unknown_content()
+    {
+        var (mainPath, worktreePath, _, _) = await NewWorktreeAsync("asked-again");
+        var inspect = new InspectWorktreeCommand(_worktrees);
+        Task<InspectWorktreeResponse> AskAsync() => inspect.ExecuteAsync(new InspectWorktreeRequest { MainRepositoryPath = mainPath, WorktreePath = worktreePath });
+
+        var registered = await AskAsync();
+        Assert.True(registered is { IsRegistered: true, Exists: true, IsRemovalLeftover: null });
+
+        UnregisterWorktreeAdminFolder(mainPath);
+        var unknown = await AskAsync();
+        Assert.True(unknown is { IsRegistered: false, Exists: true, IsRemovalLeftover: false });
+
+        WriteMarker(worktreePath, worktreePath);
+        var leftover = await AskAsync();
+        Assert.True(leftover is { IsRegistered: false, Exists: true, IsRemovalLeftover: true });
+
+        TestDirectory.Delete(worktreePath);
+        var gone = await AskAsync();
+        Assert.True(gone is { IsRegistered: false, Exists: false, IsRemovalLeftover: null, Error: null });
+    }
+
+    [Fact]
+    public async Task An_inspection_during_the_removal_says_ask_again_instead_of_unknown_content()
+    {
+        var (mainPath, worktreePath, _, _) = await NewDisconnectedWorktreeAsync("asked-too-early");
+        using var removal = await _services.Access.AcquireExclusiveAsync([worktreePath], CancellationToken.None);
+
+        var asked = await new InspectWorktreeCommand(_worktrees).ExecuteAsync(
+            new InspectWorktreeRequest { MainRepositoryPath = mainPath, WorktreePath = worktreePath });
+
+        Assert.True(asked is { IsRegistered: false, Exists: true, IsRemovalLeftover: null });
+        Assert.Contains("being removed", asked.Error);
+    }
+
+    [Fact]
+    public async Task Leftovers_of_the_root_worktree_are_recorded_too()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Open files only block deletes on Windows.
+
+        // The Feature root is itself a worktree: only the folder cleanup may delete it, and it needs the record.
+        var mainPath = Path.Combine(_root, "repo-root");
+        GitScenarios.CommittedRepository(mainPath);
+        await File.WriteAllTextAsync(Path.Combine(mainPath, ".git", "info", "exclude"), "open.log\n");
+        var storageRoot = Path.Combine(_root, "features");
+        var worktreePath = Path.Combine(storageRoot, "rooted");
+        var created = await _create.ExecuteAsync(new CreateGitWorktreeRequest
+        {
+            MainRepositoryPath = mainPath,
+            WorktreePath = worktreePath,
+            BranchName = "rooted",
+            BaseCommitSha = await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None),
+        });
+        Assert.True(created.Success, created.ErrorMessage);
+        var open = Path.Combine(worktreePath, "open.log");
+        await File.WriteAllTextAsync(open, "x\n");
+        using (new FileStream(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var removed = await RemoveFromFeatureAsync(mainPath, worktreePath, worktreePath, storageRoot);
+            Assert.True(removed.Success, removed.ErrorMessage);
+            Assert.True(removed.ResidueRemaining);
+        }
+
+        var asked = await new InspectWorktreeCommand(_worktrees).ExecuteAsync(
+            new InspectWorktreeRequest { MainRepositoryPath = mainPath, WorktreePath = worktreePath });
+        Assert.True(asked.IsRemovalLeftover);
+        Assert.True(PendingDeleteMarker.TryRead(worktreePath)!.Names(worktreePath));
+    }
+
+    private Task<RemoveGitWorktreeResponse> RemoveFromFeatureAsync(string mainPath, string worktreePath, string featureRoot, string storageRoot)
+        => _remove.ExecuteAsync(new RemoveGitWorktreeRequest
+        {
+            MainRepositoryPath = mainPath,
+            WorktreePath = worktreePath,
+            FeatureRootPath = featureRoot,
+            FeatureStorageRoot = storageRoot,
+        });
+
+    private static void WriteMarker(string folder, string namedFolder)
+        => File.WriteAllText(
+            Path.Combine(folder, PendingDeleteMarker.FileName),
+            new PendingDeleteMarker(namedFolder, "Shop", null, DateTime.UtcNow).Render());
+
+    private async Task<(string Main, string Worktree, string FeatureRoot, string StorageRoot)> NewWorktreeAsync(string feature)
+    {
+        var mainPath = Path.Combine(_root, "repo-" + feature);
+        GitScenarios.CommittedRepository(mainPath);
+        var storageRoot = Path.Combine(_root, "features");
+        var featureRoot = Path.Combine(storageRoot, feature);
+        var worktreePath = Path.Combine(featureRoot, "repo");
+        var created = await _create.ExecuteAsync(new CreateGitWorktreeRequest
+        {
+            MainRepositoryPath = mainPath,
+            WorktreePath = worktreePath,
+            BranchName = feature,
+            BaseCommitSha = await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None),
+        });
+        Assert.True(created.Success, created.ErrorMessage);
+        return (mainPath, worktreePath, featureRoot, storageRoot);
+    }
+
+    private async Task<(string Main, string Worktree, string FeatureRoot, string StorageRoot)> NewDisconnectedWorktreeAsync(string feature)
+    {
+        var worktree = await NewWorktreeAsync(feature);
+        UnregisterWorktreeAdminFolder(worktree.Main);
+        return worktree;
     }
 
     [Fact]
@@ -223,6 +448,7 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
         var lockedFilePath = Path.Combine(lockedDir, "locked.bin");
         await File.WriteAllTextAsync(lockedFilePath, "locked\n");
 
+        var fingerprint = await WorkingTreeReview.FingerprintAsync(_worktrees, mainPath, worktreePath);
         RemoveGitWorktreeResponse result;
         if (OperatingSystem.IsWindows())
         {
@@ -233,6 +459,8 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
                 MainRepositoryPath = mainPath,
                 WorktreePath = worktreePath,
                 Force = true,
+                ExpectedHeadSha = head,
+                ExpectedWorkingTreeFingerprint = fingerprint,
                 FeatureRootPath = featureRoot,
                 FeatureStorageRoot = storageRoot,
             });
@@ -252,6 +480,8 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
                     MainRepositoryPath = mainPath,
                     WorktreePath = worktreePath,
                     Force = true,
+                    ExpectedHeadSha = head,
+                    ExpectedWorkingTreeFingerprint = fingerprint,
                     FeatureRootPath = featureRoot,
                     FeatureStorageRoot = storageRoot,
                 });
@@ -394,6 +624,7 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
         await CreateJunctionAsync(junctionPath, targetDir);
 
         UnregisterWorktreeAdminFolder(mainPath);
+        WriteMarker(worktreePath, worktreePath);
 
         var result = await _remove.ExecuteAsync(new RemoveGitWorktreeRequest
         {
@@ -500,8 +731,7 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
     [Fact]
     public async Task Old_app_request_without_feature_storage_fields_leaves_leftover_folder_in_place()
     {
-        // Regression guard: an old App that does not send featureStorageRoot gets today's behaviour -
-        // no residue deletion, only an honest report.
+        // An old App that does not send featureStorageRoot: no residue deletion, only an honest report.
         var mainPath = Path.Combine(_root, "main7");
         Directory.CreateDirectory(mainPath);
         await InitGitWithCommitAsync(mainPath);
@@ -525,10 +755,11 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
 
         var result = await _remove.ExecuteAsync(request);
 
-        Assert.True(result.Success, result.ErrorMessage);
+        Assert.False(result.Success);
+        Assert.Equal("DisconnectedFolder", result.ErrorCode);
         Assert.True(result.ResidueRemaining);
         Assert.NotNull(result.ResidueMessage);
-        Assert.True(Directory.Exists(worktreePath), "Without the Feature storage fields, nothing should be deleted.");
+        Assert.True(File.Exists(Path.Combine(worktreePath, "build.log")), "Without the Feature storage fields, nothing should be deleted.");
     }
 
     [Fact]

@@ -354,7 +354,7 @@
     /// </summary>
     private static string GetReadyIconClass(BulkMergePrRow row)
     {
-        if (row.HasLocalWarning)
+        if (row.HasLocalWarning || row.IsLocalStateUnknown)
             return "merge-pr-status-icon--pending";
         var state = row.MergeableState ?? string.Empty;
         if (row.Mergeable == false || string.Equals(state, "dirty", StringComparison.OrdinalIgnoreCase))
@@ -368,7 +368,7 @@
 
     private static string GetReadyIconGlyph(BulkMergePrRow row)
     {
-        if (row.HasLocalWarning)
+        if (row.HasLocalWarning || row.IsLocalStateUnknown)
             return "bi-exclamation-lg";
         var state = row.MergeableState ?? string.Empty;
         if (row.Mergeable == false || string.Equals(state, "dirty", StringComparison.OrdinalIgnoreCase))
@@ -415,6 +415,8 @@
     {
         if (row.HasLocalWarning)
             return $"{GetLocalWarningText(row)} in the local clone - won't block the merge, but review first";
+        if (row.IsLocalStateUnknown)
+            return "Ready to merge - the local clone could not be checked";
         var state = row.MergeableState ?? string.Empty;
         if (string.Equals(state, "blocked", StringComparison.OrdinalIgnoreCase))
             return "Ready to merge - GitHub may still require a review or check";

@@ -18,13 +18,15 @@ public sealed class CleanupFeatureFolderCommand(FeatureFolderCleaner cleaner)
             request.Retry,
             request.OnlyIfMarked,
             cancellationToken,
-            request.CheckOnly);
+            request.CheckOnly,
+            request.RemovedWorktreePaths);
 
         return new CleanupFeatureFolderResponse
         {
             Outcome = result.Outcome.ToString(),
             RemainingFileCount = result.RemainingFileCount,
             Message = result.Message,
+            ErrorCode = result.ErrorCode,
         };
     }
 }

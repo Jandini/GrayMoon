@@ -3,6 +3,7 @@
 @page "/workspaces/{WorkspaceId:int}/files"
 @rendermode InteractiveServer
 @implements IDisposable
+@attribute [KeepsInstanceOnQueryChange]
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Components.Features
 @using GrayMoon.Application.Features
@@ -20,7 +21,6 @@
 @inject WorkspaceFileRepository WorkspaceFileRepository
 @inject WorkspaceFileVersionConfigRepository VersionConfigRepository
 @inject WorkspaceFileVersionService FileVersionService
-@inject IWorkspaceFileOperations FileOperations
 @inject AppActivityStateService ActivityStateService
 @inject IServiceScopeFactory ServiceScopeFactory
 @inject WorkspaceService WorkspaceService
@@ -174,24 +174,28 @@
     }
 </div>
 
-<AddFilesModal IsVisible="@showFileModal"
-                WorkspaceId="WorkspaceId"
-                ContextId="_selectedContextId!.Value"
-                WorkspaceRepos="@workspaceRepos"
-                OnAdd="OnFilesAdded"
-                OnCancel="CloseAddFilesModal" />
-
-<VersionConfigModal IsVisible="@showVersionConfigModal"
+@* The page is there before its context is looked up. *@
+@if (_selectedContextId is { } dialogContextId)
+{
+    <AddFilesModal IsVisible="@showFileModal"
                     WorkspaceId="WorkspaceId"
-                    ContextId="_selectedContextId!.Value"
-                    File="@configuringFile"
+                    ContextId="dialogContextId"
                     WorkspaceRepos="@workspaceRepos"
-                    CurrentPattern="@currentConfigPattern"
-                    UsesRepositoryVersioning="@usesRepositoryVersioning"
-                    Notice="@(ShowDefinitionBanner ? DefinitionBanner(false) : null)"
-                    IsBusy="@_definitionBusy"
-                    OnSaved="OnVersionPatternSaved"
-                    OnCancel="CloseVersionConfigModal" />
+                    OnAdd="OnFilesAdded"
+                    OnCancel="CloseAddFilesModal" />
+
+    <VersionConfigModal IsVisible="@showVersionConfigModal"
+                        WorkspaceId="WorkspaceId"
+                        ContextId="dialogContextId"
+                        File="@configuringFile"
+                        WorkspaceRepos="@workspaceRepos"
+                        CurrentPattern="@currentConfigPattern"
+                        UsesRepositoryVersioning="@usesRepositoryVersioning"
+                        Notice="@(ShowDefinitionBanner ? DefinitionBanner(false) : null)"
+                        IsBusy="@_definitionBusy"
+                        OnSaved="OnVersionPatternSaved"
+                        OnCancel="CloseVersionConfigModal" />
+}
 
 <ViewFileModal IsVisible="@showViewFileModal"
                File="@(viewingFile!)"
@@ -309,8 +313,11 @@
         ActivityStateService.WindowFocused += OnReturnedToPage;
         WorkerNotice.Changed += OnWorkerNoticeChanged;
 
+        var asked = _contextBinding.Ask();
+        _contextBinding.OpenedWith(ContextQuery);
         var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
-        await SelectContextAsync(info);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
     }
 
     /// <summary>Not part of the load: the list shows without waiting for the Worker.</summary>
@@ -402,7 +409,7 @@
 
     private Task ReloadDefinitionFromDiskAsync() => RunDefinitionActionAsync(async () =>
     {
-        if (WorkerNotice.RefuseIfUnavailable())
+        if (WorkerNotice.RefuseIfUnavailable() || _selectedContextId is not { } contextId)
             return;
         try
         {
@@ -414,7 +421,7 @@
                 return;
             }
 
-            await RefreshFileDependencyStateAsync();
+            await RefreshFileDependencyStateAsync(contextId);
             ToastService.Show("Version files reloaded from graymoon.json.");
         }
         catch (Exception ex)
@@ -455,16 +462,33 @@
         if (!_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             await SelectContextAsync(info);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => await SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
+    }
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        if (_disposed)
+            return;
+        if (_selectedContextId is { } left && left != info.ContextId)
+        {
+            // Opened over the files of the context that was left.
+            CloseAddFilesModal();
+            CloseViewFileModal();
+            CloseVersionConfigModal();
+        }
+
         _selectedContextId = info.ContextId;
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
         await _contextBinding.RunLatestAsync(LoadAsync);
@@ -472,6 +496,9 @@
 
     private async Task LoadAsync()
     {
+        // It can have waited for its turn. The page that is shown now uses the same DbContext.
+        if (_disposed)
+            return;
         // The context this load is for. The selection can change while it waits for the database or the Worker
         // paths; what it read then belongs to the context that was left and is not assigned.
         var generation = _contextBinding.Generation;
@@ -481,7 +508,7 @@
             isLoading = true;
             errorMessage = null;
             var loadedWorkspace = await WorkspaceRepository.GetByIdAsync(WorkspaceId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             workspace = loadedWorkspace;
@@ -501,15 +528,23 @@
                 return;
             }
             var versioning = (await CapabilitiesResolver.GetAsync(WorkspaceId)).UsesRepositoryVersioning;
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId.Value);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var list = await WorkspaceFileRepository.GetByWorkspaceIdAsync(WorkspaceId);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             // Context-scoped (§7/AGENTS.md "Feature-context scoping"): IsMissingOnDisk is per-context state, not
             // a single shared flag - a Feature must see its own worktree's missing-file answer, not the
             // Workspace's (or another Feature's). Falls back to the shared WorkspaceFile row only for the
             // special Workspace / files with no context-state row yet.
             var missingFlags = await FileVersionService.GetMissingFlagsByFileIdAsync(WorkspaceId, contextId.Value);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var configs = await VersionConfigRepository.GetByWorkspaceIdAsync(WorkspaceId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             usesRepositoryVersioning = versioning;
@@ -535,7 +570,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading files for workspace {WorkspaceId}", WorkspaceId);
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
             {
                 errorMessage = "Failed to load files. Please try again later.";
                 files = new List<WorkspaceFileDto>();
@@ -544,7 +579,7 @@
         finally
         {
             // A load that was overtaken leaves the indicator to the load of the context that is selected now.
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
                 isLoading = false;
         }
     }
@@ -602,55 +637,84 @@
 
     private async Task SaveVersionPatternAsync(string pattern)
     {
-        if (configuringFile == null) return;
+        if (configuringFile is not { } file || _selectedContextId is not { } contextId) return;
+        var generation = _contextBinding.Generation;
         try
         {
             // Refused: the dialog stays open with what was typed and shows the banner.
-            if (!await DefinitionAllowsChangesAsync() || configuringFile == null)
+            var isAllowed = await DefinitionAllowsChangesAsync();
+            if (configuringFile != file)
+            {
+                // Cancelled meanwhile, or closed with its context; the dialog may be open for another file by now.
+                if (!_contextBinding.IsCurrent(generation, _disposed))
+                    ToastService.ShowWarning($"The version pattern of {file.FileName} was not saved: this Feature or Workspace was left before it was ready.");
+                return;
+            }
+
+            if (!isAllowed)
                 return;
 
             if (string.IsNullOrWhiteSpace(pattern))
             {
-                await VersionConfigRepository.DeleteByFileIdAsync(configuringFile.FileId);
-                fileVersionConfigs.Remove(configuringFile.FileId);
+                await InScopeAsync<WorkspaceFileVersionConfigRepository>(configs => configs.DeleteByFileIdAsync(file.FileId));
+                fileVersionConfigs.Remove(file.FileId);
             }
             else
             {
                 var notApplicable = WorkspaceFileVersionService.GetTokensRequiringRepositoryVersioning(pattern, usesRepositoryVersioning);
                 if (notApplicable.Count > 0)
                 {
-                    errorMessage = $"{notApplicable[0].TokenKey} {WorkspaceFileVersionService.RepositoryVersioningRequiredMessage}.";
+                    ShowFailure(generation, $"{notApplicable[0].TokenKey} {WorkspaceFileVersionService.RepositoryVersioningRequiredMessage}.");
                     return;
                 }
                 var normalized = WorkspaceFileVersionService.NormalizePatternLeadingWhitespace(pattern);
-                await VersionConfigRepository.UpsertAsync(configuringFile.FileId, normalized);
-                fileVersionConfigs[configuringFile.FileId] = normalized;
+                await InScopeAsync<WorkspaceFileVersionConfigRepository>(configs => configs.UpsertAsync(file.FileId, normalized));
+                fileVersionConfigs[file.FileId] = normalized;
             }
-            CloseVersionConfigModal();
+            if (configuringFile == file)
+                CloseVersionConfigModal();
             await WriteVersionFilesToDefinitionAsync();
-            await RefreshFileDependencyStateAsync();
+            await RefreshFileDependencyStateAsync(contextId);
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error saving version config for FileId={FileId}", configuringFile?.FileId);
-            errorMessage = "Failed to save version configuration.";
+            Logger.LogError(ex, "Error saving version config for FileId={FileId}", file.FileId);
+            ShowFailure(generation, "Failed to save version configuration.");
         }
     }
 
-    private async Task RefreshFileDependencyStateAsync()
+    /// <summary>Above the files the action was started on; when another context is shown by now, as a message.</summary>
+    private void ShowFailure(int generation, string message)
+    {
+        if (_contextBinding.IsCurrent(generation, _disposed))
+            errorMessage = message;
+        else
+            ToastService.ShowError(message);
+    }
+
+    /// <summary>Own scope for a change: a load of the page can run at the same time, and both would use the circuit's DbContext.</summary>
+    private async Task InScopeAsync<TService>(Func<TService, Task> action) where TService : notnull
+    {
+        await using var scope = ServiceScopeFactory.CreateAsyncScope();
+        await action(scope.ServiceProvider.GetRequiredService<TService>());
+    }
+
+    /// <param name="contextId">The context of the click: the page can show another one by now.</param>
+    private async Task RefreshFileDependencyStateAsync(WorkspaceFeatureContextId contextId)
     {
         await using var scope = ServiceScopeFactory.CreateAsyncScope();
         var fileVersionService = scope.ServiceProvider.GetRequiredService<WorkspaceFileVersionService>();
         var recomputeScope = scope.ServiceProvider.GetRequiredService<WorkspaceStateRecomputeScope>();
-        await fileVersionService.CheckAndPersistFileVersionStatusAsync(WorkspaceId, _selectedContextId!.Value);
-        await recomputeScope.RecomputeDependencyStatsAsync(WorkspaceId, _selectedContextId!.Value);
-        await LoadAsync();
+        await fileVersionService.CheckAndPersistFileVersionStatusAsync(WorkspaceId, contextId);
+        await recomputeScope.RecomputeDependencyStatsAsync(WorkspaceId, contextId);
+        await _contextBinding.RunLatestAsync(LoadAsync);
     }
 
     private Task UpdateVersionsAsync() => RunDefinitionActionAsync(async () =>
     {
-        if (WorkerNotice.RefuseIfUnavailable())
+        if (WorkerNotice.RefuseIfUnavailable() || _selectedContextId is not { } contextId)
             return;
+        var generation = _contextBinding.Generation;
 
         // An update with patterns that are no longer the ones in the file would write the wrong lines.
         try
@@ -664,7 +728,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Checking the Workspace definition failed for workspace {WorkspaceId}", WorkspaceId);
-            errorMessage = "Failed to update versions. Please try again.";
+            ShowFailure(generation, "Failed to update versions. Please try again.");
             return;
         }
 
@@ -672,18 +736,22 @@
         _updateCts?.Dispose();
         _updateCts = new CancellationTokenSource();
         isUpdating = true;
-        errorMessage = null;
+        if (_contextBinding.IsCurrent(generation, _disposed))
+            errorMessage = null;
         updateMessage = "Updating file versions...";
         StateHasChanged();
         try
         {
-            var result = await FileOperations.UpdateVersionsAsync(WorkspaceId, _selectedContextId!.Value, _updateCts.Token, checkAfter: true);
+            WorkspaceFileVersionUpdateResult result = null!;
+            var ct = _updateCts.Token;
+            await InScopeAsync<IWorkspaceFileOperations>(async operations =>
+                result = await operations.UpdateVersionsAsync(WorkspaceId, contextId, ct, checkAfter: true));
             if (result.Error == null)
-                await LoadAsync();
+                await _contextBinding.RunLatestAsync(LoadAsync);
             if (result.Error != null)
-                errorMessage = result.Error;
+                ShowFailure(generation, result.Error);
             else if (result.Failed > 0)
-                errorMessage = $"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.";
+                ShowFailure(generation, $"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
             else
                 ToastService.Show("Versions updated in configured files.");
         }
@@ -691,7 +759,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error updating versions for WorkspaceId={WorkspaceId}", WorkspaceId);
-            errorMessage = "Failed to update versions. Please try again.";
+            ShowFailure(generation, "Failed to update versions. Please try again.");
         }
         finally
         {
@@ -725,42 +793,50 @@
 
     private Task RemoveFileAsync(WorkspaceFileDto f) => RunDefinitionActionAsync(async () =>
     {
+        if (_selectedContextId is not { } contextId)
+            return;
+        var generation = _contextBinding.Generation;
+        // Of the click: a load of another context that runs meanwhile reads the patterns again, without this one.
+        var isConfigured = fileVersionConfigs.ContainsKey(f.FileId);
         try
         {
             errorMessage = null;
-            if (fileVersionConfigs.ContainsKey(f.FileId) && !await DefinitionAllowsChangesAsync())
+            if (isConfigured && !await DefinitionAllowsChangesAsync())
             {
                 WarnDefinitionBlocks();
                 return;
             }
 
-            await WorkspaceFileRepository.RemoveAsync(f.FileId);
+            await InScopeAsync<WorkspaceFileRepository>(stored => stored.RemoveAsync(f.FileId));
             files.Remove(f);
-            if (fileVersionConfigs.Remove(f.FileId))
+            fileVersionConfigs.Remove(f.FileId);
+            if (isConfigured)
                 await WriteVersionFilesToDefinitionAsync();
-            await RefreshFileDependencyStateAsync();
+            await RefreshFileDependencyStateAsync(contextId);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error removing workspace file {FileId}", f.FileId);
-            errorMessage = "Failed to remove file. Please try again.";
+            ShowFailure(generation, "Failed to remove file. Please try again.");
         }
     });
 
     private async Task OnFilesAdded(List<WorkspaceFileAddItem> items)
     {
         if (items.Count == 0) { CloseAddFilesModal(); return; }
+        var generation = _contextBinding.Generation;
         try
         {
             var toAdd = items.Select(i => (i.RepositoryId, i.FileName, i.FilePath)).ToList();
-            await WorkspaceFileRepository.AddRangeAsync(WorkspaceId, toAdd);
-            CloseAddFilesModal();
-            await LoadAsync();
+            await InScopeAsync<WorkspaceFileRepository>(stored => stored.AddRangeAsync(WorkspaceId, toAdd));
+            if (_contextBinding.IsCurrent(generation, _disposed))
+                CloseAddFilesModal();
+            await _contextBinding.RunLatestAsync(LoadAsync);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error adding workspace files");
-            errorMessage = "Failed to add files. Please try again.";
+            ShowFailure(generation, "Failed to add files. Please try again.");
         }
     }
 }

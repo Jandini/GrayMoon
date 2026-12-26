@@ -237,6 +237,13 @@ public sealed record OperationResult(
     public IReadOnlyList<RepositorySkip> Skipped { get; init; } = [];
 
     /// <summary>
+    /// The repositories whose push the Worker confirmed. Null from an operation that does not report it, which says nothing
+    /// about the push. Not part of the JSON.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlySet<int>? PushedRepositoryIds { get; init; }
+
+    /// <summary>
     /// Per-repository outcome of a successful Remove Feature (D2): worktree removed, local branch
     /// outcome and leftover-files report. Null for every other operation that returns this type, and
     /// for a Remove Feature that did not succeed (the error path already reports via <see cref="Error"/>).
@@ -250,11 +257,26 @@ public sealed record OperationResult(
     public string? RemoveFeaturePendingDeletionFolder { get; init; }
 
     /// <summary>
+    /// For a successful Remove Feature: the Feature folder when it was kept. <see cref="Warnings"/> says the same in words,
+    /// so this is not part of the JSON.
+    /// </summary>
+    [JsonIgnore]
+    public KeptFeatureFolder? RemoveFeatureKeptFolder { get; init; }
+
+    /// <summary>
     /// What went wrong in a follow-up step of a run whose main work succeeded (a package restore that failed after
     /// the push landed). <see cref="Success"/> stays true; the caller reports these as "done with a warning", never
-    /// as a failure and never silently. Null when there is nothing to warn about, and always null on a failure.
+    /// as a failure and never silently. Null when there is nothing to warn about. A return to default that failed for some
+    /// repositories has them too, for those that did return; the caller says both.
     /// </summary>
     public IReadOnlyList<string>? Warnings { get; init; }
+
+    /// <summary>
+    /// The <see cref="Warnings"/> of a return to default by repository id, for a caller that reports each repository. Null from
+    /// other operations and without warnings. Not part of the JSON, which has the texts.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<int, string>? RepoWarnings { get; init; }
 
     /// <summary>One line that sums up <see cref="Warnings"/> for a toast or a response message. Null without warnings.</summary>
     public string? WarningSummary { get; init; }
@@ -284,6 +306,12 @@ public sealed record OperationResult(
         => new(false, error, repoErrors, levelErrors);
 }
 
+/// <summary>
+/// The folder of a Feature that is gone, left on the disk for the person to look at. <paramref name="Message"/> names the
+/// folder, says why it is there and what to do.
+/// </summary>
+public sealed record KeptFeatureFolder(string Path, string Message);
+
 /// <summary>Outcome of the local Feature branch delete for one repository, in a Remove Feature report (D2).</summary>
 public enum RemoveFeatureBranchOutcome
 {
@@ -307,7 +335,9 @@ public enum RemoveFeatureRemoteBranchOutcome
     Kept = 2,
     /// <summary>Remote tip no longer matched the Feature's local tip (lease refused).</summary>
     RefusedLease = 3,
-    Failed = 4
+    Failed = 4,
+    /// <summary>Kept: the branch was pushed only after the details the person agreed to were read.</summary>
+    PushedAfterReview = 5
 }
 
 /// <summary>

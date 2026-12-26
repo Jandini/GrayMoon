@@ -223,7 +223,7 @@ public sealed class MergeEngineTests
         Assert.Equal(["example-workspace"], plan.Uncommitted.Select(t => t.RepositoryName));
         Assert.Equal(OperationOutcomeStatus.Blocked, result.Status);
         Assert.Contains("example-workspace (2) has uncommitted changes", result.Summary);
-        Assert.Contains("Files: example-workspace: notes.md and 1 more.", result.Summary);
+        Assert.Contains("Files: example-workspace: \"notes.md\" and 1 more.", result.Summary);
         Assert.Empty(steps.Merges);
         Assert.Empty(steps.Log);
     }

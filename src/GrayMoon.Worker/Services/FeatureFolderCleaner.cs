@@ -1,4 +1,5 @@
 using GrayMoon.Worker.Abstractions;
+using GrayMoon.Worker.Services.Documents;
 using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.Worker.Services;
@@ -17,7 +18,7 @@ public enum FeatureFolderCleanupOutcome
     Present = 4,
 }
 
-public sealed record FeatureFolderCleanupResult(FeatureFolderCleanupOutcome Outcome, int RemainingFileCount = 0, string? Message = null);
+public sealed record FeatureFolderCleanupResult(FeatureFolderCleanupOutcome Outcome, int RemainingFileCount = 0, string? Message = null, string? ErrorCode = null);
 
 /// <summary>
 /// Deletes a removed Feature's leftover folder (<c>featureStorageRoot\&lt;Feature&gt;</c>), or marks it pending deletion
@@ -28,6 +29,21 @@ public sealed record FeatureFolderCleanupResult(FeatureFolderCleanupOutcome Outc
 public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, IRepositoryAccess access)
 {
     private const string FeaturesFolderName = "features";
+
+    /// <summary>
+    /// What goes with a Feature without a record. GrayMoon writes the CodeGraph index, its configuration and the
+    /// pending-delete marker again when they are needed. <c>.graymoon</c> is more than GrayMoon's document cache and context
+    /// file: agents keep their notes there. It belongs to the Feature and is deleted with it; the Remove dialog says so.
+    /// Files a person edits (graymoon.json, .gitignore) are not here:
+    /// they belong to the worktree of the Workspace repository and go with the record of its removal.
+    /// </summary>
+    private static readonly HashSet<string> OwnEntries = new(RepositoryPathKey.DeletionComparer)
+    {
+        CodeGraphCli.DataFolderName,
+        "codegraph.json",
+        DocumentCatalogPaths.CacheFolderName,
+        PendingDeleteMarker.FileName,
+    };
 
     /// <summary>How many folder levels a Feature name with <c>/</c> may span when the sweep looks for marked folders.</summary>
     private const int MaxFeatureNameDepth = 8;
@@ -40,7 +56,8 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
         bool retry,
         bool requireMarker,
         CancellationToken ct,
-        bool checkOnly = false)
+        bool checkOnly = false,
+        IReadOnlyCollection<string>? removedWorktreePaths = null)
     {
         var guardFailure = ValidatePaths(featureStorageRoot, featureRootPath);
         if (guardFailure != null)
@@ -64,15 +81,8 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
             return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.Removed);
         }
 
-        var treeFailure = ValidateTree(Normalize(featureStorageRoot!), root);
-        if (treeFailure != null)
-        {
-            logger.LogWarning("Feature folder cleanup refused for {FeatureRootPath}: {Guard}", root, treeFailure);
-            return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.Refused, Message: treeFailure);
-        }
-
         var existingMarker = PendingDeleteMarker.TryRead(root);
-        if (requireMarker && (existingMarker == null || !MarkerNames(existingMarker, root)))
+        if (requireMarker && (existingMarker == null || !existingMarker.Names(root)))
             return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.NotMarked);
 
         // A sweep only finishes a removal that was recorded for this Workspace and this Feature name. A marker that names
@@ -84,33 +94,42 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
             return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.NotMarked, Message: conflict);
         }
 
+        var removedWorktrees = new HashSet<string>(
+            (removedWorktreePaths ?? []).Where(Path.IsPathFullyQualified).Select(Normalize), RepositoryPathKey.DeletionComparer);
+        if (ValidateTree(Normalize(featureStorageRoot!), root, removedWorktrees) is { } treeFailure)
+            return Refuse(root, treeFailure);
+
         // The Worker's own handles (watchers, git processes) never block this delete; the marker is for foreign programs.
-        IRepositoryExclusiveScope? removalScope = null;
+        IRepositoryExclusiveScope claim;
         try
         {
-            removalScope = await access.AcquireExclusiveAsync([root], ct);
+            claim = await access.AcquireExclusiveAsync([root], ct);
         }
         catch (RepositoryAccessException ex)
         {
-            logger.LogError(ex, "Could not release the Worker's own handles on {FeatureRootPath}; leaving it marked.", root);
+            logger.LogError(ex, "Could not release the Worker's own handles on {FeatureRootPath}; nothing was deleted or marked.", root);
+            return AnswerWithoutClaim(root, Normalize(featureStorageRoot!), workspaceName, existingMarker);
         }
 
-        using var scope = removalScope;
-        if (scope != null)
-        {
-            // Re-check right before deleting: a repository or worktree may have appeared since the first check.
-            // Nothing can appear after this one: a worktree add holds a lease on its folder for as long as it runs,
-            // which the claim above has waited for and now refuses (GitWorktreeService.CreateWorktreeAsync).
-            var lateFailure = ValidateTree(Normalize(featureStorageRoot!), root);
-            if (lateFailure != null)
-            {
-                logger.LogWarning("Feature folder cleanup refused for {FeatureRootPath}: {Guard}", root, lateFailure);
-                return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.Refused, Message: lateFailure);
-            }
+        var marker = new PendingDeleteMarker(
+            root,
+            string.IsNullOrWhiteSpace(workspaceName) ? existingMarker?.Workspace : workspaceName,
+            string.IsNullOrWhiteSpace(featureName) ? existingMarker?.Feature : featureName,
+            existingMarker?.MarkedUtc ?? DateTime.UtcNow);
 
-            await GitWorktreeService.DeleteFolderRecursivelyWithRetryAsync(root, ct, retry);
-            TryDeleteEmptyFolder(root);
-        }
+        using var scope = claim;
+
+        // Re-check right before deleting: a repository or worktree may have appeared since the first check.
+        // Nothing can appear after this one: a worktree add holds a lease on its folder for as long as it runs,
+        // which the claim above has waited for and now refuses (GitWorktreeService.CreateWorktreeAsync).
+        if (ValidateTree(Normalize(featureStorageRoot!), root, removedWorktrees) is { } lateFailure)
+            return Refuse(root, lateFailure);
+
+        // Everything here may go. That is recorded before the first file is deleted, and the record is deleted last: after a
+        // cancel or a crash in between, what is left would otherwise look like content of unknown origin.
+        TryWriteMarker(Path.Combine(root, PendingDeleteMarker.FileName), marker.Render());
+        await GitWorktreeService.DeleteFolderRecursivelyWithRetryAsync(root, ct, retry);
+        TryDeleteEmptyFolder(root);
 
         if (!Directory.Exists(root))
         {
@@ -120,11 +139,6 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
         }
 
         var (remainingCount, _) = GitWorktreeService.ScanResidueFiles(root);
-        var marker = new PendingDeleteMarker(
-            root,
-            string.IsNullOrWhiteSpace(workspaceName) ? existingMarker?.Workspace : workspaceName,
-            string.IsNullOrWhiteSpace(featureName) ? existingMarker?.Feature : featureName,
-            existingMarker?.MarkedUtc ?? DateTime.UtcNow);
         WriteMarkers(root, marker);
 
         logger.LogInformation(
@@ -133,6 +147,33 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
             FeatureFolderCleanupOutcome.PendingDeletion,
             remainingCount,
             "Some files are still in use. The folder is marked for deletion and will be removed later.");
+    }
+
+    /// <summary>
+    /// The Worker itself still works in the folder, so the check of it is out of date. A marker written now would vouch for
+    /// whatever that work leaves there; only a removal that is already recorded, and that the sweep will act on, stays pending.
+    /// </summary>
+    private static FeatureFolderCleanupResult AnswerWithoutClaim(
+        string root, string storageRoot, string? workspaceName, PendingDeleteMarker? existingMarker)
+    {
+        if (existingMarker != null && existingMarker.Names(root) && MarkerConflictsWithRequest(existingMarker, storageRoot, root, workspaceName) == null)
+        {
+            var (count, _) = GitWorktreeService.ScanResidueFiles(root);
+            return new FeatureFolderCleanupResult(
+                FeatureFolderCleanupOutcome.PendingDeletion,
+                count,
+                "GrayMoon was still working in the folder. It stays marked for deletion and will be removed later.");
+        }
+
+        return new FeatureFolderCleanupResult(
+            FeatureFolderCleanupOutcome.Refused,
+            Message: "GrayMoon was still working in it, so nothing was deleted, and it will not be removed later. Delete it yourself when you no longer need it.");
+    }
+
+    private FeatureFolderCleanupResult Refuse(string root, (string Message, string? Code) failure)
+    {
+        logger.LogWarning("Feature folder cleanup refused for {FeatureRootPath}: {Guard}", root, failure.Message);
+        return new FeatureFolderCleanupResult(FeatureFolderCleanupOutcome.Refused, Message: failure.Message, ErrorCode: failure.Code);
     }
 
     /// <summary>
@@ -177,7 +218,7 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
                 var marker = PendingDeleteMarker.TryRead(child.FullName);
                 if (marker != null)
                 {
-                    if (MarkerNames(marker, child.FullName))
+                    if (marker.Names(child.FullName))
                         marked.Add(child.FullName);
                     else
                         logger.LogWarning("Ignoring pending-delete marker in {Folder}: it names {MarkerFolder}.", child.FullName, marker.Folder);
@@ -207,23 +248,11 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
         if (!string.IsNullOrWhiteSpace(marker.Feature))
         {
             var folderFeature = Path.GetRelativePath(storageRoot, root).Replace(Path.DirectorySeparatorChar, '/');
-            if (!string.Equals(marker.Feature.Trim().Trim('/'), folderFeature, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(marker.Feature.Trim().Trim('/'), folderFeature, RepositoryPathKey.DeletionComparison))
                 return $"it names Feature \"{marker.Feature}\" but the folder is \"{folderFeature}\".";
         }
 
         return null;
-    }
-
-    private static bool MarkerNames(PendingDeleteMarker marker, string folder)
-    {
-        try
-        {
-            return string.Equals(Normalize(marker.Folder), Normalize(folder), StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
     }
 
     /// <summary>
@@ -268,50 +297,82 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
 
     /// <summary>
     /// Disk checks before anything is deleted: no reparse point at the storage root or the Feature folder, no
-    /// <c>.git</c> folder anywhere (a real repository), and no <c>.git</c> file that still points at an existing
-    /// worktree registration. Never enters a reparse point. Returns null when they pass.
+    /// <c>.git</c> folder anywhere (a real repository), no <c>.git</c> file that still points at an existing
+    /// worktree registration, and none that points at a registration that is gone unless GrayMoon removed that worktree
+    /// itself: <paramref name="removedWorktrees"/> names it, or a pending-delete marker does. A registration is also gone
+    /// when the main repository was deleted and cloned again, and then the folder may hold the only copy of somebody's
+    /// work. The same record is needed for a file in a folder without a <c>.git</c> file, except for
+    /// <see cref="OwnEntries"/>; empty folders need none. The record of a worktree covers what lies in it, but not another
+    /// worktree in it (the repositories lie inside the worktree of the Workspace repository).
+    /// Never enters a reparse point. Returns null when they pass.
     /// </summary>
-    internal static string? ValidateTree(string featureStorageRoot, string featureRootPath)
+    private static (string Message, string? Code)? ValidateTree(
+        string featureStorageRoot, string featureRootPath, IReadOnlySet<string> removedWorktrees)
     {
         if (IsReparsePoint(featureStorageRoot) || IsReparsePoint(featureRootPath))
-            return "The Feature folder or its storage root is a link.";
+            return ("The Feature folder or its storage root is a link.", null);
 
-        var pending = new Stack<string>();
-        pending.Push(featureRootPath);
+        var pending = new Stack<(string Folder, bool Marked, bool Covered)>();
+        pending.Push((featureRootPath, PendingDeleteMarker.Covers(featureRootPath), false));
         while (pending.Count > 0)
         {
-            var folder = pending.Pop();
+            var (folder, marked, covered) = pending.Pop();
+            var atTop = string.Equals(folder, featureRootPath, RepositoryPathKey.DeletionComparison);
+            var recorded = marked || removedWorktrees.Contains(folder);
+            covered |= recorded;
             var gitPath = Path.Combine(folder, ".git");
             if (Directory.Exists(gitPath))
-                return $"Contains a Git repository ({Path.GetRelativePath(featureRootPath, folder)}).";
-            if (File.Exists(gitPath) && IsLiveWorktreePointer(folder, gitPath))
-                return $"Contains a Git worktree that is still registered ({Path.GetRelativePath(featureRootPath, folder)}).";
+                return ($"Contains a Git repository ({Path.GetRelativePath(featureRootPath, folder)}).", null);
+            if (File.Exists(gitPath))
+            {
+                if (IsLiveWorktreePointer(folder, gitPath))
+                    return ($"Contains a Git worktree that is still registered ({Path.GetRelativePath(featureRootPath, folder)}).", null);
+                if (!recorded)
+                    return Disconnected(atTop ? null : Path.GetRelativePath(featureRootPath, folder));
+            }
 
-            IEnumerable<DirectoryInfo> children;
+            List<FileSystemInfo> entries;
             try
             {
-                children = new DirectoryInfo(folder).EnumerateDirectories().ToList();
+                entries = new DirectoryInfo(folder).EnumerateFileSystemInfos().ToList();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                continue;
+                // What cannot be listed cannot be deleted either, but it is not known to be empty.
+                if (covered)
+                    continue;
+                return Unknown(folder);
             }
 
-            foreach (var child in children)
+            foreach (var entry in entries)
             {
-                if (!child.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    pending.Push(child.FullName);
+                var childCovered = covered || (atTop && OwnEntries.Contains(entry.Name));
+                if (entry is DirectoryInfo && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    pending.Push((entry.FullName, marked || PendingDeleteMarker.IsRecordedInside(entry.FullName), childCovered));
+                else if (!childCovered)
+                    return Unknown(entry.FullName);
             }
         }
 
         return null;
+
+        (string Message, string? Code) Unknown(string path)
+        {
+            var segments = Path.GetRelativePath(featureRootPath, path).Split(Path.DirectorySeparatorChar);
+            return segments.Length > 1 || Directory.Exists(path)
+                ? Disconnected(segments[0])
+                : ($"'{segments[0]}' was not made by GrayMoon, so the Feature folder was kept. Move the file out or delete it.", WorktreeRemovalErrorCodes.UnknownFiles);
+        }
+
+        static (string Message, string? Code) Disconnected(string? name) =>
+            ((name is null ? "" : name + ": ") + WorktreeRemovalErrorCodes.DisconnectedFolderMessage, WorktreeRemovalErrorCodes.DisconnectedFolder);
     }
 
     /// <summary>
     /// True when the <c>.git</c> file's <c>gitdir:</c> target still exists (Git still knows this worktree), or when the
-    /// file cannot be read or understood; only a pointer to a registration that is gone is safe to delete.
+    /// file cannot be read or understood.
     /// </summary>
-    private static bool IsLiveWorktreePointer(string folder, string gitFilePath)
+    internal static bool IsLiveWorktreePointer(string folder, string gitFilePath)
     {
         try
         {
@@ -418,7 +479,7 @@ public sealed class FeatureFolderCleaner(ILogger<FeatureFolderCleaner> logger, I
     private static bool IsStrictlyUnder(string path, string ancestor)
     {
         var prefix = ancestor + Path.DirectorySeparatorChar;
-        return path.Length > prefix.Length && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return path.Length > prefix.Length && path.StartsWith(prefix, RepositoryPathKey.DeletionComparison);
     }
 
     private static string Normalize(string path) =>

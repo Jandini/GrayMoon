@@ -1,0 +1,16 @@
+@* One of two: flat, and the chosen one has the blue of what is active. *@
+<div class="branch-activity-switch" role="group" aria-label="@Label">
+    <button type="button" class="branch-activity-switch__option text-nowrap" title="@FirstTitle" aria-pressed="@(IsSecond ? "false" : "true")" @onclick="() => IsSecondChanged.InvokeAsync(false)">@First</button>
+    <button type="button" class="branch-activity-switch__option text-nowrap" title="@SecondTitle" aria-pressed="@(IsSecond ? "true" : "false")" disabled="@IsSecondDisabled" @onclick="() => IsSecondChanged.InvokeAsync(true)">@Second</button>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string First { get; set; } = "";
+    [Parameter, EditorRequired] public string Second { get; set; } = "";
+    [Parameter] public string? FirstTitle { get; set; }
+    [Parameter] public string? SecondTitle { get; set; }
+    [Parameter] public bool IsSecondDisabled { get; set; }
+    [Parameter] public bool IsSecond { get; set; }
+    [Parameter] public EventCallback<bool> IsSecondChanged { get; set; }
+}

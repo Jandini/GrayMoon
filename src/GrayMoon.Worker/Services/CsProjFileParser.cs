@@ -1,12 +1,12 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Models;
+using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.Worker.Services;
 
-public sealed partial class CsProjFileParser : ICsProjFileParser
+public sealed partial class CsProjFileParser(ILogger<CsProjFileParser>? logger = null) : ICsProjFileParser
 {
     // Matches a complete PackageReference element - self-closing (<PackageReference ... />) or with child
     // elements (<PackageReference ...>...</PackageReference>). Singleline so . spans newlines, which lets
@@ -81,22 +81,19 @@ public sealed partial class CsProjFileParser : ICsProjFileParser
             lookup[kv.Key] = kv.Value;
 
         // Read as raw text so we can write back with every byte preserved except the version values.
-        Encoding fileEncoding;
-        string content;
+        TextFileRewrite file;
         try
         {
-            using var reader = new StreamReader(csprojPath, detectEncodingFromByteOrderMarks: true);
-            content = await reader.ReadToEndAsync(cancellationToken);
-            fileEncoding = reader.CurrentEncoding;
+            file = await TextFileRewrite.ReadAsync(csprojPath, cancellationToken);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
 
         var modified = false;
 
-        var newContent = PackageReferenceElementRegex.Replace(content, match =>
+        var newContent = PackageReferenceElementRegex.Replace(file.Content, match =>
         {
             var elementText = match.Value;
 
@@ -127,7 +124,7 @@ public sealed partial class CsProjFileParser : ICsProjFileParser
         });
 
         if (modified)
-            await File.WriteAllTextAsync(csprojPath, newContent, fileEncoding, cancellationToken);
+            await file.WriteAsync(newContent, logger, cancellationToken);
 
         return modified;
     }

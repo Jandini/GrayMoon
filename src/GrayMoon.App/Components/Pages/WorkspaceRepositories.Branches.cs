@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Models;
@@ -96,15 +97,18 @@ public sealed partial class WorkspaceRepositories
 
         if (workspace == null || !HasRepositories)
             return;
+        var clicked = ShownContext;
         try
         {
-            await LoadCommonBranchesForBranchModalAsync(CancellationToken.None);
+            await LoadCommonBranchesForBranchModalAsync(clicked, CancellationToken.None);
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Could not load common branches for branch modal");
         }
-        var allLinks = await GetAllLinksForOperationAsync();
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         _branchModal = _branchModal with
         {
             IsVisible = true,
@@ -119,7 +123,7 @@ public sealed partial class WorkspaceRepositories
         _branchModal = _branchModal with { IsVisible = false };
     }
 
-    private async Task LoadCommonBranchesForBranchModalAsync(CancellationToken cancellationToken)
+    private async Task LoadCommonBranchesForBranchModalAsync(ContextView context, CancellationToken cancellationToken)
     {
         var data = await WorkspaceBranchHandler.GetCommonBranchesAsync(
             WorkspaceId,
@@ -130,7 +134,9 @@ public sealed partial class WorkspaceRepositories
 
         var commonLocal = data.CommonLocalBranchNames ?? data.CommonBranchNames ?? new List<string>();
         var commonRemote = data.CommonRemoteBranchNames ?? new List<string>();
-        var allLinks = await GetAllLinksForOperationAsync();
+        var allLinks = await GetAllLinksForOperationAsync(context);
+        if (!IsShown(context))
+            return;
         _branchModal = _branchModal with
         {
             CommonBranchNames = commonLocal,
@@ -158,13 +164,13 @@ public sealed partial class WorkspaceRepositories
 
             if (!outcome.IsSuccessStatus)
             {
-                SafeInvoke(() => SetRepositoryError(
+                SafeInvoke(() => SetRepositoryError(jobContextId, 
                     repositoryId,
                     outcome.ErrorText ?? "Failed to fetch branches."));
             }
             else
             {
-                SafeInvoke(() => ClearRepositoryError(repositoryId));
+                SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
             }
         }, new PageJobOptions
         {
@@ -172,7 +178,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error fetching branches for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, "Failed to fetch branches."));
+                SafeInvoke(() => SetRepositoryError(jobContextId, repositoryId, "Failed to fetch branches."));
             }
         });
 
@@ -185,10 +191,10 @@ public sealed partial class WorkspaceRepositories
             return;
 
         // Captured before the first await: the user can switch context while the links load.
+        var clicked = ShownContext;
         var jobContextId = RequireSelectedContextId();
-        var jobContextGeneration = _contextGeneration;
-        var allLinks = await GetAllLinksForOperationAsync();
-        if (jobContextGeneration != _contextGeneration)
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
             return;
         var repoIds = allLinks
             .Select(wr => wr.RepositoryId)
@@ -210,15 +216,15 @@ public sealed partial class WorkspaceRepositories
             {
                 if (_disposed) return;
                 await RefreshFromSync();
-                await LoadCommonBranchesForBranchModalAsync(CancellationToken.None);
+                await LoadCommonBranchesForBranchModalAsync(clicked, CancellationToken.None);
                 StateHasChanged();
             });
 
             SafeInvoke(() =>
             {
                 if (result.ErrorsByRepositoryId.Count > 0)
-                    ApplyRepositoryErrors(result.ErrorsByRepositoryId);
-                ClearRepositoryErrorsFor(repoIds.Where(id => !result.ErrorsByRepositoryId.ContainsKey(id)));
+                    ApplyRepositoryErrors(jobContextId, result.ErrorsByRepositoryId);
+                ClearRepositoryErrorsFor(jobContextId, repoIds.Where(id => !result.ErrorsByRepositoryId.ContainsKey(id)));
             });
         }, new PageJobOptions
         {
@@ -227,19 +233,21 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error fetching branches across workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetPageError("Failed to fetch branches across workspace."));
+                SafeInvoke(() => SetPageError(jobContextId, "Failed to fetch branches across workspace."));
             }
         });
 
     }
 
-    private async Task CheckoutCommonBranchAcrossWorkspaceAsync((string BranchName, bool SkipReposOnTags) args)
+    private async Task CheckoutCommonBranchAcrossWorkspaceAsync((string BranchName, bool SkipReposOnTags, WorkspaceFeatureContextId? ContextId) args)
     {
-        var (branchName, skipReposOnTags) = args;
-        if (workspace == null || string.IsNullOrWhiteSpace(branchName) || IsJobRunning)
+        var (branchName, skipReposOnTags, answered) = args;
+        if (workspace == null || string.IsNullOrWhiteSpace(branchName) || IsJobRunning || !IsAnswerForShown(answered))
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var jobContextId = RequireSelectedContextId();
+        var place = (jobContextId, ShownContextName);
+        var allLinks = await GetAllLinksForOperationAsync(ShownContext);
         var selectedLinks = allLinks
             .Where(wr => !skipReposOnTags || !wr.IsOnTag)
             .ToList();
@@ -250,8 +258,8 @@ public sealed partial class WorkspaceRepositories
             .GroupBy(wr => wr.RepositoryId)
             .ToDictionary(g => g.Key, g => g.First().WorkspaceRepositoryId);
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Checking out...", async (job, ct) =>
+        var confirmed = ConfirmedIn(place, "checkout", "Branch was not checked out everywhere", branchName, selectedLinks.Select(wr => (wr.RepositoryId, wr.Repository?.RepositoryName)));
+        StartPageJob("Checking out...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<WorkspaceBranchHandler, WorkspaceBranchBulkResult>(
                 svc => svc.CheckoutBranchForWorkspaceAsync(
@@ -267,15 +275,10 @@ public sealed partial class WorkspaceRepositories
                     },
                     ct));
 
+            SayFailed(confirmed, result.ErrorsByRepositoryId);
             SafeInvoke(() =>
             {
-                foreach (var repoId in repoIds)
-                {
-                    if (result.ErrorsByRepositoryId.TryGetValue(repoId, out var error))
-                        SetRepositoryError(repoId, error);
-                    else
-                        ClearRepositoryError(repoId);
-                }
+                ClearRepositoryErrorsFor(jobContextId, repoIds.Where(id => !result.ErrorsByRepositoryId.ContainsKey(id)));
                 if (result.OccupancyCheckDegraded)
                     ToastService.Show("Could not check worktrees. Branch switch was attempted for every repository.");
                 else if (RepositorySkipSummary.Describe(result.Skipped) is { } skipped)
@@ -288,28 +291,32 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error checking out branch {BranchName} across workspace {WorkspaceId}", branchName, WorkspaceId);
-                SafeInvoke(() => SetPageError("Failed to check out branch across workspace."));
+                SayFailed(confirmed, "Failed to check out branch across workspace.");
             }
         });
 
     }
 
-    private async Task CreateBranchesAsync((string NewBranchName, string BaseBranch, bool SkipReposOnTags) args)
+    private const string CreatedWithWarnings = "Branch creation finished with warnings";
+
+    private async Task CreateBranchesAsync((string NewBranchName, string BaseBranch, bool SkipReposOnTags, WorkspaceFeatureContextId? ContextId) args)
     {
-        var (newBranchName, baseBranch, skipReposOnTags) = args;
-        if (workspace == null || string.IsNullOrWhiteSpace(newBranchName) || IsJobRunning)
+        var (newBranchName, baseBranch, skipReposOnTags, answered) = args;
+        if (workspace == null || string.IsNullOrWhiteSpace(newBranchName) || IsJobRunning || !IsAnswerForShown(answered))
             return;
 
         CloseBranchModal();
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var jobContextId = RequireSelectedContextId();
+        var place = (jobContextId, ShownContextName);
+        var allLinks = await GetAllLinksForOperationAsync(ShownContext);
         var tagFilteredRepoIds = skipReposOnTags
             ? allLinks.Where(wr => !wr.IsOnTag).Select(wr => wr.RepositoryId).ToHashSet()
             : (IReadOnlySet<int>?)null;
         var targetRepoIds = tagFilteredRepoIds ?? allLinks.Select(wr => wr.RepositoryId).ToHashSet();
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Creating branches...", async (job, ct) =>
+        var confirmed = ConfirmedIn(place, "create-branches", "Branch was not created everywhere", newBranchName, allLinks.Select(wr => (wr.RepositoryId, wr.Repository?.RepositoryName)));
+        StartPageJob("Creating branches...", jobContextId, async (job, ct) =>
         {
             var outcome = await ScopedExecutor.ExecuteAsync<WorkspaceBranchHandler, BranchCreationOutcome>(svc =>
                 svc.CreateBranchesWithOutcomeAsync(
@@ -321,23 +328,18 @@ public sealed partial class WorkspaceRepositories
                     syncState: false,
                     cancellationToken: ct));
             var errors = outcome.ErrorsByRepositoryId;
-            SafeInvoke(() =>
-            {
-                ApplyRepositoryErrors(errors);
-                ClearRepositoryErrorsFor(targetRepoIds.Where(id => !errors.ContainsKey(id)));
-                // Where the branch was already there nothing was created; the existing branch was checked out.
-                if (BranchAlreadyExistedWarning.Describe(newBranchName, [.. outcome.AlreadyExistedByRepositoryId.Values]) is { } existedWarning)
-                    ToastService.ShowWarning(existedWarning);
-                foreach (var baselineWarning in outcome.BaselineWarnings)
-                    ToastService.ShowWarning(baselineWarning);
-            });
+            SayFailed(confirmed, errors);
+            SafeInvoke(() => ClearRepositoryErrorsFor(jobContextId, targetRepoIds.Where(id => !errors.ContainsKey(id))));
+            // Where the branch was already there nothing was created; the existing branch was checked out.
+            SayWarnings(confirmed, CreatedWithWarnings,
+                [BranchAlreadyExistedWarning.Describe(newBranchName, [.. outcome.AlreadyExistedByRepositoryId.Values]), .. outcome.BaselineWarnings]);
         }, new PageJobOptions
         {
             RefreshOnCancel = true,
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error creating branches for workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetPageError("Create branches failed. The GrayMoon Worker may be offline. Start the Worker and try again."));
+                SayFailed(confirmed, "Create branches failed. The GrayMoon Worker may be offline. Start the Worker and try again.");
             }
         });
 
@@ -349,37 +351,35 @@ public sealed partial class WorkspaceRepositories
         await RefreshFromSync();
     }
 
-    private Task CreateSingleBranchAsync((int RepositoryId, string? RepositoryName, string NewBranchName, string BaseBranch, bool SetUpstream) request)
+    private Task CreateSingleBranchAsync((int RepositoryId, string? RepositoryName, string NewBranchName, string BaseBranch, bool SetUpstream, WorkspaceFeatureContextId? ContextId) request)
     {
-        var (repositoryId, repositoryName, newBranchName, baseBranch, setUpstream) = request;
-        if (workspace == null || IsJobRunning)
+        var (repositoryId, repositoryName, newBranchName, baseBranch, setUpstream, answered) = request;
+        if (workspace == null || IsJobRunning || !IsAnswerForShown(answered))
             return Task.CompletedTask;
 
         CloseSwitchBranchModal();
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Creating branch...", async (job, ct) =>
+        var confirmed = Confirmed("create-branch", "Branch was not created", newBranchName, repositoryId, repositoryName);
+        StartPageJob("Creating branch...", jobContextId, async (job, ct) =>
         {
             var (success, err, alreadyExisted) = await ScopedExecutor.ExecuteAsync<WorkspaceBranchHandler, (bool Success, string? Error, bool AlreadyExisted)>(
                 svc => svc.CreateSingleBranchAsync(WorkspaceId, jobContextId, repositoryId, newBranchName, baseBranch, setUpstream, ct));
 
             if (!success)
             {
-                SafeInvoke(() => SetRepositoryError(repositoryId, err ?? "Create branch failed. The GrayMoon Worker may be offline. Start the Worker and try again."));
+                SayFailed(confirmed, repositoryId, err ?? "Create branch failed. The GrayMoon Worker may be offline. Start the Worker and try again.");
             }
             else
             {
                 // Nothing was created: the existing branch was checked out, and it may not be based on the chosen base.
-                if (alreadyExisted
-                    && BranchAlreadyExistedWarning.Describe(newBranchName, [repositoryName ?? string.Empty]) is { } existedWarning)
-                {
-                    SafeInvoke(() => ToastService.ShowWarning(existedWarning));
-                }
+                if (alreadyExisted)
+                    SayWarnings(confirmed, CreatedWithWarnings, [BranchAlreadyExistedWarning.Describe(newBranchName, [repositoryName ?? string.Empty])], repositoryId: repositoryId);
 
                 if (err != null)
-                    SafeInvoke(() => SetRepositoryError(repositoryId, err));
+                    SayFailed(confirmed with { Title = "Branch was created with an error" }, repositoryId, err);
                 else
-                    SafeInvoke(() => ClearRepositoryError(repositoryId));
+                    SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
 
                 await InvokeAsync(async () =>
                 {
@@ -393,38 +393,36 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error creating branch for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, "An error occurred while creating branch."));
+                SayFailed(confirmed, repositoryId, "An error occurred while creating branch.");
             }
         });
 
         return Task.CompletedTask;
     }
 
-    private Task CheckoutBranchAsync((int RepositoryId, string BranchName, bool IsTag) request)
+    private Task CheckoutBranchAsync((int RepositoryId, string BranchName, bool IsTag, WorkspaceFeatureContextId? ContextId) request)
     {
-        var (repositoryId, branchName, isTag) = request;
-        if (workspace == null || IsJobRunning)
+        var (repositoryId, branchName, isTag, answered) = request;
+        if (workspace == null || IsJobRunning || !IsAnswerForShown(answered))
             return Task.CompletedTask;
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(isTag ? "Checking out tag..." : "Checking out branch...", async (job, ct) =>
+        var confirmed = Confirmed("checkout", isTag ? "Tag was not checked out" : "Branch was not checked out", branchName, repositoryId);
+        StartPageJob(isTag ? "Checking out tag..." : "Checking out branch...", jobContextId, async (job, ct) =>
         {
             var (success, errMsg, warning) = await ScopedExecutor.ExecuteAsync<WorkspaceBranchHandler, (bool Success, string? ErrorMessage, string? Warning)>(
                 svc => svc.CheckoutBranchAsync(WorkspaceId, jobContextId, repositoryId, branchName, isTag, ct));
 
-            SafeInvoke(() =>
+            if (!success)
             {
-                if (success)
-                {
-                    ClearRepositoryError(repositoryId);
-                    // The switch is done; the warning says what beside it did not work (a read only repository whose
-                    // new branch could not be recorded in the Workspace definition).
-                    if (warning is not null)
-                        ToastService.ShowWarning(warning);
-                }
-                else
-                    SetRepositoryError(repositoryId, errMsg ?? (isTag ? "Failed to checkout tag." : "Failed to checkout branch."));
-            });
+                SayFailed(confirmed, repositoryId, errMsg ?? (isTag ? "Failed to checkout tag." : "Failed to checkout branch."));
+                return;
+            }
+
+            SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
+            // The switch is done; the warning says what beside it did not work (a read only repository whose
+            // new branch could not be recorded in the Workspace definition).
+            SayWarnings(confirmed, isTag ? "Tag was checked out with a warning" : "Branch was checked out with a warning", [warning], repositoryId: repositoryId);
         }, new PageJobOptions
         {
             RefreshOnCancel = true,
@@ -434,7 +432,7 @@ public sealed partial class WorkspaceRepositories
                 var message = isTag
                     ? "Failed to checkout tag. The GrayMoon Worker may be offline. Start the Worker and try again."
                     : "Failed to checkout branch. The GrayMoon Worker may be offline. Start the Worker and try again.";
-                SafeInvoke(() => SetRepositoryError(repositoryId, message));
+                SayFailed(confirmed, repositoryId, message);
             }
         });
 
@@ -538,7 +536,8 @@ public sealed partial class WorkspaceRepositories
         CloseUpdateBranchModal();
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Updating 1 repository...", async (job, ct) =>
+        var confirmed = Confirmed("update-branch", "Branch was not updated from the default branch", TryGetLink(repositoryId)?.BranchName, repositoryId);
+        StartPageJob("Updating 1 repository...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<WorkspaceBranchUpdateHandler, UpdateBranchFromDefaultResult>(
                 svc => svc.UpdateBranchFromDefaultAsync(WorkspaceId, jobContextId, repositoryId, ct));
@@ -552,22 +551,19 @@ public sealed partial class WorkspaceRepositories
                     ? string.Join(", ", result.ConflictFiles)
                     : "unknown files";
                 var conflictCount = result.ConflictFiles.Count;
-                SafeInvoke(() => SetRepositoryError(
-                    repositoryId,
+                SayFailed(confirmed, repositoryId,
                     $"Merge conflict in {conflictCount} {(conflictCount == 1 ? "file" : "files")}: {fileList}. " +
-                    "Resolve the conflicts in your IDE, then commit."));
+                    "Resolve the conflicts in your IDE, then commit.");
             }
             else if (!result.Success)
             {
-                SafeInvoke(() => SetRepositoryError(
-                    repositoryId,
-                    result.ErrorMessage ?? "Failed to update branch. The GrayMoon Worker may be offline."));
+                SayFailed(confirmed, repositoryId, result.ErrorMessage ?? "Failed to update branch. The GrayMoon Worker may be offline.");
             }
             else
             {
                 SafeInvoke(() =>
                 {
-                    ClearRepositoryError(repositoryId);
+                    ClearRepositoryError(jobContextId, repositoryId);
                     ToastService.Show($"Branch updated successfully.");
                 });
             }
@@ -576,7 +572,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating branch from default for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, "An error occurred while updating branch."));
+                SayFailed(confirmed, repositoryId, "An error occurred while updating branch.");
             }
         });
 

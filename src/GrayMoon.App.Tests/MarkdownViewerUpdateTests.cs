@@ -28,7 +28,7 @@ public sealed class MarkdownViewerUpdateTests
             _engine.Execute(ViewerScript.Replace("\nexport ", "\n", StringComparison.Ordinal));
             _engine.Execute("ensureMermaidLoaded = async () => gmMermaid;");
             _engine.SetValue("firstHtml", html);
-            Run("init('viewer', gmPage)");
+            Run("init('viewer', gmPage, false)");
             Run("setHtml('viewer', firstHtml, null, 'docs/a.md', false)");
         }
 

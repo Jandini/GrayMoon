@@ -70,6 +70,25 @@ public sealed class WorkspaceActionsLevelActionsTests
         Assert.Equal(["writable"], Names(WorkspaceActions.SelectRerunnable([readOnly, writable], isFeatureContext: false, includeAiWorkflows: true)));
     }
 
+    /// <summary>A place that gets free in the moment of the stop goes to one that still waits, and it was started.</summary>
+    [Fact]
+    public async Task A_place_that_gets_free_while_it_is_stopped_starts_no_further_workflow()
+    {
+        var pairs = WorkspaceActions.SelectRerunnable(
+            [.. Enumerable.Range(1, 3).Select(i => CreateRow("r" + i, level: 1, Line("failed", workflowId: i, runId: i * 10)))], isFeatureContext: false, includeAiWorkflows: true);
+        using var stop = new CancellationTokenSource();
+        var github = new TaskCompletionSource();
+        var started = 0;
+
+        var run = WorkspaceActions.InvokeBulkAsync(pairs, (_, _) => { started++; return github.Task; }, maxConcurrency: 1, cancellationToken: stop.Token);
+        // What was registered last is called first: the place is free before those that wait for it are told to stop.
+        using var first = stop.Token.Register(github.SetResult);
+        stop.Cancel();
+        var (failed, notStarted) = await run;
+
+        Assert.Equal((1, 2, 0), (started, notStarted, failed.Count));
+    }
+
     [Fact]
     public async Task A_workflow_that_cannot_be_started_gets_a_row_error_and_the_others_still_run()
     {
@@ -80,7 +99,7 @@ public sealed class WorkspaceActionsLevelActionsTests
         var invoked = new List<string>();
         var completed = 0;
 
-        var failed = await WorkspaceActions.InvokeBulkAsync(
+        var (failed, notStarted) = await WorkspaceActions.InvokeBulkAsync(
             pairs,
             (row, _) =>
             {

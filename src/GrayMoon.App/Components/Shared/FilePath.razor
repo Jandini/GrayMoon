@@ -1,0 +1,11 @@
+@* A path on one line. Without room the folder is cut off, never the name of the file. All of it is in the title. *@
+<span class="file-path" title="@Path">@if (_name > 0) {<bdi class="file-path__folder">@Path[.._name]</bdi>}<bdi class="file-path__name">@Path[_name..]</bdi></span>
+
+@code {
+    [Parameter, EditorRequired] public string Path { get; set; } = "";
+
+    /// <summary>Where the name begins.</summary>
+    private int _name;
+
+    protected override void OnParametersSet() => _name = Path.Length > 1 ? Path.LastIndexOf('/', Path.Length - 2) + 1 : 0;
+}

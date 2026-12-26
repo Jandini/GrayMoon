@@ -1,0 +1,1512 @@
+using System.Text.RegularExpressions;
+using GrayMoon.App.Tests.Conventions;
+
+namespace GrayMoon.App.Tests.BranchActivity;
+
+/// <summary>What <c>activity-host.js</c> does between the page, the App and the modules.</summary>
+public sealed class ActivityHostScriptTests
+{
+    private const int UntilRest = 40_000;
+
+    /// <summary>A person who was here before and is at the end.</summary>
+    private static HostScripts Rested(string data = "gmThree('g1', 6)")
+    {
+        var host = new HostScripts(data).Open().Run("host.goLive(); host.goLive();").Go(6000);
+        Assert.Equal("Live", host.Text("last().playback.state"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+        return host;
+    }
+
+    [Fact]
+    public void The_first_visit_loads_plays_to_the_end_and_rests_without_frames()
+    {
+        var host = new HostScripts("gmThree('g1', 12)").Open();
+        Assert.Equal("open Playing", host.Text("last().phase + ' ' + last().playback.state"));
+        Assert.InRange(host.Number("server.most"), 2, 4);
+
+        host.Go(UntilRest);
+
+        Assert.Equal("Live true lib11", host.Text("last().playback.state + ' ' + last().playback.atEnd + ' ' + last().moment.sha"));
+        Assert.Equal([36, 0], host.Get<int[]>("shown[shown.length - 1]"));
+        Assert.Equal("Git author: Bob", host.Text("parts.author.textContent"));
+        var draws = host.Number("drawing.draws");
+        Assert.True(draws > 100);
+        host.Go(5000);
+        Assert.Equal((draws, 0d, 0d), (host.Number("drawing.draws"), host.Number("world.frames.size"), host.Number("world.timers.size")));
+    }
+
+    [Fact]
+    public void While_it_plays_dotnet_hears_of_each_step_but_at_most_twice_in_a_second()
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Open().Go(1000).Run("reports = [];").Go(10_000);
+
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.InRange(host.Number("reports.length"), 5, 21);
+        Assert.True(host.Is("last().moment.position === shown[shown.length - 1][0]"));
+
+        host.Run("host.setSpeed(8);").Go(500).Run("reports = []; shown = [];").Go(5_000);
+        Assert.InRange(host.Number("reports.length"), 8, 11);
+        Assert.True(host.Number("shown.length") > host.Number("reports.length"));
+    }
+
+    [Fact]
+    public void Without_a_renderer_the_data_is_there_and_the_report_says_why_there_is_no_map()
+    {
+        var host = new HostScripts().Run("var kept = window.grayMoonActivity.renderer; window.grayMoonActivity.renderer = undefined;").Open();
+        Assert.Equal("open No renderer is loaded.", host.Text("last().phase + ' ' + last().rendererError"));
+        Assert.Equal(3, host.Number("host.outline(0, 100).total"));
+
+        host.Run("window.grayMoonActivity.renderer = kept; host.tryAgain();").Go();
+        Assert.True(host.Is("last().rendererError === null && drawing.draws > 0"));
+    }
+
+    [Fact]
+    public void A_renderer_that_is_not_ready_is_called_again_until_it_is()
+    {
+        // The camera comes to rest long before the renderer is ready.
+        var host = Rested().Run("drawing.unready = 1e6; host.zoom(1);").Go(5000).Run("var draws = drawing.draws;").Go(1000);
+        Assert.InRange(host.Number("drawing.draws - draws"), 30, 70);
+
+        host.Run("drawing.unready = 3; draws = drawing.draws;").Go(5000);
+        Assert.Equal([0, 4, 0], host.Get<int[]>("[drawing.unready, drawing.draws - draws, world.frames.size]"));
+    }
+
+    [Fact]
+    public void A_renderer_that_fails_is_ended_and_begins_again_only_when_asked()
+    {
+        var host = Rested().Run("drawing.fails = true; host.fit();").Go();
+        Assert.Equal("The GPU is gone. 1 1", host.Text("last().rendererError + ' ' + drawing.made + ' ' + drawing.ended"));
+
+        host.Run("drawing.fails = false; host.zoom(1);").Go();
+        Assert.Equal(1, host.Number("drawing.made"));
+        host.Run("host.tryAgain();").Go();
+        Assert.Equal("null 2", host.Text("last().rendererError + ' ' + drawing.made"));
+    }
+
+    [Fact]
+    public void A_renderer_that_fails_while_the_map_rests_is_reported()
+    {
+        // The browser took the graphics away: the renderer asks for one frame and fails in it. Before that nothing draws.
+        var host = Rested().Run("drawing.fails = true; var draws = drawing.draws;").Go(3000);
+        Assert.Equal("null 0 0", host.Text("last().rendererError + ' ' + (drawing.draws - draws) + ' ' + world.frames.size"));
+
+        host.Run("drawing.ask();").Go();
+        Assert.Equal("The GPU is gone. 1 0", host.Text("last().rendererError + ' ' + drawing.ended + ' ' + world.frames.size"));
+    }
+
+    [Fact]
+    public void A_renderer_that_fails_while_the_page_is_hidden_is_reported_when_it_is_seen_again()
+    {
+        var host = Rested().Run("page.hidden = true; page.fire('visibilitychange'); drawing.fails = true; var draws = drawing.draws; drawing.ask();").Go(3000);
+        Assert.Equal("null 0 0", host.Text("last().rendererError + ' ' + drawing.ended + ' ' + world.frames.size"));
+
+        host.Run("page.hidden = false; page.fire('visibilitychange');").Go();
+        Assert.Equal("The GPU is gone. 1 0", host.Text("last().rendererError + ' ' + drawing.ended + ' ' + world.frames.size"));
+    }
+
+    [Fact]
+    public void A_piece_that_fails_ends_the_load_and_try_again_loads_all_of_it()
+    {
+        var host = new HostScripts().Run("server.change = function (url) { return /chunks\\/g1\\/2/.test(url) ? { status: 500, body: { detail: 'The database is busy.' } } : null; };").Open();
+        Assert.Equal("failed The database is busy.", host.Text("last().phase + ' ' + last().error"));
+        Assert.Equal(0, host.Number("server.open.length"));
+
+        host.Run("server.change = function () { return null; }; host.tryAgain();").Go();
+        Assert.Equal("open null", host.Text("last().phase + ' ' + last().error"));
+    }
+
+    [Fact]
+    public void A_damaged_piece_is_a_failed_load_and_not_a_map()
+    {
+        var host = new HostScripts().Run("server.data.chunks[1].events.kind = [1];").Open();
+        Assert.Equal("failed", host.Text("last().phase"));
+        Assert.False(host.Is("last().error === null"));
+    }
+
+    [Fact]
+    public void A_failed_load_of_newer_data_leaves_the_map_and_says_so()
+    {
+        var host = Rested().Run("server.change = function () { return { status: 500, body: {} }; }; host.load();").Go();
+        Assert.Equal("open The App answered with status 500.", host.Text("last().phase + ' ' + last().loadError"));
+        Assert.Equal(18, host.Number("last().stepCount"));
+
+        host.Run("server.change = function () { return null; }; host.tryAgain();").Go();
+        Assert.True(host.Is("last().loadError === null"));
+    }
+
+    [Fact]
+    public void It_waits_for_the_first_histories_by_name_and_can_begin_without_them()
+    {
+        var host = new HostScripts("gmThree('g1', 3, { lib: { state: 'Loading', coverage: null, commits: [] } })").Run("server.data.manifest.repositories[2].coverage = null;").Open();
+        Assert.Equal("waiting lib", host.Text("last().phase + ' ' + last().waitingFor.map(function (r) { return r.name; }).join()"));
+        host.Run("reports = []; host.load();").Go();
+        Assert.Equal(0, host.Number("reports.length"));
+
+        host.Run("host.showNow();").Go();
+        Assert.Equal("open 6", host.Text("last().phase + ' ' + last().stepCount"));
+    }
+
+    [Fact]
+    public void A_generation_that_is_gone_while_it_loads_is_replaced_by_the_new_one()
+    {
+        var host = new HostScripts().Run("gmMount();").Go(32).Run("server.data = gmThree('g2', 7);").Go(400);
+        Assert.Equal("open 21", host.Text("last().phase + ' ' + last().stepCount"));
+        Assert.Equal(2, host.Number("server.asked.filter(function (u) { return /manifest/.test(u); }).length"));
+    }
+
+    [Fact]
+    public void Requests_that_end_with_their_generation_are_no_problem_to_report()
+    {
+        // One piece answers that the generation is gone while the others are still on their way.
+        var host = new HostScripts().Run("""
+            server.change = function (url) { return /g1\/0$/.test(url) && /paths/.test(url) ? { status: 409, body: {} } : /g1/.test(url) ? 'never' : null; };
+            gmMount();
+            """).Go(32).Run("server.data = gmThree('g2', 7);").Go(400);
+        Assert.Equal("open 21 ", host.Text("last().phase + ' ' + last().stepCount + ' ' + world.warnings.join('; ')"));
+    }
+
+    [Fact]
+    public void Newer_data_waits_for_the_hand_and_keeps_the_commit_the_pin_and_the_selection()
+    {
+        var host = Rested().Run("host.goTo(2, 'web3'); host.select(1, 'src/api.cs');").Go(8000).Run("""
+            var from = gmScreen(1, 'src/api.cs'), to = { x: from.x + 60, y: from.y + 40 };
+            press(from); move({ x: from.x + 30, y: from.y }); move(to); server.data = gmThree('g2', 8); host.load();
+            """).Go(1000);
+        Assert.Equal(18, host.Number("last().stepCount"));
+
+        host.Run("release(to);").Go(1000);
+
+        Assert.Equal("24 web3 src/api.cs true Paused", host.Text("last().stepCount + ' ' + last().moment.sha + ' ' + last().selection.path + ' ' + last().selection.isPinned + ' ' + last().playback.state"));
+        Assert.Equal([1, 1], host.Get<int[]>("[drawing.made, drawing.ended + 1]"));
+    }
+
+    /// <summary>Nobody hears the release when the page or the map goes out of sight, and new data waits for the hand.</summary>
+    [Theory]
+    [InlineData("page.hidden = true; page.fire('visibilitychange');", "page.hidden = false; page.fire('visibilitychange');")]
+    [InlineData("host.setShown(false);", "host.setShown(true);")]
+    public void A_drag_of_the_scrubber_that_is_cut_off_moves_nothing_and_holds_nothing(string hide, string show)
+    {
+        var host = Rested().Run("host.pause(); timelineCalls.begin(); timelineCalls.preview(4);").Go();
+        Assert.Equal(4, host.Number("shown[shown.length - 1][0]"));
+
+        host.Run($"server.data = gmThree('g2', 8); host.load(); {hide}").Go().Run(show).Go(1000);
+
+        Assert.Equal("1 24 Paused", host.Text("world.cutDrags + ' ' + last().stepCount + ' ' + last().playback.state"));
+        Assert.Equal("lib5", host.Text("last().moment.sha")); // where the drag began, and not where the thumb was
+    }
+
+    [Fact]
+    public void The_scrubber_holds_newer_data_too()
+    {
+        var host = Rested().Run("timelineCalls.begin(); timelineCalls.preview(4); reports = []; server.data = gmThree('g2', 8); host.load();").Go(1000);
+        Assert.Equal(4, host.Number("shown[shown.length - 1][0]"));
+        Assert.True(host.Is("reports.every(function (r) { return r.stepCount === 18; })"));
+
+        host.Run("timelineCalls.commit();").Go(1000);
+        Assert.Equal("24 api1", host.Text("last().stepCount + ' ' + last().moment.sha"));
+    }
+
+    [Fact]
+    public void A_key_before_there_is_a_map_does_nothing_then_and_later()
+    {
+        const string Now = "[last().phase, last().playback.state, last().stepCount, last().isFollowing, last().moment && last().moment.sha].join(' ')";
+        var expected = new HostScripts().Open().Text(Now);
+        var host = new HostScripts().Run("server.change = function () { return 'never'; };").Open();
+        host.Run("[' ', 'l', 'f', ']', 'Home', 'End', 'Enter', '/'].forEach(function (key) { page.fire('keydown', { key: key, target: page.body, preventDefault: function () { throw new Error(key); } }); });").Go();
+        Assert.Equal("loading", host.Text("last().phase.toLowerCase()"));
+        Assert.Equal(0, host.Number("named('OnFocusSearch').length + named('OnReview').length"));
+        host.Run("server.change = function () { return null; };").Go(400);
+        Assert.Equal(expected, host.Text(Now));
+    }
+
+    [Fact]
+    public void The_overview_notes_what_a_person_has_to_know_and_counts_those_without_commits()
+    {
+        var host = new HostScripts();
+        host.Run("""
+            var commits = [{ sha: 'c1', at: 100, files: ['A src/a.cs'] }];
+            server.data = gmData('n', [{ id: 1, name: 'worked', commits: commits }, { id: 2, name: 'parent', coverage: 'InParent' }, { id: 3, name: 'none' }, { id: 4, name: 'edited', coverage: 'InParent' },
+                { id: 5, name: 'shallow', coverage: 'Shallow' }, { id: 6, name: 'orphan', coverage: 'ParentMissing' }, { id: 7, name: 'detached', coverage: 'Detached' }, { id: 8, name: 'away', coverage: 'Unavailable' },
+                { id: 9, name: 'old', state: 'Stale', coverage: 'InParent' }, { id: 10, name: 'broken', state: 'Failed' }, { id: 11, name: 'empty', coverage: 'Unborn' }]);
+            """).Open().Run("host.setPending([{ repositoryId: 2, count: 0 }, { repositoryId: 4, count: 3 }]);").Go(3000);
+
+        Assert.Equal("shallow,orphan,detached,away,old,broken,empty", host.Text("last().overview.notes.map(function (n) { return n.name; }).join()"));
+        // Every repository without a commit is in one of the two; what is known of uncommitted files stays beside its name.
+        const string Quiet = "last().overview.withoutCommits.map(function (n) { return [n.repositoryId, n.name, n.pendingCount].join(' '); }).join()";
+        Assert.Equal("2 parent 0,3 none ,4 edited 3", host.Text(Quiet));
+        // Uncommitted files are about now.
+        host.Run("host.goTo(1, 'c1'); host.previous();").Go(1000);
+        Assert.Equal("2 parent ,3 none ,4 edited ", host.Text(Quiet));
+    }
+
+    [Fact]
+    public void A_commit_that_a_rewrite_removed_is_said()
+    {
+        var host = Rested().Run("host.goTo(1, 'api5');").Go().Run("server.data = gmThree('g2', 5); host.load();").Go(1000);
+        // The last commit before it in the story, of any repository.
+        Assert.Equal("rewritten lib4", host.Text("last().notice + ' ' + last().moment.sha"));
+        host.Run("host.dismissNotice();").Go();
+        Assert.True(host.Is("last().notice === null"));
+    }
+
+    [Fact]
+    public void The_same_commits_with_another_description_are_not_loaded_again()
+    {
+        var host = Rested().Run("server.asked = []; server.data.manifest.repositories[1].state = 'Failed'; server.data.manifest.repositories[1].error = 'no access'; host.load();").Go();
+        Assert.Equal(1, host.Number("server.asked.length"));
+        Assert.Equal("web no access", host.Text("last().overview.notes.map(function (n) { return n.name + ' ' + n.error; }).join()"));
+
+        host.Run("server.data.manifest.repositories[1].state = 'Ready'; delete server.data.manifest.repositories[1].error; host.load();").Go();
+        Assert.Equal(0, host.Number("last().overview.notes.length"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(16)]
+    [InlineData(48)]
+    [InlineData(400)]
+    [InlineData(4000)]
+    public void Disposal_leaves_nothing_at_any_moment_and_can_be_repeated(int after)
+    {
+        var host = new HostScripts().Run("gmMount();").Go(after).Run("host.dispose(); host.dispose();");
+
+        Assert.Equal([0, 0, 0, 0, 0, 1], host.Get<int[]>("[world.listeners, world.observers, world.timers.size, world.frames.size, server.open.length, timelineEnds]"));
+        Assert.True(host.Is("drawing.made === drawing.ended"));
+        host.Run("reports = []; host.load(); host.play(); host.outline(0, 5); host.search('a'); server.asked = [];").Go(2000);
+        Assert.Equal([0, 0, 0, 0], host.Get<int[]>("[reports.length, server.asked.length, world.timers.size, world.frames.size]"));
+        Assert.Empty(host.Get<string[]>("world.warnings"));
+    }
+
+    [Fact]
+    public void Disposal_in_the_middle_of_a_drag_is_clean()
+    {
+        var host = Rested().Run("var from = gmScreen(1, ''); press(from); move({ x: from.x + 30, y: from.y }); server.data = gmThree('g2', 8); host.load();").Go().Run("host.dispose();").Go();
+        Assert.Equal([0, 0, 0, 0], host.Get<int[]>("[world.listeners, world.timers.size, world.frames.size, server.open.length]"));
+    }
+
+    [Theory]
+    [InlineData("page.hidden = true; page.fire('visibilitychange');", "page.hidden = false; page.fire('visibilitychange');")]
+    [InlineData("world.sights.act([{ isIntersecting: false }]);", "world.sights.act([{ isIntersecting: true }]);")]
+    [InlineData("host.setShown(false);", "host.setShown(true);")]
+    public void Out_of_view_nothing_moves_and_nothing_is_loaded(string hide, string show)
+    {
+        var host = new HostScripts().Open().Run(hide + "var position = shown.length, draws = drawing.draws; server.data = gmThree('g2', 7); host.load();").Go(3000);
+        Assert.Equal([0, 0], host.Get<int[]>("[shown.length - position, drawing.draws - draws]"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+
+        host.Run(show).Go(1000);
+        Assert.Equal(21, host.Number("last().stepCount"));
+        Assert.True(host.Is("drawing.draws > draws && shown.length > position"));
+    }
+
+    /// <summary>In a low window the map can be scrolled away while the timeline is still there: what the person does with it has to go on.</summary>
+    [Fact]
+    public void The_playback_and_the_keys_go_on_while_only_the_map_is_scrolled_away()
+    {
+        var host = Rested().Run("""
+            function scrollAway(e) { if (world.sights.seen.indexOf(e) >= 0) world.sights.act([{ isIntersecting: false }]); }
+            host.goTo(1, 'api0'); scrollAway(parts.stage); var from = shown.length; host.play();
+            """).Go(3000);
+        Assert.True(host.Is("shown.length > from + 1"));
+        host.Run("host.pause(); key('Home');").Go();
+        Assert.Equal(0, host.Number("shown[shown.length - 1][0]"));
+
+        host.Run("host.play(); scrollAway(root); from = shown.length;").Go(3000);
+        Assert.Equal([0, 0], host.Get<int[]>("[shown.length - from, world.frames.size]"));
+    }
+
+    [Fact]
+    public void Keys_work_on_the_page_but_not_in_a_control_or_under_a_dialog()
+    {
+        var host = Rested().Run("""
+            function at() { return shown[shown.length - 1][0]; }
+            var log = [];
+            key('['); log.push(at()); key('['); log.push(at()); key(']'); log.push(at()); key('Home'); log.push(at()); key('End'); log.push(at());
+            ['input', 'select', 'button'].forEach(function (tag) { key('Home', gmElement(tag)); log.push(at()); });
+            key('Home', Object.assign(gmElement('div'), { isOutside: true })); log.push(at());
+            key('Home', null, { ctrlKey: true }); log.push(at());
+            page.over = [gmOver('[aria-modal="true"]')]; key('Home'); log.push(at()); page.over = [];
+            var list = gmElement('data-activity-keys'), inList = key('Home', list); log.push(at()); key('[', list); log.push(at());
+            var other = key('x');
+            """);
+        Assert.Equal([17, 16, 17, 0, 18, 18, 18, 18, 18, 18, 18, 18, 17], host.Get<int[]>("log"));
+        Assert.True(host.Is("inList.defaultPrevented && !other.defaultPrevented"));
+
+        host.Run("key('Home'); key(' ');").Go();
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        host.Run("key(' ');").Go();
+        Assert.Equal("Paused", host.Text("last().playback.state"));
+        host.Run("key('L');").Go();
+        Assert.Equal("Live", host.Text("last().playback.state"));
+        host.Run("var k = drawing.at.k; key('+');").Go();
+        Assert.True(host.Is("drawing.at.k > k && !last().isFollowing"));
+        host.Run("var x = drawing.at.x; key('ArrowLeft');").Go();
+        Assert.Equal(60, host.Number("Math.round(drawing.at.x - x)"));
+        host.Run("key('f');").Go();
+        Assert.True(host.Is("last().isFollowing"));
+        host.Run("key('/'); key('Enter');").Go();
+        Assert.Equal(1, host.Number("named('OnFocusSearch').length"));
+        Assert.Equal(1, host.Number("named('OnReview').length"));
+    }
+
+    [Theory]
+    [InlineData("[aria-modal=\"true\"]")]
+    [InlineData("dialog[open]")]
+    [InlineData(".modal.show")]
+    [InlineData(".loading-overlay.show")]
+    [InlineData("[role=\"menu\"]")]
+    [InlineData(".dropdown-menu.show")]
+    public void Only_what_is_really_shown_over_the_page_takes_the_keys(string mark)
+    {
+        // The error message of MainLayout is always in the page and says aria-modal; its style hides it.
+        var host = Rested().Run($$"""
+            function at() { return shown[shown.length - 1][0]; }
+            var log = [], mark = '{{mark}}', closed = gmOver('[aria-modal="true"]', 'none');
+            page.over = [closed, gmOver(mark, 'none'), gmOver(mark, 'block', 'hidden')]; key('['); log.push(at());
+            page.over.push(gmOver(mark)); var under = key('['); log.push(at());
+            page.over.pop(); key('['); log.push(at());
+            """);
+        Assert.Equal([17, 17, 16], host.Get<int[]>("log"));
+        Assert.False(host.Is("under.defaultPrevented"));
+    }
+
+    [Fact]
+    public void The_dialogs_and_menus_of_the_App_carry_a_mark_that_the_keys_look_for()
+    {
+        var markup = Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components"), "*.razor", SearchOption.AllDirectories).Select(File.ReadAllText).ToList();
+        var classes = markup.SelectMany(text => Regex.Matches(text, "class=\"([^\"]*)\"")).Select(m => m.Groups[1].Value.Split(' ')).ToList();
+        foreach (var name in new[] { "modal", "dropdown-menu" })
+        {
+            var marked = classes.Where(c => c.Contains(name)).ToList();
+            Assert.NotEmpty(marked);
+            Assert.All(marked, c => Assert.Contains("show", c));
+        }
+        Assert.Contains(markup, text => text.Contains("class=\"loading-overlay @(IsVisible ? \"show\" : \"\")", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_wheel_zooms_at_the_pointer_and_the_background_pans()
+    {
+        var host = Rested().Run("""
+            var at = { x: 300, y: 200 }, before = drawing.at, world0 = { x: (at.x - before.x) / before.k, y: (at.y - before.y) / before.k };
+            var wheel = parts.stage.fire('wheel', point(at, { deltaY: -200, deltaMode: 0 }));
+            """).Go();
+        Assert.True(host.Is("wheel.defaultPrevented && drawing.at.k > before.k"));
+        Assert.True(host.Is("Math.abs(world0.x * drawing.at.k + drawing.at.x - 300) < 0.01 && Math.abs(world0.y * drawing.at.k + drawing.at.y - 200) < 0.01"));
+
+        host.Run("before = drawing.at; press({ x: 2, y: 2 }); move({ x: 22, y: 12 }); release({ x: 22, y: 12 });").Go();
+        Assert.Equal([20, 10], host.Get<int[]>("[Math.round(drawing.at.x - before.x), Math.round(drawing.at.y - before.y)]"));
+        Assert.True(host.Is("last().selection === null"));
+    }
+
+    private const string Zoom = "parts.stage.fire('wheel', point({ x: 200, y: 150 }, { deltaY: -300, deltaMode: 0 }));";
+
+    /// <summary>Several commits are one target, so it is not the time to the next commit. After steps by hand and another speed it is the time from now on.</summary>
+    [Theory]
+    [InlineData("host.replay();")]
+    [InlineData("host.setSpeed(2); host.replay();")]
+    [InlineData("host.goTo(1, 'api0'); host.pause(); host.next(); host.next(); host.setSpeed(8); host.setSpeed(1); host.play();")]
+    public void The_camera_hears_how_long_a_target_is_shown(string play)
+    {
+        var host = Rested().Run($$"""
+            var camera = window.grayMoonActivity.camera, given = [], target = camera.target, overview = camera.overview;
+            camera.target = function (c, bounds, now, time) { given.push([now, time]); return target(c, bounds, now, time); };
+            camera.overview = function (c, now) { given.push([now, null]); return overview(c, now); };
+            {{play}}
+            """).Go(60000).Run("""
+            var still = given.filter(function (g) { return g[1] === Infinity; }).length, wrong = [], timed = 0;
+            given.forEach(function (g, i) { if (g[1] === null || g[1] === Infinity) return; timed++; if (!(Math.abs(given[i + 1][0] - g[0] - g[1]) <= 17)) wrong.push([g[1], given[i + 1][0] - g[0]]); });
+            """);
+
+        Assert.Equal("[]", host.Text("JSON.stringify(wrong)"));
+        Assert.InRange(host.Number("timed"), 3, 18);
+        Assert.Equal(play.Contains("next", StringComparison.Ordinal), host.Number("still") >= 2);
+    }
+
+    [Fact]
+    public void Replay_follows_the_work_again()
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.pause();" + Zoom).Go(1500);
+        Assert.False(host.Is("last().isFollowing"));
+
+        host.Run("var before = drawing.at; host.replay();").Go(3000);
+        Assert.True(host.Is("last().isFollowing"));
+        Assert.True(host.Is("Math.hypot(drawing.at.x - before.x, drawing.at.y - before.y) > 5"));
+    }
+
+    [Theory]
+    [InlineData("host.pause(); key('Home');", "key('End');")]
+    [InlineData("host.pause(); key('Home');", "timelineCalls.begin(); timelineCalls.preview(9); timelineCalls.commit();")]
+    [InlineData("host.replay();", "host.pause();")]
+    public void The_names_come_soon_after_a_jump_and_after_a_pause(string before, string act)
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Run("""
+            var zoomed = 0, came = 0, wasPlaying = [], wasWaiting = false, k = 0, update = S.update;
+            S.update = function (s, t, now) {
+                var result = update(s, t, now);
+                if (Math.abs(t.k / k - 1) > 0.0002) zoomed = now;
+                if (wasWaiting && !s.names.isWaiting) came = now;
+                wasWaiting = s.names.isWaiting; k = t.k; wasPlaying.push(s.state.isPlaying);
+                return result;
+            };
+            """).Open(1200).Run(before).Go(before.Contains("replay") ? 700 : 4000);
+        host.Run("var act = world.now; came = 0; wasPlaying = [];" + act).Go(4000);
+
+        Assert.True(host.Is("zoomed > act - 700")); // the view did zoom
+        Assert.InRange(host.Number("came - Math.max(zoomed, act)"), 0, 350);
+        Assert.False(host.Is("wasPlaying.pop()"));
+    }
+
+    [Fact]
+    public void The_map_knows_while_a_replay_runs()
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Run("var isPlaying, update = S.update; S.update = function (s, t, now) { isPlaying = s.state.isPlaying; return update(s, t, now); };").Open(1200).Run("host.replay();").Go(500);
+        Assert.True(host.Is("isPlaying"));
+        host.Run("host.pause();").Go(100);
+        Assert.False(host.Is("isPlaying"));
+    }
+
+    [Fact]
+    public void Play_after_a_pause_leaves_the_view_that_the_person_chose()
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.replay();").Go(1000).Run(Zoom + "host.pause();").Go(1500);
+        host.Run("var before = drawing.at, position = shown[shown.length - 1][0]; host.play();").Go(3000);
+        Assert.True(host.Is("shown[shown.length - 1][0] > position")); // it plays
+        Assert.False(host.Is("last().isFollowing"));
+        Assert.True(host.Is("drawing.at.x === before.x && drawing.at.y === before.y && drawing.at.k === before.k"));
+    }
+
+    [Fact]
+    public void Two_fingers_zoom_and_one_that_stays_goes_on_with_the_map()
+    {
+        var host = Rested().Run("""
+            var before = drawing.at, two = { pointerId: 2, pointerType: 'touch' }, one = { pointerType: 'touch' };
+            press({ x: 400, y: 300 }, one); press({ x: 500, y: 300 }, two); move({ x: 550, y: 300 }, two); move({ x: 350, y: 300 }, one);
+            """).Go();
+        Assert.Equal(2, host.Number("Math.round(100 * drawing.at.k / before.k) / 100"));
+
+        host.Run("release({ x: 550, y: 300 }, two); before = drawing.at; move({ x: 360, y: 310 }, one); release({ x: 360, y: 310 }, one);").Go();
+        Assert.Equal([10, 10], host.Get<int[]>("[Math.round(drawing.at.x - before.x), Math.round(drawing.at.y - before.y)]"));
+        Assert.Equal(0, host.Number("last().selection === null ? 0 : 1"));
+    }
+
+    [Fact]
+    public void A_click_selects_a_double_click_goes_there_and_the_background_lets_go()
+    {
+        var host = Rested().Run("var at = gmScreen(1, ''); press(at); release(at);").Go(600);
+        Assert.Equal("Repository api", host.Text("last().selection.kind + ' ' + last().selection.repository"));
+
+        host.Run("var k = drawing.at.k; press(at); release(at); press(at); release(at);").Go(3000);
+        Assert.True(host.Is("drawing.at.k > k && !last().isFollowing && last().selection.repositoryId === 1"));
+
+        host.Run("host.fit();").Go(3000).Run("press({ x: 1, y: 1 }); release({ x: 1, y: 1 });").Go();
+        Assert.True(host.Is("last().selection === null"));
+    }
+
+    /// <summary>What a person does here on purpose is said once. The page does not close the map by itself after that.</summary>
+    [Theory]
+    [InlineData("root.fire('click', {});")]
+    [InlineData("root.fire('input', {});")]
+    [InlineData("root.fire('change', {});")]
+    [InlineData("parts.stage.fire('wheel', point({ x: 200, y: 150 }, { deltaY: -300, deltaMode: 0 }));")]
+    [InlineData("press({ x: 2, y: 2 }); move({ x: 40, y: 40 });")]
+    [InlineData("mini('pointerdown', { x: 1, y: 1 });")]
+    [InlineData("key(' ');")]
+    [InlineData("key('ArrowLeft');")]
+    [InlineData("key('ArrowDown', Object.assign(gmElement('data-activity-keys'), {}));")]
+    [InlineData("timelineCalls.begin();")]
+    public void The_first_use_of_the_map_is_said_once(string use)
+    {
+        var host = new HostScripts().Open(6000);
+        Assert.Equal(0, host.Number("named('OnUsed').length"));
+
+        host.Run(use).Go();
+        Assert.Equal(1, host.Number("named('OnUsed').length"));
+
+        host.Run("root.fire('click', {}); key('+');").Go();
+        Assert.Equal(1, host.Number("named('OnUsed').length"));
+    }
+
+    [Fact]
+    public void What_is_no_use_of_the_map_is_not_said()
+    {
+        var host = new HostScripts().Open(6000).Run("""
+            move({ x: 200, y: 200 }); move({ x: 300, y: 200 });
+            root.fire('wheel', { deltaY: 100, deltaMode: 0 });
+            root.fire('scroll', {}); page.fire('scroll', {});
+            key('q'); key('a', gmElement('input')); key('+', Object.assign(gmElement(), { isOutside: true }));
+            host.setPending([{ repositoryId: 1, count: 2 }]); server.data = gmThree('g2', 8); host.load();
+            """).Go(3000);
+
+        Assert.Equal(0, host.Number("named('OnUsed').length"));
+    }
+
+    [Fact]
+    public void A_use_that_did_not_arrive_is_said_with_the_next_one()
+    {
+        var host = new HostScripts().Open(6000).Run("isCut = true; key('+');").Go().Run("isCut = false;").Go();
+        Assert.Equal(0, host.Number("named('OnUsed').length"));
+
+        host.Run("key('+');").Go();
+
+        Assert.Equal(1, host.Number("named('OnUsed').length"));
+    }
+
+    [Fact]
+    public void The_minimap_moves_the_view_and_the_map_below_it_hears_nothing()
+    {
+        var host = Rested().Run("host.select(1, ''); host.goTo(1, 'api3');").Go(3000).Run("""
+            var k = drawing.at.k, was = middle(), to = { x: was.x + 60, y: was.y - 40 };
+            mini('pointerdown', to); mini('pointerup', to);
+            """).Go();
+        Assert.Equal([60, -40, 0], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y), Math.round(1000 * (drawing.at.k - k))]"));
+        Assert.Equal("api", host.Text("last().selection && last().selection.repository"));
+
+        // Two quick clicks are two clicks.
+        host.Run("mini('pointerdown', to); mini('pointerup', to); mini('pointerdown', to); mini('pointerup', to);").Go(3000);
+        Assert.Equal([60, -40, 0], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y), Math.round(1000 * (drawing.at.k - k))]"));
+
+        // A drag goes in the scale of the minimap, and ends when it is let go.
+        host.Run("mini('pointerdown', was); mini('pointermove', { x: was.x + 50, y: was.y + 30 });").Go();
+        Assert.Equal([50, 30], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y)]"));
+        host.Run("mini('pointerup', { x: was.x + 50, y: was.y + 30 }); mini('pointermove', { x: was.x + 90, y: was.y + 90 });").Go();
+        Assert.Equal([50, 30], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y)]"));
+
+        // The map below does not count a finger on the minimap as one of its own.
+        host.Run("mini('pointerdown', was, 7);").Go().Run("var before = drawing.at; press({ x: 2, y: 2 }); move({ x: 22, y: 12 }); release({ x: 22, y: 12 }); mini('pointerup', was, 7);").Go();
+        Assert.Equal([20, 10, 0], host.Get<int[]>("[Math.round(drawing.at.x - before.x), Math.round(drawing.at.y - before.y), Math.round(1000 * (drawing.at.k - k))]"));
+
+        host.Run("var wheel = parts.minimap.fire('wheel', { clientX: 5, clientY: 5, deltaY: -300, deltaMode: 0, target: parts.minimap });").Go();
+        Assert.True(host.Is("wheel.defaultPrevented && Math.abs(drawing.at.k - k) < 1e-9 && last().selection.repository === 'api'"));
+    }
+
+    [Fact]
+    public void A_drag_on_the_minimap_goes_on_with_new_data_and_ends_when_the_map_is_hidden()
+    {
+        var host = Rested().Run("host.goTo(1, 'api3');").Go(3000).Run("""
+            var was = middle(); mini('pointerdown', was); server.data = gmThree('g2', 8); host.load();
+            """).Go(1000);
+        // Only something that is dragged on the map itself holds new data back.
+        Assert.Equal(24, host.Number("last().stepCount"));
+        host.Run("mini('pointermove', { x: was.x + 50, y: was.y + 30 });").Go();
+        Assert.Equal([50, 30], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y)]"));
+
+        host.Run("host.setShown(false); mini('pointermove', { x: was.x - 40, y: was.y }); host.setShown(true);").Go().Run("mini('pointermove', { x: was.x - 40, y: was.y });").Go();
+        Assert.Equal([50, 30], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y)]"));
+        // And the next press works.
+        host.Run("mini('pointerdown', was); mini('pointerup', was);").Go();
+        Assert.Equal([0, 0], host.Get<int[]>("[Math.round(middle().x - was.x), Math.round(middle().y - was.y)]"));
+    }
+
+    [Fact]
+    public void A_third_finger_stops_the_map_until_one_is_left()
+    {
+        var host = Rested().Run("""
+            var one = { pointerType: 'touch' }, two = { pointerId: 2, pointerType: 'touch' }, three = { pointerId: 3, pointerType: 'touch' };
+            press({ x: 400, y: 300 }, one); press({ x: 500, y: 300 }, two); press({ x: 600, y: 300 }, three);
+            """).Go().Run("var before = drawing.at; move({ x: 300, y: 200 }, one); move({ x: 700, y: 400 }, three);").Go();
+        Assert.True(host.Is("before.k === drawing.at.k && before.x === drawing.at.x"));
+
+        host.Run("release({ x: 700, y: 400 }, three); release({ x: 500, y: 300 }, two); move({ x: 310, y: 220 }, one); release({ x: 310, y: 220 }, one);").Go();
+        Assert.Equal([10, 20, 0], host.Get<int[]>("[Math.round(drawing.at.x - before.x), Math.round(drawing.at.y - before.y), last().selection === null ? 0 : 1]"));
+    }
+
+    [Fact]
+    public void The_map_does_not_move_away_from_the_hand()
+    {
+        var host = Rested().Run("host.setFollowing(true);").Go(3000);
+        Assert.True(host.Is("last().isFollowing"));
+
+        host.Run("var from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y });").Go();
+
+        Assert.True(host.Is("last().isFollowing === false"));
+    }
+
+    [Fact]
+    public void Escape_takes_a_drag_back_and_leaves_no_pin()
+    {
+        var host = Rested().Run("host.select(2, '');").Go(3000).Run("var from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y + 70 });").Go();
+        Assert.True(host.Is("Math.hypot(gmScreen(2, '').x - from.x, gmScreen(2, '').y - from.y) > 50"));
+        host.Run("key('Escape'); release(from);").Go(3000);
+        Assert.False(host.Is("last().selection.isPinned"));
+
+        host.Run("from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y + 70 }); release({ x: from.x + 90, y: from.y + 70 });").Go(3000);
+        Assert.True(host.Is("last().selection.isPinned"));
+        host.Run("host.unpin();").Go();
+        Assert.False(host.Is("last().selection.isPinned"));
+    }
+
+    [Fact]
+    public void A_search_from_before_the_map_is_open_is_done_when_it_opens()
+    {
+        var host = new HostScripts().Run("gmMount(); host.search('web3');").Go(400);
+        Assert.Equal("open web3 1", host.Text("last().phase + ' ' + last().search.text + ' ' + Math.min(1, last().search.total)"));
+    }
+
+    [Fact]
+    public void A_map_that_begins_out_of_sight_loads_when_it_is_shown()
+    {
+        // The page mounts it and says in the same moment that it shows something else.
+        var host = new HostScripts().Run("gmMount(); host.setShown(false);").Go(2000);
+        Assert.Equal(0, host.Number("drawing.draws"));
+        host.Run("host.setShown(true);").Go(400);
+        Assert.True(host.Is("last().phase === 'open' && drawing.draws > 0"));
+    }
+
+    [Fact]
+    public void What_dotnet_did_not_get_is_sent_with_the_next_occasion_and_not_in_a_loop()
+    {
+        var host = new HostScripts().Run("gmMount(); isCut = true;").Go(3000);
+        Assert.Equal(0, host.Number("reports.length + calls.length"));
+        host.Run("host.pause();").Go(3000).Run("world.cut = 0;").Go(5000);
+        Assert.Equal(0, host.Number("world.cut"));
+
+        host.Run("isCut = false; host.dismissNotice(); window.fire('pagehide');").Go();
+        Assert.Equal("open 1", host.Text("last().phase + ' ' + named('OnLastSeen').length"));
+        host.Run("window.fire('pagehide');").Go(2000);
+        Assert.Equal(1, host.Number("named('OnLastSeen').length"));
+    }
+
+    [Fact]
+    public void Another_visit_goes_on_where_the_last_one_was()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2'); host.select(3, 'docs'); host.setAllDependencies(true); host.setSpeed(4);").Go(3000).Run("var view = drawing.at; host.dispose(); gmMount();").Go(400);
+
+        Assert.Equal("Paused web2 docs true 4 false", host.Text("[last().playback.state, last().moment.sha, last().selection.path, last().showsAllDependencies, last().playback.speed, last().isFollowing].join(' ')"));
+        Assert.True(host.Is("Math.abs(view.k - drawing.at.k) < 1e-6 && Math.abs(view.x - drawing.at.x) < 0.01"));
+        // Another context has its own.
+        host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(400);
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+    }
+
+    /// <summary>A replay that nobody stopped is not a moment that somebody chose: a map that stands still at the start for good would be the result.</summary>
+    [Theory]
+    [InlineData("", 0)] // left in the moment in which the map opened
+    [InlineData("page.hidden = true; page.fire('visibilitychange'); page.hidden = false;", 0)] // the same, without a farewell: a reload
+    [InlineData("", 3000)] // left in the middle
+    public void A_replay_that_was_left_goes_on_at_the_next_visit(string leave, int after)
+    {
+        var host = new HostScripts("gmThree('g1', 12)").Run("gmMount();").Go(200).Go(after);
+        Assert.Equal("open Playing", host.Text("last().phase + ' ' + last().playback.state"));
+        host.Run($"var at = shown[shown.length - 1][0]; {leave} host.dispose(); server.data = gmThree('g2', 14); gmMount();").Go(200);
+
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.True(host.Is("shown[0][0] === at && (at > 0) === " + (after > 0 ? "true" : "false")), host.Text("at + ' ' + shown[0][0]"));
+        host.Go(UntilRest);
+        Assert.Equal("Live true", host.Text("last().playback.state + ' ' + last().playback.atEnd"));
+    }
+
+    [Theory]
+    [InlineData("host.pause(); host.goTo(2, 'web2');")]
+    [InlineData("host.pause(); key('Home');")] // the start is a moment too, when somebody went there
+    public void A_moment_that_the_person_chose_stays_also_after_new_commits(string choose)
+    {
+        var host = new HostScripts().Open().Run(choose + " var at = shown[shown.length - 1][0];").Go(1000).Run("host.dispose(); server.data = gmThree('g2', 8); gmMount();").Go(3000);
+        Assert.True(host.Is("last().playback.state === 'Paused' && shown[shown.length - 1][0] === at"));
+        Assert.Equal(6, host.Number("shown[shown.length - 1][1]"));
+    }
+
+    [Fact]
+    public void What_was_seen_is_said_and_stored_when_the_map_opens()
+    {
+        var host = new HostScripts().Run("gmMount();").Go(200);
+        Assert.Equal(["api5", "web5", "lib5"], host.Get<string[]>("named('OnLastSeen')[0].map(function (s) { return s.sha; })"));
+        Assert.True(host.Is("Array.from(stored.keys()).some(function (k) { return /1\\.1$/.test(k); })"));
+    }
+
+    [Fact]
+    public void Reset_clears_the_arrangement_and_not_the_time()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2'); host.select(2, '');").Go(3000).Run("var from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y }); release({ x: from.x + 90, y: from.y });").Go().Run("host.resetLayout();").Go(3000);
+
+        Assert.Equal("web2 false", host.Text("last().moment.sha + ' ' + last().selection.isPinned"));
+        Assert.Equal(0, host.Number("host.outline(0, 9).rows.length - 3"));
+        Assert.Equal(1, host.Number("drawing.list.rings.count"));
+    }
+
+    [Fact]
+    public void Reset_is_in_the_outline_too()
+    {
+        var host = Rested().Run("""
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
+            server.change = function (url) { return /tree/.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'api5', folder: 'src', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null } } : null; };
+            """).Go().Run("host.toggleOutline(1, ''); host.select(1, 'src'); host.openFolder(1, 'src');").Go(1000);
+        Assert.True(host.Is("host.outline(0, 50).rows.some(function (r) { return r.name === 'quiet.cs'; })"));
+
+        host.Run("var version = last().outlineVersion; host.resetLayout();").Go(3000);
+        Assert.False(host.Is("host.outline(0, 50).rows.some(function (r) { return r.name === 'quiet.cs'; })"));
+        Assert.True(host.Is("version !== last().outlineVersion && last().selection.isOpen === false"));
+    }
+
+    [Fact]
+    public void Review_waits_and_says_which_commit_and_file()
+    {
+        var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { comparison: 'branch' }); host.goTo(1, 'api2'); host.select(1, 'src/api.cs'); host.play(); host.review(null, null);").Go();
+        Assert.Equal("Paused", host.Text("last().playback.state"));
+        Assert.Equal("g1 1 api src/api.cs branch", host.Text("(function (r) { return [r.generation, r.repositoryId, r.sha.slice(0, 3), r.path, r.comparison].join(' '); })(named('OnReview')[0])"));
+
+        // The file belongs to another repository than this commit.
+        host.Run("calls = []; host.review(2, 'web4');").Go();
+        Assert.Equal("web4 null web4", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path + ' ' + last().moment.sha"));
+        // One that a merge brought in is not a step: the map stays where it is, and waits too.
+        host.Run("calls = []; host.play(); host.review(2, 'side1');").Go();
+        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\"} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
+        // Before the first commit there is nothing to review.
+        host.Run("calls = []; key('Home'); key('Enter');").Go();
+        Assert.Equal(0, host.Number("named('OnReview').length"));
+    }
+
+    [Fact]
+    public void Search_marks_walks_and_goes_back_to_where_it_began()
+    {
+        var host = Rested().Run("host.goTo(3, 'lib4');").Go(3000).Run("var view = drawing.at; host.search('web');").Go();
+        Assert.True(host.Is("last().search.total > 3 && last().search.index === -1 && drawing.list.rings.count > 0"));
+
+        host.Run("host.stepResult(1); host.stepResult(1); host.stepResult(-1);").Go(3000);
+        Assert.Equal("0 repository web", host.Text("last().search.index + ' ' + last().search.items[0].kind + ' ' + last().selection.repository"));
+        host.Run("host.showResult(last().search.items.findIndex(function (i) { return i.kind === 'commit'; }));").Go(3000);
+        Assert.Equal("web", host.Text("last().moment.repository"));
+
+        host.Run("host.search('');").Go(500);
+        Assert.Equal("lib4 null null", host.Text("last().moment.sha + ' ' + last().selection + ' ' + last().search"));
+        Assert.True(host.Is("Math.abs(view.k - drawing.at.k) < 1e-6 && Math.abs(view.x - drawing.at.x) < 0.01"));
+    }
+
+    [Fact]
+    public void A_folder_shows_its_untouched_entries_again_after_newer_data_and_says_what_went_wrong()
+    {
+        var host = Rested().Run("""
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
+            """).Go().Run("""
+            server.change = function (url) { return /\/tree\//.test(url) ? { status: 503, body: { detail: 'Not now.' } } : null; };
+            var problem = null; host.openFolder(1, 'src').then(function (p) { problem = p; });
+            """).Go();
+        Assert.Equal("Not now.", host.Text("problem"));
+
+        host.Run("""
+            server.change = function (url) { var at = /offset=(\d+)/.exec(url); return /\/tree\//.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', entries: [{ name: 'quiet' + at[1] + '.cs', kind: 'File' }], nextOffset: at[1] === '0' ? 1 : null } } : null; };
+            host.toggleOutline(1, ''); host.openFolder(1, 'src').then(function (p) { problem = p; }); host.select(1, 'src');
+            function names() { return host.outline(0, 50).rows.filter(function (r) { return r.repositoryId === 1 && r.depth === 2; }).map(function (r) { return r.name; }).join(); }
+            """).Go();
+        Assert.Equal(" true true api.cs,quiet0.cs", host.Text("problem + ' ' + last().selection.isOpen + ' ' + last().selection.hasMore + ' ' + names()"));
+
+        host.Run("host.openFolder(1, 'src');").Go();
+        Assert.Equal("api.cs,quiet0.cs,quiet1.cs", host.Text("names()"));
+
+        host.Run("server.data = gmThree('g2', 7); server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 6; r.anchorSha = 'start'; }); server.asked = []; host.load();").Go(1000);
+        Assert.Equal("api.cs,quiet0.cs,quiet1.cs", host.Text("names()"));
+        Assert.Equal(0, host.Number("server.asked.filter(function (u) { return /tree/.test(u); }).length"));
+
+        host.Run("host.closeFolder(1, 'src');").Go();
+        Assert.Equal("api.cs", host.Text("names()"));
+    }
+
+    [Fact]
+    public void One_page_of_a_folder_is_asked_for_once_and_a_folder_that_fails_is_closed_again()
+    {
+        var host = Rested().Run("""
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
+            """).Go().Run("""
+            server.change = function (url) { return /tree/.test(url) ? { status: 503, body: { detail: 'Not now.' } } : null; };
+            host.select(1, 'src'); var version = last().outlineVersion, problem = null; host.openFolder(1, 'src').then(function (p) { problem = p; });
+            """).Go();
+        Assert.Equal("Not now. false", host.Text("problem + ' ' + last().selection.isOpen"));
+
+        host.Run("""
+            server.asked = [];
+            server.change = function (url) { return /tree/.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'api5', folder: 'src', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null } } : null; };
+            host.openFolder(1, 'src'); host.openFolder(1, 'src');
+            """).Go();
+        Assert.Equal(1, host.Number("server.asked.filter(function (u) { return /tree/.test(u); }).length"));
+        Assert.Equal("true", host.Text("String(last().selection.isOpen)"));
+    }
+
+    [Fact]
+    public void A_manifest_that_is_gone_is_asked_for_again_like_every_other_piece()
+    {
+        var host = new HostScripts().Run("var gone = 2; server.change = function (url) { return /manifest/.test(url) && gone-- > 0 ? { status: 409, body: {} } : null; };").Open();
+        Assert.Equal("open", host.Text("last().phase"));
+
+        host = new HostScripts().Run("server.change = function (url) { return /manifest/.test(url) ? { status: 409, body: {} } : null; };").Open();
+        Assert.Equal("failed The histories change faster than they can be loaded. true", host.Text("last().phase + ' ' + last().error + ' ' + (server.asked.length < 10)"));
+    }
+
+    [Fact]
+    public void Positions_that_the_browser_does_not_keep_are_counted_once()
+    {
+        var host = Rested().Run("""
+            var save = window.grayMoonActivity.state.save, unsaved = 3;
+            window.grayMoonActivity.state.save = function () { var r = save.apply(null, arguments); r.dropped.pins = unsaved; return r; };
+            host.zoom(1);
+            """).Go(1000).Run("host.zoom(1);").Go(1000).Run("host.zoom(1); host.select(1, '');").Go(1000).Run("host.select(2, '');").Go(1000);
+        Assert.Equal(3, host.Number("last().forgottenPins"));
+        host.Run("unsaved = 2; host.zoom(1);").Go(1000);
+        Assert.Equal(2, host.Number("last().forgottenPins"));
+    }
+
+    [Fact]
+    public void Edits_are_marked_only_where_the_newest_commit_is_shown()
+    {
+        var host = Rested().Run("""
+            function badges() { return Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length; }
+            host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
+            """).Go();
+        Assert.Equal("Live 1 4", host.Text("last().playback.state + ' ' + badges() + ' ' + last().selection.about.pendingCount"));
+
+        // Live, but on the way to new commits.
+        host.Run("server.data = gmThree('g2', 9); host.load();").Go(100);
+        Assert.Equal("Live false 0 null false", host.Text("last().playback.state + ' ' + last().playback.atEnd + ' ' + badges() + ' ' + last().selection.about.pendingCount + ' ' + last().selection.about.isLive"));
+
+        host.Go(60_000);
+        Assert.Equal("true 1 4", host.Text("last().playback.atEnd + ' ' + badges() + ' ' + last().selection.about.pendingCount"));
+    }
+
+    [Fact]
+    public void Edits_that_are_not_committed_belong_to_now()
+    {
+        var host = Rested().Run("host.setPending([{ repositoryId: 1, count: 4 }, { repositoryId: 2, count: null }]); host.select(1, '');").Go();
+        Assert.Equal("4 1", host.Text("last().selection.about.pendingCount + ' ' + Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length"));
+        host.Run("host.select(2, '');").Go();
+        Assert.True(host.Is("last().selection.about.pendingCount === null && last().selection.about.isLive"));
+
+        host.Run("host.goTo(1, 'api2'); host.select(1, '');").Go();
+        Assert.Equal("null false 0", host.Text("last().selection.about.pendingCount + ' ' + last().selection.about.isLive + ' ' + Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length"));
+    }
+
+    [Fact]
+    public void A_held_preview_of_an_earlier_moment_is_not_now()
+    {
+        var host = Rested().Run("""
+            function badges() { return Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length; }
+            function now() { return badges() + ' ' + last().selection.about.pendingCount + ' ' + last().isAtNow; }
+            host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
+            """).Go(3000);
+        Assert.Equal("1 4 true", host.Text("now()"));
+
+        // Held where it was: that is the newest commit.
+        host.Run("timelineCalls.begin(); timelineCalls.preview(18);").Go(1000);
+        Assert.Equal("1 4 true", host.Text("now()"));
+        host.Run("reports = reports.slice(-1); timelineCalls.preview(4);").Go(1000);
+        Assert.Equal("0 null false", host.Text("now()"));
+
+        // Only the change is told, and not faster than before.
+        host.Run("reports = reports.slice(-1);");
+        for (var i = 0; i < 20; i++)
+            host.Run($"timelineCalls.preview({4 + i % 3});").Go(20);
+        host.Go(1000);
+        Assert.Equal(1, host.Number("reports.length"));
+        for (var i = 0; i < 20; i++)
+            host.Run($"timelineCalls.preview({(i % 2 == 0 ? 18 : 4)});").Go(20);
+        host.Go(1000);
+        Assert.InRange(host.Number("reports.length"), 1, 4);
+
+        host.Run("timelineCalls.preview(18);").Go(1000);
+        Assert.Equal("1 4 true", host.Text("now()"));
+        host.Run("timelineCalls.preview(4);").Go(1000).Run("timelineCalls.cancel();").Go(1000);
+        Assert.Equal("Live 1 4 true", host.Text("last().playback.state + ' ' + now()"));
+        host.Run("timelineCalls.begin(); timelineCalls.preview(4); timelineCalls.preview(18); timelineCalls.commit();").Go(1000);
+        Assert.Equal("Live 1 4 true", host.Text("last().playback.state + ' ' + now()"));
+        host.Run("timelineCalls.begin(); timelineCalls.preview(4); timelineCalls.commit();").Go(1000);
+        Assert.Equal("Paused 0 null false", host.Text("last().playback.state + ' ' + now()"));
+    }
+
+    // The outline follows the work while the camera does.
+
+    /// <summary>One commit after the other: two folders of one repository, another repository, and a commit with many folders.</summary>
+    private static HostScripts Trail(string kind = "files", int rows = 30) => new HostScripts("""
+        gmData('g1', [
+            { id: 1, name: 'api', dependsOn: [], commits: [
+                { sha: 'a1', at: 1000, files: ['A src/core/one.cs', 'A src/core/two.cs'] }, { sha: 'a2', at: 3000, files: ['A docs/guide.md'] },
+                { sha: 'a3', at: 5000, files: ['M src/core/one.cs'] }, { sha: 'a4', at: 6000, files: ['M docs/guide.md'] }, { sha: 'a5', at: 7000, files: ['M src/core/two.cs'] } ] },
+            { id: 2, name: 'web', dependsOn: [], commits: [
+                { sha: 'w1', at: 2000, files: ['A pages/home.ts'] }, { sha: 'w2', at: 8000, files: ['A pages/end.ts'] }, { sha: 'w3', at: 9000, files: ['M pages/end.ts'] }, { sha: 'w4', at: 10000, files: ['M pages/end.ts'] },
+                { sha: 'w5', at: 11000, files: gmRange(0, 60).map(function (i) { return 'A many/f' + Math.floor(i / 6) + '/' + i + '.ts'; }) } ] }], 1000)
+        """).Open(9000).Run($"host.pause(); host.goTo(1, 'a1'); gmList('{kind}', {rows}); host.outlineShown();").Go();
+
+    [Fact]
+    public void The_outline_opens_the_way_to_what_the_commit_changed_and_closes_it_later()
+    {
+        var host = Trail();
+        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs*, 3 two.cs*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("one.cs", host.Text("gmGoal()"));
+
+        host.Run("host.next();").Go(); // w1
+        Assert.Contains("0 web, 1 pages, 2 home.ts*", host.Text("gmRows()"));
+        Assert.Equal("home.ts", host.Text("gmGoal()"));
+
+        // Three commits later nothing needed src any more; the person opened docs, and that stays.
+        host.Run("host.goTo(2, 'w2');").Go().Run("host.toggleOutline(1, ''); host.toggleOutline(1, ''); host.toggleOutline(1, 'docs');").Go();
+        host.Run("host.next();").Go().Run("host.next();").Go().Run("host.previous();").Go();
+        Assert.Equal("0 api, 1 docs, 2 guide.md, 1 src, 0 web, 1 pages, 2 end.ts*, 2 home.ts", host.Text("gmRows()"));
+    }
+
+    [Fact]
+    public void What_the_person_closed_is_not_opened_again_until_following_begins_anew()
+    {
+        var host = Trail().Run("host.toggleOutline(1, 'src/core');").Go().Run("host.goTo(1, 'a3');").Go();
+        Assert.Equal("0 api, 1 docs, 1 src, 2 core*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("core", host.Text("gmGoal()"));
+
+        host.Run("host.setFollowing(false); host.setFollowing(true);").Go();
+        Assert.Contains("2 core, 3 one.cs*", host.Text("gmRows()"));
+    }
+
+    [Fact]
+    public void Of_many_folders_only_those_that_fit_are_opened()
+    {
+        var host = Trail(rows: 26).Run("host.goTo(2, 'w5');").Go(700);
+
+        var rows = host.Text("gmRows()");
+        // web, many and its 10 folders are 13 rows with api and pages; each folder has six files.
+        Assert.Contains("2 f0, 3 0.ts*", rows);
+        Assert.Contains("2 f9*", rows);
+        Assert.InRange(host.Number("host.outline(0, 200).total"), 14, 34);
+        Assert.Equal("0.ts", host.Text("gmGoal()"));
+        // One folder is opened also where it does not fit.
+        Assert.Contains("3 0.ts*", Trail(rows: 3).Run("host.goTo(2, 'w5');").Go(700).Text("gmRows()"));
+    }
+
+    [Fact]
+    public void Two_places_in_turn_do_not_open_and_close_the_outline()
+    {
+        var host = Trail().Run("host.goTo(1, 'a2');").Go().Run("host.goTo(1, 'a3');").Go();
+        var before = host.Text("gmRows().replaceAll('*', '')");
+
+        host.Run("host.goTo(1, 'a4');").Go();
+        Assert.Equal(before, host.Text("gmRows().replaceAll('*', '')"));
+        host.Run("host.goTo(1, 'a5');").Go();
+        Assert.Equal(before, host.Text("gmRows().replaceAll('*', '')"));
+        Assert.Equal("two.cs", host.Text("gmGoal()"));
+    }
+
+    [Theory]
+    [InlineData("root.fire('pointermove', { target: world.outline, clientX: 5, clientY: 5 });")]
+    [InlineData("root.fire('pointerdown', { target: world.outline, clientX: 5, clientY: 5 });")]
+    [InlineData("root.fire('wheel', { target: world.outline });")]
+    [InlineData("root.fire('keydown', { target: world.outline });")]
+    public void The_outline_waits_for_the_hand_in_it(string act)
+    {
+        var host = Trail().Run(act).Run("host.next(); var was = last().outlineFollow.number;").Go(2500);
+        Assert.Equal("true true", host.Text("last().isFollowing + ' ' + (last().outlineFollow.number === was)"));
+        Assert.DoesNotContain("home.ts", host.Text("gmRows()"));
+
+        // A list that moves under a resting pointer is no movement of the hand.
+        host.Run("root.fire('pointermove', { target: world.outline, clientX: 5, clientY: 5 });").Go(act.Contains("pointer", StringComparison.Ordinal) ? 700 : 3300);
+        Assert.Equal("home.ts", host.Text("gmGoal()"));
+    }
+
+    [Fact]
+    public void What_is_chosen_in_the_outline_leaves_following_on()
+    {
+        var host = Trail().Go(6000).Run("var at = drawing.at; host.visit(2, '');").Go(6000);
+        Assert.True(host.Is("last().isFollowing && last().selection.repositoryId === 2 && (drawing.at.x !== at.x || drawing.at.k !== at.k)"));
+
+        host.Run("host.goTo(1, 'a2');").Go(200);
+        Assert.True(host.Is("last().isFollowing"));
+        Assert.Equal("guide.md", host.Text("gmGoal()"));
+        // Elsewhere a choice ends it, and without following the outline goes to a file as before.
+        host.Run("host.select(1, 'docs');").Go();
+        Assert.True(host.Is("!last().isFollowing && last().outlineFollow === null"));
+        host.Run("host.visit(1, 'docs/guide.md');").Go();
+        Assert.True(host.Is("!last().isFollowing && last().selection.path === 'docs/guide.md'"));
+    }
+
+    [Fact]
+    public void Without_following_the_outline_stays_and_goes_there_when_it_begins_again()
+    {
+        var host = Trail().Run("host.setFollowing(false);").Go().Run("host.goTo(2, 'w1');").Go();
+        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs, 3 two.cs, 0 web*", host.Text("gmRows()"));
+        Assert.True(host.Is("last().outlineFollow === null"));
+
+        host.Run("root.fire('wheel', { target: world.outline }); host.setFollowing(true);").Go(100);
+        Assert.Equal("home.ts", host.Text("gmGoal()"));
+    }
+
+    [Fact]
+    public void An_outline_that_is_not_in_view_costs_nothing_and_the_map_never_changes()
+    {
+        var with = Trail().Run("host.goTo(2, 'w5');").Go(6000);
+        var without = Trail().Run("world.outline = null; host.goTo(2, 'w5');").Go(6000);
+
+        Assert.True(without.Is("last().outlineFollow === null"));
+        Assert.DoesNotContain("many", without.Text("gmRows()"));
+        Assert.Equal(without.Text("drawing.list.nodes.count + ' ' + drawing.at.k + ' ' + drawing.at.x"), with.Text("drawing.list.nodes.count + ' ' + drawing.at.k + ' ' + drawing.at.x"));
+        Assert.Equal(without.Number("server.asked.length"), with.Number("server.asked.length"));
+    }
+
+    [Fact]
+    public void In_a_replay_the_outline_moves_at_most_twice_in_a_second_and_ends_at_the_last_commit()
+    {
+        var host = Trail().Run("host.setSpeed(8); host.replay(); var moves = [], known = last().outlineFollow && last().outlineFollow.number;");
+        for (var i = 0; i < 700; i++)
+            host.Run("gmTurn(16); if (last().outlineFollow && last().outlineFollow.number !== known) { known = last().outlineFollow.number; moves.push(world.now); }");
+
+        Assert.True(host.Is("moves.length > 1 && moves.every(function (t, i) { return i === 0 || t - moves[i - 1] >= 480; })"), host.Text("moves.join()"));
+        Assert.Equal("0.ts", host.Text("gmGoal()"));
+    }
+
+    [Theory]
+    [InlineData("host.next();", "home.ts")]
+    [InlineData("host.goTo(1, 'a2'); host.previous();", "home.ts")]
+    [InlineData("host.last();", "0.ts")]
+    [InlineData("host.goTo(2, 'w2');", "end.ts")]
+    [InlineData("timelineCalls.begin(); timelineCalls.preview(8); timelineCalls.commit();", "end.ts")]
+    [InlineData("world.outline = null; host.goTo(2, 'w2'); host.pause(); gmTurn(16); gmList('files', 30); host.outlineShown();", "end.ts")]
+    public void Every_way_to_a_commit_opens_its_files(string go, string file)
+    {
+        // The pointer went over the list on its way to the button, and the button is pressed.
+        var host = Trail().Go(1000).Run("root.fire('pointermove', { target: world.outline, clientX: 5, clientY: 5 }); root.fire('pointerdown', { target: gmElement('button'), clientX: 50, clientY: 500 });");
+        host.Run(go).Go(100);
+        Assert.Equal(file, host.Text("gmGoal()"));
+        Assert.Contains(file + "*", host.Text("gmRows()"));
+    }
+
+    [Fact]
+    public void First_and_last_jump_and_nothing_plays()
+    {
+        var host = Trail().Run("host.replay();").Go(2000).Run("host.first();").Go(3000);
+        Assert.Equal("Paused 0", host.Text("last().playback.state + ' ' + shown[shown.length - 1][0]"));
+        host.Run("host.replay();").Go(2000).Run("key('Home');").Go(3000);
+        Assert.Equal("Paused 0", host.Text("last().playback.state + ' ' + shown[shown.length - 1][0]"));
+        host.Run("host.last();").Go();
+        Assert.Equal("Live 10", host.Text("last().playback.state + ' ' + shown[shown.length - 1][0]"));
+    }
+
+    [Fact]
+    public void In_the_list_of_commits_it_goes_to_the_shown_one()
+    {
+        var host = Trail("commits").Run("host.goTo(2, 'w2');").Go();
+
+        Assert.Equal("w2 true", host.Text("(function (c) { return c.sha + ' ' + c.isCurrent; })(host.commits(last().outlineFollow.row, 1).rows[0])"));
+        Assert.DoesNotContain("pages", host.Text("gmRows()"));
+        // The other list is shown now: it goes there at once.
+        host.Run("gmList('files', 30); host.outlineShown();").Go();
+        Assert.Equal("end.ts", host.Text("gmGoal()"));
+    }
+
+    [Theory]
+    [InlineData(100, null)] // it is in view
+    [InlineData(590, 490)] // too low: a third from the top
+    [InlineData(-400, -500)]
+    public void The_list_scrolls_only_when_the_row_is_not_in_view(int top, int? by)
+    {
+        var host = Trail().Run($$"""
+            var scrolled = null; page.activeElement = 'the focus';
+            Object.assign(world.outline, { clientHeight: 300, getBoundingClientRect: function () { return { top: 50 }; }, scrollBy: function (o) { scrolled = o; } });
+            page.getElementById = function () { return { closest: function () { return world.outline; }, getBoundingClientRect: function () { return { top: 50 + {{top}}, height: 20 }; } }; };
+            host.revealFollowed('row');
+            """);
+        Assert.Equal(by is null ? "null" : by + " smooth", host.Text("scrolled ? scrolled.top + ' ' + scrolled.behavior : 'null'"));
+
+        host.Run("motion.matches = true; host.revealFollowed('row');");
+        Assert.True(host.Is("scrolled === null || scrolled.behavior === 'auto'"));
+    }
+
+    [Fact]
+    public void The_lists_hold_everything_of_a_moment_in_parts()
+    {
+        var host = Rested().Run("host.goTo(1, 'api3');").Go().Run("host.toggleOutline(1, ''); host.toggleOutline(1, 'docs');");
+        Assert.Equal(["0 api", "1 docs", "2 api0.md", "2 api1.md", "2 api2.md", "2 api3.md", "1 src", "0 web", "0 lib"], host.Get<string[]>("host.outline(0, 100).rows.map(function (r) { return r.depth + ' ' + r.name; })"));
+        Assert.Equal("9 api1.md api2.md", host.Text("host.outline(3, 2).total + ' ' + host.outline(3, 2).rows.map(function (r) { return r.name; }).join(' ')"));
+
+        Assert.Equal("18 lib5 true", host.Text("(function (c) { return c.total + ' ' + c.rows[0].sha + ' ' + c.rows[0].isAhead; })(host.commits(0, 1))"));
+        Assert.Equal(["api3", "api2", "api1", "api0"], host.Get<string[]>("host.history(1, 'src/api.cs', 0, 50).rows.map(function (r) { return r.sha; })"));
+        Assert.Equal(["api3"], host.Get<string[]>("host.history(1, 'docs/api3.md', 0, 50).rows.map(function (r) { return r.sha; })"));
+        Assert.Equal(4, host.Number("host.history(1, 'docs', 0, 50).total"));
+        Assert.Equal(["docs/api3.md 1", "src/api.cs 2"], host.Get<string[]>("host.files(1, 'api3', 0, 50).rows.map(function (f) { return f.path + ' ' + f.kind; }).sort()"));
+    }
+
+    [Fact]
+    public void Merged_commits_come_in_pages_and_a_generation_that_is_gone_loads_the_new_one()
+    {
+        var host = Rested().Run("""
+            server.change = function (url) {
+                var at = /side\/g1\/1\/api3\?offset=(\d+)/.exec(url);
+                return at ? { status: 200, body: { schemaVersion: 1, projectionGeneration: 'g1', repositoryId: 1, mergeSha: 'api3', commits: [{ sha: 's' + at[1], author: 'Eve', committedAt: 5, subject: '<b>x</b>', flags: 0, fileCount: 2 }], nextOffset: at[1] === '0' ? 1 : null } } : null;
+            };
+            var got = null; function take(r) { got = r; }
+            host.sideCommits(1, 'api3', false).then(take);
+            """).Go();
+        Assert.Equal("s0 true <b>x</b>", host.Text("got.rows.map(function (r) { return r.sha; }).join() + ' ' + got.hasMore + ' ' + got.rows[0].subject"));
+        host.Run("host.sideCommits(1, 'api3', true).then(take);").Go();
+        Assert.Equal("s0,s1 false", host.Text("got.rows.map(function (r) { return r.sha; }).join() + ' ' + got.hasMore"));
+
+        host.Run("server.data = gmThree('g2', 7); host.sideCommits(1, 'api4', false).then(take);").Go(1000);
+        Assert.Equal("21", host.Text("String(last().stepCount)"));
+        Assert.NotEqual("", host.Text("got.problem"));
+    }
+
+    [Fact]
+    public void Another_pixel_ratio_is_drawn_at_once_also_when_the_map_rests()
+    {
+        // The window goes to another screen: its size in CSS pixels stays, so nothing else asks for a frame, and the map would stay blurred.
+        var host = new HostScripts().Run("motion.matches = true;").Open().Go(3000);
+        Assert.Equal(0, host.Number("world.frames.size"));
+        host.Run("var draws = drawing.draws, sizes = drawing.sizes.length; gmRatio(1.5);").Go();
+
+        Assert.True(host.Is("drawing.draws > draws && drawing.sizes.length === sizes + 1"), host.Text("[draws, drawing.draws, sizes, drawing.sizes.length].join()"));
+        host.Run("draws = drawing.draws; gmRatio(2);").Go();
+        Assert.True(host.Is("drawing.draws > draws && drawing.sizes.length === sizes + 2"));
+    }
+
+    [Fact]
+    public void Reduced_motion_opens_at_the_end_and_follows_a_change_of_the_setting()
+    {
+        var host = new HostScripts().Run("motion.matches = true;").Open();
+        Assert.Equal("Live", host.Text("last().playback.state"));
+        Assert.Equal(18, host.Number("shown[shown.length - 1][0]"));
+        host.Run("motion.matches = false; motion.fire('change'); host.replay();").Go();
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+    }
+
+    [Theory]
+    [InlineData(32, 0, false)] // a slow screen
+    [InlineData(16, 0, false)]
+    [InlineData(16, 48, true)] // a slow machine: frames are missed again and again
+    public void Only_a_machine_that_cannot_keep_up_gets_less_detail(int frame, int late, bool expected)
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Run("gmMount();");
+        host.Run("var set = S.set, reduced = false; S.set = function (scene, changes) { if (changes.reducedDetail) reduced = true; return set(scene, changes); };");
+        for (var i = 0; i < 300; i++)
+            host.Run($"gmTurn({(late > 0 && i % 5 == 0 ? late : frame)});");
+        Assert.Equal(expected, host.Is("reduced"));
+    }
+
+    /// <summary>A map that moves all the time on a screen. `play`: seconds, the rate, and how many refreshes a frame with work takes, one after the other, or a function that says which. One without work takes one, and `left` counts those. `less` is true while there is less detail, `changes` says when that changed. `hand`: seconds in which the hand moves the map every so many refreshes.</summary>
+    private const string Screen = """
+        var set = S.set, reduced = false, frame = 0, screenTime = 0, update = S.update, updates = 0, had = -1, left = 0, less = false, changes = [];
+        S.update = function () { updates++; return update.apply(null, arguments); };
+        S.set = function (scene, values) {
+            if ('reducedDetail' in values && values.reducedDetail !== less) { less = values.reducedDetail; reduced = reduced || less; changes.push({ at: world.now, less: less }); }
+            return set(scene, values);
+        };
+        /** A machine for which the whole detail is too much. */
+        function weak() { return less ? [1] : [1, 3, 2, 3]; }
+        function play(seconds, rate, refreshes, late) {
+            for (var end = world.now + seconds * 1000; world.now < end; frame++) {
+                if (world.frames.size === 0) { host.replay(); if (world.frames.size === 0) throw new Error('The map does not move.'); }
+                var each = typeof refreshes === 'function' ? refreshes() : refreshes;
+                if (updates === had) left++;
+                screenTime = Math.max(screenTime, world.now - 20) + (1000 / rate) * (updates === had ? 1 : each[frame % each.length]);
+                had = updates;
+                // The callback comes after the time stamp of its frame, now and then much later.
+                gmTurn(screenTime + (late && frame % 40 === 0 ? late : 0.2) - world.now, screenTime);
+            }
+        }
+        function hand(seconds, rate, refreshes, every, act) {
+            for (var end = world.now + seconds * 1000, n = 0; world.now < end; n++) {
+                // What the hand does while a frame is worked on is heard before the next one.
+                if (n % (every || 1) === 0) act(n);
+                screenTime = Math.max(screenTime, world.now - 20) + (1000 / rate) * (updates === had ? 1 : refreshes[n % refreshes.length]);
+                had = updates;
+                gmTurn(screenTime + 0.2 - world.now, screenTime);
+            }
+        }
+        function pan(n) { move({ x: 22 + n % 40, y: 12 }); }
+        function wheel(n) { parts.stage.fire('wheel', point({ x: 500, y: 350 }, { deltaY: n % 40 < 20 ? 4 : -4, deltaMode: 0 })); }
+        /** The whole computer stands still, and nobody says so. */
+        function stop(milliseconds) { screenTime = world.now + milliseconds; gmTurn(milliseconds + 0.2, screenTime); }
+        """;
+
+    private static HostScripts Watched(int commits = 40) => new HostScripts($"gmThree('g1', {commits})").Open(1200).Run(Screen + "screenTime = world.now;");
+
+    [Theory]
+    [InlineData(30, 12)]
+    [InlineData(30, 18)]
+    [InlineData(60, 12)]
+    [InlineData(120, 6)]
+    [InlineData(144, 5)]
+    public void A_callback_that_comes_late_now_and_then_takes_no_detail_away(int rate, int late)
+    {
+        // Late once and in time again: between the callbacks there is a short gap then, which is not the pace of the screen.
+        var host = Watched().Run($"play(12, {rate}, [1], {late});");
+        Assert.False(host.Is("reduced"));
+    }
+
+    [Theory]
+    [InlineData(60, 30)]
+    [InlineData(144, 30)]
+    [InlineData(30, 60)]
+    [InlineData(144, 60)]
+    [InlineData(60, 144)]
+    public void Another_screen_takes_no_detail_away_and_a_slow_machine_is_still_found_there(int first, int second)
+    {
+        var host = Watched().Run($"play(6, {first}, [1]); play(12, {second}, [1]);");
+        Assert.False(host.Is("reduced"));
+
+        // More than 24 ms and more than one refresh, again and again.
+        host.Run($"play(8, {second}, [{(second == 144 ? "1, 5, 6, 5" : "1, 3, 2, 3")}]);");
+        Assert.True(host.Is("reduced"));
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(30)]
+    public void A_load_of_half_a_second_takes_no_detail_away_also_when_the_screen_changes_after_it(int rate)
+    {
+        var host = Watched().Run($"play(12, {rate}, [1]); play(0.5, {rate}, [1, 3, 2, 3]); play(5, {rate}, [1]);");
+        Assert.False(host.Is("reduced"));
+        Assert.False(host.Run("play(12, 30, [1]);").Is("reduced"));
+    }
+
+    [Fact]
+    public void There_and_back_and_there_again_within_seconds_takes_no_detail_away()
+    {
+        Assert.False(Watched().Run("play(6, 60, [1]); play(4, 30, [1]); play(3, 60, [1]); play(12, 30, [1]);").Is("reduced"));
+    }
+
+    [Theory]
+    [InlineData("1, 3, 2, 3")]
+    [InlineData("3")]
+    [InlineData("1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3")] // one of 13 frames
+    public void A_machine_that_was_slow_from_the_start_gets_less_detail(string refreshes)
+    {
+        Assert.True(Watched().Run($"play(8, 60, [{refreshes}]);").Is("reduced"));
+    }
+
+    [Fact]
+    public void Asking_for_the_pace_of_the_screen_leaves_out_single_frames_and_only_once()
+    {
+        var host = Watched().Run("play(6, 60, [1]); var missed = 0, most = 0, row = 0; for (var i = 0; i < 600; i++) { var before = updates; play(0.03, 30, [1]); if (updates === before) { missed++; most = Math.max(most, ++row); } else row = 0; }");
+        Assert.InRange(host.Number("missed"), 1, 4);
+        Assert.Equal(1, host.Number("most")); // one after the other they would be a stop that can be seen
+        Assert.False(host.Is("reduced"));
+    }
+
+    [Theory]
+    [InlineData("20")]
+    [InlineData("16, 24, 18")]
+    [InlineData("20, 1")] // every second one
+    [InlineData("150")] // more than two seconds each: the question alone takes a minute then
+    public void The_slowest_machine_gets_less_detail_too(string refreshes)
+    {
+        Assert.True(Watched().Run($"play(100, 60, [{refreshes}]);").Is("reduced"));
+    }
+
+    [Fact]
+    public void A_machine_that_was_never_quick_gets_less_detail()
+    {
+        // Another visit knows nothing yet, and every frame of it is slow, also those of the opening.
+        var host = Watched().Run("host.dispose(); gmMount(1, 'another visit');");
+        for (var i = 0; i < 20; i++)
+            host.Run("gmTurn(330);");
+        Assert.True(host.Run("screenTime = world.now; play(60, 60, [20]);").Is("reduced"));
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(5_000)]
+    [InlineData(28_800_000)]
+    public void A_single_stop_of_the_computer_is_not_a_slow_machine(int milliseconds)
+    {
+        // A little later in the two seconds each time.
+        var host = Watched().Run($"for (var i = 0; i < 20; i++) {{ play(2.1, 60, [1]); stop({milliseconds}); }} play(6, 60, [1]);");
+        Assert.False(host.Is("reduced"));
+        Assert.Equal(0, host.Number("left")); // and no reason to ask the screen
+    }
+
+    [Theory]
+    [InlineData("pan")]
+    [InlineData("wheel")]
+    public void A_map_that_only_the_hand_moves_is_watched_too(string act)
+    {
+        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });");
+        host.Run($"hand(12, 60, [1], 1, {act});");
+        Assert.False(host.Is("reduced"));
+        Assert.True(host.Run($"hand(12, 60, [1, 3, 2, 3], 1, {act});").Is("less"));
+
+        // Calm movement by hand brings it back, but not under the hand.
+        host.Run($"hand(45, 60, [1], 1, {act});");
+        Assert.True(host.Is("less"));
+        Assert.False(host.Run("release({ x: 22, y: 12 });").Go(3000).Is("less"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    [Fact]
+    public void A_slow_hand_is_not_a_slow_machine_and_draws_nothing_more()
+    {
+        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(100);
+        host.Run("var draws = drawing.draws, moves = 0; hand(30, 60, [1], 7, function (n) { moves++; pan(n / 7); });").Go(100);
+        Assert.False(host.Is("reduced"));
+        Assert.Equal(0, host.Number("left"));
+        Assert.Equal(host.Number("moves"), host.Number("drawing.draws - draws"));
+    }
+
+    [Theory]
+    [InlineData("1, 3, 2, 3")]
+    [InlineData("3")]
+    [InlineData("3, 4, 5")]
+    [InlineData("20")]
+    public void A_slow_machine_is_asked_for_the_pace_only_when_it_can_change_something(string refreshes)
+    {
+        // Four frames each time: at first, and then once in a minute.
+        var host = Watched().Run($"play(20, 60, [{refreshes}]);");
+        Assert.True(host.Is("less"));
+        Assert.InRange(host.Number("left"), 4, 9);
+        host.Run($"left = 0; play(300, 60, [{refreshes}]);");
+        Assert.Equal(1, host.Number("changes.length"));
+        Assert.InRange(host.Number("left"), 4, 24);
+    }
+
+    [Fact]
+    public void A_slow_screen_is_asked_once()
+    {
+        var host = Watched().Run("play(300, 30, [1]);");
+        Assert.False(host.Is("reduced"));
+        Assert.InRange(host.Number("left"), 0, 5);
+    }
+
+    [Fact]
+    public void Before_detail_comes_back_the_screen_is_asked_whether_the_movement_was_calm()
+    {
+        // From a slow screen to a quicker one, where the frames are as slow as before: for the old screen that is calm.
+        var host = Watched(6).Run("play(4, 30, [1]); play(8, 30, [1, 3, 2, 3]);");
+        Assert.True(host.Is("less"));
+        host.Run("play(60, 60, [2, 2.9, 2.9]);");
+        Assert.True(host.Is("less"));
+    }
+
+    /// <summary>Without the whole detail since a load of six seconds. A replay is short here, so the map comes to rest often.</summary>
+    private static HostScripts AfterALoad() => Watched(6).Run("play(4, 60, [1]); play(6, 60, [1, 3, 2, 3]);");
+
+    [Fact]
+    public void Detail_comes_back_at_rest_after_calm_movement()
+    {
+        var host = AfterALoad();
+        Assert.True(host.Is("less"));
+        host.Run("play(25, 60, [1]);");
+        Assert.True(host.Is("less"));
+
+        host.Run("play(60, 60, [1]);");
+        Assert.False(host.Is("less"));
+        Assert.Equal(2, host.Number("changes.length"));
+        Assert.InRange(host.Number("changes[1].at - changes[0].at"), 30_000, 60_000);
+
+        // It is in the picture, and then nothing is drawn any more.
+        host.Run("host.goLive(); host.pause();").Go(4000);
+        Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    [Fact]
+    public void Detail_comes_back_only_when_nothing_moves_and_with_one_drawing()
+    {
+        var host = AfterALoad().Run("var atRest = null, before = S.set; S.set = function (scene, values) { if (values.reducedDetail === false && less) atRest = { frames: world.frames.size, draws: drawing.draws }; return before(scene, values); };");
+        host.Run("for (var i = 0; i < 6000 && !atRest; i++) play(0.01, 60, [1]);");
+        Assert.True(host.Is("atRest !== null"));
+        Assert.Equal(1, host.Number("world.frames.size")); // the one that draws it
+        host.Go(3000);
+        Assert.Equal(0, host.Number("world.frames.size"));
+        Assert.Equal(1, host.Number("drawing.draws - atRest.draws"));
+    }
+
+    [Fact]
+    public void Detail_does_not_come_back_under_the_hand()
+    {
+        // The replay is long here and still runs when the calm time is over.
+        var host = Watched().Run("play(4, 60, [1]); play(6, 60, [1, 3, 2, 3]); play(45, 60, [1]); press({ x: 2, y: 2 }); move({ x: 22, y: 12 }); host.pause();").Go(3000);
+        host.Run("move({ x: 42, y: 22 });").Go();
+        Assert.True(host.Is("less"));
+        Assert.False(host.Run("release({ x: 42, y: 22 });").Go().Is("less"));
+    }
+
+    [Fact]
+    public void A_slow_time_begins_the_calm_time_again()
+    {
+        var host = AfterALoad().Run("play(20, 60, [1]); play(3, 60, [1, 3, 2, 3]); play(20, 60, [1]);");
+        Assert.True(host.Is("less"));
+        Assert.False(host.Run("play(45, 60, [1]);").Is("less"));
+    }
+
+    [Fact]
+    public void Standing_still_is_no_calm_movement()
+    {
+        var host = AfterALoad().Run("host.goLive(); host.pause();").Go(60_000);
+        Assert.True(host.Is("less"));
+    }
+
+    [Fact]
+    public void Another_screen_does_not_keep_the_detail_away()
+    {
+        Assert.False(AfterALoad().Run("play(80, 30, [1]);").Is("less"));
+    }
+
+    [Fact]
+    public void A_machine_that_is_too_slow_for_the_whole_detail_settles()
+    {
+        // Ten minutes of movement: less, and four times back for some seconds. The calm time is 30, 60, 120 and 240 s then.
+        var host = Watched(6).Run("play(600, 60, weak);");
+        Assert.Equal("less more less more less more less more less", host.Text("changes.map(function (c) { return c.less ? 'less' : 'more'; }).join(' ')"));
+        Assert.Equal("30 60 120 240", host.Text("[1, 3, 5, 7].map(function (i) { var s = (changes[i].at - changes[i - 1].at) / 1000; return [240, 120, 60, 30].find(function (c) { return s >= c; }); }).join(' ')"));
+
+        // The longest calm time is eight minutes.
+        host.Run("changes = []; play(1100, 60, weak);");
+        Assert.InRange(host.Number("changes.length"), 2, 4);
+    }
+
+    [Fact]
+    public void A_machine_that_is_slow_with_less_detail_too_does_not_get_it_back()
+    {
+        Assert.Equal(1, Watched(6).Run("play(300, 60, [1, 3, 2, 3]);").Number("changes.length"));
+    }
+
+    [Fact]
+    public void Another_context_keeps_what_is_known_of_the_machine_and_another_visit_does_not()
+    {
+        var host = AfterALoad();
+        host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(1200);
+        Assert.True(host.Is("less"));
+        host.Run("screenTime = world.now; play(80, 60, [1]);");
+        Assert.False(host.Is("less"));
+
+        host.Run("play(6, 60, [1, 3, 2, 3]);");
+        Assert.True(host.Is("less"));
+        host.Run("less = false; host.dispose(); server.data.manifest.contextId = 1; gmMount(1, 'another visit');").Go(1200);
+        Assert.False(host.Is("less"));
+    }
+
+    [Fact]
+    public void With_reduced_motion_a_replay_brings_the_detail_back_too()
+    {
+        var host = Watched(6).Run("motion.matches = true; motion.fire('change', {}); play(8, 60, [1, 3, 2, 3]);");
+        Assert.True(host.Is("less"));
+        Assert.False(host.Run("play(80, 60, [1]);").Is("less"));
+    }
+
+    /// <summary>A new size clears the canvas, so it is given only in the frame that draws right after it: the map follows the splitter without a flicker.</summary>
+    [Fact]
+    public void Under_the_hand_on_the_splitter_the_map_takes_its_new_size_with_a_drawing_and_never_starts_again()
+    {
+        var host = Rested().Run("""
+            var draws = drawing.draws, sizes = drawing.sizes.length, asked = server.asked.length, alone = 0;
+            for (var i = 1; i <= 20; i++) {
+                parts.stage.clientWidth = 1000 - 10 * i;
+                world.sizes.act();
+                world.sizes.act(); // twice before one frame
+                if (drawing.sizes.length !== sizes + i - 1) alone++;
+                gmTurn(16);
+                if (drawing.draws - draws !== i || drawing.sizes.length !== sizes + i) alone++;
+            }
+            """);
+        Assert.Equal([0, 1, 0, 0, 800], host.Get<int[]>("[alone, drawing.made, drawing.ended, server.asked.length - asked, drawing.sizes[drawing.sizes.length - 1][0]]"));
+    }
+
+    [Fact]
+    public void Empty_gone_and_without_commits_are_states()
+    {
+        Assert.Equal("empty", new HostScripts("gmData('g', [])").Open().Text("last().phase"));
+        Assert.Equal("gone", new HostScripts().Run("server.change = function () { return { status: 404, body: {} }; };").Open().Text("last().phase"));
+
+        var quiet = new HostScripts("gmThree('g', 0)").Open(2000);
+        Assert.Equal("open 0 Idle 3", quiet.Text("[last().phase, last().stepCount, last().playback.state, last().repositoryCount].join(' ')"));
+        Assert.Equal(0, quiet.Number("world.frames.size"));
+        quiet.Run("server.data = gmThree('g2', 2); host.load();").Go(1000);
+        Assert.Equal("Playing", quiet.Text("last().playback.state"));
+    }
+
+    [Fact]
+    public void The_page_can_remember_its_view_while_the_map_is_open()
+    {
+        var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { intent: 'ExplicitActivity' }); host.goTo(1, 'api1');").Go(2000);
+        Assert.Equal("ExplicitActivity", host.Text("window.grayMoonActivity.host.remembered(1, 1).intent"));
+    }
+}

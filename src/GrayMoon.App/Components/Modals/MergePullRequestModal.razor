@@ -922,21 +922,24 @@
     {
         if (IsLoadingReviewDetails)
             return "merge-pr-status-icon--pending";
-        return Details?.HasLocalWarning == true ? "merge-pr-status-icon--pending" : "merge-pr-status-icon--success";
+        return Details is not { HasLocalWarning: false, IsLocalStateKnown: true } ? "merge-pr-status-icon--pending" : "merge-pr-status-icon--success";
     }
 
     private string GetLocalStateIconGlyph()
     {
         if (IsLoadingReviewDetails)
             return "bi-three-dots";
-        return Details?.HasLocalWarning == true ? "bi-exclamation-lg" : "bi-check-lg";
+        return Details is not { HasLocalWarning: false, IsLocalStateKnown: true } ? "bi-exclamation-lg" : "bi-check-lg";
     }
 
     private string GetLocalStateTitle() =>
-        Details?.HasLocalWarning == true ? "Local branch is not in sync" : "Local working copy is up to date";
+        Details?.IsLocalStateKnown != true ? "Local working copy could not be checked"
+        : Details.HasLocalWarning ? "Local branch is not in sync" : "Local working copy is up to date";
 
     /// <summary>Only used when there's no local warning - the warning case is built inline in markup so the uncommitted-changes portion can be a link.</summary>
-    private string GetLocalStateSubtitle() => "No uncommitted changes or unpushed commits.";
+    private string GetLocalStateSubtitle() => Details?.IsLocalStateKnown == true
+        ? "No uncommitted changes or unpushed commits."
+        : "It may have uncommitted changes or unpushed commits. This will not block the merge.";
 
     private string GetUncommittedChangesText() =>
         $"{Details!.UncommittedChangesCount} uncommitted change{(Details.UncommittedChangesCount == 1 ? "" : "s")}";

@@ -54,7 +54,7 @@ public sealed class TestProcessStateConventionTests
             .ToList();
     }
 
-    private static IReadOnlyList<(string File, string Text)> TestSources([CallerFilePath] string thisFile = "")
+    internal static IReadOnlyList<(string File, string Text)> TestSources([CallerFilePath] string thisFile = "")
     {
         // The build output can live outside the repository (--artifacts-path), so fall back to this source file.
         foreach (var origin in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(thisFile)! })

@@ -31,6 +31,8 @@
   <ItemGroup>
     <!-- Launcher for the fake AI CLIs of AiCliRunnerTests on Linux and macOS; executable in git (mode 755). -->
     <None Update="TestAssets\fake-ai-cli.sh" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Output of the real CodeGraph CLI, recorded by CodeGraphLiveTests. -->
+    <None Update="Fixtures\CodeGraph\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

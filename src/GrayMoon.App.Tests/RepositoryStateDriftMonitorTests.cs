@@ -131,6 +131,23 @@ public sealed class RepositoryStateDriftMonitorTests
     }
 
     [Fact]
+    public async Task A_checkout_of_a_Feature_that_is_being_removed_is_not_read()
+    {
+        await using var rig = await Rig.CreateAsync();
+        Assert.True(rig.Ctx.Resolve<IWorkspaceOperationLock>().TryBeginClosing(rig.Special, rig.Ctx.WorkspaceId, out var closing));
+
+        rig.Observe(Actual, "main");
+        await rig.PassGraceAsync(untilIdle: false);
+        Assert.Empty(rig.Reconciler.Requests);
+        Assert.True(rig.Monitor.IsWaiting(rig.Special, rig.Ctx.RepositoryId));
+
+        // The removal failed and the Feature is still there.
+        closing.Dispose();
+        await rig.PassGraceAsync();
+        Assert.Single(rig.Reconciler.Requests);
+    }
+
+    [Fact]
     public async Task A_context_that_was_deleted_while_the_comparison_waited_asks_for_nothing()
     {
         await using var rig = await Rig.CreateAsync();

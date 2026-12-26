@@ -26,6 +26,7 @@ namespace GrayMoon.App.Components.Pages;
 /// work (merge, filter, sort, tree) runs in <c>Task.Run</c> on values captured before it and is assigned after a
 /// generation check. The context id is captured before the first await of every flow.
 /// </remarks>
+[KeepsInstanceOnQueryChange]
 public sealed partial class WorkspaceDocuments : IAsyncDisposable
 {
     private enum CatalogPhase
@@ -274,8 +275,11 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             _restoringDocument = view.DocumentPath is not null;
         }
 
+        var asked = _contextBinding.Ask();
+        _contextBinding.OpenedWith(ContextQuery);
         var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
-        await SelectContextAsync(info);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
     }
 
     /// <summary>What this page showed before it was left; taken once, by the first session whose rows are loaded.</summary>
@@ -329,16 +333,27 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         if (!_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             await SelectContextAsync(info);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => await SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
+    }
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        // The page can be left while the context is looked up.
+        if (_disposed)
+            return;
+
         _selectedContextId = info.ContextId;
         _isSpecialWorkspace = info.IsSpecialWorkspace;
         _featureName = info.IsSpecialWorkspace ? null : info.FeatureName;
@@ -362,8 +377,9 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
     /// <summary>Starts a session: one activation of the page for one context.</summary>
     private async Task LoadAsync()
     {
+        // It can have waited for its turn while the page was left.
         var generation = _contextBinding.Generation;
-        if (_selectedContextId is not { } contextId)
+        if (_disposed || _selectedContextId is not { } contextId)
             return;
 
         var session = new CancellationTokenSource();
@@ -371,6 +387,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         var ct = session.Token;
 
         await ResetSessionAsync();
+        if (!IsStillShown(generation))
+            return;
         _phase = CatalogPhase.Loading;
         StateHasChanged();
 
@@ -445,7 +463,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
         }
     }
 
-    private bool IsCurrent(int generation) => _contextBinding.IsCurrent(generation, _disposed);
+    private bool IsStillShown(int generation) => _contextBinding.IsCurrent(generation, _disposed);
 
     private void Block(string message)
     {
@@ -626,7 +644,7 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             return;
 
         ApplyBuilt(built, query);
-        _treeStale = true;
+        MarkTreeStale();
         await OnRowsChangedAsync(generation);
     }
 

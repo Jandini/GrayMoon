@@ -1,0 +1,59 @@
+@using GrayMoon.App.Services.BranchActivity
+@* What the search of the page found: names, paths, commits and authors of the shown data, and symbols of the current code when the person asks. *@
+<section class="branch-activity-panel__section" aria-label="Search results">
+    <h3 class="branch-activity-panel__title">@BranchActivityText.Count(Search.Total, "result", "results")</h3>
+    @if (Search.Items.Count > 0)
+    {
+        <ul class="branch-activity-panel__list" aria-label="Results">
+            @for (var i = 0; i < Search.Items.Count; i++)
+            {
+                var index = i;
+                var item = Search.Items[i];
+                <li>
+                    <button type="button" class="branch-activity-panel__item @(index == Search.Index ? "branch-activity-panel__item--current" : "")" aria-current="@(index == Search.Index ? "true" : null)" @onclick="() => Script.RunAsync(ShowResult, index)">
+                        <i class="bi @Icon(item.Kind)" aria-hidden="true"></i>
+                        @if (item.Kind is "folder" or "file")
+                        {
+                            <span class="branch-activity-panel__text"><FilePath Path="@item.Label" /></span>
+                        }
+                        else
+                        {
+                            <span class="branch-activity-panel__name"><bdi>@item.Label</bdi></span>
+                        }
+                        <span class="branch-activity-panel__detail">@Detail(item)</span>
+                    </button>
+                </li>
+            }
+        </ul>
+        @if (Search.Total > Search.Items.Count)
+        {
+            <p class="branch-activity-panel__quiet">These are the first @Search.Items.Count. More text finds less.</p>
+        }
+    }
+    @if (_symbols is not null)
+    {
+        @* It can get the focus from the button, and then Enter and the arrows are not keys of the map. *@
+        <p @ref="_status" class="@(HasSymbols ? "branch-activity-symbols__label" : "branch-activity-panel__quiet")" role="status" tabindex="-1" data-activity-keys @onmousedown:preventDefault>@StatusText</p>
+    }
+    <BranchActivityPassingButton Text="@(_isAsking ? "Searching the code..." : _symbols is null ? "Find symbols in the current code" : "Try again")" IsNeeded="_symbols is null || BranchActivitySymbols.CanAskAgain(_symbols.Availability)" IsBusy="_isAsking" OnClick="FindSymbolsAsync" Next="Next" />
+    @if (HasSymbols)
+    {
+        <ul class="branch-activity-panel__list" aria-label="Symbols">
+            @for (var i = 0; i < _symbols!.Symbols.Count; i++)
+            {
+                var index = i;
+                var symbol = _symbols.Symbols[i];
+                <li>
+                    <button type="button" class="branch-activity-panel__item" @ref="_rows[index]" @onclick="() => ShowSymbolAsync(symbol)">
+                        <span class="branch-activity-panel__text"><span class="branch-activity-panel__name"><bdi>@symbol.Name</bdi></span> <span class="branch-activity-panel__below"><FilePath Path="@symbol.Path" /></span></span>
+                        <span class="branch-activity-panel__kind">@symbol.Kind</span>
+                    </button>
+                    @if (symbol == _notOnMap)
+                    {
+                        <p class="branch-activity-panel__quiet" role="status">No commit of these branches changed this file.</p>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>

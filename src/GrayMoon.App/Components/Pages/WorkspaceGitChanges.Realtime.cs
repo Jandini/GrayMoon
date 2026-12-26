@@ -11,6 +11,8 @@ public sealed partial class WorkspaceGitChanges
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        CatchUp();
+        await FollowShownViewAsync();
         await CompletePendingPaintAsync();
 
         if (firstRender && _hubConnection == null)
@@ -50,15 +52,16 @@ public sealed partial class WorkspaceGitChanges
         }
 
         await ScrollSelectionIntoViewIfPendingAsync();
+        await OpenActivityAsync();
     }
 
     /// <summary>
     /// True when the broadcast digest equals the digest of the repository already in <see cref="_view"/>. A missing
-    /// digest (old rows, unknown repository, no view yet) is never a no-op.
+    /// digest (old rows, unknown repository, no view yet, the files of the context before) is never a no-op.
     /// </summary>
     private bool IsLiveUpdateDigestUnchanged(int repositoryId, string? contentDigest)
     {
-        if (string.IsNullOrEmpty(contentDigest) || _view is null)
+        if (string.IsNullOrEmpty(contentDigest) || _view is null || !IsTreeOfShownContext)
             return false;
 
         var current = _view.Repositories.FirstOrDefault(r => r.RepositoryId == repositoryId);

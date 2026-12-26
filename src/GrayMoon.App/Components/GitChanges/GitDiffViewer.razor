@@ -1,5 +1,5 @@
 @namespace GrayMoon.App.Components.GitChanges
-@implements IAsyncDisposable
+@inherits ScriptViewer
 
 <div class="git-diff-viewer-wrap">
     <div class="git-diff-pane-headers" id="@_headersRowId">
@@ -18,5 +18,10 @@
             <span class="git-diff-pane-headers__side">@ModifiedSideLabel</span>
         </div>
     </div>
+    <ViewerStatus State="State"
+                  IsDocumentMissing="IsDocumentMissing"
+                  LoadingText="Loading the diff viewer..."
+                  FailedTitle="The diff viewer could not be loaded."
+                  MissingTitle="The diff could not be shown." />
     <div id="@_elementId" class="git-diff-viewer"></div>
 </div>

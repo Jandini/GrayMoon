@@ -1,0 +1,63 @@
+@using GrayMoon.Application.Features
+@* What the consent to discard would delete in one repository. It is above the consent, so that a person sees it first. *@
+<div class="remove-feature-changes mb-2">
+    <strong>@RepositoryName</strong>
+    @if (Changes is { PathCount: > 0 })
+    {
+        <span class="small text-muted ms-2">@Changes.PathCount change@(Changes.PathCount == 1 ? "" : "s")</span>
+    }
+    @if (Changes is null)
+    {
+        <div class="small text-warning">Which files these are is not known. Look in the folder before you discard them, or update the Worker to see them here.</div>
+    }
+    else if (Changes.PathCount == 0)
+    {
+        <div class="small text-muted">No file is changed. An unfinished merge, rebase, revert or bisect ends with the folder.</div>
+    }
+    else
+    {
+        <ul class="list-unstyled small mb-0">
+            @foreach (var change in _isOpen ? Changes.Entries : Changes.Entries.Take(UncommittedChanges.FirstCount))
+            {
+                <li class="remove-feature-changes__row">
+                    <FilePath Path="@change.Path" />
+                    <span class="@(change.ExistsNowhereElse ? "remove-feature-changes__what text-warning" : "remove-feature-changes__what")">@change.What</span>
+                    @if (change.OldPath is not null)
+                    {
+                        <span class="remove-feature-changes__from">from <FilePath Path="@change.OldPath" /></span>
+                    }
+                </li>
+            }
+        </ul>
+        @if (Changes.CountWithout(Changes.Entries) is > 0 and var unnamed)
+        {
+            <div class="small">and @unnamed more that are not listed here</div>
+        }
+        @if (Changes.Entries.Count > UncommittedChanges.FirstCount)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap mt-1" aria-expanded="@(_isOpen ? "true" : "false")" @onclick="() => _isOpen = !_isOpen">@Label</button>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string RepositoryName { get; set; } = "";
+
+    /// <summary>Null when the review could not name them.</summary>
+    [Parameter, EditorRequired] public UncommittedChanges? Changes { get; set; }
+
+    private bool _isOpen;
+
+    /// <summary>A closed line hides nothing that matters: it says how many of the files behind it exist nowhere else.</summary>
+    private string Label
+    {
+        get
+        {
+            if (_isOpen)
+                return "Show fewer";
+            var hidden = Changes!.Entries.Skip(UncommittedChanges.FirstCount).ToList();
+            var lost = hidden.Where(c => c.ExistsNowhereElse).Sum(c => c.FileCount);
+            return $"Show {hidden.Count} more{(lost == 0 ? "" : lost == 1 ? " (1 file exists nowhere else)" : $" ({lost} files exist nowhere else)")}";
+        }
+    }
+}

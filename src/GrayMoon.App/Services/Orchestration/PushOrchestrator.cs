@@ -25,6 +25,9 @@ public sealed class PushOrchestrator(
 
         var repoErrors = new System.Collections.Concurrent.ConcurrentDictionary<int, string>();
         var levelErrors = new System.Collections.Concurrent.ConcurrentDictionary<int, string>();
+        var pushed = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        if (!run.SynchronizedPush)
+            run = run with { OnRepositoryPushed = id => pushed[id] = true };
         var sink = new OperationErrorSink(
             run.WorkspaceId,
             logger,
@@ -49,7 +52,10 @@ public sealed class PushOrchestrator(
         }
 
         logger.LogInformation("[PushOrchestrator {RunId}] Workspace {WorkspaceId}: push finished.", run.RunId, run.WorkspaceId);
-        return PushOperationResult.FromErrors(repoErrors, levelErrors);
+        return PushOperationResult.FromErrors(repoErrors, levelErrors) with
+        {
+            PushedRepositoryIds = run.SynchronizedPush ? null : pushed.Keys.ToHashSet(),
+        };
     }
 
     public async Task<OperationResult> PushSingleAsync(

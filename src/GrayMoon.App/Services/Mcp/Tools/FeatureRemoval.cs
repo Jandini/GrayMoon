@@ -32,10 +32,10 @@ internal static class FeatureRemoval
     /// <summary>The repositories with a risk, each with its risks and their kinds.</summary>
     public static IReadOnlyList<LeftoverFeatureRisk> Risks(RemoveFeaturePlan plan) =>
         [.. plan.Repositories
-            .Select(r => (r.RepositoryName, Risks: Read(r, plan.PullRequestStatusUnknown)))
+            .Select(r => (r.RepositoryName, r.Changes, Risks: Read(r, plan.PullRequestStatusUnknown)))
             .Where(r => r.Risks.Count > 0)
             .Select(r => new LeftoverFeatureRisk(r.RepositoryName, [.. r.Risks.Select(risk => risk.Text)],
-                r.Risks.Aggregate(FeatureRemovalRiskKinds.None, (all, risk) => all | risk.Kind)))];
+                r.Risks.Aggregate(FeatureRemovalRiskKinds.None, (all, risk) => all | risk.Kind)) { Changes = r.Changes })];
 
     private static List<(string Text, FeatureRemovalRiskKinds Kind)> Read(RemoveFeatureRepositoryPlan r, bool pullRequestStatusUnknown)
     {
@@ -52,9 +52,9 @@ internal static class FeatureRemoval
             : FeatureRemovalRiskKinds.Other;
 
         if (r.WorktreeStatusUnknown) Add("status unknown", FeatureRemovalRiskKinds.CanPass);
-        if (r.HasUncommittedChanges || r.HasStagedChanges) Add("uncommitted changes", FeatureRemovalRiskKinds.Uncommitted
+        if (r.HasUncommittedChanges || r.HasStagedChanges) Add($"uncommitted changes [{r.Changes?.Describe() ?? "the review could not name the files"}]", FeatureRemovalRiskKinds.Uncommitted
             | (r.IsReferenceSnapshot || r.FeatureBranchName is null ? FeatureRemovalRiskKinds.NotToCommit : FeatureRemovalRiskKinds.None));
-        if (r.HasConflicts) Add("conflicts", FeatureRemovalRiskKinds.Uncommitted | FeatureRemovalRiskKinds.NotToCommit);
+        if (r.HasConflicts) Add("conflicts or an unfinished merge, rebase, revert or bisect", FeatureRemovalRiskKinds.Uncommitted | FeatureRemovalRiskKinds.NotToCommit);
         if (r.OutgoingCommits is > 0) Add($"{r.OutgoingCommits} unpushed commits", commits);
         if (ownCommits) Add($"{r.AheadOfDefault} commits not on the default branch", commits);
         // Without a branch nothing else speaks for commits added there, so a count that is missing is not zero.

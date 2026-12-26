@@ -30,7 +30,7 @@ public sealed class OperationProgressStructureTests
 
     private static WorkspaceOperation NewOperation(TimeProvider clock) =>
         new(new OperationDescriptor("workspace.push", OperationRisk.Remote, Structural: true, "Pushing..."),
-            OperationActor.Human, 1, "/workspaces/1", "Pushing...", contextId: null, clock);
+            OperationActor.Human, 1, "/workspaces/1", "Pushing...", contextId: null, clock, NullLogger.Instance);
 
     [Fact]
     public void The_operation_adapter_keeps_the_stage_the_wait_and_the_repositories_in_the_snapshot()

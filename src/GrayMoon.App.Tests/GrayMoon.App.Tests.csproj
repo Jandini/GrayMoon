@@ -25,7 +25,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The Worker's own reader of "git log" output, for GitStory: the histories of the oracle tests are read as in the App,
+         without a reference to the Worker, whose settings files would replace those of the App in the output folder. -->
+    <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="BranchActivity\Worker\GitHistoryParser.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="BranchActivity\Worker\GitRefArgument.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="Fixtures\graymoon-0.1.0.db" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\BranchActivity\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\Markdown\*.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\Mcp\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

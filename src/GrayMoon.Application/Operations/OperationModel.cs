@@ -144,6 +144,8 @@ public sealed record OperationSnapshot(
 /// <summary>
 /// A request to start one operation. <see cref="IdempotencyKey"/> and <see cref="ArgumentsFingerprint"/> are an MCP
 /// caller's retry key and the hash of its arguments; they are journaled with the operation.
+/// <see cref="WorkingContextId"/> is the context the work changes when that is not the locked scope itself: a structural
+/// operation started for a Feature names it, so it is refused while that Feature is being removed. It locks nothing.
 /// </summary>
 public sealed record OperationRequest(
     OperationDescriptor Descriptor,
@@ -152,7 +154,8 @@ public sealed record OperationRequest(
     string? OverlayKey = null,
     string? DisplayMessage = null,
     string? IdempotencyKey = null,
-    string? ArgumentsFingerprint = null);
+    string? ArgumentsFingerprint = null,
+    WorkspaceFeatureContextId? WorkingContextId = null);
 
 public enum AdmissionRefusal
 {
@@ -161,6 +164,18 @@ public enum AdmissionRefusal
     WorkerUnavailable,
     PolicyBlocked,
     IdempotencyMismatch,
+
+    /// <summary>
+    /// The removal of the Feature the work is for was confirmed. Waiting does not help: the context is going away, and
+    /// there is no holder. Nothing is queued or tried again.
+    /// </summary>
+    ContextRemoving,
+}
+
+public static class AdmissionRefusals
+{
+    /// <summary>What a person or an agent reads for <see cref="AdmissionRefusal.ContextRemoving"/>.</summary>
+    public const string ContextRemovingText = "This Feature is being removed.";
 }
 
 /// <summary>

@@ -6,13 +6,16 @@ using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.Git;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Features;
 using GrayMoon.Common.Git;
@@ -176,22 +179,22 @@ public sealed partial class WorkspaceFeatureOperations(
         // A Feature removed earlier under this name may have left its folder marked pending deletion; finish that first.
         // Only a marked folder is touched, so a folder the user made there by hand still fails below as before.
         var pendingFolder = await CleanupFeatureFolderForNameAsync(workspaceId, name, onlyIfMarked: true, cancellationToken);
-        if (pendingFolder is not null)
+        if (pendingFolder.LeftFolder is not null)
         {
             return FailCreate(
                 "FeatureFolderPendingDeletion",
                 $"A previous Feature named '{name}' is still being cleaned up because some of its files are in use. "
-                + $"Close the programs using {pendingFolder} or choose another name.");
+                + $"Close the programs using {pendingFolder.LeftFolder} or choose another name.");
         }
 
         // Never build a Feature on a folder that already exists, whoever made it: the new worktrees could overlap its files.
         var takenFolder = await CleanupFeatureFolderForNameAsync(
             workspaceId, name, onlyIfMarked: false, cancellationToken, checkOnly: true);
-        if (takenFolder is not null)
+        if (takenFolder.LeftFolder is not null)
         {
             return FailCreate(
                 "FeatureFolderExists",
-                $"The folder {takenFolder} already exists, so a Feature named '{name}' cannot be created. "
+                $"The folder {takenFolder.LeftFolder} already exists, so a Feature named '{name}' cannot be created. "
                 + "Choose another name, or move or delete that folder first.");
         }
 
@@ -701,7 +704,8 @@ public sealed partial class WorkspaceFeatureOperations(
                     // when the worktree has drifted to another branch or a detached commit.
                     var featureBranchName = row.IsDetached ? null : info.FeatureName;
                     var disk = await InspectWorktreeDiskStatusAsync(
-                        mainPath, row.WorktreePath, row.WorkspaceRepository?.DefaultBranchName, featureBranchName, cancellationToken);
+                        mainPath, row.WorktreePath, row.WorkspaceRepository?.DefaultBranchName, featureBranchName,
+                        row.WorkspaceRepository?.Role == WorkspaceRepositoryRole.Workspace ? RepositoryFoldersIn(row, rows) : null, cancellationToken);
                     // The changes come from the same inspection. A separate GetGitChangeStatus per repository ran
                     // git status a second time, on a machine where a git process costs over a second.
                     var live = FeatureWorktreeLiveStatus.From(disk);
@@ -710,7 +714,8 @@ public sealed partial class WorkspaceFeatureOperations(
                     // is itself Unknown (09 SB-2). Drift is judged against this, never against the
                     // cached database state, which can be stale.
                     var checkedOutBranch = disk.StatusUnknown ? null : disk.Branch;
-                    var isOffFeatureBranch = featureBranchName != null
+                    // Without a folder that git can read there is no current branch to compare.
+                    var isOffFeatureBranch = featureBranchName != null && !disk.StatusUnknown && disk.Exists && !disk.IsUnregisteredFolder
                         && !string.Equals(checkedOutBranch, featureBranchName, StringComparison.Ordinal);
 
                     var repositoryId = row.WorkspaceRepository?.RepositoryId;
@@ -734,6 +739,11 @@ public sealed partial class WorkspaceFeatureOperations(
                         HasUncommittedChanges = live.HasUncommittedChanges,
                         HasStagedChanges = live.HasStagedChanges,
                         HasConflicts = live.HasConflicts,
+                        WorkingTreeFingerprint = disk.WorkingTreeFingerprint,
+                        Changes = disk.Changes,
+                        DiscardUnavailableReason = disk.DiscardUnavailableReason,
+                        IsUnregisteredFolder = disk.IsUnregisteredFolder,
+                        IsRemovalLeftover = disk.IsRemovalLeftover,
                         LiveStatusEstablished = live.LiveStatusEstablished,
                         OutgoingCommits = disk.StatusUnknown ? null : disk.AheadOfUpstream,
                         HasUpstream = disk.HasUpstream == true,
@@ -855,6 +865,8 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             RemoveFeatureReport = run.Report,
             RemoveFeaturePendingDeletionFolder = run.PendingDeletionFolder,
+            RemoveFeatureKeptFolder = run.KeptFolder,
+            Warnings = run.KeptFolder is null ? null : [run.KeptFolder.Message],
             Outcome = run.Outcome,
         };
     }
@@ -903,18 +915,25 @@ public sealed partial class WorkspaceFeatureOperations(
     /// <summary>
     /// Deletes the folder of a Feature that no longer has worktrees (<c>{ManagedFeatureStorageRoot}\{featureName}</c>), or
     /// has the Worker mark it pending deletion while something still holds it. With <paramref name="onlyIfMarked"/>, only a
-    /// folder already marked pending deletion is touched. Returns the folder when it was left marked; null when it is gone,
-    /// was not ours to touch, the Workspace has no managed storage root, or the Worker could not be asked.
+    /// folder already marked pending deletion is touched. Returns the folder when it was left marked, and the folder with a
+    /// text for the person when it was kept or nobody knows; neither when it is gone, was not ours to touch, or the Workspace
+    /// has no managed storage root. With <paramref name="isFeatureGone"/> the text does not send the person back to it;
+    /// <paramref name="nextStep"/> says what comes after the person looked at a folder nobody knows.
+    /// <paramref name="removedWorktreePaths"/> are the worktrees whose removal the Worker confirmed in this run: it keeps any
+    /// other folder that is no longer connected to its repository, because that one may hold work.
     /// </summary>
-    private async Task<string?> CleanupFeatureFolderForNameAsync(
+    private async Task<(string? LeftFolder, KeptFeatureFolder? Kept)> CleanupFeatureFolderForNameAsync(
         int workspaceId,
         string? featureName,
         bool onlyIfMarked,
         CancellationToken cancellationToken,
-        bool checkOnly = false)
+        bool checkOnly = false,
+        IReadOnlyCollection<string>? removedWorktreePaths = null,
+        bool isFeatureGone = false,
+        string? nextStep = null)
     {
         if (string.IsNullOrWhiteSpace(featureName))
-            return null;
+            return default;
 
         string? storageRoot;
         string workspaceName;
@@ -930,12 +949,30 @@ public sealed partial class WorkspaceFeatureOperations(
 
         // Never touch the legacy drive-root location; GrayMoon only cleans folders under its managed storage root.
         if (string.IsNullOrWhiteSpace(storageRoot) || WorkerPath.IsLegacyWindowsDriveRootGraymoonPath(storageRoot))
-            return null;
+            return default;
 
         var featureRootPath = WorkerPath.Combine(storageRoot, featureName);
-        var outcome = await CleanupFeatureFolderAsync(storageRoot, featureRootPath, workspaceName, featureName, onlyIfMarked, cancellationToken, checkOnly);
-        return outcome == (checkOnly ? CleanupOutcomePresent : CleanupOutcomePendingDeletion) ? featureRootPath : null;
+        var (outcome, message, errorCode) = await CleanupFeatureFolderAsync(storageRoot, featureRootPath, workspaceName, featureName, onlyIfMarked, cancellationToken, checkOnly, removedWorktreePaths);
+        if (nextStep is not null && message is not null && errorCode == OperationReasonCodes.DisconnectedFolder)
+            message = WithNextStep(message, nextStep);
+        var said = outcome switch
+        {
+            CleanupOutcomeRefused => $"The Feature folder {featureRootPath} was kept. {message}",
+            null => $"Whether the Feature folder {featureRootPath} was deleted could not be checked. {WhyNoAnswer(message)}"
+                + (isFeatureGone ? " If it is still there, look at it and delete it yourself." : ""),
+            _ => null,
+        };
+        return (
+            outcome == (checkOnly ? CleanupOutcomePresent : CleanupOutcomePendingDeletion) ? featureRootPath : null,
+            said is null ? null : new KeptFeatureFolder(featureRootPath, said));
     }
+
+    /// <summary>
+    /// The reason in a text that also names something the person has to look at. The message corner leaves out a text that says
+    /// the Worker is not connected, because the Worker card says it, and what is named here would go with it.
+    /// </summary>
+    private static string WhyNoAnswer(string? error) =>
+        string.IsNullOrWhiteSpace(error) || MessageText.IsWorkerUnavailable(error) ? "The Worker did not answer." : $"{error.Trim().TrimEnd('.')}.";
 
     /// <summary>
     /// Asks the Worker to start a CodeGraph index for a Feature that just became Ready. Repair honors the definition
@@ -1073,6 +1110,7 @@ public sealed partial class WorkspaceFeatureOperations(
     {
         public string? Outcome { get; set; }
         public int RemainingFileCount { get; set; }
+        public string? ErrorCode { get; set; }
         public string? Message { get; set; }
     }
 
@@ -1088,19 +1126,22 @@ public sealed partial class WorkspaceFeatureOperations(
     private const string CleanupOutcomeRemoved = "Removed";
     private const string CleanupOutcomePendingDeletion = "PendingDeletion";
     private const string CleanupOutcomePresent = "Present";
+    private const string CleanupOutcomeRefused = "Refused";
 
     /// <summary>
     /// Asks the Worker to delete a Feature's leftover folder, or mark it pending deletion when files are still in use.
-    /// Returns the Worker's outcome name, or null when the Worker could not be asked (logged; never thrown).
+    /// Returns the Worker's outcome name with its reason, or null with the error when the Worker could not be asked (logged;
+    /// never thrown).
     /// </summary>
-    private async Task<string?> CleanupFeatureFolderAsync(
+    private async Task<(string? Outcome, string? Message, string? ErrorCode)> CleanupFeatureFolderAsync(
         string featureStorageRoot,
         string featureRootPath,
         string workspaceName,
         string featureName,
         bool onlyIfMarked,
         CancellationToken cancellationToken,
-        bool checkOnly = false)
+        bool checkOnly = false,
+        IReadOnlyCollection<string>? removedWorktreePaths = null)
     {
         try
         {
@@ -1114,7 +1155,8 @@ public sealed partial class WorkspaceFeatureOperations(
                     featureName,
                     retry = true,
                     onlyIfMarked,
-                    checkOnly
+                    checkOnly,
+                    removedWorktreePaths
                 },
                 cancellationToken);
             var result = response.Success
@@ -1125,28 +1167,33 @@ public sealed partial class WorkspaceFeatureOperations(
                 logger.LogWarning(
                     "CleanupFeatureFolder failed for {FeatureRootPath}: {Error}",
                     featureRootPath, FeatureOperationLog.Redact(response.Error));
-                return null;
+                return (null, FeatureOperationLog.Redact(response.Error), null);
             }
 
-            if (!checkOnly && result.Outcome != CleanupOutcomeRemoved)
+            if (result.Outcome == CleanupOutcomeRefused)
+            {
+                logger.LogWarning(
+                    "Feature folder {FeatureRootPath} was kept: {ErrorCode} {Message}", featureRootPath, result.ErrorCode, result.Message);
+            }
+            else if (!checkOnly && result.Outcome != CleanupOutcomeRemoved)
             {
                 logger.LogInformation(
                     "Feature folder {FeatureRootPath} left behind: {Outcome} ({Count} file(s)). {Message}",
                     featureRootPath, result.Outcome, result.RemainingFileCount, result.Message);
             }
 
-            return result.Outcome;
+            return (result.Outcome, result.Message, result.ErrorCode);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "CleanupFeatureFolder failed for {FeatureRootPath}", featureRootPath);
-            return null;
+            return (null, FeatureOperationLog.Redact(ex.Message), null);
         }
     }
 
     /// <summary>
-    /// Deletes this Feature context's WorkspaceProjects, their ProjectDependencies and its
-    /// WorkspaceFileLineStatuses. Caller guarantees <paramref name="featureContextId"/> is a Feature
+    /// Deletes this Feature context's WorkspaceProjects, their ProjectDependencies, its
+    /// WorkspaceFileLineStatuses and its branch histories. Caller guarantees <paramref name="featureContextId"/> is a Feature
     /// context, never the special Workspace context.
     /// </summary>
     private static async Task DeleteContextScopedProjectDataAsync(
@@ -1174,10 +1221,14 @@ public sealed partial class WorkspaceFeatureOperations(
         await db.WorkspaceFileLineStatuses
             .Where(s => s.WorkspaceFeatureContextId == featureContextId)
             .ExecuteDeleteAsync(cancellationToken);
+
+        await BranchHistoryRows.DeleteAsync(db, h => h.WorkspaceFeatureContextId == featureContextId, cancellationToken);
     }
 
     private static string? ComposeRemoveWarning(WorkspaceFeatureRepository row, FeatureWorktreeLiveStatus live, WorktreeDiskStatus disk)
     {
+        if (disk.IsUnregisteredFolder)
+            return disk.IsRemovalLeftover ? RemovalLeftoverMessage : UnregisteredFolderMessage;
         if (row.State == WorkspaceFeatureRepositoryState.NeedsRepair && !string.IsNullOrWhiteSpace(row.LastError))
             return row.LastError;
         if (disk.StatusUnknown)
@@ -1240,6 +1291,7 @@ public sealed partial class WorkspaceFeatureOperations(
         string? worktreePath,
         string? defaultBranch,
         string? featureBranch,
+        IReadOnlyList<string>? repositoryFolderPaths,
         CancellationToken cancellationToken)
     {
         const string unknownReason = "Could not check this repository. Make sure the Worker is running, then try again.";
@@ -1255,13 +1307,19 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             var response = await workerBridge.SendCommandAsync(
                 WorkerHubMethods.InspectWorktree,
-                new { mainRepositoryPath, worktreePath, defaultBranch, featureBranch },
+                // The fingerprint binds a discard the person authorizes to the changes this review saw.
+                new { mainRepositoryPath, worktreePath, defaultBranch, featureBranch, includeWorkingTreeFingerprint = true, repositoryFolderPaths },
                 cancellationToken);
             if (!response.Success)
                 return WorktreeDiskStatus.Unknown(unknownReason);
 
             var payload = WorkerResponseJson.DeserializeWorkerResponse<InspectWorktreeWorkerResponse>(response.Data);
-            if (payload is null || !string.IsNullOrWhiteSpace(payload.Error))
+            if (payload is { IsUnregisteredFolder: true })
+                return WorktreeDiskStatus.UnregisteredFolder(payload.IsRemovalLeftover == true);
+            // Registered, but its folder is empty, has lost its connection, or cannot be read: the Worker says which.
+            if (payload is { HasStatus: false, Exists: true, IsRegistered: true })
+                return WorktreeDiskStatus.Unknown($"Its worktree could not be read. {payload.Error!.Trim()}");
+            if (payload is not { HasStatus: true })
                 return WorktreeDiskStatus.Unknown(unknownReason);
 
             return WorktreeDiskStatus.Known(
@@ -1271,7 +1329,8 @@ public sealed partial class WorkspaceFeatureOperations(
                 payload.FeatureBranchHasUpstream, payload.FeatureBranchAheadOfUpstream,
                 payload.FeatureBranchSha,
                 payload.HeadSha, payload.StagedCount, payload.UnstagedCount, payload.UntrackedCount,
-                payload.ConflictCount, payload.HasOperationInProgress);
+                payload.ConflictCount, payload.HasOperationInProgress,
+                payload.WorkingTreeFingerprint, payload.Error, payload.Uncommitted, payload.IsFinished);
         }
         catch (Exception ex)
         {
@@ -1291,8 +1350,8 @@ public sealed partial class WorkspaceFeatureOperations(
 
         /// <summary>
         /// The changes of a worktree as its inspection read them. Established only when the Worker could read the
-        /// status. A conflicted file counts as changed and as staged too, and an unfinished merge, rebase or
-        /// cherry-pick counts as a conflict even with a clean working tree. Without the counts (only "dirty" is
+        /// status. A conflicted file counts as changed and as staged too, and an unfinished merge, rebase,
+        /// cherry-pick, revert or bisect counts as a conflict even with a clean working tree. Without the counts (only "dirty" is
         /// known) the work is reported as uncommitted.
         /// </summary>
         public static FeatureWorktreeLiveStatus From(WorktreeDiskStatus disk)
@@ -1375,6 +1434,11 @@ public sealed partial class WorkspaceFeatureOperations(
     private static string DescribeOperationFailure(Exception ex, string actionVerb) =>
         ex is OperationCanceledException ? $"{actionVerb} was cancelled." : DescribeFailureMessage(ex);
 
+    private static string DescribeRefusedStart(AdmissionRefusal? refusal) =>
+        refusal == AdmissionRefusal.ContextRemoving
+            ? AdmissionRefusals.ContextRemovingText
+            : "A Workspace structural operation is already running.";
+
     /// <summary>
     /// EF wraps the useful cause ("UNIQUE constraint failed: ...") behind "An error occurred while saving the entity
     /// changes", so surface the innermost message of a save failure instead of the generic wrapper.
@@ -1408,6 +1472,7 @@ public sealed partial class WorkspaceFeatureOperations(
         var tcs = new TaskCompletionSource<RepairFeatureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = operationLock.TryStartStructural(
             info.WorkspaceId,
+            featureContextId,
             "repair-feature",
             WorkspaceJobKeys.RepositoriesOverlayKey(info.WorkspaceId),
             "Repairing feature...",
@@ -1429,14 +1494,15 @@ public sealed partial class WorkspaceFeatureOperations(
                     throw;
                 }
             },
-            out var operation);
+            out var operation,
+            out var refusal);
 
         if (!started)
         {
             logger.LogInformation(
-                "Feature Repair refused because the Workspace is busy. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
-                info.WorkspaceId, info.FeatureName);
-            return new RepairFeatureResult(false, "A Workspace structural operation is already running.", []);
+                "Feature Repair refused: {Refusal}. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+                refusal, info.WorkspaceId, info.FeatureName);
+            return new RepairFeatureResult(false, DescribeRefusedStart(refusal), []);
         }
 
         var startedAt = logger.FeatureOperationStarted(
@@ -1478,6 +1544,7 @@ public sealed partial class WorkspaceFeatureOperations(
         var tcs = new TaskCompletionSource<RollbackFeatureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = operationLock.TryStartStructural(
             info.WorkspaceId,
+            featureContextId,
             "rollback-feature",
             WorkspaceJobKeys.RepositoriesOverlayKey(info.WorkspaceId),
             "Rolling back feature...",
@@ -1503,14 +1570,15 @@ public sealed partial class WorkspaceFeatureOperations(
                     throw;
                 }
             },
-            out var operation);
+            out var operation,
+            out var refusal);
 
         if (!started)
         {
             logger.LogInformation(
-                "Feature Rollback refused because the Workspace is busy. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
-                info.WorkspaceId, info.FeatureName);
-            return new RollbackFeatureResult(false, "A Workspace structural operation is already running.", []);
+                "Feature Rollback refused: {Refusal}. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+                refusal, info.WorkspaceId, info.FeatureName);
+            return new RollbackFeatureResult(false, DescribeRefusedStart(refusal), []);
         }
 
         var startedAt = logger.FeatureOperationStarted(
@@ -1531,6 +1599,9 @@ public sealed partial class WorkspaceFeatureOperations(
             throw;
         }
     }
+
+    private const string ReadinessNotKnownMessage =
+        "Whether its worktree is complete could not be checked. Make sure the Worker is running, then use Repair again.";
 
     private async Task<RepairFeatureResult> RepairFeatureCoreAsync(
         WorkspaceFeatureContextId featureContextId,
@@ -1562,13 +1633,39 @@ public sealed partial class WorkspaceFeatureOperations(
             .Where(r => r.State is WorkspaceFeatureRepositoryState.Pending or WorkspaceFeatureRepositoryState.NeedsRepair)
             .ToList();
 
-        foreach (var row in rows.Where(r => r.State == WorkspaceFeatureRepositoryState.Ready))
+        // A recorded Ready is no proof: the folder can have been deleted since. Only a finished worktree is skipped.
+        var readyRows = rows.Where(r => r.State == WorkspaceFeatureRepositoryState.Ready).ToList();
+        if (readyRows.Count > 0)
+            progress?.Report(new OperationProgress("Checking repositories..."));
+        using (var checkGate = new SemaphoreSlim(MaxParallel))
         {
-            var name = linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link)
-                ? link.Repository?.RepositoryName ?? ""
-                : "";
-            results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(name, FeatureRepositoryOperationOutcome.Skipped, "Already ready.")));
+            var checkedRows = await Task.WhenAll(readyRows.Select(async row =>
+            {
+                await checkGate.WaitAsync(cancellationToken);
+                try
+                {
+                    var mainPath = await pathResolver.GetRepositoryPathAsync(specialContextId, row.WorkspaceRepositoryId, cancellationToken);
+                    return (Row: row, Readiness: await WorktreeReadiness.AskAsync(workerBridge, logger, mainPath, row.WorktreePath, cancellationToken));
+                }
+                finally
+                {
+                    checkGate.Release();
+                }
+            }));
+            foreach (var (row, readiness) in checkedRows)
+            {
+                var name = linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link) ? link.Repository?.RepositoryName ?? "" : "";
+                if (readiness.State == WorktreeReadinessState.NotReady)
+                    retryRows.Add(row);
+                else if (readiness.State == WorktreeReadinessState.Ready)
+                    results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(name, FeatureRepositoryOperationOutcome.Skipped, "Already ready.")));
+                else
+                    results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(name, FeatureRepositoryOperationOutcome.Failed, ReadinessNotKnownMessage)));
+            }
         }
+
+        // The state of a repository that could not be checked is not a fact to record.
+        var notChecked = results.Where(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed).Select(r => r.WrId).ToHashSet();
 
         if (retryRows.Count > 0)
         {
@@ -1650,14 +1747,14 @@ public sealed partial class WorkspaceFeatureOperations(
             };
 
             // D10: a Pending/NeedsRepair Workspace-role root row is always retried alone, before any
-            // Source row; if it still fails, the Source rows are left untouched and the Feature stays NeedsRepair.
+            // Source row; if it still fails or could not be checked, the Source rows are left untouched.
             var rootRetryRow = retryRows.SingleOrDefault(r =>
                 linkByWrId[r.WorkspaceRepositoryId].Role == WorkspaceRepositoryRole.Workspace);
             var sourceRetryRows = retryRows.Where(r => r != rootRetryRow).ToList();
             if (rootRetryRow != null)
                 await retryRowAsync(rootRetryRow);
-            if (rootRetryRow == null || !results.Any(r =>
-                    r.WrId == rootRetryRow.WorkspaceRepositoryId && r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed))
+            if (!results.Any(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed
+                    && linkByWrId[r.WrId].Role == WorkspaceRepositoryRole.Workspace))
             {
                 await Task.WhenAll(sourceRetryRows.Select(retryRowAsync));
             }
@@ -1676,6 +1773,9 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             var firstError = ordered.First(r => r.Outcome == FeatureRepositoryOperationOutcome.Failed).Message
                 ?? "One or more worktrees failed to create.";
+            if (results.All(r => r.Result.Outcome != FeatureRepositoryOperationOutcome.Failed || notChecked.Contains(r.WrId)))
+                return new RepairFeatureResult(false, firstError, ordered);
+
             feature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
             feature.LastError = firstError;
             feature.UpdatedAt = DateTime.UtcNow;
@@ -1716,7 +1816,7 @@ public sealed partial class WorkspaceFeatureOperations(
         // Feature with many repositories. Ordered by WrId afterwards (ConcurrentBag has no ordering of
         // its own) so the result list is deterministic regardless of which repository's Worker call
         // happens to finish first.
-        var dirty = new ConcurrentBag<(int WrId, FeatureRepairRepositoryResult Result)>();
+        var dirty = new ConcurrentBag<(int WrId, bool IsFinished, FeatureRepairRepositoryResult Result)>();
         using (var gate = new SemaphoreSlim(MaxParallel))
         {
             var tasks = rows.Select(async row =>
@@ -1728,11 +1828,16 @@ public sealed partial class WorkspaceFeatureOperations(
                         ? link.Repository?.RepositoryName ?? ""
                         : "";
                     var mainPath = await pathResolver.GetRepositoryPathAsync(specialContextId, row.WorkspaceRepositoryId, cancellationToken);
-                    var disk = await InspectWorktreeDiskStatusAsync(mainPath, row.WorktreePath, null, null, cancellationToken);
+                    var disk = await InspectWorktreeDiskStatusAsync(
+                        mainPath, row.WorktreePath, null, null,
+                        link?.Role == WorkspaceRepositoryRole.Workspace ? RepositoryFoldersIn(row, rows) : null, cancellationToken);
                     if (!disk.StatusUnknown && disk.IsDirty == true)
                     {
-                        dirty.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(
-                            repoName, FeatureRepositoryOperationOutcome.Failed, "Has uncommitted changes.")));
+                        // Nothing in an unfinished folder can be committed or discarded, and its files cannot be told from a person's.
+                        var isFinished = disk.IsFinished != false;
+                        dirty.Add((row.WorkspaceRepositoryId, isFinished, new FeatureRepairRepositoryResult(
+                            repoName, FeatureRepositoryOperationOutcome.Failed,
+                            isFinished ? "Has uncommitted changes." : "Its folder was not finished. It can also hold changes of yours.")));
                     }
                 }
                 finally
@@ -1746,10 +1851,23 @@ public sealed partial class WorkspaceFeatureOperations(
         if (dirty.IsEmpty)
             return null;
 
+        List<string> reasons = [];
+        if (dirty.Any(d => d.IsFinished))
+            reasons.Add("One or more repositories have uncommitted changes. Commit or discard them before roll back.");
+        if (dirty.Any(d => !d.IsFinished))
+            reasons.Add("One or more folders were not finished. Use Repair, then roll back. If Repair fails, copy files you changed there to another place and use Remove.");
         return new RollbackFeatureResult(
             false,
-            "One or more repositories have uncommitted changes. Commit or discard them before roll back.",
+            string.Join(' ', reasons),
             dirty.OrderBy(d => d.WrId).Select(d => d.Result).ToList());
+    }
+
+    /// <summary>What the last read of the repository's branches recorded; Create records the branch it made.</summary>
+    private async Task<bool> HasRecordedLocalBranchAsync(int workspaceRepositoryId, string branchName, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.RepositoryBranches.AnyAsync(
+            b => b.WorkspaceRepositoryId == workspaceRepositoryId && b.BranchName == branchName && !b.IsRemote && !b.IsTag, cancellationToken);
     }
 
     private async Task<RollbackFeatureResult> RollbackFeatureCoreAsync(
@@ -1821,6 +1939,10 @@ public sealed partial class WorkspaceFeatureOperations(
             return result;
         }
 
+        string RepositoryNameOf(WorkspaceFeatureRepository row) =>
+            linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link) ? link.Repository?.RepositoryName ?? "" : "";
+
+        var removedWorktreePaths = new ConcurrentBag<string>();
         async Task<FeatureRepairRepositoryResult> RollbackRowAsync(WorkspaceFeatureRepository row, bool isRootRow)
         {
             var repoName = linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link)
@@ -1832,23 +1954,41 @@ public sealed partial class WorkspaceFeatureOperations(
                 WorkerHubMethods.ListGitWorktrees,
                 new { mainRepositoryPath = mainPath },
                 cancellationToken);
-            GitWorktreeInfo? registered = null;
-            string? primaryBranch = null;
-            if (listResp.Success && listResp.Data != null)
+            // Only a list that was read says that the worktree is not registered. Without one the Feature stays: its record is
+            // the only thing that still knows the worktree and its branch.
+            var worktrees = listResp.Success && listResp.Data != null
+                ? WorkerResponseJson.DeserializeWorkerResponse<ListWorktreesWorkerResponse>(listResp.Data)?.Worktrees
+                : null;
+            if (worktrees is null)
             {
-                var payload = WorkerResponseJson.DeserializeWorkerResponse<ListWorktreesWorkerResponse>(listResp.Data);
-                var worktrees = payload?.Worktrees ?? [];
-                registered = worktrees.FirstOrDefault(wt =>
-                    WorkspaceFeatureReconciler.PathsEqualNormalized(wt.WorktreePath, row.WorktreePath));
-                primaryBranch = worktrees
-                    .FirstOrDefault(wt => WorkspaceFeatureReconciler.PathsEqualNormalized(wt.WorktreePath, mainPath))
-                    ?.BranchName;
+                var unread = $"Whether its worktree is still there could not be checked, so it was kept. {WhyNoAnswer(listResp.Error)} Roll back again.";
+                logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, unread);
+                return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Failed, unread));
             }
+
+            var registered = worktrees.FirstOrDefault(wt =>
+                WorkspaceFeatureReconciler.PathsEqualNormalized(wt.WorktreePath, row.WorktreePath));
+            var primaryBranch = worktrees
+                .FirstOrDefault(wt => WorkspaceFeatureReconciler.PathsEqualNormalized(wt.WorktreePath, mainPath))
+                ?.BranchName;
+            var branchName = FeatureBranchPolicy.ExpectedBranch(featureName, row.PinnedTag, row.IsReferenceSnapshot);
+            var skipBranch =
+                string.IsNullOrWhiteSpace(branchName)
+                || (!string.IsNullOrWhiteSpace(link?.DefaultBranchName)
+                    && branchName.Equals(link.DefaultBranchName.Trim(), StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(primaryBranch)
+                    && branchName.Equals(primaryBranch.Trim(), StringComparison.OrdinalIgnoreCase));
 
             FeatureRepairRepositoryResult result;
             if (registered is null)
             {
-                result = new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Skipped, "Worktree not registered.");
+                // An earlier roll back whose answer was lost removed the worktree and did not come to the branch.
+                var isBranchLeft = !skipBranch && await HasRecordedLocalBranchAsync(row.WorkspaceRepositoryId, branchName!, cancellationToken);
+                result = isBranchLeft
+                    ? new FeatureRepairRepositoryResult(
+                        repoName, FeatureRepositoryOperationOutcome.Skipped,
+                        $"The worktree was already gone. Its local branch '{branchName}' was not deleted. Delete it yourself if you no longer need it.") { KeptBranch = branchName }
+                    : new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Skipped, "Worktree not registered.");
             }
             else
             {
@@ -1859,33 +1999,34 @@ public sealed partial class WorkspaceFeatureOperations(
                         mainRepositoryPath = mainPath,
                         worktreePath = row.WorktreePath,
                         force = false,
-                        featureRootPath = isRootRow ? null : featureRootPath,
-                        featureStorageRoot = isRootRow ? null : featureStorageRoot,
-                        unlock = false
+                        featureRootPath,
+                        featureStorageRoot,
+                        unlock = false,
+                        repositoryFolderPaths = isRootRow ? RepositoryFoldersIn(row, rows) : null
                     },
                     cancellationToken);
                 if (!removeResp.Success)
                 {
-                    logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, removeResp.Error ?? "RemoveGitWorktree failed.");
-                    return Finish(new FeatureRepairRepositoryResult(
-                        repoName, FeatureRepositoryOperationOutcome.Failed, removeResp.Error ?? "RemoveGitWorktree failed."));
+                    var refusal = removeResp.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<RemoveGitWorktreeResult>(removeResp.Data);
+                    var why = FirstNonBlank(refusal?.ErrorMessage, removeResp.Error) ?? "RemoveGitWorktree failed.";
+                    if (NeedsWorkInTheFolder(refusal?.ErrorCode))
+                        why = WithNextStep(why, ThenRollBackAgain);
+                    logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
+                    return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Failed, why));
                 }
 
-                var branchName = FeatureBranchPolicy.ExpectedBranch(featureName, row.PinnedTag, row.IsReferenceSnapshot);
-                var defaultBranch = linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var branchLink)
-                    ? branchLink.DefaultBranchName
-                    : null;
-                var skipBranch =
-                    string.IsNullOrWhiteSpace(branchName)
-                    || (!string.IsNullOrWhiteSpace(defaultBranch)
-                        && branchName.Equals(defaultBranch.Trim(), StringComparison.OrdinalIgnoreCase))
-                    || (!string.IsNullOrWhiteSpace(primaryBranch)
-                        && branchName.Equals(primaryBranch.Trim(), StringComparison.OrdinalIgnoreCase));
+                removedWorktreePaths.Add(row.WorktreePath);
 
                 if (!skipBranch
-                    && !string.IsNullOrWhiteSpace(workspaceRoot)
-                    && !string.IsNullOrWhiteSpace(workspaceFolderName)
-                    && !string.IsNullOrWhiteSpace(repoName))
+                    && (string.IsNullOrWhiteSpace(workspaceRoot) || string.IsNullOrWhiteSpace(workspaceFolderName) || string.IsNullOrWhiteSpace(repoName)))
+                {
+                    var why = $"Its local branch '{branchName}' was not deleted, because the folder of the Workspace could not be determined. "
+                        + "Delete it yourself if you no longer need it.";
+                    logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
+                    return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Succeeded, why) { KeptBranch = branchName });
+                }
+
+                if (!skipBranch)
                 {
                     var deleteLocal = await workerBridge.SendCommandAsync(
                         "DeleteBranch",
@@ -1901,13 +2042,14 @@ public sealed partial class WorkspaceFeatureOperations(
                             skipHooks = true
                         },
                         cancellationToken);
-                    if (!deleteLocal.Success)
+                    var kept = deleteLocal.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<DeleteBranchWorkerResult>(deleteLocal.Data);
+                    if (!deleteLocal.Success && kept?.FailureKind != "NotFound")
                     {
-                        logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, deleteLocal.Error ?? "Local branch kept (could not delete).");
-                        return Finish(new FeatureRepairRepositoryResult(
-                            repoName,
-                            FeatureRepositoryOperationOutcome.Succeeded,
-                            deleteLocal.Error ?? "Local branch kept (could not delete)."));
+                        var why = kept is null
+                            ? $"Whether its local branch '{branchName}' was deleted could not be checked. {WhyNoAnswer(deleteLocal.Error)}"
+                            : $"Its local branch '{branchName}' was kept. {FirstNonBlank(kept.ErrorMessage, deleteLocal.Error)}".TrimEnd();
+                        logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
+                        return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Succeeded, why) { KeptBranch = branchName });
                     }
 
                     await RemovePersistedBranchAsync(row.WorkspaceRepositoryId, branchName!, isRemote: false, cancellationToken);
@@ -1953,6 +2095,10 @@ public sealed partial class WorkspaceFeatureOperations(
                     : "";
                 results.Add(Finish(new FeatureRepairRepositoryResult(rootRepoName, FeatureRepositoryOperationOutcome.Skipped, rootKeptMessage)));
             }
+            else if (await FindFolderThatKeepsTheRootAsync(sourceRows, RepositoryNameOf, CheckAndRollBackAgain, specialContextId, cancellationToken) is { } kept)
+            {
+                results.Add(Finish(new FeatureRepairRepositoryResult(RepositoryNameOf(rootRow), FeatureRepositoryOperationOutcome.Failed, kept.Message)));
+            }
             else
             {
                 results.Add(await RollbackRowAsync(rootRow, true));
@@ -1996,8 +2142,8 @@ public sealed partial class WorkspaceFeatureOperations(
         // root behind and block the next Create of the same name with FeatureFolderExists. Ask for the same cleanup
         // Remove uses: delete the folder, or mark it pending deletion so Create can finish it later (review
         // 2026-11-10, finding 19). Never fails the roll back: the helper logs and returns null on any Worker problem.
-        var pendingDeletionFolder = await CleanupFeatureFolderForNameAsync(
-            info.WorkspaceId, info.FeatureName, onlyIfMarked: false, cancellationToken);
+        var (pendingDeletionFolder, keptFolder) = await CleanupFeatureFolderForNameAsync(
+            info.WorkspaceId, info.FeatureName, onlyIfMarked: false, cancellationToken, removedWorktreePaths: removedWorktreePaths, isFeatureGone: true);
         if (pendingDeletionFolder is not null)
         {
             logger.LogInformation(
@@ -2005,7 +2151,7 @@ public sealed partial class WorkspaceFeatureOperations(
                 info.WorkspaceId, featureName, pendingDeletionFolder);
         }
 
-        return new RollbackFeatureResult(true, null, results);
+        return new RollbackFeatureResult(true, null, results) { KeptFolder = keptFolder };
     }
 
     /// <summary>Physical identity of a project row for seeding; a row with no usable path (legacy) keeps its own id as identity.</summary>

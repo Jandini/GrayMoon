@@ -1,4 +1,5 @@
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Ui;
 using Microsoft.AspNetCore.Components.Web;
 
 namespace GrayMoon.App.Components.Pages;
@@ -111,6 +112,12 @@ public sealed partial class WorkspaceActions
     {
         if (pairs.Count == 0 || isRerunningAll) return;
 
+        // The person can choose another context meanwhile. What was confirmed goes on; its rows are not on the page any more.
+        var generation = _contextBinding.Generation;
+        var place = _selectedFeatureName is { } feature ? $"Feature {feature}" : "the Workspace";
+        var about = _selectedFeatureName is null ? $"Workspace {workspace?.Name}" : place;
+        var stop = _bulkCts.Token;
+
         Logger.LogInformation(
             "GHA {Operation} requested: WorkspaceId={WorkspaceId} scope={Scope} count={Count}",
             logName,
@@ -124,55 +131,48 @@ public sealed partial class WorkspaceActions
         isRerunningAll = true;
         await InvokeAsync(StateHasChanged);
 
-        IReadOnlyList<(WorkspaceActionRow Row, WorkflowActionLine Line)> failed = [];
-        var interrupted = false;
-        try
-        {
-            failed = await InvokeBulkAsync(
-                pairs,
-                async (row, line) =>
-                {
-                    var actionEntry = BuildActionEntry(row, line);
-                    Logger.LogInformation(
-                        "GHA {Operation}: invoking {Owner}/{Repo} branch={Branch} workflow={WorkflowName} WorkflowId={WorkflowId} RunId={RunId}",
-                        logName,
-                        actionEntry.Owner,
-                        actionEntry.RepositoryName,
-                        actionEntry.HeadBranch,
-                        actionEntry.WorkflowName,
-                        actionEntry.WorkflowId,
-                        actionEntry.RunId);
-                    await invoke(actionEntry);
-                },
-                MaxConcurrency,
-                (pair, ex) => Logger.LogError(ex,
-                    "GHA {Operation} item failed: WorkspaceId={WorkspaceId} {Owner}/{Repo} WorkflowId={WorkflowId} RunId={RunId}",
+        IReadOnlyList<(WorkspaceActionRow Row, WorkflowActionLine Line)> failed;
+        // The page was left before every workflow was reached.
+        int notStarted;
+        (failed, notStarted) = await InvokeBulkAsync(
+            pairs,
+            async (row, line) =>
+            {
+                var actionEntry = BuildActionEntry(row, line);
+                Logger.LogInformation(
+                    "GHA {Operation}: invoking {Owner}/{Repo} branch={Branch} workflow={WorkflowName} WorkflowId={WorkflowId} RunId={RunId}",
                     logName,
-                    WorkspaceId,
-                    pair.Row.Repo.OrgName,
-                    pair.Row.Repo.RepositoryName,
-                    pair.Line.Action?.WorkflowId,
-                    pair.Line.Action?.RunId),
-                async () =>
-                {
-                    Interlocked.Increment(ref _rerunCompleted);
-                    if (!_disposed)
-                        await InvokeAsync(StateHasChanged);
-                },
-                _cts.Token);
-
-            Logger.LogInformation(
-                "GHA {Operation} finished (API phase): WorkspaceId={WorkspaceId} attempted={Count} failed={Failed}",
+                    actionEntry.Owner,
+                    actionEntry.RepositoryName,
+                    actionEntry.HeadBranch,
+                    actionEntry.WorkflowName,
+                    actionEntry.WorkflowId,
+                    actionEntry.RunId);
+                await invoke(actionEntry);
+            },
+            MaxConcurrency,
+            (pair, ex) => Logger.LogError(ex,
+                "GHA {Operation} item failed: WorkspaceId={WorkspaceId} {Owner}/{Repo} WorkflowId={WorkflowId} RunId={RunId}",
                 logName,
                 WorkspaceId,
-                pairs.Count,
-                failed.Count);
-        }
-        catch (OperationCanceledException)
-        {
-            // The page was disposed, or a refresh replaced the token, before every workflow was reached.
-            interrupted = true;
-        }
+                pair.Row.Repo.OrgName,
+                pair.Row.Repo.RepositoryName,
+                pair.Line.Action?.WorkflowId,
+                pair.Line.Action?.RunId),
+            async () =>
+            {
+                Interlocked.Increment(ref _rerunCompleted);
+                if (!_disposed)
+                    await InvokeAsync(StateHasChanged);
+            },
+            stop);
+
+        Logger.LogInformation(
+            "GHA {Operation} finished (API phase): WorkspaceId={WorkspaceId} attempted={Count} failed={Failed}",
+            logName,
+            WorkspaceId,
+            pairs.Count,
+            failed.Count);
 
         // The overlay stays up until GitHub lists the runs, so the grid shows them running (and the live
         // monitoring starts) when it closes. Abort ends only this wait; what was started keeps running.
@@ -180,7 +180,7 @@ public sealed partial class WorkspaceActions
         var waitAborted = false;
         try
         {
-            if (!interrupted && !_disposed)
+            if (notStarted == 0 && _contextBinding.IsCurrent(generation, _disposed))
             {
                 var started = pairs.Where(pair => !failed.Contains(pair)).Select(pair => StartedRun.From(pair.Row, pair.Line)).ToList();
                 if (started.Count > 0)
@@ -201,7 +201,7 @@ public sealed partial class WorkspaceActions
                         _bulkWaitCts = null;
                     }
 
-                    if (!_disposed)
+                    if (_contextBinding.IsCurrent(generation, _disposed))
                         FollowUpStartedRuns(started, waitUntilStopped);
                     if (waitUntilStopped)
                         notListed = 0; // a run that is still stopping stays visible as running in the grid
@@ -218,11 +218,26 @@ public sealed partial class WorkspaceActions
             isRerunningAll = false;
         }
 
+        // Nobody sees the rows with their errors any more, so the message corner says it on whatever is shown now.
+        if (!_contextBinding.IsCurrent(generation, _disposed) && (failed.Count > 0 || notStarted > 0))
+        {
+            var lines = failed.Select(pair => new CornerLine(pair.Row.Repo.RepositoryName ?? "Repository", pair.Row.ErrorMessage)).Distinct().ToList();
+            if (notStarted > 0)
+                lines.Insert(0, new CornerLine($"{notStarted} of {pairs.Count} {(pairs.Count == 1 ? "workflow was" : "workflows were")} not started, because the page was left."));
+            Corner.Post(new CornerResult(
+                $"actions:{logName}:{WorkspaceId}:{about}", failed.Count > 0 ? MessageSeverity.Error : MessageSeverity.Warning,
+                $"{logName} did not finish", string.IsNullOrEmpty(scope) ? about : $"{scope} of {about}", lines, DateTime.UtcNow));
+            if (!_disposed)
+                StateHasChanged();
+            return;
+        }
+
         if (_disposed) return;
 
-        if (interrupted)
-            ToastService.ShowError($"{verb} workflows was interrupted. Refresh to see what was started.");
-        else if (failed.Count > 0)
+        if (!_contextBinding.IsCurrent(generation, _disposed))
+            scope = string.IsNullOrEmpty(scope) ? place : $"{scope} of {place}";
+
+        if (failed.Count > 0)
             ToastService.ShowError(BulkOutcomeMessage(doneVerb, pairs.Count, failed.Select(pair => pair.Row.Repo.RepositoryName).ToList(), scope, waitAborted ? 0 : notListed));
         else
             ToastService.Show(BulkOutcomeMessage(doneVerb, pairs.Count, [], scope, waitAborted ? 0 : notListed));
@@ -318,7 +333,7 @@ public sealed partial class WorkspaceActions
         var token = _cts.Token;
         if (!waitUntilStopped)
         {
-            foreach (var row in started.Where(run => !IsRunPickedUp(run)).Select(run => run.Row).Distinct())
+            foreach (var row in RowsToFollow(started))
                 _ = TryRefreshUntilAnyWorkflowRunningAsync(row, token);
         }
 
@@ -326,11 +341,16 @@ public sealed partial class WorkspaceActions
             EnsureAutoPollRunning();
     }
 
+    /// <summary>The rows whose run GitHub has not listed yet. A row that is not shown any more is not asked for.</summary>
+    private IEnumerable<WorkspaceActionRow> RowsToFollow(IReadOnlyList<StartedRun> started) =>
+        started.Where(run => rows.Contains(run.Row) && !IsRunPickedUp(run)).Select(run => run.Row).Distinct().ToList();
+
     /// <summary>
     /// Calls <paramref name="invoke"/> for each workflow, at most <paramref name="maxConcurrency"/> at a time. A
-    /// workflow that throws gets its error on the repository row and is returned; it never stops the others.
+    /// workflow that throws gets its error on the repository row and is returned; it never stops the others. When
+    /// <paramref name="cancellationToken"/> ends it, those that were not reached are counted and what had begun is waited for.
     /// </summary>
-    internal static async Task<IReadOnlyList<(WorkspaceActionRow Row, WorkflowActionLine Line)>> InvokeBulkAsync(
+    internal static async Task<(IReadOnlyList<(WorkspaceActionRow Row, WorkflowActionLine Line)> Failed, int NotStarted)> InvokeBulkAsync(
         IReadOnlyList<(WorkspaceActionRow Row, WorkflowActionLine Line)> pairs,
         Func<WorkspaceActionRow, WorkflowActionLine, Task> invoke,
         int maxConcurrency,
@@ -339,10 +359,28 @@ public sealed partial class WorkspaceActions
         CancellationToken cancellationToken = default)
     {
         var failed = new List<(WorkspaceActionRow Row, WorkflowActionLine Line)>();
+        var notStarted = 0;
         using var semaphore = new SemaphoreSlim(maxConcurrency, maxConcurrency);
         var tasks = pairs.Select(async pair =>
         {
-            await semaphore.WaitAsync(cancellationToken);
+            try
+            {
+                await semaphore.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref notStarted);
+                return;
+            }
+
+            // A place that gets free in the moment of the cancellation can still go to one that waits.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                semaphore.Release();
+                Interlocked.Increment(ref notStarted);
+                return;
+            }
+
             try
             {
                 await invoke(pair.Row, pair.Line);
@@ -365,7 +403,7 @@ public sealed partial class WorkspaceActions
         // WhenAll completes only when every item has, so a cancelled wait never leaves an item using the disposed semaphore.
         await Task.WhenAll(tasks);
 
-        return pairs.Where(pair => failed.Contains(pair)).ToList();
+        return (pairs.Where(pair => failed.Contains(pair)).ToList(), notStarted);
     }
 
     /// <summary>The closing toast of a bulk action, for example "Started 7 of 8 workflows in Level 2. Failed: Api.".</summary>

@@ -1,0 +1,32 @@
+[
+  {
+    "path": "shop/src/Cart.cs",
+    "language": "csharp",
+    "nodeCount": 5,
+    "size": 122
+  },
+  {
+    "path": "shop/src/Empty.cs",
+    "language": "csharp",
+    "nodeCount": 1,
+    "size": 11
+  },
+  {
+    "path": "shop/src/My Shop & Co.cs",
+    "language": "csharp",
+    "nodeCount": 4,
+    "size": 62
+  },
+  {
+    "path": "shop/src/Order.cs",
+    "language": "csharp",
+    "nodeCount": 4,
+    "size": 87
+  },
+  {
+    "path": "shop/src/Zone.cs",
+    "language": "csharp",
+    "nodeCount": 2,
+    "size": 22
+  }
+]

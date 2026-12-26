@@ -7,8 +7,8 @@ namespace GrayMoon.Application;
 public sealed record UnattendedReturnToDefaultResult(bool Completed, string? AbortReason)
 {
     /// <summary>
-    /// For a completed return: one sentence per repository whose remote or local branch could not be deleted. The
-    /// repository is on the default branch; the caller reports these as a warning, never silently.
+    /// One sentence per repository whose remote or local branch could not be deleted. The repository is on the default
+    /// branch, also when another one failed; the caller reports these as a warning, never silently.
     /// </summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 

@@ -102,6 +102,27 @@ public sealed class DiscardWorkspaceRootCommandTests : IDisposable
         Assert.True(File.Exists(Path.Combine(RootPath, "README.md")));
     }
 
+    /// <summary>Without the setting git reports both.</summary>
+    [Theory]
+    [InlineData("status.showUntrackedFiles no", "notes.txt")]
+    [InlineData("diff.ignoreSubmodules all", "lib")]
+    public async Task Local_changes_that_the_configuration_hides_keep_the_folder(string setting, string name)
+    {
+        var remote = await CloneIntoRootAsync();
+        var pointer = GitConfigTestSupport.Git(RootPath, "rev-parse HEAD").Trim();
+        GitConfigTestSupport.Git(RootPath, $"update-index --add --cacheinfo 160000,{pointer},lib");
+        GitConfigTestSupport.Git(RootPath, "-c user.name=t -c user.email=t@example.com commit -q -m submodule");
+        GitConfigTestSupport.Git(RootPath, $"config {setting}");
+        var path = Path.Combine(RootPath, name);
+        File.WriteAllText(path, "mine\n");
+
+        var response = await _discard.ExecuteAsync(Request(remote));
+
+        Assert.False(response.Removed);
+        Assert.Equal(DiscardWorkspaceRootCommand.LocalChangesReason, response.Reason);
+        Assert.Equal("mine\n", File.ReadAllText(path));
+    }
+
     [Fact]
     public async Task A_different_repository_keeps_the_folder()
     {

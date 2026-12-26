@@ -1,10 +1,12 @@
 @page "/workspaces/{WorkspaceId:int}/changes"
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Components.Ai
+@using GrayMoon.App.Components.BranchActivity
 @using GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Components.Modals
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Components.Features
+@using GrayMoon.App.Services.BranchActivity
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
 
@@ -19,25 +21,85 @@
                            SelectedContextId="_selectedContextId"
                            SelectedContextIdChanged="OnSelectedContextChangedAsync"
                            IsContextSwitchDisabled="@IsOwnPageJobRunning"
-                           FilterQuery="@_filterQuery"
-                           FilterQueryChanged="OnFilterChanged"
-                           IsFilterDisabled="@(_view == null)"
-                           OnRefresh="ManualRefreshAsync"
-                           OnPreviousChange="NavigatePreviousChangeAsync"
-                           OnNextChange="NavigateNextChangeAsync"
-                           IsChangeNavDisabled="@(!CanWalkChanges)"
-                           IsScanRunning="@(IsScanRunning && ChangedRepositoryCount > 0)"
+                           ShownView="_mode.View"
+                           UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
+                           HasUncommittedChanges="@(_mode.Changes == WorkingChangesState.Changed)"
+                           OnToggleActivity="ToggleModeAsync"
+                           Moment="_moment"
+                           MomentSummary="_momentSummary"
+                           OnWorkingChanges="ShowWorkingChangesAsync"
+                           FilterQuery="@SearchText"
+                           FilterQueryChanged="OnSearchTextChanged"
+                           OnFilterKeyDown="OnSearchKeyDownAsync"
+                           ActivityMatches="_activityMatches"
+                           FocusFilter="@(!_hasViewChanged)"
+                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null))"
+                           OnRefresh="RefreshAsync"
+                           OnPreviousChange="GoToPreviousChangeAsync"
+                           OnNextChange="GoToNextChangeAsync"
+                           IsChangeNavDisabled="@(!_mode.IsHistorical && !CanWalkChanges)"
+                           IsScanRunning="@IsScanRunning"
+                           IsScanStatusShown="@(IsScanRunning && !IsEmptyBodyShown)"
                            ScanStatusText="@ScanStatus"
                            OnAbortScan="AbortScan" />
     </div>
 
     <div class="grid-page-body">
     <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" OnChanged="StateHasChanged" />
-    @if (_errorMessage != null)
+    @if (_errorMessage != null && (!IsMapKept || _missingWorkspaceIdReported))
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
     }
-    @if (_view == null)
+    else if (_errorMessage != null || _hasActivityFailed)
+    {
+        <div class="gm-strips">
+            @if (_errorMessage != null)
+            {
+                <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
+            }
+            @if (_hasActivityFailed)
+            {
+                <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." Strip="true">
+                    <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
+                </Callout>
+            }
+        </div>
+    }
+    @if (IsMapKept && _modeContext is { } activityContext)
+    {
+        <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
+            @if (_historyCheckFailed)
+            {
+                <div class="gm-strips">
+                    <Callout Severity="MessageSeverity.Error" Title="The histories could not be checked." Text="The map shows what was stored before. The log has the reason." Strip="true">
+                        <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="CheckHistoriesAsync">Try again</button></Actions>
+                    </Callout>
+                </div>
+            }
+            <BranchActivityView @ref="_activityView"
+                                WorkspaceId="activityContext.WorkspaceId"
+                                ContextId="activityContext.ContextId"
+                                IsShown="IsActivityShown"
+                                SearchText="@_activitySearch"
+                                OnSearchChanged="OnActivityMatchesChanged"
+                                OnSearchRequested="FocusSearchAsync"
+                                OnUsed="UseMap"
+                                OnReviewRequested="ReviewMomentAsync" />
+        </div>
+    }
+    @if (_moment is { } moment)
+    {
+        <HistoricalChangesView @ref="_historicalView"
+                               Moment="moment"
+                               Comparison="_comparison"
+                               ComparisonChanged="ChangeComparisonAsync"
+                               SummaryChanged="OnMomentSummaryChanged"
+                               FilterQuery="@_historicalFilter"
+                               InitialFile="_momentFile"
+                               IsNoLongerOnBranch="_isMomentGone"
+                               OnBackToActivity="BackToActivityAsync" />
+    }
+    else if (_view == null || !IsWorkingShown)
     {
         @* Loading: the BackgroundJobOverlay (mounted in MainLayout) shows LoadingOverlay for the initial-load job. *@
     }
@@ -52,7 +114,7 @@
                 </div>
                 <div class="git-changes-empty__label">@(ScanStatus ?? "Refreshing repositories...")</div>
                 <button type="button"
-                        class="btn btn-outline-secondary btn-sm git-changes-empty__refresh"
+                        class="btn btn-outline-secondary btn-sm git-changes-empty__abort"
                         @onclick="AbortScan">
                     Abort
                 </button>
@@ -64,11 +126,6 @@
                 {
                     <div class="git-changes-empty__label">No changes</div>
                 }
-                <button type="button"
-                        class="btn btn-outline-secondary git-changes-empty__refresh"
-                        @onclick="ManualRefreshAsync">
-                    Refresh
-                </button>
             }
         </div>
     }
@@ -254,7 +311,7 @@
                 }
                 else
                 {
-                    @if (_isDiffLoading)
+                    @if (IsDiffLoading)
                     {
                         <div class="git-changes-diff-placeholder text-muted">Loading diff…</div>
                     }
@@ -397,6 +454,7 @@
                             <div class="git-diff-markdown-loading text-muted">Loading document…</div>
                         }
                         <MarkdownDiffViewer @ref="_markdownViewerRef"
+                                            IsolateDiagrams="false"
                                             FileName="@System.IO.Path.GetFileName(MarkdownPreviewFilePath)"
                                             FilePath="@MarkdownPreviewFilePath"
                                             SideLabel="@MarkdownSideLabel"

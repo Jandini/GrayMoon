@@ -38,4 +38,12 @@ public sealed class CleanupFeatureFolderRequest : IWorkspaceNamedRequest
     /// </summary>
     [JsonPropertyName("checkOnly")]
     public bool CheckOnly { get; set; }
+
+    /// <summary>
+    /// The worktree folders of this Feature whose removal the Worker has confirmed (absolute paths), with the Feature folder
+    /// itself when the Workspace repository had its worktree there. Files are deleted only in one of these, in a folder
+    /// with a pending-delete marker, or when they are GrayMoon's own; anything else may be work and is refused.
+    /// </summary>
+    [JsonPropertyName("removedWorktreePaths")]
+    public List<string>? RemovedWorktreePaths { get; set; }
 }

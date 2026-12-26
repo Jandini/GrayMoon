@@ -23,17 +23,24 @@ public sealed class RequestPathValidationConventionTests
         ["StageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["UnstageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["GetGitFileDiffRequest.Path"] = "Validated in GitCliRepositoryGitChangesService before any git or file call.",
+        ["GetGitRevisionFileDiffRequest.Path"] = "Validated in GitRevisionReader before any object is read.",
+        ["GetGitRevisionFileDiffRequest.OriginalPath"] = "Validated in GitRevisionReader before any object is read.",
+        ["GetGitRevisionTreeRequest.FolderPath"] = "Validated in GitRevisionReader before any object is read.",
+        ["GetGitRevisionFileRequest.Path"] = "Validated in GitRevisionReader before any object is read.",
 
         // Absolute machine paths, not paths inside a repository, so the repository validator does not apply.
         ["CreateGitWorktreeRequest.MainRepositoryPath"] = "Absolute path of the main clone; GitWorktreeService checks it.",
         ["CreateGitWorktreeRequest.WorktreePath"] = "Absolute path of the worktree to create; GitWorktreeService checks it.",
         ["InspectWorktreeRequest.MainRepositoryPath"] = "Absolute path of the main clone; read only.",
         ["InspectWorktreeRequest.WorktreePath"] = "Absolute path of a worktree; read only.",
+        ["InspectWorktreeRequest.RepositoryFolderPaths"] = "Absolute folders; GitWorktreeService refuses one outside the worktree and only compares names with the others.",
         ["ListGitWorktreesRequest.MainRepositoryPath"] = "Absolute path of the main clone; read only.",
         ["RemoveGitWorktreeRequest.MainRepositoryPath"] = "Absolute path of the main clone; GitWorktreeService checks it.",
         ["RemoveGitWorktreeRequest.WorktreePath"] = "Absolute path of the worktree; GitWorktreeService checks the residue path before deleting.",
         ["RemoveGitWorktreeRequest.FeatureRootPath"] = "Absolute Feature root; GitWorktreeService checks the residue path before deleting.",
+        ["RemoveGitWorktreeRequest.RepositoryFolderPaths"] = "Absolute folders; GitWorktreeService refuses one outside the worktree and only looks at the others.",
         ["CleanupFeatureFolderRequest.FeatureRootPath"] = "Absolute Feature root; FeatureFolderCleaner has its own containment checks.",
+        ["CleanupFeatureFolderRequest.RemovedWorktreePaths"] = "Absolute worktree folders; never opened, FeatureFolderCleaner only compares them with the folders it found itself.",
         ["ValidatePathRequest.Path"] = "The command exists to test an arbitrary absolute path the user typed.",
     };
 

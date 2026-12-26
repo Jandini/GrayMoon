@@ -55,6 +55,46 @@ public sealed class WorkspaceDetachOperationsTests
         await fixture.AssertNoWorkspaceAsync();
     }
 
+    [Fact]
+    public async Task Remove_takes_the_branch_histories_of_the_workspace_along_and_leaves_those_of_another_one()
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        var elsewhere = await fixture.Seed.AddWorkspaceAsync("elsewhere");
+        await using (var db = new AppDbContext(fixture.Seed.Options))
+        {
+            var repositoryId = await db.Repositories.Select(r => r.RepositoryId).FirstAsync();
+            db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink { WorkspaceId = elsewhere.WorkspaceId, RepositoryId = repositoryId });
+            await db.SaveChangesAsync();
+            foreach (var workspaceId in new[] { workspace.WorkspaceId, elsewhere.WorkspaceId })
+            {
+                var context = await db.WorkspaceFeatureContexts.FirstOrDefaultAsync(c => c.WorkspaceId == workspaceId)
+                    ?? db.WorkspaceFeatureContexts.Add(new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Workspace, CreatedAt = DateTime.UtcNow }).Entity;
+                foreach (var link in await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).ToListAsync())
+                {
+                    db.WorkspaceGitContextCommits.Add(new WorkspaceGitContextCommit
+                    {
+                        Sha = new string('a', 40),
+                        History = new WorkspaceGitContextBranchHistory { WorkspaceFeatureContext = context, WorkspaceRepository = link },
+                        Files = [new WorkspaceGitContextCommitFile { Path = $"{workspaceId}" }],
+                    });
+                }
+            }
+
+            await db.SaveChangesAsync();
+            Assert.Equal(4, await db.WorkspaceGitContextBranchHistories.CountAsync());
+        }
+
+        fixture.Bridge.Handler = (command, args) => DetachScript.Answer(command, args);
+        var result = await fixture.Operations.RemoveWorkspaceAsync(workspace.WorkspaceId);
+
+        Assert.True(result.Success, result.Error);
+        await using var read = new AppDbContext(fixture.Seed.Options);
+        Assert.Equal([$"{elsewhere.WorkspaceId}"], await read.WorkspaceGitContextCommitFiles.Select(f => f.Path).ToListAsync());
+        Assert.Equal(1, await read.WorkspaceGitContextCommits.CountAsync());
+        Assert.Equal([elsewhere.WorkspaceId], await read.WorkspaceGitContextBranchHistories.Select(h => h.WorkspaceFeatureContext!.WorkspaceId).ToListAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

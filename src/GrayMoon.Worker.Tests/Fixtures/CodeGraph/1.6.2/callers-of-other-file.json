@@ -1,0 +1,79 @@
+{
+  "symbol": "Total",
+  "targets": [
+    {
+      "name": "Total",
+      "kind": "method",
+      "filePath": "shop/src/Cart.cs",
+      "startLine": 5,
+      "id": "method:42ba318e427358cf6681f2726920c223",
+      "qualifiedName": "Shop::Cart::Total",
+      "language": "csharp"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "file": "shop/src/Order.cs",
+  "filteredOut": true,
+  "note": "no definition of \"Total\" matches file \"shop/src/Order.cs\" \u2014 showing all definitions instead.",
+  "definitions": [
+    {
+      "definition": {
+        "name": "Total",
+        "kind": "method",
+        "filePath": "shop/src/Cart.cs",
+        "startLine": 5,
+        "id": "method:42ba318e427358cf6681f2726920c223",
+        "qualifiedName": "Shop::Cart::Total",
+        "language": "csharp"
+      },
+      "roots": [
+        "method:42ba318e427358cf6681f2726920c223"
+      ],
+      "callers": [
+        {
+          "id": "method:0fd2350b6838f969579891115632441e",
+          "name": "Pay",
+          "kind": "method",
+          "filePath": "shop/src/Order.cs",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "source": "method:0fd2350b6838f969579891115632441e",
+          "target": "method:42ba318e427358cf6681f2726920c223",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "instance-method",
+            "refName": "cart.Total"
+          },
+          "line": 5,
+          "column": 33,
+          "provenance": null
+        }
+      ],
+      "total": 1,
+      "limit": 200,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "Pay",
+      "kind": "method",
+      "filePath": "shop/src/Order.cs",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ]
+    }
+  ],
+  "total": 1,
+  "limit": 200,
+  "truncated": false
+}

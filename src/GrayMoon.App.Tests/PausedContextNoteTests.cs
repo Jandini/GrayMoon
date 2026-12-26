@@ -93,7 +93,7 @@ public sealed class PausedContextNoteTests
     public async Task Documents_refresh_of_a_paused_feature_reports_no_error()
     {
         var operations = new WorkspaceDocumentsOperations(
-            new FakeWorkerBridge(), null!, null!, null!, new PausedScanner(), NullLogger<WorkspaceDocumentsOperations>.Instance);
+            new FakeWorkerBridge(), null!, null!, null!, new PausedScanner(), null!, NullLogger<WorkspaceDocumentsOperations>.Instance);
 
         Assert.Null(await operations.RefreshGitStatusAsync(1, Shown, CancellationToken.None));
     }

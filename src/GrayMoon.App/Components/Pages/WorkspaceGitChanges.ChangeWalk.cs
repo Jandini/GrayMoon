@@ -29,7 +29,7 @@ public sealed partial class WorkspaceGitChanges
     private WeakReference<List<GitChangesTreeRow>>? _walkableFilesCache;
 
     private bool CanWalkChanges =>
-        !_isDiffLoading
+        !IsDiffLoading
         && !_changeWalkBusy
         && (_selectedRow is { Kind: GitChangesTreeRowKind.File }
             || _rows.Any(r => r.Kind == GitChangesTreeRowKind.File)
@@ -42,7 +42,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task NavigateChangeAsync(bool forward)
     {
-        if (_disposed || !CanWalkChanges)
+        if (_disposed || !CanWalkChanges || !IsTreeOfShownContext)
         {
             return;
         }
@@ -91,8 +91,10 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task WalkToAdjacentFileAsync(bool forward)
     {
+        var contextId = _treeContextId;
         var files = await GetWalkableFilesAsync();
-        if (files.Count == 0)
+        // The page can show another context by now, and these are not its files.
+        if (files.Count == 0 || contextId != _selectedContextId || !IsTreeOfShownContext)
         {
             return;
         }
@@ -143,7 +145,7 @@ public sealed partial class WorkspaceGitChanges
             return cached;
         }
 
-        if (_selectedContextId is not WorkspaceFeatureContextId ctxId)
+        if (_treeContextId is not { } ctxId)
         {
             return [];
         }
@@ -151,6 +153,11 @@ public sealed partial class WorkspaceGitChanges
         // Paged read of the matching entries for walk order only (non-matching rows are never materialised),
         // not retained as the circuit tree inventory.
         var rows = await CollectWalkableFilesFromSearchAsync();
+        if (_treeContextId != ctxId)
+        {
+            return [];
+        }
+
         var ordered = new List<GitChangesTreeRow>(FileOrdering.Order(rows));
         _walkableFilesCache = new WeakReference<List<GitChangesTreeRow>>(ordered);
         return ordered;
@@ -160,7 +167,12 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task SelectWalkedFileAsync(GitChangesTreeRow row, DiffLanding landing)
     {
+        var contextId = _treeContextId;
         await EnsureAncestorsExpandedAsync(row.FilePath!, row.WorkspaceRepositoryId, row.IsStagedSection);
+        if (contextId != _selectedContextId || !IsTreeOfShownContext)
+        {
+            return;
+        }
 
         // Prefer the row instance the tree is rendering so the selection highlight and scroll target match.
         var target = FindFileRow(row.WorkspaceRepositoryId, row.FilePath!, row.IsStagedSection) ?? row;

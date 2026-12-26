@@ -3,6 +3,7 @@
 @inject IWorkspaceFeatureOperations FeatureOperations
 @inject IFeatureRemovalDeparture Departure
 @inject NavigationManager Navigation
+@inject MessageCornerService Corner
 @inject ILogger<RemoveFeatureModal> Logger
 @implements IDisposable
 
@@ -39,7 +40,7 @@
                         else if (_summary is { Success: true } summary)
                         {
                             <p class="mb-2">@RemoveFeatureQuickDialog.Headline(summary)</p>
-                            <p class="text-muted small mb-2">@RemoveFeatureQuickDialog.SafetyText</p>
+                            <p class="text-muted small mb-2">@RemoveFeatureQuickDialog.SafetyText @RemoveFeatureQuickDialog.IgnoredFilesNote</p>
                             @if (RemoveFeatureQuickDialog.RecordedChangesText(summary) is { } recordedChanges)
                             {
                                 <p class="text-muted small mb-2">@recordedChanges</p>
@@ -126,6 +127,7 @@
                                 </p>
                             }
                         }
+                        <p class="text-muted small mb-2">@(ShowDiscardCheckbox ? UncommittedChanges.IgnoredFilesNotListedNote : UncommittedChanges.IgnoredFilesNote)</p>
                         @if (ShowDeleteLocalBranchesCheckbox)
                         {
                             <div class="form-check mb-1">
@@ -156,23 +158,39 @@
                         {
                             <Callout Severity="MessageSeverity.Warning" Text="Could not check pull requests. GitHub may be offline or rate limited." Class="mb-3" />
                         }
+                        @if (UndiscardableRepositories.Count > 0)
+                        {
+                            <Callout Severity="MessageSeverity.Warning" Title="These folders are kept, because their uncommitted changes cannot be discarded:" Class="mb-3">
+                                <ul class="list-unstyled mb-0">
+                                    @foreach (var repo in UndiscardableRepositories)
+                                    {
+                                        <li>@repo.RepositoryName: @repo.DiscardUnavailableReason</li>
+                                    }
+                                </ul>
+                            </Callout>
+                        }
                         @if (!AnyRepoStatusUnknown && (ShowDiscardCheckbox || ShowForceCheckbox))
                         {
+                            @if (ShowDiscardCheckbox)
+                            {
+                                @if (DirtyRepositories.Any(r => r.Changes is not { PathCount: 0 }))
+                                {
+                                    <p class="mb-1 fw-semibold">Uncommitted changes that would be deleted:</p>
+                                }
+                                @foreach (var repo in DirtyRepositories)
+                                {
+                                    <RemoveFeatureChanges @key="repo" RepositoryName="@repo.RepositoryName" Changes="@repo.Changes" />
+                                }
+                            }
                             <Callout Severity="MessageSeverity.Warning" Title="Some work in this Feature hasn't been safely saved yet." Text="Removing it now permanently deletes that work (see above). Confirm below to continue anyway." Class="mb-3" />
                             @if (ShowDiscardCheckbox)
                             {
-                                <div class="form-check mb-1">
+                                <div class="form-check mb-2">
                                     <input class="form-check-input" type="checkbox" id="allow-discard" @bind="_allowDiscard" disabled="@_analyzing" />
                                     <label class="form-check-label" for="allow-discard">
-                                        Permanently discard uncommitted changes in @DirtyRepositories.Count repositor@(DirtyRepositories.Count == 1 ? "y" : "ies")
+                                        Permanently discard uncommitted changes in @DirtyRepositories.Count repositor@(DirtyRepositories.Count == 1 ? "y" : "ies")@NotListedText
                                     </label>
                                 </div>
-                                <ul class="list-unstyled mb-2 ms-4">
-                                    @foreach (var repo in DirtyRepositories)
-                                    {
-                                        <li class="text-muted small">@repo.RepositoryName</li>
-                                    }
-                                </ul>
                             }
                             @if (ShowForceCheckbox)
                             {
@@ -259,6 +277,10 @@
     private bool _allowUnlock;
     private bool _deleteLocalBranches = true;
     private bool _deleteRemoteBranches;
+    /// <summary>The Feature the dialog shows; null while it is closed. The details and the consents belong to it.</summary>
+    private int? _shownFor;
+    /// <summary>The Features whose confirmed removal has no answer yet. The dialog can show another one meanwhile, and this one again.</summary>
+    private readonly HashSet<int> _confirming = [];
     private int? _analyzedFor;
     private int? _appliedInitialPlanFor;
     private string? _featureName;
@@ -282,6 +304,7 @@
                 return true;
             if (repo.RemoteBranchOutcome is RemoveFeatureRemoteBranchOutcome.Failed
                 or RemoveFeatureRemoteBranchOutcome.RefusedLease
+                or RemoveFeatureRemoteBranchOutcome.PushedAfterReview
                 or RemoveFeatureRemoteBranchOutcome.Kept)
                 return true;
             if (!string.IsNullOrWhiteSpace(repo.KeptBranchName))
@@ -309,6 +332,8 @@
 
             if (repo.RemoteBranchOutcome == RemoveFeatureRemoteBranchOutcome.Kept)
                 warnings.Add($"{repo.RepositoryName}: remote Feature branch kept.");
+            else if (repo.RemoteBranchOutcome == RemoveFeatureRemoteBranchOutcome.PushedAfterReview)
+                warnings.Add($"{repo.RepositoryName}: {repo.RemoteBranchMessage}");
             else if (repo.RemoteBranchOutcome == RemoveFeatureRemoteBranchOutcome.RefusedLease)
                 warnings.Add($"{repo.RepositoryName}: remote branch kept (tip no longer matches this Feature). {repo.RemoteBranchMessage}".TrimEnd());
             else if (repo.RemoteBranchOutcome == RemoveFeatureRemoteBranchOutcome.Failed)
@@ -326,9 +351,13 @@
     /// <summary>True when the Worker could not confirm disk state for one or more repositories. Remove is disabled in that case.</summary>
     private bool AnyRepoStatusUnknown => _plan?.Repositories.Any(r => r.WorktreeStatusUnknown) == true;
 
-    /// <summary>Repositories with uncommitted, staged or conflicting changes (D3). Drives the discard checkbox.</summary>
+    /// <summary>Repositories with uncommitted, staged or conflicting changes (D3) the review could read. Drives the discard checkbox.</summary>
     private IReadOnlyList<RemoveFeatureRepositoryPlan> DirtyRepositories =>
-        _plan?.Repositories.Where(IsRepositoryDirty).ToList() ?? [];
+        _plan?.Repositories.Where(r => IsRepositoryDirty(r) && r.CanDiscard).ToList() ?? [];
+
+    /// <summary>Repositories whose changes the review could not read: no consent covers them, so the removal keeps them.</summary>
+    private IReadOnlyList<RemoveFeatureRepositoryPlan> UndiscardableRepositories =>
+        _plan?.Repositories.Where(r => IsRepositoryDirty(r) && !r.CanDiscard).ToList() ?? [];
 
     /// <summary>Shown only when at least one repository is actually dirty (D3, fixes U-17).</summary>
     private bool ShowDiscardCheckbox => DirtyRepositories.Count > 0;
@@ -491,7 +520,8 @@
     /// request state, so a Feature can be PR-Completed and still have this kind of pending work; in
     /// that case the headline must not call removal "safe" (fixes the Completed+dirty contradiction).
     /// </summary>
-    private bool HasUnsavedWork => ShowDiscardCheckbox || ShowForceCheckbox;
+    private bool HasUnsavedWork => ShowDiscardCheckbox || ShowForceCheckbox || UndiscardableRepositories.Count > 0
+        || _plan?.Repositories.Any(r => r is { IsUnregisteredFolder: true, IsRemovalLeftover: false }) == true;
 
     private bool UseNeutralStatusText =>
         _plan?.Classification == RemoveFeatureClassification.Completed && !HasUnsavedWork;
@@ -508,6 +538,7 @@
     /// </summary>
     private bool CanConfirm =>
         !_analyzing
+        && _shownFor is { } shown && !_confirming.Contains(shown)
         && (_plan is null
             ? _summary is { Success: true }
             : CanRemove(AnyRepoStatusUnknown, ShowDiscardCheckbox, _allowDiscard, ShowForceCheckbox, _allowForce, ShowUnlockCheckbox, _allowUnlock));
@@ -661,13 +692,13 @@
             parts.Add("The Feature branch is already gone; nothing to delete.");
         }
 
-        if (repo.WorktreeStatusUnknown)
+        if (repo.WorktreeStatusUnknown || repo.IsUnregisteredFolder)
         {
             // The trailing Warning check below already adds the explanation for this repository.
         }
         else if (!repo.WorktreeExists)
         {
-            parts.Add("Folder is already missing on disk");
+            parts.Add($"Folder is already missing on disk; {UncommittedChanges.StagedInMissingFolderGoWith} Git's entry for it");
         }
         else if (!repo.LiveStatusEstablished)
         {
@@ -676,7 +707,7 @@
         else
         {
             if (repo.HasConflicts)
-                parts.Add("Has unresolved conflicts");
+                parts.Add("Has conflicts or an unfinished merge, rebase, revert or bisect");
             if (repo.HasStagedChanges)
                 parts.Add("Has staged changes");
             if (repo.HasUncommittedChanges)
@@ -715,6 +746,13 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        var shown = IsVisible ? FeatureContextId?.Value : null;
+        if (_shownFor != shown)
+        {
+            ResetDialogState();
+            _shownFor = shown;
+        }
+
         if (!IsVisible || FeatureContextId is null)
             return;
 
@@ -726,6 +764,8 @@
         if (InitialPlan is not null
             && _appliedInitialPlanFor != FeatureContextId.Value.Value)
         {
+            CancelLoad();
+            _analyzing = false;
             ApplyPlan(InitialPlan);
             _appliedInitialPlanFor = FeatureContextId.Value.Value;
             return;
@@ -835,7 +875,12 @@
         previous?.Dispose();
     }
 
-    public void Dispose() => CancelLoad();
+    public void Dispose()
+    {
+        CancelLoad();
+        // Nothing is shown any more: what a confirmed removal still answers goes to the message corner.
+        _shownFor = null;
+    }
 
     /// <summary>
     /// Loads the Feature name for the title subtitle, same source as <see cref="FeatureStatusPanel"/>.
@@ -877,13 +922,16 @@
     /// </summary>
     private async Task RemoveAsync()
     {
-        if (FeatureContextId is null || !CanConfirm)
+        if (FeatureContextId is not { } contextId || !CanConfirm)
             return;
         _error = null;
+        var featureName = _featureName ?? _summary?.FeatureName;
+        _confirming.Add(contextId.Value);
+        Corner.Remove(NotRemovedKey(contextId));
         try
         {
             var leave = await Departure.ConfirmAsync(
-                FeatureContextId.Value,
+                contextId,
                 new RemoveFeatureOptions
                 {
                     AllowDiscardUncommitted = _allowDiscard,
@@ -897,18 +945,46 @@
                 Navigation.Uri);
             if (!leave.Started)
             {
-                _error = leave.Error;
+                ShowNotRemoved(contextId, featureName, leave.Error);
                 return;
             }
 
-            ResetDialogState();
+            if (_shownFor == contextId.Value)
+                ResetDialogState();
             await OnRemoved.InvokeAsync(leave);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Remove Feature could not be confirmed");
-            _error = ex.Message;
+            ShowNotRemoved(contextId, featureName, ex.Message);
         }
+        finally
+        {
+            _confirming.Remove(contextId.Value);
+        }
+    }
+
+    private static string NotRemovedKey(WorkspaceFeatureContextId contextId) => $"feature-not-removed:{contextId.Value}";
+
+    /// <summary>The consent also covers files that no list above it names, so it says for how many repositories.</summary>
+    private string NotListedText => DirtyRepositories.Count(r => r.Changes is null) is > 0 and var count
+        ? $" (the files of {count} are not known)"
+        : "";
+
+    /// <summary>
+    /// The answer to a removal the person confirmed. The dialog can be closed or show another Feature by then: the answer is
+    /// not about that one, so it goes to the message corner with the name of its own.
+    /// </summary>
+    private void ShowNotRemoved(WorkspaceFeatureContextId contextId, string? featureName, string? why)
+    {
+        if (_shownFor == contextId.Value)
+        {
+            _error = why;
+            return;
+        }
+
+        Corner.Post(new CornerResult(
+            NotRemovedKey(contextId), MessageSeverity.Error, $"Remove Feature {featureName}".TrimEnd(), why, [], DateTime.UtcNow));
     }
 
     private void ResetDialogState()

@@ -92,7 +92,11 @@ public sealed class SyncCommandHandlerTests
         var link = await ctx.ReadLinkAsync();
         Assert.Equal(RepoSyncStatus.InSync, link.SyncStatus);
 
-        Assert.Contains(ctx.Broadcasts, b => b.Method == "RepositoryError");
+        // It names its context: the page may show another one.
+        var error = Assert.Single(ctx.Broadcasts, b => b.Method == "RepositoryError").Args;
+        Assert.Equal(4, error.Length);
+        Assert.Equal((ctx.WorkspaceId, ctx.RepositoryId, "fetch failed"), (error[0], error[2], error[3]));
+        Assert.IsType<int>(error[1]);
     }
 
     [Fact]
@@ -161,7 +165,8 @@ public sealed class SyncCommandHandlerTests
 
         Assert.Contains(ctx.Broadcasts, b => b.Method == "RepositorySynced");
         Assert.Contains(ctx.Broadcasts, b => b.Method == "WorkspaceSynced");
-        Assert.DoesNotContain(ctx.Broadcasts, b => b.Method == "RepositoryError");
+        // It went well: the page drops the error of an earlier sync.
+        Assert.Equal((ctx.WorkspaceId, ctx.RepositoryId, ""), Assert.Single(ctx.Broadcasts, b => b.Method == "RepositoryError").Args is [var workspace, int, var repository, var message] ? (workspace, repository, message) : default);
     }
 
     [Fact]

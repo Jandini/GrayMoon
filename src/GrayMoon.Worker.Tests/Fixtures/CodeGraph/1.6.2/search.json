@@ -1,0 +1,86 @@
+[
+  {
+    "node": {
+      "id": "class:3a031e47e8719b2e3cc81f460c394c43",
+      "kind": "class",
+      "name": "Cart",
+      "qualifiedName": "Shop::Cart",
+      "filePath": "shop/src/Cart.cs",
+      "language": "csharp",
+      "startLine": 3,
+      "endLine": 8,
+      "startColumn": 0,
+      "endColumn": 1,
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275137
+    },
+    "score": 103.16779797766863
+  },
+  {
+    "node": {
+      "id": "file:shop/src/Cart.cs",
+      "kind": "file",
+      "name": "Cart.cs",
+      "qualifiedName": "shop/src/Cart.cs",
+      "filePath": "shop/src/Cart.cs",
+      "language": "csharp",
+      "startLine": 1,
+      "endLine": 9,
+      "startColumn": 0,
+      "endColumn": 0,
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275137
+    },
+    "score": 42.107246527626415
+  },
+  {
+    "node": {
+      "id": "method:42ba318e427358cf6681f2726920c223",
+      "kind": "method",
+      "name": "Total",
+      "qualifiedName": "Shop::Cart::Total",
+      "filePath": "shop/src/Cart.cs",
+      "language": "csharp",
+      "startLine": 5,
+      "endLine": 5,
+      "startColumn": 4,
+      "endColumn": 35,
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275137
+    },
+    "score": 24.859137181760993
+  },
+  {
+    "node": {
+      "id": "method:1d5c81bffc8733833dd59b68b37d768a",
+      "kind": "method",
+      "name": "Price",
+      "qualifiedName": "Shop::Cart::Price",
+      "filePath": "shop/src/Cart.cs",
+      "language": "csharp",
+      "startLine": 7,
+      "endLine": 7,
+      "startColumn": 4,
+      "endColumn": 45,
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275137
+    },
+    "score": 24.859137181760993
+  }
+]

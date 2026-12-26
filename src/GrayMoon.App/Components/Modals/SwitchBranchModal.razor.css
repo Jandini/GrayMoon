@@ -61,6 +61,11 @@
     margin-left: 0.2em;
 }
 
+/* The question what a removal deletes needs more than four rows: the list grows into the free height, and is never smaller than before. */
+.branch-list.branch-list--asks {
+    max-height: max(10.3rem, calc(var(--modal-vh) - 22rem));
+}
+
 .branch-delete-confirm {
     border-bottom: 1px solid var(--border-color);
     background-color: rgba(220, 53, 69, 0.08);

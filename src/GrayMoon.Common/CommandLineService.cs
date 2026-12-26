@@ -42,7 +42,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         ReportAmbient(new CommandLineStreamEvent(WorkerCommandStreamKind.CommandLine, $"$ {fileName} {LogSafe.ForLog(arguments)}"));
 
         var suppressStreamLogging = ShouldSuppressStreamLogging(fileName, arguments);
-        var suppressOverlayStdout = IsGitStatusCommand(fileName, arguments);
+        var suppressOverlayStdout = IsGitDataCommand(fileName, arguments);
         var stderrStreamKind = streamStderrAsStdout ? WorkerCommandStreamKind.Stdout : WorkerCommandStreamKind.Stderr;
 
         var startInfo = new ProcessStartInfo
@@ -148,7 +148,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         ReportAmbient(new CommandLineStreamEvent(WorkerCommandStreamKind.CommandLine, $"$ {fileName} {loggedArguments}"));
 
         var suppressStreamLogging = ShouldSuppressStreamLogging(fileName, arguments);
-        var suppressOverlayStdout = IsGitStatusCommand(fileName, arguments);
+        var suppressOverlayStdout = IsGitDataCommand(fileName, arguments);
         var stderrStreamKind = streamStderrAsStdout ? WorkerCommandStreamKind.Stdout : WorkerCommandStreamKind.Stderr;
 
         var startInfo = new ProcessStartInfo
@@ -548,6 +548,9 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' '))
             return true;
 
+        if (IsListingForParser(subcommandAndRest))
+            return true;
+
         if (!subcommandAndRest.StartsWith("show ", StringComparison.Ordinal))
             return false;
 
@@ -564,8 +567,11 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return false;
 
         var subcommand = arguments[subIdx];
-        if (string.Equals(subcommand, "diff", StringComparison.Ordinal)
-            || string.Equals(subcommand, "status", StringComparison.Ordinal))
+        if (subcommand is "diff" or "diff-tree" or "status")
+            return true;
+
+        // NUL-delimited output is data for a parser: commits with every path they changed, or every file of the repository.
+        if (subcommand is "log" or "ls-files" && arguments.Contains("-z"))
             return true;
 
         if (!string.Equals(subcommand, "show", StringComparison.Ordinal))
@@ -585,9 +591,10 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
     /// format) is not useful to a human reading the live overlay terminal, and Git Changes may run it for
     /// every repository in a workspace during a single refresh - so its stdout is kept out of the overlay
     /// entirely, not just out of the DEBUG log. The command-line echo (what was scanned) still shows;
-    /// only the raw payload is hidden. stderr is never suppressed here so scan errors stay visible.
+    /// only the raw payload is hidden. The same goes for <c>git ls-files -z</c>, which names every file of a repository in one
+    /// line; without <c>-z</c> it is a list a person can read, and shown. stderr is never suppressed here so scan errors stay visible.
     /// </summary>
-    private static bool IsGitStatusCommand(string fileName, string arguments)
+    private static bool IsGitDataCommand(string fileName, string arguments)
     {
         if (!string.Equals(fileName, "git", StringComparison.OrdinalIgnoreCase))
             return false;
@@ -595,17 +602,21 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         if (!TryGetGitSubcommand(arguments, out var subcommandAndRest))
             return false;
 
-        return subcommandAndRest.StartsWith("status", StringComparison.Ordinal)
-            && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' ');
+        return (subcommandAndRest.StartsWith("status", StringComparison.Ordinal)
+                && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' '))
+            || IsListingForParser(subcommandAndRest);
     }
 
-    private static bool IsGitStatusCommand(string fileName, IReadOnlyList<string> arguments)
+    private static bool IsListingForParser(string subcommandAndRest)
+        => subcommandAndRest.Split(' ') is ["ls-files", .. var rest] && rest.Contains("-z");
+
+    private static bool IsGitDataCommand(string fileName, IReadOnlyList<string> arguments)
     {
         if (!string.Equals(fileName, "git", StringComparison.OrdinalIgnoreCase))
             return false;
 
         var subIdx = FindGitSubcommandIndex(arguments);
-        return subIdx >= 0 && string.Equals(arguments[subIdx], "status", StringComparison.Ordinal);
+        return subIdx >= 0 && (arguments[subIdx] == "status" || (arguments[subIdx] == "ls-files" && arguments.Contains("-z")));
     }
 
     /// <summary>

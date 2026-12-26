@@ -1,0 +1,78 @@
+{
+  "symbol": "Total",
+  "targets": [
+    {
+      "name": "Total",
+      "kind": "method",
+      "filePath": "shop/src/Cart.cs",
+      "startLine": 5,
+      "id": "method:42ba318e427358cf6681f2726920c223",
+      "qualifiedName": "Shop::Cart::Total",
+      "language": "csharp"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "file": "shop/src/Cart.cs",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "Total",
+        "kind": "method",
+        "filePath": "shop/src/Cart.cs",
+        "startLine": 5,
+        "id": "method:42ba318e427358cf6681f2726920c223",
+        "qualifiedName": "Shop::Cart::Total",
+        "language": "csharp"
+      },
+      "roots": [
+        "method:42ba318e427358cf6681f2726920c223"
+      ],
+      "callees": [
+        {
+          "id": "method:1d5c81bffc8733833dd59b68b37d768a",
+          "name": "Price",
+          "kind": "method",
+          "filePath": "shop/src/Cart.cs",
+          "startLine": 7,
+          "relationships": [
+            "calls"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "source": "method:42ba318e427358cf6681f2726920c223",
+          "target": "method:1d5c81bffc8733833dd59b68b37d768a",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "Price"
+          },
+          "line": 5,
+          "column": 26,
+          "provenance": null
+        }
+      ],
+      "total": 1,
+      "limit": 200,
+      "truncated": false
+    }
+  ],
+  "callees": [
+    {
+      "name": "Price",
+      "kind": "method",
+      "filePath": "shop/src/Cart.cs",
+      "startLine": 7,
+      "relationships": [
+        "calls"
+      ]
+    }
+  ],
+  "total": 1,
+  "limit": 200,
+  "truncated": false
+}

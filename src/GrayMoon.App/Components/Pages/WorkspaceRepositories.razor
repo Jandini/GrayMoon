@@ -21,7 +21,7 @@
                                     SelectedContextId="_selectedContextId"
                                     IsFeatureContext="_isFeatureContext"
                                     IsReadOnlyContext="_isReadOnlyContext"
-                                    OnSelectedContextChanged="OnSelectedContextChangedAsync"
+                                    OnSelectedContextChanged="TakeStoredContextAsync"
                                     OnRequestRemoveFeature="OnRequestRemoveFeatureFromSelectorAsync"
                                     OnRemoveFeature="OnRemoveFeatureAsync"
                                     RepositoriesCount="@(_headerState?.TotalCount ?? 0)"
@@ -83,10 +83,10 @@
                             OnContinueRemoval="OnRequestRemoveFeatureFromSelectorAsync"
                             OnRequestRemove="OnRequestRemoveFeatureFromSelectorAsync"
                             OnChanged="OnFeatureStatusChangedAsync" />
-        <GitHubSsoBanners WorkspaceId="WorkspaceId" GitFailures="repositorySso" />
+        <GitHubSsoBanners WorkspaceId="WorkspaceId" GitFailures="ShownErrors?.Sso" />
         @* Page states: one-line strips above the grid (css/messages.css). Blocking ones (Repair) have no Dismiss; only
            the informational drift strip can be dismissed. Update / Push results are in the bottom-right corner. *@
-        @if (_isReadOnlyContext || ShowManifestDriftBanner || errorMessage != null || UngroupedLevelErrorMessage != null)
+        @if (_isReadOnlyContext || ShowManifestDriftBanner || PageErrorText != null || UngroupedLevelErrorMessage != null)
         {
             <div class="gm-strips">
                 @if (_isReadOnlyContext)
@@ -106,9 +106,9 @@
                         </Actions>
                     </Callout>
                 }
-                @if (errorMessage != null)
+                @if (PageErrorText != null)
                 {
-                    <Callout Severity="MessageSeverity.Error" Strip="true" Text="@errorMessage" />
+                    <Callout Severity="MessageSeverity.Error" Strip="true" Text="@PageErrorText" />
                 }
                 @if (UngroupedLevelErrorMessage != null)
                 {
@@ -354,6 +354,7 @@
 <BranchModal IsVisible="@_branchModal.IsVisible"
                    WorkspaceName="@(workspace?.Name)"
                    WorkspaceId="@WorkspaceId"
+                   ContextId="@_selectedContextId"
                    HasTaggedRepos="@hasTaggedRepos"
                    HasReferenceRepos="@hasReferenceRepos"
                    IsBusy="@IsJobRunning"
@@ -374,6 +375,7 @@
                    WorkspaceRepositoryId="@_switchBranchModal.WorkspaceRepositoryId"
                    ViewingContextId="@_selectedContextId"
                    IsFeatureContext="@_isFeatureContext"
+                   ContextName="@ShownContextName"
                    FeatureBranchName="@GetSwitchBranchModalFeatureBranchName()"
                    PinnedTag="@GetSwitchBranchModalPinnedTag()"
                    IsReference="@(TryGetLink(_switchBranchModal.RepositoryId)?.IsReference ?? false)"
@@ -531,6 +533,7 @@
 <PrepareWorkspaceModal IsVisible="@_prepareWorkspaceModal.IsVisible"
                  WorkspaceName="@_prepareWorkspaceModal.WorkspaceName"
                  WorkspaceId="@WorkspaceId"
+                 ContextId="@_selectedContextId"
                  CommonBranchNames="@_prepareWorkspaceModal.CommonBranchNames"
                  DefaultDisplayText="@_prepareWorkspaceModal.DefaultDisplayText"
                  HasTaggedRepos="@hasTaggedRepos"

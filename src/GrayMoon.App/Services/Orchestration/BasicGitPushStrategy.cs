@@ -39,6 +39,7 @@ public sealed class BasicGitPushStrategy(WorkspacePushService workspacePushServi
             progress,
             onRepoError,
             onAppSideComplete: null,
+            onRepoPushed: run.OnRepositoryPushed,
             cancellationToken: cancellationToken);
     }
 }

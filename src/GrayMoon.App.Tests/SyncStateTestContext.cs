@@ -111,6 +111,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddScoped<IWorkspaceExternalWorktreeOperations, WorkspaceExternalWorktreeOperations>();
         services.AddSingleton<WorkerConnectionTracker>();
         services.AddSingleton<FeatureFinalizationCoordinator>();
+        services.AddSingleton<HostInfoCache>();
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
         services.AddSingleton<WorkspaceOperationRunner>();
         services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());

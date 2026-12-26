@@ -21,7 +21,9 @@ public sealed class RemoveGitWorktreeCommand(IGitWorktreeService worktreeService
             featureRootPath: request.FeatureRootPath,
             featureStorageRoot: request.FeatureStorageRoot,
             unlock: request.Unlock,
-            expectedHeadSha: request.ExpectedHeadSha);
+            expectedHeadSha: request.ExpectedHeadSha,
+            expectedWorkingTreeFingerprint: request.ExpectedWorkingTreeFingerprint,
+            repositoryFolderPaths: request.RepositoryFolderPaths);
 
         return new RemoveGitWorktreeResponse
         {
@@ -31,7 +33,7 @@ public sealed class RemoveGitWorktreeCommand(IGitWorktreeService worktreeService
             ErrorMessage = errorMessage,
             ResidueRemaining = residue.ResidueRemaining,
             ResidueFileCount = residue.ResidueFileCount,
-            ResidueSampleFiles = residue.ResidueSampleFiles.Count > 0 ? [.. residue.ResidueSampleFiles] : null,
+            ResidueSampleFiles = residue.ResidueSampleFiles.Count > 0 ? [.. residue.ResidueSampleFiles.Select(SafeText.Escape)] : null,
             ResidueMessage = residue.ResidueMessage,
             FailureKind = success ? null : WorktreeRemovalFailureClassifier.Classify(errorCode, errorMessage).ToString(),
             Branch = residue.Registration?.BranchName,

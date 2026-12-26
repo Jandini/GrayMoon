@@ -326,6 +326,40 @@ public sealed class AgentDecisionCardTests
         await ShowsAsync("settings", ofA: true, ofB: false);
     }
 
+    /// <summary>
+    /// The page opens the stored Feature and adds it to its address. Until that reaches the page the old value is still set: no
+    /// choice of the Workspace.
+    /// </summary>
+    [Fact]
+    public async Task The_Agents_page_opened_without_a_context_keeps_the_stored_Feature()
+    {
+        await using var f = await AgentDecisionTestContext.CreateAsync();
+        var selection = f.Tab.GetRequiredService<GrayMoon.Application.Features.IWorkspaceSelectedFeatureContextService>();
+        await selection.SetSelectedAsync(f.A.WorkspaceId, f.A.Feature);
+        await using var page = new ComponentTestRenderer(f.Tab);
+        await page.RenderAsync<AiOperations>(new Dictionary<string, object?> { ["WorkspaceId"] = f.A.WorkspaceId });
+
+        await page.SetParametersAsync(new() { ["WorkspaceId"] = f.A.WorkspaceId, ["ContextQuery"] = null });
+
+        Assert.Equal(f.A.Feature, await selection.GetSelectedAsync(f.A.WorkspaceId));
+    }
+
+    /// <summary>Forward to a Feature that is gone, and the Workspace cannot be stored: the exception ended the tab.</summary>
+    [Fact]
+    public async Task An_address_that_cannot_be_followed_is_said_and_the_Agents_page_stays()
+    {
+        await using var f = await AgentDecisionTestContext.CreateAsync();
+        await using var page = new ComponentTestRenderer(f.Tab);
+        await page.RenderAsync<AiOperations>(new Dictionary<string, object?> { ["WorkspaceId"] = f.A.WorkspaceId });
+        await using (var db = await f.Tab.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<GrayMoon.App.Data.AppDbContext>>().CreateDbContextAsync())
+            await Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.ExecuteSqlRawAsync(db.Database,
+                "CREATE TRIGGER no_update BEFORE UPDATE ON WorkspaceSelectedFeatureContexts BEGIN SELECT RAISE(ABORT, 'disk is full'); END");
+
+        await page.SetParametersAsync(new() { ["WorkspaceId"] = f.A.WorkspaceId, ["ContextQuery"] = 999 });
+
+        Assert.Equal("Could not switch to the Workspace.", Assert.Single(((ToastService)f.Tab.GetRequiredService<IToastService>()).Toasts).Message);
+    }
+
     /// <summary>The cards follow what the page lists: a request without a card there has its tile.</summary>
     [Fact]
     public async Task The_Agents_pages_list_the_requests_whose_cards_they_hide()

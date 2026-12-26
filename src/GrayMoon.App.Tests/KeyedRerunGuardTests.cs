@@ -44,6 +44,23 @@ public sealed class KeyedRerunGuardTests
         Assert.Equal(1, maxActive);
     }
 
+    /// <summary>The row of the grid can be another one by then: of another context, or read again.</summary>
+    [Fact]
+    public async Task The_repeat_runs_what_was_asked_for_last()
+    {
+        var guard = new KeyedRerunGuard<int>();
+        var release = new TaskCompletionSource();
+        var runs = new List<string>();
+
+        var first = guard.RunAsync(7, () => { runs.Add("old"); return release.Task; });
+        await guard.RunAsync(7, () => { runs.Add("newer"); return Task.CompletedTask; });
+        await guard.RunAsync(7, () => { runs.Add("newest"); return Task.CompletedTask; });
+        release.SetResult();
+        await first;
+
+        Assert.Equal(["old", "newest"], runs);
+    }
+
     [Fact]
     public async Task Another_key_runs_at_the_same_time_and_a_finished_key_can_run_again()
     {

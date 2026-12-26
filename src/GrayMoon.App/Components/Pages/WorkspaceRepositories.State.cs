@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Components.Shared;
@@ -38,7 +39,8 @@ public sealed partial class WorkspaceRepositories
     private WorkspaceGridPresentation _presentation = WorkspaceGridPresentation.Legacy;
     private WorkspaceRepositoryHeaderStateDto? _headerState;
     private IReadOnlyDictionary<int, PullRequestInfo?> prByRepositoryId = new Dictionary<int, PullRequestInfo?>();
-    private string? errorMessage;
+    /// <summary>The grid could not be loaded. About the page itself, so the next load takes it away.</summary>
+    private string? _loadError;
     private bool isInitialLoading = true;
     private bool hasLoadedOnce;
     private int? totalCount;
@@ -97,9 +99,8 @@ public sealed partial class WorkspaceRepositories
     /// <summary>User-declared custom dependency repo names per dependent repository (ordering only).</summary>
     private IReadOnlyDictionary<int, IReadOnlyList<string>> _customDependencyLinesByRepo = new Dictionary<int, IReadOnlyList<string>>();
     private readonly HashSet<int> _tooltipLoadedRepoIds = new();
-    private Dictionary<int, string> repositoryErrors = new();
-    private readonly Dictionary<int, RepositorySsoPresentation> repositorySso = new();
-    private Dictionary<int, string> levelErrors = new();
+    /// <summary>By context. Coming back to a context shows its errors again; another one never shows them.</summary>
+    private readonly Dictionary<WorkspaceFeatureContextId, ContextErrors> _errors = [];
     private HashSet<string> clickedVersions = new();
     private HashSet<int> clickedDependencyBadges = new();
     private string searchTerm = string.Empty;
@@ -192,19 +193,23 @@ public sealed partial class WorkspaceRepositories
         {
             return link;
         }
+        var context = ShownContext;
         var dto = await LinkListQueryService.GetSnapshotAsync(
-            WorkspaceId, repositoryId, _selectedContextId, !_isFeatureContext);
+            WorkspaceId, repositoryId, context.Id, !context.IsFeature);
         if (dto is null)
         {
             return null;
         }
         link = WorkspaceRepositoryLinkListMapper.ToLink(dto);
-        CacheLink(link, WorkspaceRepositoryLinkListMapper.ToPullRequestInfo(dto));
+        if (IsShown(context))
+        {
+            CacheLink(link, WorkspaceRepositoryLinkListMapper.ToPullRequestInfo(dto));
+        }
         return link;
     }
-    private async Task<IReadOnlyList<WorkspaceRepositoryLink>> GetAllLinksForOperationAsync()
+    private async Task<IReadOnlyList<WorkspaceRepositoryLink>> GetAllLinksForOperationAsync(ContextView context)
     {
-        var snapshots = await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, _selectedContextId, !_isFeatureContext);
+        var snapshots = await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, context.Id, !context.IsFeature);
         return snapshots.Select(WorkspaceRepositoryLinkListMapper.ToLink).ToList();
     }
 
@@ -215,13 +220,13 @@ public sealed partial class WorkspaceRepositories
     /// persisted; the cache is only as fresh as the last render, so filtering on it is how a repository that
     /// has already moved to its default branch still gets queued for another sync.
     /// </remarks>
-    private async Task<IReadOnlyDictionary<int, FreshLinkState>> GetFreshLinkStatesAsync(IReadOnlyCollection<int> repositoryIds)
+    private async Task<IReadOnlyDictionary<int, FreshLinkState>> GetFreshLinkStatesAsync(ContextView context, IReadOnlyCollection<int> repositoryIds)
     {
         if (repositoryIds.Count == 0)
             return new Dictionary<int, FreshLinkState>();
 
         var wanted = repositoryIds.ToHashSet();
-        var snapshots = await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, _selectedContextId, !_isFeatureContext);
+        var snapshots = await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, context.Id, !context.IsFeature);
         return snapshots
             .Where(dto => wanted.Contains(dto.RepositoryId))
             .ToDictionary(
@@ -243,9 +248,9 @@ public sealed partial class WorkspaceRepositories
             && !string.IsNullOrWhiteSpace(Link.BranchName)
             && !string.Equals(Link.BranchName, Link.DefaultBranchName, StringComparison.Ordinal);
     }
-    private Task<IReadOnlyList<int>> GetRepositoryIdsAtLevelAsync(int? levelKey) =>
+    private Task<IReadOnlyList<int>> GetRepositoryIdsAtLevelAsync(ContextView context, int? levelKey) =>
         LinkListQueryService.GetRepositoryIdsAtLevelAsync(
-            WorkspaceId, levelKey, _appliedSearch, _selectedContextId, !_isFeatureContext);
+            WorkspaceId, levelKey, _appliedSearch, context.Id, !context.IsFeature);
     private WorkspaceRepositoryLink? FindLink(IReadOnlyList<WorkspaceRepositoryLink> links, int repositoryId) =>
         links.FirstOrDefault(w => w.RepositoryId == repositoryId);
     private void ClearGridState(bool clearHeaderState = true)

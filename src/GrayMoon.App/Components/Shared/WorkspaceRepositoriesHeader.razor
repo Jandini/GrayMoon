@@ -670,15 +670,18 @@
     private async Task HandleQuickFetchClick()
     {
         CloseSyncMenu();
-        await OnSyncModeChanged.InvokeAsync(true);
+        // Both begin in the click: while the mode is stored another context can be chosen, and it would be fetched instead.
+        var storing = OnSyncModeChanged.InvokeAsync(true);
         await OnQuickFetch.InvokeAsync();
+        await storing;
     }
 
     private async Task HandleSyncClick()
     {
         CloseSyncMenu();
-        await OnSyncModeChanged.InvokeAsync(false);
+        var storing = OnSyncModeChanged.InvokeAsync(false);
         await OnSync.InvokeAsync();
+        await storing;
     }
 
     private async Task HandleRestorePackagesClick()

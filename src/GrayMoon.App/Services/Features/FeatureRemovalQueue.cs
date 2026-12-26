@@ -3,6 +3,8 @@ using System.Threading.Channels;
 using GrayMoon.App.Components.Features;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
@@ -12,15 +14,23 @@ namespace GrayMoon.App.Services.Features;
 /// <summary>
 /// Removes Features in the background once the user has confirmed the Remove Feature dialog. Up to
 /// <see cref="IFeatureRemovalQueue.MaxConcurrentRemovals"/> run at the same time; the rest wait in order. The outcome
-/// is raised through <see cref="Completed"/>; each open tab shows it as a toast (<c>Toast.razor</c>), because this
+/// is raised through <see cref="Completed"/>; each open tab shows it (<c>MessageCorner.razor</c>), because this
 /// singleton cannot hold the per-circuit <c>IToastService</c>.
 /// </summary>
+/// <remarks>
+/// A removal reserves its context when it is queued (<see cref="IWorkspaceOperationLock.TryBeginClosing"/>) and gets a
+/// place in the queue only when the work that ran there has ended, so a removal that waits takes none of the slots. The
+/// reservation ends with the entry, however that ends: removed, failed, or dropped at shutdown.
+/// </remarks>
 public sealed class FeatureRemovalQueue(
     IServiceScopeFactory scopeFactory,
     IFeatureFolderCleanupService folderCleanup,
     IWorkspaceRemoteRefresh remoteRefresh,
+    IWorkspaceOperationLock operationLock,
     ILogger<FeatureRemovalQueue> logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    IHostApplicationLifetime? lifetime = null,
+    FeatureVersionStage? versionStage = null)
     : BackgroundService, IFeatureRemovalQueue
 {
     private static readonly TimeSpan ShutdownMarkTimeout = TimeSpan.FromSeconds(5);
@@ -28,8 +38,25 @@ public sealed class FeatureRemovalQueue(
     private readonly Channel<QueuedRemoval> _channel = Channel.CreateUnbounded<QueuedRemoval>();
     // Feature context id -> its Workspace id, for every removal that is queued or running.
     private readonly ConcurrentDictionary<int, int> _pending = new();
+    // Feature context id -> its wait, for every removal that waits for work in its Feature.
+    private readonly ConcurrentDictionary<int, (QueuedRemoval Removal, DateTimeOffset Since, Task Wait)> _waiting = new();
+    private readonly CancellationTokenSource _stopping = lifetime is null
+        ? new CancellationTokenSource()
+        : CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
 
     public event Action<FeatureRemovalCompleted>? Completed;
+
+    public event Action? Waiting;
+
+    public IReadOnlyList<FeatureRemovalWaiting> ListWaiting() =>
+    [
+        // What it waits for is read now. Nothing left means it is about to take its place in the queue.
+        .. _waiting.Values
+            .Select(w => (w.Removal, w.Since, WaitsFor: w.Removal.Closing.WaitsFor))
+            .Where(w => w.WaitsFor.Count > 0)
+            .Select(w => new FeatureRemovalWaiting(w.Removal.WorkspaceId, w.Removal.FeatureContextId, w.Removal.FeatureName, string.Join(", ", w.WaitsFor), w.Since))
+            .OrderBy(w => w.Since).ThenBy(w => w.FeatureContextId.Value),
+    ];
 
     public bool IsPending(WorkspaceFeatureContextId featureContextId) => _pending.ContainsKey(featureContextId.Value);
 
@@ -51,20 +78,93 @@ public sealed class FeatureRemovalQueue(
         if (!_pending.TryAdd(featureContextId.Value, info.WorkspaceId))
             return false;
 
-        var queued = new QueuedRemoval(info.WorkspaceId, featureContextId, info.FeatureName ?? "", options);
-        if (!_channel.Writer.TryWrite(queued))
+        if (!operationLock.TryBeginClosing(featureContextId, info.WorkspaceId, out var closing))
         {
             _pending.TryRemove(featureContextId.Value, out _);
             return false;
         }
 
+        var queued = new QueuedRemoval(info.WorkspaceId, featureContextId, info.FeatureName ?? "", options, closing);
+        if (!closing.WhenQuiet.IsCompleted)
+        {
+            Wait(queued);
+            return true;
+        }
+
+        if (TryQueue(queued))
+            return true;
+        Release(queued);
+        return false;
+    }
+
+    /// <summary>Gives the removal its place in the queue; false when the queue has stopped.</summary>
+    private bool TryQueue(QueuedRemoval removal)
+    {
+        if (!_channel.Writer.TryWrite(removal))
+            return false;
+
         logger.LogInformation(
-            "Feature removal queued. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", info.WorkspaceId, info.FeatureName);
+            "Feature removal queued. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", removal.WorkspaceId, removal.FeatureName);
         return true;
     }
 
+    /// <summary>Lets the removal wait, outside the queue, for the work its reservation captured. No deadline: the person ends that work or lets it finish.</summary>
+    private void Wait(QueuedRemoval removal)
+    {
+        logger.LogInformation(
+            "Feature removal waits for running work: {WaitsFor}. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+            string.Join(", ", removal.Closing.WaitsFor), removal.WorkspaceId, removal.FeatureName);
+
+        // The entry is there before the wait can end and take it out.
+        var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _waiting[removal.FeatureContextId.Value] = (removal, (timeProvider ?? TimeProvider.System).GetUtcNow(), WaitThenQueueAsync(removal, begin.Task));
+        removal.Closing.WaitsForChanged += RaiseWaiting;
+        RaiseWaiting();
+        begin.SetResult();
+    }
+
+    private async Task WaitThenQueueAsync(QueuedRemoval removal, Task begin)
+    {
+        await begin;
+        try
+        {
+            await removal.Closing.WhenQuiet.WaitAsync(_stopping.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The App stops; dropped below.
+        }
+
+        // Out of the list first: once the entry is queued it can run, end, and be confirmed and wait again.
+        removal.Closing.WaitsForChanged -= RaiseWaiting;
+        _waiting.TryRemove(removal.FeatureContextId.Value, out _);
+        // Work can end because the App stops, before this queue hears of it: no removal begins then.
+        if (IsStopping || !TryQueue(removal))
+        {
+            LogDropped(removal);
+            Release(removal);
+        }
+
+        RaiseWaiting();
+    }
+
+    private bool IsStopping => _stopping.IsCancellationRequested || lifetime?.ApplicationStopping.IsCancellationRequested == true;
+
+    /// <summary>The entry ends: its Feature takes work again, and can be removed again.</summary>
+    private void Release(QueuedRemoval removal)
+    {
+        removal.Closing.Dispose();
+        _pending.TryRemove(removal.FeatureContextId.Value, out _);
+    }
+
+    private void LogDropped(QueuedRemoval dropped) => logger.LogWarning(
+        "Queued Feature removal dropped at shutdown; the Feature is unchanged. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+        dropped.WorkspaceId, dropped.FeatureName);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await using var stop = stoppingToken.Register(_stopping.Cancel);
+
         // The queue lives in memory, so nothing can be mid-removal when the App starts: a Feature still marked
         // Removing was cut short by the previous shutdown or a crash. Release it now instead of waiting for the
         // next Worker connect to run the reconciler.
@@ -74,14 +174,21 @@ public sealed class FeatureRemovalQueue(
             .Select(_ => Task.Run(() => RunWorkerAsync(stoppingToken), CancellationToken.None));
         await Task.WhenAll(workers);
 
-        // Removals that were queued but never started changed nothing; they are dropped with the process.
+        // Removals that wait or were queued but never started changed nothing; they are dropped with the process.
+        _channel.Writer.TryComplete();
+        await Task.WhenAll(_waiting.Values.Select(w => w.Wait));
         while (_channel.Reader.TryRead(out var dropped))
         {
-            _pending.TryRemove(dropped.FeatureContextId.Value, out _);
-            logger.LogWarning(
-                "Queued Feature removal dropped at shutdown; the Feature is unchanged. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
-                dropped.WorkspaceId, dropped.FeatureName);
+            Release(dropped);
+            LogDropped(dropped);
         }
+    }
+
+    public override void Dispose()
+    {
+        // Not disposed: the container disposes this instance once per registration, and a wait can still read the token.
+        _stopping.Cancel();
+        base.Dispose();
     }
 
     private async Task RunWorkerAsync(CancellationToken stoppingToken)
@@ -184,9 +291,19 @@ public sealed class FeatureRemovalQueue(
     private async Task RunAsync(QueuedRemoval removal, CancellationToken stoppingToken)
     {
         OperationResult result;
+        var versionsStopped = false;
         try
         {
-            await RefreshWorkspaceFirstAsync(removal, stoppingToken);
+            // The host says it stops before it stops this queue. Until here nothing of the Feature was touched, so a
+            // removal that gets this far then is dropped like one that waits.
+            await RefreshWorkspaceFirstAsync(removal);
+            versionsStopped = versionStage is not null && await versionStage.StopAsync(removal.FeatureContextId);
+            if (IsStopping)
+            {
+                LogDropped(removal);
+                return;
+            }
+
             await using var scope = scopeFactory.CreateAsyncScope();
             var operations = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
             result = await operations.RemoveFeatureAsync(
@@ -195,7 +312,6 @@ public sealed class FeatureRemovalQueue(
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             await MarkInterruptedAtShutdownAsync(removal);
-            _pending.TryRemove(removal.FeatureContextId.Value, out _);
             throw;
         }
         catch (Exception ex)
@@ -204,8 +320,13 @@ public sealed class FeatureRemovalQueue(
                 ex, "Feature removal failed. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", removal.WorkspaceId, removal.FeatureName);
             result = OperationResult.Fail(ex.Message);
         }
-
-        _pending.TryRemove(removal.FeatureContextId.Value, out _);
+        finally
+        {
+            // Before the release: a removal confirmed right after it finds the calculation and stops it again.
+            if (versionsStopped && !IsStopping)
+                await StartVersionsAgainAsync(removal);
+            Release(removal);
+        }
 
         // A folder the Worker had to leave behind (something still has it open) is retried every 30 minutes until it is gone.
         if (result.Success && !string.IsNullOrEmpty(result.RemoveFeaturePendingDeletionFolder))
@@ -222,20 +343,25 @@ public sealed class FeatureRemovalQueue(
     /// Removals of one Workspace that arrive together share one refresh. A refresh that fails is logged and the
     /// removal goes on: the user confirmed it, and a later fetch or Sync brings the counts up to date.
     /// </summary>
-    private async Task RefreshWorkspaceFirstAsync(QueuedRemoval removal, CancellationToken stoppingToken)
+    private async Task RefreshWorkspaceFirstAsync(QueuedRemoval removal)
     {
         try
         {
+            _stopping.Token.ThrowIfCancellationRequested();
             WorkspaceFeatureContextId specialId;
             await using (var scope = scopeFactory.CreateAsyncScope())
             {
                 var resolver = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>();
-                specialId = await resolver.GetOrCreateSpecialWorkspaceContextIdAsync(removal.WorkspaceId, stoppingToken);
+                specialId = await resolver.GetOrCreateSpecialWorkspaceContextIdAsync(removal.WorkspaceId, _stopping.Token);
             }
 
-            await remoteRefresh.RunAsync(removal.WorkspaceId, specialId, stoppingToken);
+            await remoteRefresh.RunAsync(removal.WorkspaceId, specialId, _stopping.Token);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (IsStopping)
+        {
+            // The caller drops the removal.
+        }
+        catch (Exception ex)
         {
             logger.LogWarning(
                 ex, "Workspace remote refresh before the Feature removal failed; removing anyway. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
@@ -243,28 +369,70 @@ public sealed class FeatureRemovalQueue(
         }
     }
 
+    /// <summary>
+    /// The removal stopped the version calculation of a new Feature. When it did not finish, the Feature is still there
+    /// and still has no versions. Never throws: the next recompute or operation start resolves them as well.
+    /// </summary>
+    private async Task StartVersionsAgainAsync(QueuedRemoval removal)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync(_stopping.Token);
+            if (!await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == removal.FeatureContextId.Value, _stopping.Token))
+                return;
+
+            logger.LogInformation(
+                "The Feature was not removed, so its version calculation starts again. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+                removal.WorkspaceId, removal.FeatureName);
+            versionStage!.Start(removal.WorkspaceId, removal.FeatureContextId, removal.FeatureName);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex, "The version calculation that a Feature removal stopped could not start again. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
+                removal.WorkspaceId, removal.FeatureName);
+        }
+    }
+
+    private void RaiseWaiting() => Listeners.Tell(Waiting, listener => listener(), logger);
+
     private void Announce(QueuedRemoval removal, OperationResult result)
     {
         // Subscribers: the feature list drops the finished Feature, and every open tab shows the outcome toast.
-        // One failing subscriber must not keep the others from hearing about it.
-        var handlers = Completed;
-        if (handlers == null)
-            return;
-
         var completed = new FeatureRemovalCompleted(
             removal.WorkspaceId, removal.FeatureContextId, removal.FeatureName, result);
-        foreach (var handler in handlers.GetInvocationList().Cast<Action<FeatureRemovalCompleted>>())
-        {
-            try
-            {
-                handler(completed);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "A Feature removal subscriber failed.");
-            }
-        }
+        Listeners.Tell(Completed, listener => listener(completed), logger);
     }
+
+    /// <summary>The card of a removal that waits, in every open tab until the removal starts.</summary>
+    internal static CornerResult BuildWaitingCard(FeatureRemovalWaiting waiting) => new(
+        $"feature-removal-waiting:{waiting.FeatureContextId.Value}",
+        MessageSeverity.Info,
+        $"Removing {waiting.FeatureName} waits for this to finish: {waiting.WaitsFor}.",
+        Text: null,
+        Lines: [],
+        waiting.Since.UtcDateTime);
+
+    /// <summary>
+    /// What stays in the message corner after a removal that kept the Feature folder, in place of its toast: it names a path
+    /// the person has to act on. Null for every other removal.
+    /// </summary>
+    internal static CornerResult? BuildKeptFolderCard(string featureName, OperationResult result) =>
+        result is { Success: true, RemoveFeatureKeptFolder: { } kept }
+            ? BuildKeptCard(
+                $"Feature {featureName} removed.", kept,
+                RemoveFeatureModal.BuildReportWarnings(result.RemoveFeatureReport).Select(CornerLine.Parse).ToList())
+            : null;
+
+    /// <summary>One message for what a Feature that is gone left behind; the same folder never has two.</summary>
+    internal static CornerResult BuildKeptCard(string title, KeptFeatureFolder? folder, IReadOnlyList<CornerLine> branches) => new(
+        $"feature-kept:{folder?.Path ?? title}",
+        MessageSeverity.Warning,
+        title,
+        folder?.Message,
+        branches,
+        DateTime.UtcNow);
 
     /// <summary>The toast text for a finished removal: plain success, success with things to know, or the failure.</summary>
     internal static string BuildToast(string featureName, OperationResult result, out bool isError)
@@ -288,5 +456,6 @@ public sealed class FeatureRemovalQueue(
         int WorkspaceId,
         WorkspaceFeatureContextId FeatureContextId,
         string FeatureName,
-        RemoveFeatureOptions Options);
+        RemoveFeatureOptions Options,
+        IContextClosing Closing);
 }

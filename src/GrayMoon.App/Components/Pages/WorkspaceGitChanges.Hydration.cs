@@ -24,8 +24,32 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private readonly HashSet<string> _summaryFoldersSeeded = new(StringComparer.Ordinal);
 
-    /// <summary>Bumped by every projection load; an older load that finishes late must not overwrite a newer one.</summary>
+    /// <summary>Bumped by every load of the page; an older load that finishes late must not overwrite a newer one.</summary>
     private int _loadGeneration;
+
+    /// <summary>The newest load has not ended.</summary>
+    private bool _isLoadRunning;
+
+    /// <summary>
+    /// Repositories that were reported while the newest load ran. It may have read them before, so each is read once more when it
+    /// has ended. The load itself is not started again: a scan can report faster than a load takes, and the files of a newly
+    /// chosen context would never be shown.
+    /// </summary>
+    private readonly HashSet<int> _reportedWhileLoading = [];
+
+    private async Task ReadReportedWhileLoadingAsync(int generation)
+    {
+        var reported = _reportedWhileLoading.ToList();
+        foreach (var repositoryId in reported)
+        {
+            // A newer load reads them all.
+            if (_disposed || generation != _loadGeneration || _selectedContextId is not { } contextId)
+                return;
+
+            _reportedWhileLoading.Remove(repositoryId);
+            await PatchRepositoryLiveAsync(WorkspaceId, contextId.Value, repositoryId);
+        }
+    }
 
     private CancellationTokenSource? _filterReloadCts;
 
@@ -36,69 +60,104 @@ public sealed partial class WorkspaceGitChanges
     /// Opens the context with either full hydration (small inventories) or summary-first + collapsed repos
     /// (large). A filter on a large inventory stays in Summary mode and runs as a server-side search overlay.
     /// </summary>
-    private async Task LoadProjectionAsync()
+    /// <returns>False when a newer load took over: nothing more may be done for this one.</returns>
+    private async Task<bool> LoadProjectionAsync(int generation)
     {
-        var generation = Interlocked.Increment(ref _loadGeneration);
-
         if (_selectedContextId is not WorkspaceFeatureContextId ctxId)
         {
             var workspaceView = await ReadService.GetWorkspaceAsync(WorkspaceId, CancellationToken.None);
             if (generation != _loadGeneration)
-                return;
+                return false;
 
-            _view = workspaceView;
-            _hydrationMode = GitChangesHydrationMode.Full;
-            ClearSearch();
-            _treeNodeCache.Clear();
-            _prefixFetchInFlight.Clear();
-            _summaryFoldersSeeded.Clear();
-            return;
+            ShowFiles(null, workspaceView, GitChangesHydrationMode.Full);
+            return true;
         }
 
         var options = GitChangesOptions.Value;
 
         var summaries = await ReadService.GetContextSummariesAsync(WorkspaceId, ctxId, CancellationToken.None);
         if (generation != _loadGeneration)
-            return;
+            return false;
 
         if (options.UseLargeHydration(summaries.TotalEntryCount))
         {
-            _hydrationMode = GitChangesHydrationMode.Summary;
-            _treeNodeCache.Clear();
-            _prefixFetchInFlight.Clear();
-            _summaryFoldersSeeded.Clear();
-            InvalidateWalkableFilesCache();
-            _view = GitChangesTreeBuilder.ViewFromSummaries(summaries);
-            _collapsedKeys.Clear();
-            GitChangesTreeBuilder.SeedCollapsedRepositories(_view, _collapsedKeys);
+            ShowFiles(ctxId, GitChangesTreeBuilder.ViewFromSummaries(summaries), GitChangesHydrationMode.Summary);
 
             // F5 / Ctrl+F5 / reload: put back whatever the user had expanded, then re-fetch those prefixes.
-            await RestoreTreeStateAsync(ctxId.Value);
+            await RestoreTreeStateAsync(ctxId.Value, generation);
             if (generation != _loadGeneration)
-                return;
+                return false;
 
             await HydrateRestoredTreeAsync();
             if (generation != _loadGeneration)
-                return;
+                return false;
 
             // A filter on a large inventory is a server-side search overlay on top of the browse tree.
-            await LoadSearchForProjectionAsync();
-            return;
+            await LoadSearchForProjectionAsync(generation);
+            if (generation != _loadGeneration)
+                return false;
+
+            RebuildRows();
+            return true;
         }
 
         var full = await ReadService.GetContextAsync(WorkspaceId, ctxId, CancellationToken.None);
         if (generation != _loadGeneration)
-            return;
+            return false;
 
-        _hydrationMode = GitChangesHydrationMode.Full;
-        ClearSearch();
+        ShowFiles(ctxId, full, GitChangesHydrationMode.Full);
+        return true;
+    }
+
+    /// <summary>
+    /// The one place where the tree gets the files of a context. The files, the rows, what is selected in them and the context
+    /// they belong to change together, without an await in between: whoever acts on a row asks <see cref="_treeContextId"/>
+    /// whose row it is. A selection does not go over to another context; <see cref="TryPrepareRestoredSelectionAsync"/>
+    /// selects the same file there when it exists.
+    /// </summary>
+    private void ShowFiles(WorkspaceFeatureContextId? contextId, WorkspaceGitChangesView? view, GitChangesHydrationMode mode)
+    {
+        if (_treeContextId != contextId)
+        {
+            // The tree stays hidden until the same file is selected again, as when the page opens.
+            _hideTreePendingRestore = DiffReviewHidesFileTree;
+            _selectedRow = null;
+            ForgetDiff();
+            ResetMarkdownLinkState(keepHistory: false);
+            ClearMultiSelection();
+            ClearSearch();
+            // Folders of the same path are other folders there. A refresh keeps what the person opened and closed.
+            _collapsedKeys.Clear();
+        }
+
+        var wasLarge = _hydrationMode == GitChangesHydrationMode.Summary;
+        _treeContextId = contextId;
+        _hydrationMode = mode;
+        _view = view;
         _treeNodeCache.Clear();
         _prefixFetchInFlight.Clear();
         _summaryFoldersSeeded.Clear();
         InvalidateWalkableFilesCache();
-        _view = full;
-        // Small path keeps today's default-expand: do not seed collapsed keys.
+        // A small inventory opens expanded: only a large one gets its folders collapsed.
+        if (mode == GitChangesHydrationMode.Full)
+        {
+            ClearSearch();
+            // One that was large until now, for example before a commit, has them collapsed for that reason only.
+            if (wasLarge)
+                _collapsedKeys.Clear();
+        }
+        else
+        {
+            _collapsedKeys.Clear();
+            GitChangesTreeBuilder.SeedCollapsedRepositories(view!, _collapsedKeys);
+        }
+
+        ClearFilterIfNoChangesRemain();
+        RebuildRows();
     }
+
+    /// <summary>The tree can still show the context before while the files of the chosen one are read.</summary>
+    private bool IsTreeOfShownContext => _treeContextId == _selectedContextId;
 
     /// <summary>
     /// Replaces one repository in <see cref="_view"/> after a live snapshot (by <c>RepositoryId</c> from the hub).
@@ -110,7 +169,16 @@ public sealed partial class WorkspaceGitChanges
         if (_selectedContextId is WorkspaceFeatureContextId selected && selected.Value != contextId)
             return;
 
-        if (_view == null)
+        if (_isLoadRunning)
+        {
+            _reportedWhileLoading.Add(repositoryId);
+            // The files of the context before stay until the load has ended.
+            if (_view == null || !IsTreeOfShownContext)
+                return;
+        }
+
+        // Without a resolved context yet too, and after a load that failed - fall back to a full reload.
+        if (_view == null || !IsTreeOfShownContext || _treeContextId is not { } ctx)
         {
             await LoadAsync();
             return;
@@ -118,17 +186,12 @@ public sealed partial class WorkspaceGitChanges
 
         try
         {
-            if (_selectedContextId is not WorkspaceFeatureContextId ctx)
-            {
-                // Page has no resolved context yet - fall back to a full reload.
-                await LoadAsync();
-                return;
-            }
-
             var summaryMode = _hydrationMode == GitChangesHydrationMode.Summary;
             var patched = summaryMode
                 ? await ReadService.GetRepositorySummaryAsync(workspaceId, ctx, repositoryId, CancellationToken.None)
                 : await ReadService.GetRepositoryAsync(workspaceId, ctx, repositoryId, CancellationToken.None);
+            if (_selectedContextId != ctx || _treeContextId != ctx)
+                return; // Another context is shown by now, and its files are read as a whole.
 
             // The mode can change underneath us while we awaited a full reload.
             if (summaryMode != (_hydrationMode == GitChangesHydrationMode.Summary) || _view == null)
@@ -362,7 +425,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task FetchPrefixPageAsync(int workspaceRepositoryId, bool isStagedSection, string pathPrefix)
     {
-        if (_selectedContextId is not WorkspaceFeatureContextId ctxId)
+        if (_treeContextId is not { } ctxId)
             return;
 
         var cache = _treeNodeCache.GetOrCreate(workspaceRepositoryId, isStagedSection, pathPrefix);

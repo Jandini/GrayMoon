@@ -47,6 +47,9 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
         public Task<GitChangesMutationResult> UnstageAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
             Task.FromResult(new GitChangesMutationResult { Success = true });
+
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed record Seed(int WorkspaceId, int ContextId, int[] RepositoryIds, int[] Changed);

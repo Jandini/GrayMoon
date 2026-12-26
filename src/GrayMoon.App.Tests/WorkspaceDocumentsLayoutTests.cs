@@ -370,7 +370,7 @@ public sealed class WorkspaceDocumentsLayoutTests
     public void A_reload_that_finishes_after_another_document_was_opened_is_dropped()
     {
         var reload = ReadingMember("private async Task ReloadInPlaceAsync()");
-        AssertInOrder(reload, "if (version == _readVersion && IsCurrent(generation))", "_reloads.Signal();", "return true;");
+        AssertInOrder(reload, "if (version == _readVersion && IsStillShown(generation))", "_reloads.Signal();", "return true;");
         AssertInOrder(
             reload, "await ReadDocumentAsync(", "if (Superseded())", "await RenderAsync(", "if (Superseded())",
             "await viewer.UpdateHtmlAsync(", "if (Superseded() || !updated)", "return;", "_loaded = loaded;");

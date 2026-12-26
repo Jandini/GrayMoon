@@ -5,6 +5,7 @@ using GrayMoon.App.Hubs;
 using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.BranchHistory;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,7 +27,8 @@ public sealed class WorkspaceBranchUpdateHandler(
     WorkspaceRepositoryStateWriter stateWriter,
     IHubContext<WorkspaceSyncHub> hubContext,
     IWorkspaceContextPathResolver pathResolver,
-    ILogger<WorkspaceBranchUpdateHandler> logger)
+    ILogger<WorkspaceBranchUpdateHandler> logger,
+    IBranchHistoryRefreshSignal? historySignal = null)
 {
     public async Task<UpdateBranchFromDefaultResult> UpdateBranchFromDefaultAsync(
         int workspaceId,
@@ -50,6 +52,7 @@ public sealed class WorkspaceBranchUpdateHandler(
         if (!workerBridge.IsWorkerConnected)
             return new UpdateBranchFromDefaultResult(false, false, Array.Empty<string>(), "Worker not connected. Start the GrayMoon Worker and try again.");
 
+        var wasSent = false;
         try
         {
             await connectorHealthService.EnsureConnectorHealthyForRepositoryAsync(repo.RepositoryId, cancellationToken);
@@ -96,6 +99,7 @@ public sealed class WorkspaceBranchUpdateHandler(
 
             // WorkerBridge.SendCommandAsync reads TerminalSinkContext.Current (set by BackgroundJobService.StartJob)
             // so all git output streams to the loading overlay terminal automatically.
+            wasSent = true;
             var response = await workerBridge.SendCommandAsync("UpdateBranchFromDefault", args, cancellationToken);
 
             var updateResponse = WorkerResponseJson.DeserializeWorkerResponse<UpdateBranchFromDefaultResponse>(response.Data);
@@ -137,6 +141,13 @@ public sealed class WorkspaceBranchUpdateHandler(
         {
             logger.LogError(ex, "Error updating branch from default for repository {RepositoryId}", repositoryId);
             return new UpdateBranchFromDefaultResult(false, false, Array.Empty<string>(), "An unexpected error occurred while updating branch.");
+        }
+        finally
+        {
+            // The Worker fetches before it merges, so branches may have moved whatever came of the merge. Only a merge
+            // that succeeded stores anything, and the state writer raises the signal only for what it stores.
+            if (wasSent)
+                historySignal?.RefsMayHaveMoved(wr.WorkspaceRepositoryId);
         }
     }
 }

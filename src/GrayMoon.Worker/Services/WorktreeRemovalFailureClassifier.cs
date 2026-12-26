@@ -17,14 +17,16 @@ public enum WorktreeRemovalFailureKind
     AccessDenied = 5,
     /// <summary>Anything else, including an unexpected IO failure.</summary>
     Unknown = 6,
-    /// <summary>A merge, rebase or cherry-pick is unfinished in the worktree; git would have removed it without asking.</summary>
+    /// <summary>A merge, rebase, cherry-pick, revert or bisect is unfinished in the worktree; git would have removed it without asking.</summary>
     OperationInProgress = 7,
     /// <summary>The checked-out commit is on no branch or tag; removing the worktree would lose it.</summary>
     UnpreservedCommits = 8,
     /// <summary>The folder contains another Git repository, which the removal would delete with it.</summary>
     NestedRepository = 9,
-    /// <summary>A forced removal found the worktree on another commit than the one whose changes were reviewed.</summary>
-    ChangedSinceReview = 10
+    /// <summary>A forced removal found another commit or other uncommitted changes than the ones that were reviewed, or no review was named.</summary>
+    ChangedSinceReview = 10,
+    /// <summary>The folder has files but is no longer connected to its repository, and nothing records that GrayMoon disconnected it.</summary>
+    DisconnectedFolder = 11
 }
 
 /// <summary>
@@ -39,6 +41,32 @@ public static class WorktreeRemovalErrorCodes
     public const string UnpreservedCommits = "UnpreservedCommits";
     public const string NestedRepository = "NestedRepository";
     public const string ChangedSinceReview = "ChangedSinceReview";
+    public const string DisconnectedFolder = "DisconnectedFolder";
+
+    /// <summary>The folder is gone, and one nearby still uses its entry.</summary>
+    public const string WorktreeMoved = "WorktreeMoved";
+
+    /// <summary>The folder is on a drive that is not there.</summary>
+    public const string DriveNotConnected = "DriveNotConnected";
+
+    /// <summary>The <c>.git</c> file of the worktree does not lead to its repository.</summary>
+    public const string WorktreeUnreadable = "WorktreeUnreadable";
+
+    /// <summary>A repository folder of the request is not inside the worktree that is being removed.</summary>
+    public const string InvalidRepositoryFolder = "InvalidRepositoryFolder";
+
+    /// <summary>Only from the Feature folder cleanup: a file next to the repository folders that GrayMoon did not make.</summary>
+    public const string UnknownFiles = "UnknownFiles";
+
+    /// <summary>
+    /// What a person reads for <see cref="DisconnectedFolder"/>, from the removal and from the folder cleanup. As in every refusal of a
+    /// removal, it says what to do with the folder; whether Remove or Roll back comes next is for the App to say.
+    /// </summary>
+    public const string DisconnectedFolderMessage = DisconnectedFolderKept + " Check it and delete it yourself.";
+
+    /// <summary>The part without the next step, for Create and Repair.</summary>
+    internal const string DisconnectedFolderKept =
+        "This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. It was kept.";
 }
 
 /// <summary>
@@ -80,6 +108,10 @@ public static class WorktreeRemovalFailureClassifier
 
     private static readonly string[] RefusalErrorCodes =
     [
+        WorktreeRemovalErrorCodes.InvalidRepositoryFolder,
+        WorktreeRemovalErrorCodes.WorktreeMoved,
+        WorktreeRemovalErrorCodes.DriveNotConnected,
+        WorktreeRemovalErrorCodes.WorktreeUnreadable,
         "RepositoryNotFound",
         "InvalidWorktreePath",
         "CannotRemovePrimary",
@@ -101,6 +133,8 @@ public static class WorktreeRemovalFailureClassifier
                 return WorktreeRemovalFailureKind.NestedRepository;
             case WorktreeRemovalErrorCodes.ChangedSinceReview:
                 return WorktreeRemovalFailureKind.ChangedSinceReview;
+            case WorktreeRemovalErrorCodes.DisconnectedFolder:
+                return WorktreeRemovalFailureKind.DisconnectedFolder;
         }
 
         if (!string.IsNullOrWhiteSpace(errorCode) && RefusalErrorCodes.Contains(errorCode, StringComparer.Ordinal))

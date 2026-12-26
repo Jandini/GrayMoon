@@ -13,7 +13,7 @@ public sealed class InspectWorktreeCommand(IGitWorktreeService worktreeService)
         var mainPath = request.MainRepositoryPath ?? throw new ArgumentException("mainRepositoryPath required");
         var worktreePath = request.WorktreePath ?? throw new ArgumentException("worktreePath required");
 
-        var result = await worktreeService.InspectWorktreeAsync(mainPath, worktreePath, request.DefaultBranch, request.FeatureBranch, cancellationToken);
+        var result = await worktreeService.InspectWorktreeAsync(mainPath, worktreePath, request.DefaultBranch, request.FeatureBranch, cancellationToken, request.IncludeWorkingTreeFingerprint, request.RepositoryFolderPaths);
 
         return new InspectWorktreeResponse
         {
@@ -40,6 +40,14 @@ public sealed class InspectWorktreeCommand(IGitWorktreeService worktreeService)
             FeatureBranchAheadOfUpstream = result.FeatureBranchAheadOfUpstream,
             HeadOnRemote = result.HeadOnRemote,
             HasOperationInProgress = result.HasOperationInProgress,
+            WorkingTreeFingerprint = result.WorkingTreeFingerprint,
+            IsRemovalLeftover = result.IsRemovalLeftover,
+            IsFinished = result.IsFinished,
+            Uncommitted = result.Uncommitted is not { } uncommitted ? null : new UncommittedChangesResponse
+            {
+                PathCount = uncommitted.PathCount,
+                Entries = [.. uncommitted.Entries.Select(e => new UncommittedChangeResponse { Path = e.Path, Kind = e.Kind, FileCount = e.FileCount, OldPath = e.OldPath })],
+            },
         };
     }
 }

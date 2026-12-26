@@ -209,7 +209,7 @@ public sealed partial class WorkspaceDocuments
         var version = ++_readVersion;
         var ct = session.Token;
         // A newer choice, another context or leaving the page wins over this read.
-        bool Superseded() => version != _readVersion || !IsCurrent(generation);
+        bool Superseded() => version != _readVersion || !IsStillShown(generation);
 
         _isDocumentLoading = true;
         StateHasChanged();
@@ -326,7 +326,7 @@ public sealed partial class WorkspaceDocuments
             var ct = session.Token;
             bool Superseded()
             {
-                if (version == _readVersion && IsCurrent(generation))
+                if (version == _readVersion && IsStillShown(generation))
                     return false;
                 _reloads.Signal();
                 return true;
@@ -733,18 +733,20 @@ public sealed partial class WorkspaceDocuments
 
         _mode = mode;
         _heldMode = null;
+        // A context that is chosen while the preference is stored loads its own document in the new mode.
+        var generation = _contextBinding.Generation;
+        var context = _selectedContextId;
         await SavePreferencesAsync();
-        if (_loaded is not { } loaded || _selectedContextId is not { } contextId || _sessionCts is not { } session)
+        if (!IsStillShown(generation) || _loaded is not { } loaded || context is not { } contextId || _sessionCts is not { } session)
             return;
 
-        var generation = _contextBinding.Generation;
         var version = ++_readVersion;
         _isDocumentLoading = true;
         StateHasChanged();
         try
         {
             var (html, problem) = await RenderAsync(loaded, EffectiveMode, contextId, session.Token);
-            if (version != _readVersion || !IsCurrent(generation))
+            if (version != _readVersion || !IsStillShown(generation))
                 return;
 
             if (html is null)
@@ -853,9 +855,16 @@ public sealed partial class WorkspaceDocuments
     /// <summary>The list changed (rows, query or switch): the tree shows the same documents.</summary>
     private async Task RebuildTreeAsync()
     {
-        _treeStale = true;
+        MarkTreeStale();
         if (_showTree)
             await EnsureTreeAsync();
+    }
+
+    /// <summary>What the tree is built from changed. A build that runs now has the old input, so its result is dropped.</summary>
+    private void MarkTreeStale()
+    {
+        _treeStale = true;
+        _treeBuildVersion++;
     }
 
     /// <summary>
@@ -867,6 +876,7 @@ public sealed partial class WorkspaceDocuments
         if (!_treeStale)
             return;
 
+        var generation = _contextBinding.Generation;
         var version = ++_treeBuildVersion;
         var source = _treeFollowsList ? _visible : _rows;
         // After a folder click the list holds one folder; the tree follows the search without that folder.
@@ -895,8 +905,8 @@ public sealed partial class WorkspaceDocuments
 
             return (built, folders);
         });
-        // A newer build was started while this one ran; it has the current input.
-        if (version != _treeBuildVersion)
+        // A newer build was started while this one ran, or the next one has to: this one has the old input. So has the one of the next context.
+        if (version != _treeBuildVersion || !IsStillShown(generation))
             return;
 
         _tree = tree;
@@ -1106,7 +1116,7 @@ public sealed partial class WorkspaceDocuments
     {
         UpdateWalkIndex();
         await RebuildTreeAsync();
-        if (!IsCurrent(generation))
+        if (!IsStillShown(generation))
             return;
 
         if (IsOpenDocumentBehindItsRow())

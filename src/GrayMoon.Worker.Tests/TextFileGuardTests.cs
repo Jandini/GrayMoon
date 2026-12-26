@@ -66,7 +66,7 @@ public sealed class TextFileGuardTests : IDisposable
         var fullPath = Path.Combine(repoPath, "tool.dll");
         await File.WriteAllBytesAsync(fullPath, BinaryBytes);
 
-        var response = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var response = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",

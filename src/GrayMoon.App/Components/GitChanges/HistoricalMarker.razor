@@ -1,0 +1,22 @@
+@using GrayMoon.Application.GitChanges
+@* The reviewed commit in the header of Changes, after its counts. *@
+<span class="historical-marker" title="@Title">
+    <span class="visually-hidden">Read only, commit</span>
+    <code>@Short(Commit.Sha)</code>
+    <span class="text-truncate historical-marker__subject">@Commit.Subject</span>
+    @if (Commit.IsSideCommit)
+    {
+        <span>@(Commit.MergedBySha is { } merge ? $"merged by {Short(merge)}, " : "")not a workspace moment</span>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public HistoricalMoment Moment { get; set; } = default!;
+
+    private HistoricalCommit Commit => Moment.Commit;
+
+    private string Title =>
+        $"{Commit.RepositoryName} {Commit.Sha}\n{Commit.Subject}\n{Commit.Author}{(Commit.CommittedAt is { } at ? $", {at.LocalDateTime:g}" : "")}";
+
+    private static string Short(string sha) => sha[..Math.Min(7, sha.Length)];
+}

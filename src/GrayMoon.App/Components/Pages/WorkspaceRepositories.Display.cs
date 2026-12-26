@@ -214,8 +214,20 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
-    private bool HasAnyCalloutErrors =>
-        repositoryErrors.Count > 0 || repositorySso.Count > 0 || levelErrors.Count > 0 || !string.IsNullOrWhiteSpace(errorMessage);
+    private ContextErrors ErrorsOf(WorkspaceFeatureContextId contextId)
+    {
+        if (!_errors.TryGetValue(contextId, out var errors))
+            _errors[contextId] = errors = new ContextErrors();
+        return errors;
+    }
+
+    /// <summary>The errors of the context the page shows; null until it has one.</summary>
+    private ContextErrors? ShownErrors => _selectedContextId is { } contextId ? ErrorsOf(contextId) : null;
+
+    private bool HasAnyCalloutErrors => _loadError is not null || ShownErrors is { Any: true };
+
+    /// <summary>What stands above the grid.</summary>
+    private string? PageErrorText => ContextErrors.Append(_loadError, ShownErrors?.General);
 
     /// <summary>The last Update / Push run's failure for this context, kept outside the page so it survives leaving the page or a reload.</summary>
     private WorkspaceOperationOutcome? StoredOperationOutcome =>
@@ -240,13 +252,18 @@ public sealed partial class WorkspaceRepositories
             return;
         }
 
+        PostOutcome(contextId, outcome, repositoryId => TryGetLink(repositoryId)?.Repository?.RepositoryName);
+    }
+
+    private void PostOutcome(WorkspaceFeatureContextId contextId, WorkspaceOperationOutcome outcome, Func<int, string?> nameOf)
+    {
         var workspaceId = WorkspaceId;
         Corner.Post(new CornerResult(
-            key,
+            OperationOutcomeCornerKey(workspaceId, contextId),
             MessageSeverity.Error,
             outcome.Title,
             Text: null,
-            outcome.DescribeLines(repositoryId => TryGetLink(repositoryId)?.Repository?.RepositoryName).Select(CornerLine.Parse).ToList(),
+            outcome.DescribeLines(nameOf).Select(CornerLine.Parse).ToList(),
             outcome.StartedUtc,
             OnClose: () => DismissOperationOutcome(workspaceId, contextId)));
     }
@@ -254,13 +271,11 @@ public sealed partial class WorkspaceRepositories
     /// <summary>Shows the stored failure in the row and level callouts, as if the page had been present when it happened.</summary>
     private void ApplyStoredOperationOutcome()
     {
-        if (StoredOperationOutcome is not { } outcome)
+        if (_selectedContextId is not { } contextId || OperationOutcomes.Get(WorkspaceId, contextId) is not { } outcome)
             return;
 
-        foreach (var (repositoryId, message) in outcome.RepositoryErrors)
-            SetRepositoryError(repositoryId, message);
-        foreach (var (level, message) in outcome.LevelErrors)
-            SetLevelError(level, message);
+        ApplyRepositoryErrors(contextId, outcome.RepositoryErrors);
+        ApplyLevelErrors(contextId, outcome.LevelErrors);
     }
 
     /// <summary>The user closed the result card. It may be closed from another page, after this one was disposed.</summary>
@@ -269,8 +284,10 @@ public sealed partial class WorkspaceRepositories
         OperationOutcomes.Clear(workspaceId, contextId);
         _ = InvokeAsync(() =>
         {
-            if (!_disposed && WorkspaceId == workspaceId && _selectedContextId == contextId)
-                ClearRepositoryErrors();
+            if (_disposed || WorkspaceId != workspaceId)
+                return;
+            ErrorsOf(contextId).Clear();
+            StateHasChanged();
         });
     }
 
@@ -279,115 +296,65 @@ public sealed partial class WorkspaceRepositories
         if (!HasAnyCalloutErrors)
             return;
 
-        repositoryErrors.Clear();
-        repositorySso.Clear();
-        levelErrors.Clear();
-        errorMessage = null;
+        ShownErrors?.Clear();
+        _loadError = null;
         StateHasChanged();
     }
 
-    private void ClearRepositoryError(int repositoryId)
-    {
-        repositoryErrors.Remove(repositoryId);
-        repositorySso.Remove(repositoryId);
-    }
+    private void ClearRepositoryError(WorkspaceFeatureContextId contextId, int repositoryId) => ErrorsOf(contextId).ClearRepository(repositoryId);
 
-    private void ApplyRepositorySyncResult(int repositoryId, RepoGitVersionInfo info) =>
-        RepositorySyncAlert.Apply(repositoryErrors, repositorySso, repositoryId, info);
-
-    private RepositorySsoPresentation? GetRepositorySso(int repositoryId) =>
-        repositorySso.TryGetValue(repositoryId, out var presentation) ? presentation : null;
-
-    private void ClearRepositoryErrorsFor(IEnumerable<int> repositoryIds)
+    private void ClearRepositoryErrorsFor(WorkspaceFeatureContextId contextId, IEnumerable<int> repositoryIds)
     {
         foreach (var repositoryId in repositoryIds)
-        {
-            repositoryErrors.Remove(repositoryId);
-            repositorySso.Remove(repositoryId);
-        }
+            ClearRepositoryError(contextId, repositoryId);
     }
 
-    private void SetRepositoryError(int repositoryId, string? message)
+    private void SetRepositoryError(WorkspaceFeatureContextId contextId, int repositoryId, string? message) =>
+        ErrorsOf(contextId).AddRepository(repositoryId, message);
+
+    private void ShowHookError(WorkspaceFeatureContextId contextId, int repositoryId, string? message) =>
+        ErrorsOf(contextId).SetHook(repositoryId, message);
+
+    private void ApplyRepositoryErrors(WorkspaceFeatureContextId contextId, IReadOnlyDictionary<int, string>? errors)
     {
-        if (string.IsNullOrWhiteSpace(message))
-            return;
-        repositoryErrors.TryGetValue(repositoryId, out var existing);
-        var next = AppendErrorText(existing, message);
-        if (next is null || string.Equals(existing, next, StringComparison.Ordinal))
-            return;
-        repositoryErrors[repositoryId] = next;
+        foreach (var (repositoryId, message) in errors ?? new Dictionary<int, string>())
+            SetRepositoryError(contextId, repositoryId, message);
     }
 
-    private void SetLevelError(int level, string? message)
+    private void SetLevelError(WorkspaceFeatureContextId contextId, int level, string? message)
     {
-        if (string.IsNullOrWhiteSpace(message))
-            return;
         // "Worker not connected" is not a level error: the Worker card in the corner says it.
-        if (WorkerNotice.TakeOver(message, MessageSeverity.Error))
-            return;
-        levelErrors.TryGetValue(level, out var existing);
-        var next = AppendErrorText(existing, message);
-        if (next is null || string.Equals(existing, next, StringComparison.Ordinal))
-            return;
-        levelErrors[level] = next;
+        if (!WorkerNotice.TakeOver(message, MessageSeverity.Error))
+            ErrorsOf(contextId).AddLevel(level, message);
     }
 
-    private void ApplyLevelErrors(IReadOnlyDictionary<int, string>? errors)
+    private void ApplyLevelErrors(WorkspaceFeatureContextId contextId, IReadOnlyDictionary<int, string>? errors)
     {
-        if (errors is not { Count: > 0 })
-            return;
-        foreach (var (level, err) in errors)
-            SetLevelError(level, err);
+        foreach (var (level, message) in errors ?? new Dictionary<int, string>())
+            SetLevelError(contextId, level, message);
     }
 
-    private void SetPageError(string? message)
+    private void SetPageError(WorkspaceFeatureContextId contextId, string? message)
     {
         // "Worker not connected" is not a page error: the Worker card in the corner says it.
-        if (WorkerNotice.TakeOver(message, MessageSeverity.Error))
-            return;
-        var next = AppendErrorText(errorMessage, message);
-        if (next is null || string.Equals(errorMessage, next, StringComparison.Ordinal))
-            return;
-        errorMessage = next;
+        if (!WorkerNotice.TakeOver(message, MessageSeverity.Error))
+            ErrorsOf(contextId).AddGeneral(message);
     }
 
-    private void ApplyRepositoryErrors(IReadOnlyDictionary<int, string>? repoErrors)
-    {
-        if (repoErrors is not { Count: > 0 })
-            return;
-        foreach (var (id, err) in repoErrors)
-            SetRepositoryError(id, err);
-    }
+    private string? GetRepositoryError(int repositoryId) => ShownErrors?.OfRepository(repositoryId);
 
-    private static string? AppendErrorText(string? existing, string? incoming)
-    {
-        if (string.IsNullOrWhiteSpace(incoming))
-            return existing;
-        var trimmed = incoming.Trim();
-        if (string.IsNullOrWhiteSpace(existing))
-            return trimmed;
-        if (existing.Contains(trimmed, StringComparison.Ordinal))
-            return existing;
-        return existing + "\n" + trimmed;
-    }
+    private RepositorySsoPresentation? GetRepositorySso(int repositoryId) => ShownErrors?.Sso.GetValueOrDefault(repositoryId);
 
-    private string? GetRepositoryError(int repositoryId) =>
-        repositoryErrors.TryGetValue(repositoryId, out var msg) ? msg : null;
-
-    private string? GetLevelError(int? levelKey)
-    {
-        var key = levelKey ?? 0;
-        return levelErrors.TryGetValue(key, out var msg) ? msg : null;
-    }
+    private string? GetLevelError(int? levelKey) => ShownErrors?.Levels.GetValueOrDefault(levelKey ?? 0);
 
     /// <summary>
     /// Level errors (sync, push, update failures reported against a level or level 0) have no level header to
     /// render under in a flat grid, so they are shown as one page-level callout instead.
     /// </summary>
     private string? UngroupedLevelErrorMessage =>
-        _presentation.GroupByDependencyLevel || levelErrors.Count == 0
+        _presentation.GroupByDependencyLevel || ShownErrors is not { Levels.Count: > 0 } errors
             ? null
-            : string.Join("\n", levelErrors.OrderBy(kv => kv.Key).Select(kv => kv.Value));
+            : string.Join("\n", errors.Levels.OrderBy(kv => kv.Key).Select(kv => kv.Value));
 
     private RepoSyncStatus GetRepoSyncStatus(int repositoryId) =>
         repoSyncStatus.TryGetValue(repositoryId, out var status) ? status : RepoSyncStatus.NeedsSync;

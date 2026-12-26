@@ -8,7 +8,7 @@ namespace GrayMoon.Worker.Tests;
 public sealed class CsProjFileServiceIgnoredDirTests : IDisposable
 {
     private readonly TempGitRepositoryFixture _repo = new();
-    private readonly CsProjFileService _service = new(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), NullLogger<CsProjFileService>.Instance);
+    private readonly CsProjFileService _service = new(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance);
 
     public void Dispose() => _repo.Dispose();
 
@@ -156,7 +156,7 @@ public sealed class CsProjFileServiceIgnoredDirTests : IDisposable
         _repo.WriteFile("Sibling/deep/S.csproj", MinimalCsproj("S"));
         _repo.WriteFile("Sibling/S.csproj", MinimalCsproj("S2"));
         var ignore = new RecordingGitIgnoreService(new LibGit2SharpGitIgnoreService());
-        var service = new CsProjFileService(new CsProjFileParser(), ignore, new WorkspaceManifestFile(), NullLogger<CsProjFileService>.Instance);
+        var service = new CsProjFileService(new CsProjFileParser(), ignore, new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance);
 
         var found = await service.GetProjectPathsAsync(_repo.RepositoryPath);
 

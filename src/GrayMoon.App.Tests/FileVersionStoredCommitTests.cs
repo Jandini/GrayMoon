@@ -468,6 +468,90 @@ public sealed class FileVersionStoredCommitTests
         Assert.Equal(1, s.BranchPointCalls);
     }
 
+    [Fact]
+    public async Task A_Feature_removed_while_a_check_stores_its_rows_leaves_no_rows()
+    {
+        // The state rows of the second check do not change, so nothing with a foreign key is saved beside its rows.
+        var removal = new RemovalBetweenReadAndSave();
+        await using var s = await EffectiveVersionScenario.CreateAsync(configureServices: services =>
+            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(removal)));
+        await AddCommitVersionFileAsync(s);
+        var feature = await s.AddFeatureAsync();
+        await s.MutateStateAsync(s.ProducerLinkId, state => state.HeadCommit = null, feature);
+        s.Ctx.WorkerBridge.Respond("CheckFileVersions", new { files = Array.Empty<object>() });
+        await CheckAsync();
+        Assert.NotEmpty(await ReadStatusesAsync(s, feature));
+
+        removal.Remove = async () =>
+        {
+            await using var db = await s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.WorkspaceFileLineStatuses.Where(l => l.WorkspaceFeatureContextId == feature.Value).ExecuteDeleteAsync();
+            Assert.Equal(1, await db.WorkspaceFeatureContexts.Where(c => c.WorkspaceFeatureContextId == feature.Value).ExecuteDeleteAsync());
+            await transaction.CommitAsync();
+        };
+        await CheckAsync();
+        await removal.Done!;
+
+        Assert.Empty(await ReadStatusesAsync(s, feature));
+
+        async Task CheckAsync()
+        {
+            await using var scope = s.Ctx.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<WorkspaceFileVersionService>()
+                .CheckAndPersistFileVersionStatusAsync(s.Ctx.WorkspaceId, feature, CancellationToken.None);
+        }
+    }
+
+    /// <summary>Removes the Feature right before the rows of a check are saved: at once when it can, else after the check's transaction.</summary>
+    private sealed class RemovalBetweenReadAndSave : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public Func<Task>? Remove { get; set; }
+        public Task? Done { get; private set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var db = eventData.Context!;
+            if (Remove is { } remove && db.ChangeTracker.Entries<WorkspaceFileLineStatus>().Any(e => e.State == EntityState.Added))
+            {
+                Remove = null;
+                Done = Task.Run(remove, CancellationToken.None);
+                if (db.Database.CurrentTransaction is null)
+                    await Done;
+            }
+
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task A_check_that_ends_after_its_Feature_was_removed_leaves_no_rows()
+    {
+        // The rows of this check name their context without a foreign key. The state rows saved with them have one.
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await AddCommitVersionFileAsync(s);
+        var feature = await s.AddFeatureAsync(withStateRows: false);
+        s.Ctx.WorkerBridge.Respond("CheckFileVersions", _ =>
+        {
+            using var db = s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContext();
+            Assert.Equal(1, db.WorkspaceFeatureContexts.Where(c => c.WorkspaceFeatureContextId == feature.Value).ExecuteDelete());
+            return new WorkerCommandResponse(true, new { files = Array.Empty<object>() }, null);
+        });
+
+        await using (var scope = s.Ctx.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<WorkspaceFileVersionService>()
+                .CheckAndPersistFileVersionStatusAsync(s.Ctx.WorkspaceId, feature, CancellationToken.None);
+        }
+
+        Assert.Contains(s.Ctx.WorkerBridge.Calls, c => c.Command == "CheckFileVersions");
+        Assert.Empty(await ReadStatusesAsync(s, feature));
+        Assert.DoesNotContain(s.Ctx.Broadcasts, b => b.Args.Any(a => Equals(a, feature.Value)));
+    }
+
     private static RepositorySyncNotification HookSync(EffectiveVersionScenario s, int repositoryId, string headCommit) => new()
     {
         WorkspaceId = s.Ctx.WorkspaceId,

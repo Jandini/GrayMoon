@@ -1,0 +1,23 @@
+[
+  {
+    "node": {
+      "id": "file:shop/src/Empty.cs",
+      "kind": "file",
+      "name": "Empty.cs",
+      "qualifiedName": "shop/src/Empty.cs",
+      "filePath": "shop/src/Empty.cs",
+      "language": "csharp",
+      "startLine": 1,
+      "endLine": 2,
+      "startColumn": 0,
+      "endColumn": 0,
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1798168275143
+    },
+    "score": 16
+  }
+]

@@ -214,6 +214,18 @@ public sealed class GitCliRepositoryGitChangesService(
             };
         }
 
+        // Two commits are compared by GitRevisionReader, which never reads the index or the working tree.
+        if (request.Comparison is not (GitDiffComparison.Staged or GitDiffComparison.Unstaged))
+        {
+            return new GitDiffDocument
+            {
+                Path = request.Path ?? string.Empty,
+                Comparison = request.Comparison,
+                State = GitDiffContentState.Error,
+                ErrorMessage = "Only staged and unstaged changes can be compared here.",
+            };
+        }
+
         var relativePath = validation.NormalizedRelativePath!;
         var fullPath = validation.FullPath!;
         var languageId = MonacoLanguageMapper.GetLanguageId(relativePath);

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Branch Activity: the pace without a picture</title>
+    <style>
+        html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e1e; }
+        canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    </style>
+</head>
+<body>
+    <script>
+        // One color on the whole canvas, another one in each frame, so that every frame is really a new one: seen in a window, this flickers all the time.
+        const SLOT = 1000 / 60, channel = new MessageChannel();
+        let onTurn = null;
+        channel.port1.onmessage = () => onTurn();
+
+        function painter(kind) {
+            document.querySelector('canvas')?.remove();
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.width = innerWidth * devicePixelRatio; canvas.height = innerHeight * devicePixelRatio;
+            let n = 0;
+            if (kind === '2d') { const pen = canvas.getContext('2d', { alpha: false }); return () => { pen.fillStyle = n++ % 2 ? '#111' : '#222'; pen.fillRect(0, 0, canvas.width, canvas.height); }; }
+            const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+            window.gpu = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL);
+            return () => { gl.clearColor(n++ % 2 * 0.1, 0.1, 0.1, 1); gl.clear(gl.COLOR_BUFFER_BIT); };
+        }
+
+        /** `pace`: 'timer' as harness.js has it; 'exact' ends the timer 3 ms early and then asks the clock until the slot begins, which keeps a processor busy. */
+        async function run(kind, pace, ms) {
+            const paint = painter(kind);
+            await new Promise(r => setTimeout(r, 700));
+            let due = 0, start = 0;
+            return new Promise(resolve => {
+                const ask = () => requestAnimationFrame(frame);
+                function next() {
+                    const now = performance.now();
+                    due += SLOT;
+                    while (due < now) due += SLOT;
+                    if (pace === 'timer') { setTimeout(ask, due - now); return; }
+                    onTurn = () => { if (performance.now() >= due) ask(); else channel.port2.postMessage(0); };
+                    setTimeout(onTurn, Math.max(0, due - now - 3));
+                }
+                function frame(timestamp) {
+                    if (!start) { start = due = timestamp; performance.mark('segment-start'); }
+                    if (performance.now() - start >= ms) { performance.mark('segment-end'); performance.clearMarks(); resolve(); return; }
+                    paint(); next();
+                }
+                ask();
+            });
+        }
+    </script>
+</body>
+</html>

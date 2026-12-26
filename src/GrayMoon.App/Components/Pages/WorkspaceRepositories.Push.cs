@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.Abstractions.Exceptions;
 using GrayMoon.App.Models;
@@ -23,12 +24,16 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
+        var clicked = ShownContext;
         var jobContextId = RequireSelectedContextId();
         var dependencyAware = PushClickRouter.ForCapabilities(_capabilities) != PushClickRoute.StartDirect;
         IReadOnlySet<int> repoIdsThatNeedPush;
         try
         {
-            repoIdsThatNeedPush = (await GetAllLinksForOperationAsync())
+            var allLinks = await GetAllLinksForOperationAsync(clicked);
+            if (!IsStillShown(clicked))
+                return;
+            repoIdsThatNeedPush = allLinks
                 .Where(wr => Allows(wr, RepositoryOperation.Push) && (wr.OutgoingCommits ?? 0) > 0)
                 .Select(wr => wr.RepositoryId)
                 .ToHashSet();
@@ -36,12 +41,14 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading repositories for push in workspace {WorkspaceId}", WorkspaceId);
-            SetLevelError(0, ex.Message);
+            if (!IsStillShown(clicked))
+                return;
+            SetLevelError(jobContextId, 0, ex.Message);
             StateHasChanged();
             return;
         }
 
-        JobService.StartJob(PageJobKey, GrayMoon.App.Services.Application.WorkspacePushOperations.CheckingVersionsMessage, async (job, ct) =>
+        StartStructuralJob(GrayMoon.App.Services.Application.WorkspacePushOperations.CheckingVersionsMessage, jobContextId, async (job, ct) =>
         {
             PreparedPush? prepared;
             try
@@ -56,7 +63,7 @@ public sealed partial class WorkspaceRepositories
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Error getting push plan for workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetLevelError(0, ex.Message));
+                SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
                 throw;
             }
 
@@ -67,6 +74,8 @@ public sealed partial class WorkspaceRepositories
             {
                 SafeInvoke(() =>
                 {
+                    if (!IsStillShown(clicked, ContextLeftAfterReadMessage))
+                        return;
                     _pushWithDependenciesModal = _pushWithDependenciesModal with
                     {
                         IsVisible = true,
@@ -215,8 +224,11 @@ public sealed partial class WorkspaceRepositories
         try
         {
             // The context the badge was clicked in, not the one selected when the links have loaded.
+            var clicked = ShownContext;
             var contextId = RequireSelectedContextId();
-            var allLinks = await GetAllLinksForOperationAsync();
+            var allLinks = await GetAllLinksForOperationAsync(clicked);
+            if (!IsStillShown(clicked))
+                return;
             var repoIdsThatNeedPush = allLinks
                 .Where(wr => Allows(wr, RepositoryOperation.Push) && (wr.OutgoingCommits ?? 0) > 0)
                 .Select(wr => wr.RepositoryId)
@@ -232,6 +244,8 @@ public sealed partial class WorkspaceRepositories
                 contextId.Value,
                 repositoryId,
                 CancellationToken.None);
+            if (!IsStillShown(clicked))
+                return;
 
             if (depInfo == null || !WorkspaceDependencyService.ShouldShowSynchronizedPushModal(depInfo, repoIdsThatNeedPush))
             {
@@ -286,7 +300,7 @@ public sealed partial class WorkspaceRepositories
             return;
 
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, "Preparing push...", (job, ct) =>
+        StartStructuralJob("Preparing push...", jobContextId, (job, ct) =>
             RunPushInJobAsync(jobContextId, job, ct, repoIds, synchronizedPush, requiredPackageIds));
     }
 
@@ -306,22 +320,23 @@ public sealed partial class WorkspaceRepositories
         catch (SynchronizedPushNotPossibleException ex)
         {
             // Job completes normally; user confirms to start a new push job without synchronized mode.
-            SafeInvoke(() => ShowConfirm(
+            await ShowConfirmForAsync(
+                jobContextId,
                 $"Synchronized push could not be completed because {ex.MissingPackagesCount} required package mappings are missing. Check NuGet connector configuration and token, then retry. Continue with normal push?",
                 () =>
                 {
                     if (WorkerNotice.RefuseIfUnavailable())
                         return Task.CompletedTask;
-                    JobService.StartJob(PageJobKey, "Preparing push...", (j, c) =>
+                    StartStructuralJob("Preparing push...", jobContextId, (j, c) =>
                         ExecutePushCoreAsync(jobContextId, j, c, repoIds, synchronizedPush: false, requiredPackageIds));
                     return Task.CompletedTask;
                 },
-                confirmButtonText: "Continue"));
+                confirmButtonText: "Continue");
         }
     }
 
     private async Task<(IReadOnlySet<int> PushRepoIds, IReadOnlySet<string> RequiredPackageIds)?> BuildPushPlanAsync(
-        GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, string emptyMessage, CancellationToken ct, int? maxLevel = null, IProgress<OperationProgress>? progress = null)
+        GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, string emptyMessage, CancellationToken ct, int? maxLevel = null, IProgress<OperationProgress>? progress = null, Action<string>? onStopped = null)
     {
         await using var planScope = ServiceScopeFactory.CreateAsyncScope();
         var planOps = planScope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>();
@@ -329,6 +344,7 @@ public sealed partial class WorkspaceRepositories
         if (plan.StopMessage is { } stopMessage)
         {
             SafeInvoke(() => ToastService.ShowError(stopMessage));
+            onStopped?.Invoke(stopMessage);
             return null;
         }
 
@@ -371,7 +387,7 @@ public sealed partial class WorkspaceRepositories
                     cancellationToken: ct,
                     runId: runId,
                     restorePackages: restorePackages));
-            ApplyPushResult(repoIds, result);
+            ApplyPushResult(jobContextId, repoIds, result);
             if (result.Success && !result.HasWarnings)
                 ShowSkippedRepositories(result.Skipped);
         }
@@ -387,7 +403,7 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex)
         {
             Logger.LogError(ex, "Push failed for workspace {WorkspaceId}", WorkspaceId);
-            SafeInvoke(() => SetLevelError(0, ex.Message));
+            SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
             throw;
         }
         finally
@@ -401,12 +417,12 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
-    private void ApplyPushResult(IReadOnlySet<int> repoIds, OperationResult result)
+    private void ApplyPushResult(WorkspaceFeatureContextId jobContextId, IReadOnlySet<int> repoIds, OperationResult result)
     {
         SafeInvoke(() =>
         {
-            ApplyRepositoryErrors(result.RepoErrors);
-            ApplyLevelErrors(result.LevelErrors);
+            ApplyRepositoryErrors(jobContextId, result.RepoErrors);
+            ApplyLevelErrors(jobContextId, result.LevelErrors);
 
             // A LevelError can abort a level before every repo in it is attempted, leaving some
             // repoIds with no per-repo verdict at all - only clear when RepoErrors is a complete
@@ -414,7 +430,7 @@ public sealed partial class WorkspaceRepositories
             if (result.LevelErrors is not { Count: > 0 })
             {
                 var failedRepoIds = result.RepoErrors?.Keys;
-                ClearRepositoryErrorsFor(failedRepoIds is null ? repoIds : repoIds.Where(id => !failedRepoIds.Contains(id)));
+                ClearRepositoryErrorsFor(jobContextId, failedRepoIds is null ? repoIds : repoIds.Where(id => !failedRepoIds.Contains(id)));
             }
 
             // Done with a warning: the push landed, a package restore after it failed. The repository rows above
@@ -425,7 +441,7 @@ public sealed partial class WorkspaceRepositories
             if (result.RepoErrors is { Count: > 0 } || result.LevelErrors is { Count: > 0 })
                 return;
             if (!result.Success && !string.IsNullOrWhiteSpace(result.Error))
-                SetLevelError(0, result.Error);
+                SetLevelError(jobContextId, 0, result.Error);
         });
     }
 
@@ -436,18 +452,18 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Setting upstream...", async (job, ct) =>
+        StartPageJob("Setting upstream...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspacePushOperations, OperationResult>(
                 svc => svc.PushSingleAsync(WorkspaceId, jobContextId, repositoryId, branchName, job.ToOperationProgress(), ct));
 
             if (result.Success)
             {
-                SafeInvoke(() => ClearRepositoryError(repositoryId));
+                SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
                 await InvokeAsync(async () => { if (_disposed) return; await RefreshFromSync(); });
             }
             else
-                SafeInvoke(() => SetRepositoryError(repositoryId, result.Error ?? "Push failed."));
+                SafeInvoke(() => SetRepositoryError(jobContextId, repositoryId, result.Error ?? "Push failed."));
         }, new PageJobOptions
         {
             RefreshOnSuccess = false,
@@ -455,7 +471,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Push with upstream failed for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, ex.Message));
+                SafeInvoke(() => SetRepositoryError(jobContextId, repositoryId, ex.Message));
             }
         });
 
@@ -467,11 +483,11 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || IsJobRunning || !(_capabilities?.UsesPackageRestore ?? false))
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(ShownContext);
         var repoIds = allLinks.Select(wr => wr.RepositoryId).ToHashSet();
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Restoring packages...", (job, ct) => RestorePackagesCoreAsync(jobContextId, repoIds, job, ct), new PageJobOptions { RefreshOnSuccess = false });
+        StartPageJob("Restoring packages...", jobContextId, (job, ct) => RestorePackagesCoreAsync(jobContextId, repoIds, job, ct), new PageJobOptions { RefreshOnSuccess = false });
     }
 
     private async Task RestorePackagesCoreAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, IReadOnlySet<int> repoIds, BackgroundJobHandle job, CancellationToken ct)
@@ -484,7 +500,7 @@ public sealed partial class WorkspaceRepositories
 
             SafeInvoke(() =>
             {
-                ClearRepositoryErrorsFor(repoIds);
+                ClearRepositoryErrorsFor(jobContextId, repoIds);
                 if (count > 0)
                     ToastService.Show($"Restored packages in {count} {(count == 1 ? "project" : "projects")}");
             });
@@ -508,8 +524,7 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
-    private async Task RestorePackagesLevelAsync(int? levelKey) =>
-        await RestorePackagesForIdsAsync(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task RestorePackagesLevelAsync(int? levelKey) => ForLevelAsync(levelKey, RestorePackagesForIdsAsync);
 
     /// <summary>Header-menu "Restore Packages" over an explicit repository id set.</summary>
     private Task RestorePackagesForIdsAsync(IReadOnlyList<int> repositoryIds)
@@ -520,7 +535,7 @@ public sealed partial class WorkspaceRepositories
 
         var label = $"Restoring packages in {repoIds.Count} {(repoIds.Count == 1 ? "repository" : "repositories")}...";
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, jobContextId, async (job, ct) =>
         {
             job.ReportProgress("Restoring packages...");
             var count = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, int>(
@@ -528,7 +543,7 @@ public sealed partial class WorkspaceRepositories
 
             SafeInvoke(() =>
             {
-                ClearRepositoryErrorsFor(repoIds);
+                ClearRepositoryErrorsFor(jobContextId, repoIds);
                 if (count > 0)
                     ToastService.Show($"Restored packages in {count} {(count == 1 ? "project" : "projects")}");
             });

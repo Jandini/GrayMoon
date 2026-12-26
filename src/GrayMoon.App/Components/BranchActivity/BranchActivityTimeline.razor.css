@@ -1,0 +1,125 @@
+.branch-activity-timeline__row {
+    padding-inline: 0.125rem; /* the frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it */
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.branch-activity-timeline__scrubber {
+    position: relative;
+    flex: 1 1 0; /* the buttons keep their line, and this gives way */
+    min-width: 4rem;
+    height: 1.75rem;
+}
+
+/* The middle of the thumb (1rem wide, Bootstrap's .form-range) goes from half its width to the same distance from the end; so does the density. */
+.branch-activity-timeline__track {
+    position: absolute;
+    top: 0;
+    left: 0.5rem;
+    width: calc(100% - 1rem);
+    height: 100%;
+    pointer-events: none;
+}
+
+.branch-activity-timeline__density {
+    fill: var(--border-light);
+    opacity: 0.6;
+}
+
+.branch-activity-timeline__borders {
+    fill: none;
+    stroke: var(--text-secondary);
+    stroke-width: 1px;
+    vector-effect: non-scaling-stroke;
+}
+
+.branch-activity-timeline__range {
+    position: absolute;
+    inset: 0;
+    height: 100%; /* over the 1.5rem of Bootstrap's .form-range, so that the whole density can be pressed */
+}
+
+/* Track and thumb in the colors of the theme, over Bootstrap's .form-range::-webkit-slider-runnable-track, ::-webkit-slider-thumb and the -moz- pair. */
+.branch-activity-timeline__range::-webkit-slider-runnable-track {
+    height: 2px;
+    background-color: var(--border-hover);
+}
+
+.branch-activity-timeline__range::-webkit-slider-thumb {
+    margin-top: calc(1px - 0.5rem);
+    background-color: var(--text-primary);
+}
+
+.branch-activity-timeline__range::-moz-range-track {
+    height: 2px;
+    background-color: var(--border-hover);
+}
+
+.branch-activity-timeline__range::-moz-range-thumb {
+    background-color: var(--text-primary);
+}
+
+.branch-activity-timeline__range:focus-visible {
+    outline: 1px solid var(--focus-ring-outer);
+}
+
+/* In place of the blue ring of Bootstrap's .form-range:focus. */
+.branch-activity-timeline__range:focus::-webkit-slider-thumb {
+    box-shadow: none;
+}
+
+.branch-activity-timeline__range:focus::-moz-range-thumb {
+    box-shadow: none;
+}
+
+.branch-activity-timeline__range:disabled {
+    opacity: 0.4;
+}
+
+.branch-activity-timeline__unseen {
+    background-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+/* As wide as the longer of its two texts, so that the scrubber keeps its size. */
+.branch-activity-timeline__live {
+    display: inline-grid;
+}
+
+.branch-activity-timeline__live::after {
+    content: "Go live";
+    height: 0;
+    visibility: hidden;
+}
+
+/* Not disabled: a button that is disabled while it has the focus loses it. */
+.branch-activity-timeline__row .btn[aria-disabled="true"] {
+    opacity: 0.65;
+}
+
+/* As high as a line of text also before the browser has written the position. */
+.branch-activity-timeline__position {
+    display: flex;
+    gap: 0.75rem;
+    min-height: 1.5em;
+    overflow: hidden;
+}
+
+.branch-activity-timeline__repository,
+.branch-activity-timeline__subject {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.branch-activity-timeline__repository {
+    flex: 0 1 auto;
+    max-width: 30%;
+}
+
+.branch-activity-timeline__subject {
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--text-primary);
+}

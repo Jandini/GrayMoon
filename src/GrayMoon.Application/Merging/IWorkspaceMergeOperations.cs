@@ -74,7 +74,11 @@ public sealed record LeftoverFeaturePlan(string? Error, IReadOnlyList<LeftoverFe
     public string RiskText => string.Join("; ", Risks.Select(r => $"{r.RepositoryName}: {string.Join(", ", r.Risks)}"));
 }
 
-public sealed record LeftoverFeatureRisk(string RepositoryName, IReadOnlyList<string> Risks, FeatureRemovalRiskKinds Kinds);
+public sealed record LeftoverFeatureRisk(string RepositoryName, IReadOnlyList<string> Risks, FeatureRemovalRiskKinds Kinds)
+{
+    /// <summary>The uncommitted changes the review read; null when it could not name them.</summary>
+    public UncommittedChanges? Changes { get; init; }
+}
 
 /// <summary>What the risks of a repository ask for: work that is simply not merged yet has a next step, the rest is a person's decision.</summary>
 [Flags]
@@ -82,7 +86,7 @@ public enum FeatureRemovalRiskKinds
 {
     None = 0,
 
-    /// <summary>Uncommitted changes or conflicts.</summary>
+    /// <summary>Uncommitted changes, conflicts or an unfinished merge, rebase, revert or bisect.</summary>
     Uncommitted = 1,
 
     /// <summary>Commits of the Feature without an open pull request.</summary>

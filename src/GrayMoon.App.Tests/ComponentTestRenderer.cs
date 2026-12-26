@@ -26,13 +26,14 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
 
     private Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent _root;
     private int _rootId;
+    private IComponent? _page;
 
     /// <summary>Renders <typeparamref name="TPage"/> and waits for its first load, after-render included.</summary>
     public async Task RenderAsync<TPage>(Dictionary<string, object?>? parameters = null) where TPage : IComponent
     {
         await Dispatcher.InvokeAsync(async () =>
         {
-            var page = InstantiateComponent(typeof(TPage));
+            var page = _page = InstantiateComponent(typeof(TPage));
             _root = BeginRenderingComponent(page, ParameterView.FromDictionary(parameters ?? []));
             _rootId = GetComponentState(page).ComponentId;
             await _root.QuiescenceTask;
@@ -69,6 +70,18 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     /// <summary>Clicks the one button with this <c>aria-label</c> (an icon button has no text).</summary>
     public Task ClickLabelledAsync(string label) =>
         DispatchAsync("onclick", (name, attributes, _) => name == "button" && attributes.GetValueOrDefault("aria-label") as string == label, new MouseEventArgs());
+
+    /// <summary>Clicks the one button whose attributes match.</summary>
+    public Task ClickWhereAsync(Func<IReadOnlyDictionary<string, object?>, bool> select) =>
+        DispatchAsync("onclick", (name, attributes, _) => name == "button" && select(attributes), new MouseEventArgs());
+
+    /// <summary>Changes the one checkbox with this id.</summary>
+    public Task CheckAsync(string id, bool value) =>
+        DispatchAsync("onchange", (name, attributes, _) => name == "input" && attributes.GetValueOrDefault("id") as string == id, new ChangeEventArgs { Value = value });
+
+    /// <summary>Gives the rendered component new parameters, as its page does.</summary>
+    public Task SetParametersAsync(Dictionary<string, object?> parameters) =>
+        Dispatcher.InvokeAsync(() => _page!.SetParametersAsync(ParameterView.FromDictionary(parameters)));
 
     public Task SelectAsync(Func<IReadOnlyDictionary<string, object?>, bool> select, string value) =>
         DispatchAsync("onchange", (name, attributes, _) => name == "select" && select(attributes), new ChangeEventArgs { Value = value });

@@ -1,0 +1,70 @@
+@* The map as text: every repository, folder and file up to the shown moment, and every commit. It is the way to all data without the canvas, for a
+   keyboard and a screen reader. The list has the focus, and its marked row is the active descendant. *@
+<div class="branch-activity-outline">
+    @if (_showsCommits)
+    {
+        <div class="branch-activity-outline__rows gm-thin-scrollbar" role="listbox" tabindex="0" aria-label="Commits, the newest first" aria-activedescendant="@ActiveId" data-activity-keys data-activity-outline="commits" @onkeydown="OnKeyAsync">
+            @for (var i = 0; i < _commits.Rows.Count; i++)
+            {
+                var index = i;
+                var commit = _commits.Rows[i];
+                <div @key="(commit.RepositoryId, commit.Sha)" id="@RowId(index)" role="option" aria-selected="@(commit.IsCurrent ? "true" : "false")" aria-posinset="@(_offset + index + 1)" aria-setsize="@_commits.Total"
+                     class="branch-activity-outline__row @(index == _active ? "branch-activity-outline__row--active" : "") @(commit.IsAhead ? "branch-activity-outline__row--ahead" : "")" @onclick="() => ActAsync(index)">
+                    @if (commit.IsAhead)
+                    {
+                        <span class="visually-hidden">Later,</span>
+                    }
+                    <span class="branch-activity-outline__name"><bdi>@commit.Subject</bdi></span>
+                    @if (commit.IsNew)
+                    {
+                        <span class="badge branch-activity-outline__new">New</span>
+                    }
+                    <span class="branch-activity-outline__detail"><bdi>@commit.Repository</bdi></span>
+                    <code class="branch-activity-panel__sha">@BranchActivityText.Sha(commit.Sha)</code>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="branch-activity-outline__rows gm-thin-scrollbar" role="tree" tabindex="0" aria-label="Repositories, folders and files up to this moment" aria-activedescendant="@ActiveId" data-activity-keys data-activity-outline="files" @onkeydown="OnKeyAsync">
+            @for (var i = 0; i < _nodes.Rows.Count; i++)
+            {
+                var index = i;
+                var node = _nodes.Rows[i];
+                <div @key="(node.RepositoryId, node.Path)" id="@RowId(index)" role="treeitem" aria-level="@(node.Depth + 1)" aria-selected="@(node.IsSelected ? "true" : "false")" aria-expanded="@Expanded(node)"
+                     class="branch-activity-outline__row @(index == _active ? "branch-activity-outline__row--active" : "") @(node.IsCurrent ? "branch-activity-outline__row--current" : "")"
+                     style="padding-left: @(Indent(node.Depth))rem" @onclick="() => ActAsync(index)">
+                    <span class="branch-activity-outline__toggle" @onclick="() => ToggleAsync(index)" @onclick:stopPropagation>
+                        @if (node.CanExpand)
+                        {
+                            <i class="bi @(node.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                        }
+                    </span>
+                    <i class="bi @Icon(node.Kind)" aria-hidden="true"></i>
+                    <span class="branch-activity-outline__name" title="@node.Name"><bdi>@node.Name</bdi></span>
+                    @if (node.Kind == BranchActivityNodeKind.File)
+                    {
+                        <BranchActivityLetter Net="node.Net" Origin="node.Sign" />
+                    }
+                    else
+                    {
+                        <span class="branch-activity-outline__detail">@Detail(node)</span>
+                    }
+                </div>
+            }
+        </div>
+    }
+    @if (Total == 0)
+    {
+        <p class="branch-activity-panel__quiet">@(_showsCommits ? "No commits on these branches yet." : "Nothing to list yet.")</p>
+    }
+    else if (Total > PageSize)
+    {
+        <div class="branch-activity-outline__pages">
+            <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Rows before these" title="Rows before these" disabled="@(_offset == 0)" @onclick="() => GoToAsync(_offset - PageSize)"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+            <span class="text-nowrap">@(_offset + 1) - @(_offset + RowCount) of @Total</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Rows after these" title="Rows after these" disabled="@(_offset + RowCount >= Total)" @onclick="() => GoToAsync(_offset + PageSize)"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+        </div>
+    }
+</div>

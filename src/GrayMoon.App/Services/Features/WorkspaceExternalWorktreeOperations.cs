@@ -18,7 +18,18 @@ public sealed class WorkspaceExternalWorktreeOperations(
     ILogger<WorkspaceExternalWorktreeOperations> logger) : IWorkspaceExternalWorktreeOperations
 {
     internal const string FeatureOwnedError = "This worktree belongs to a GrayMoon Feature. Use Remove Feature instead.";
-    internal const string InspectFailedError = "Could not inspect the external worktree.";
+
+    /// <summary>What a person can do where GrayMoon cannot go on.</summary>
+    internal const string LookAndDeleteYourself = "Look at the folder and delete it yourself if you no longer need it.";
+
+    internal const string DisconnectedFolderError =
+        "This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. " + LookAndDeleteYourself;
+
+    internal static string InspectFailedError(string? reason)
+    {
+        var why = string.IsNullOrWhiteSpace(reason) ? "" : $"{FeatureOperationLog.Redact(reason.Trim().TrimEnd('.'))}. ";
+        return $"This folder could not be inspected, so GrayMoon cannot tell whether it holds work. {why}{LookAndDeleteYourself}";
+    }
 
     public async Task<ExternalWorktreeCleanupPlan> AnalyzeExternalWorktreeCleanupAsync(
         int workspaceId,
@@ -77,26 +88,48 @@ public sealed class WorkspaceExternalWorktreeOperations(
             }
 
             var disk = await InspectWorktreeDiskStatusAsync(mainPath, worktreePath, cancellationToken);
+            if (disk is { IsUnregisteredFolder: true, IsRemovalLeftover: false })
+            {
+                return new ExternalWorktreeCleanupPlan
+                {
+                    Success = false,
+                    Error = DisconnectedFolderError,
+                    WorktreePath = worktreePath
+                };
+            }
+
             // Unknown disk state keeps today's non-forced behaviour (Git itself refuses a dirty
             // removal without --force); only an explicit force request is blocked for Unknown.
-            var exists = disk.StatusUnknown ? match != null : (disk.Exists || match != null);
+            // Git can list a worktree whose folder is gone; then only its entry is left to remove.
+            var exists = disk.StatusUnknown ? match is { IsPrunable: false } : disk.Exists;
             var dirty = !disk.StatusUnknown && disk.IsDirty == true;
+            var hasOperation = disk is { StatusUnknown: false, Exists: true, HasOperationInProgress: true };
             return new ExternalWorktreeCleanupPlan
             {
                 Success = true,
                 RepositoryName = link.Repository.RepositoryName,
                 BranchName = match?.BranchName,
                 WorktreePath = worktreePath,
-                HeadCommit = match?.HeadSha,
+                // The commit goes with the fingerprint: both from the inspection the person sees.
+                HeadCommit = disk.StatusUnknown ? match?.HeadSha : disk.HeadSha,
                 WorktreeExists = exists,
+                IsFolderGone = !exists && match != null,
                 IsDirty = dirty,
+                HasOperationInProgress = hasOperation,
                 WorktreeStatusUnknown = disk.StatusUnknown,
-                CanRemoveNormally = exists && !dirty,
-                RequiresForce = dirty,
+                CanRemoveNormally = (exists || match != null) && !dirty && !hasOperation,
+                RequiresForce = dirty || hasOperation,
+                WorkingTreeFingerprint = disk.WorkingTreeFingerprint,
+                Changes = disk.Changes,
+                DiscardUnavailableReason = disk.DiscardUnavailableReason,
                 Summary = exists
                     ? $"External worktree at {worktreePath}"
                     : "Worktree path not found on disk"
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -104,7 +137,7 @@ public sealed class WorkspaceExternalWorktreeOperations(
             return new ExternalWorktreeCleanupPlan
             {
                 Success = false,
-                Error = InspectFailedError,
+                Error = InspectFailedError(ex.Message),
                 WorktreePath = worktreePath
             };
         }
@@ -121,24 +154,24 @@ public sealed class WorkspaceExternalWorktreeOperations(
         var plan = await AnalyzeExternalWorktreeCleanupAsync(workspaceId, workspaceRepositoryId, worktreePath, cancellationToken);
         if (!plan.Success)
         {
-            // Feature-owned paths must never be force-removed via this API.
-            if (string.Equals(plan.Error, FeatureOwnedError, StringComparison.Ordinal))
-                return OperationResult.Fail(FeatureOwnedError);
-
-            // Stray / uninspectable worktrees: allow an explicitly authorized force remove.
-            if (!options.AllowForceRemoveDirty)
-                return OperationResult.Fail(plan.Error ?? "Analyze failed.");
+            // Feature-owned, or not inspected: nobody knows what a removal would discard.
+            return OperationResult.Fail(plan.Error ?? "Analyze failed.");
         }
-        else if (plan.WorktreeStatusUnknown && options.AllowForceRemoveDirty)
+
+        if (plan.WorktreeStatusUnknown && options.AllowForceRemoveDirty)
         {
             // Cannot confirm this worktree is actually dirty, so an explicit force request is
             // refused rather than blindly discarding work. Non-forced removal below is unaffected.
-            return OperationResult.Fail("Update the Worker to use this.");
+            return OperationResult.Fail("The worktree could not be checked, so nothing was removed.");
         }
-        else if (plan.RequiresForce && !options.AllowForceRemoveDirty)
-        {
-            return OperationResult.Fail("Worktree is dirty; authorize force removal explicitly.");
-        }
+
+        // The review did not show them: the worktree was clean then, or could not be checked.
+        if (plan.RequiresForce && !options.AllowForceRemoveDirty)
+            return OperationResult.Fail($"The worktree has {(plan.IsDirty ? "uncommitted changes" : "an unfinished merge, rebase, revert or bisect")} now, so nothing was removed. Open the question again to see what a removal would delete.");
+        // Bound to the commit and the changes the person saw, not to the ones read just now; the Worker compares them again.
+        if (plan.RequiresForce
+            && (string.IsNullOrWhiteSpace(options.ReviewedWorkingTreeFingerprint) || string.IsNullOrWhiteSpace(options.ReviewedHeadCommit)))
+            return OperationResult.Fail(plan.DiscardUnavailableReason ?? "The uncommitted changes were not reviewed, so nothing was discarded.");
 
         var tcs = new TaskCompletionSource<OperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = operationLock.TryStartStructural(
@@ -154,10 +187,16 @@ public sealed class WorkspaceExternalWorktreeOperations(
                     progress?.Report(new OperationProgress(op.DisplayMessage));
                     var special = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, linked.Token);
                     var mainPath = await pathResolver.GetRepositoryPathAsync(special, workspaceRepositoryId, linked.Token);
-                    var force = options.AllowForceRemoveDirty || plan.RequiresForce || !plan.Success;
                     var resp = await workerBridge.SendCommandAsync(
                         WorkerHubMethods.RemoveGitWorktree,
-                        new { mainRepositoryPath = mainPath, worktreePath, force },
+                        new
+                        {
+                            mainRepositoryPath = mainPath,
+                            worktreePath,
+                            force = plan.RequiresForce,
+                            expectedHeadSha = plan.RequiresForce ? options.ReviewedHeadCommit : null,
+                            expectedWorkingTreeFingerprint = plan.RequiresForce ? options.ReviewedWorkingTreeFingerprint : null,
+                        },
                         linked.Token);
                     if (!resp.Success)
                     {
@@ -206,7 +245,7 @@ public sealed class WorkspaceExternalWorktreeOperations(
         {
             var response = await workerBridge.SendCommandAsync(
                 WorkerHubMethods.InspectWorktree,
-                new { mainRepositoryPath, worktreePath },
+                new { mainRepositoryPath, worktreePath, includeWorkingTreeFingerprint = true },
                 cancellationToken);
             if (!response.Success)
             {
@@ -217,10 +256,13 @@ public sealed class WorkspaceExternalWorktreeOperations(
             }
 
             var payload = WorkerResponseJson.DeserializeWorkerResponse<InspectWorktreeWorkerResponse>(response.Data);
-            if (payload is null || !string.IsNullOrWhiteSpace(payload.Error))
+            if (payload is { IsUnregisteredFolder: true })
+                return WorktreeDiskStatus.UnregisteredFolder(payload.IsRemovalLeftover == true);
+            if (payload is not { HasStatus: true })
                 return WorktreeDiskStatus.Unknown("Could not check this repository. Make sure the Worker is running, then try again.");
 
-            return WorktreeDiskStatus.Known(payload.Exists, payload.IsDirty, payload.HasUpstream, payload.AheadOfUpstream, payload.AheadOfDefault);
+            return WorktreeDiskStatus.Known(payload.Exists, payload.IsDirty, payload.HasUpstream, payload.AheadOfUpstream, payload.AheadOfDefault,
+                headSha: payload.HeadSha, hasOperationInProgress: payload.HasOperationInProgress, workingTreeFingerprint: payload.WorkingTreeFingerprint, fingerprintError: payload.Error, changes: payload.Uncommitted);
         }
         catch (Exception ex)
         {

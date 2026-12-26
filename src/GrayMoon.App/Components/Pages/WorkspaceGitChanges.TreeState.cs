@@ -17,7 +17,7 @@ public sealed partial class WorkspaceGitChanges
     private string TreeStateStorageKey(int contextId) => $"graymoon.gitChanges.tree.{WorkspaceId}.{contextId}";
 
     /// <summary>Applies the stored expand state over the freshly seeded defaults. Best-effort; never throws.</summary>
-    private async Task RestoreTreeStateAsync(int contextId)
+    private async Task RestoreTreeStateAsync(int contextId, int generation)
     {
         if (_disposed || _view is null)
             return;
@@ -25,7 +25,7 @@ public sealed partial class WorkspaceGitChanges
         try
         {
             var raw = await Js.InvokeAsync<string?>("graymoonStorageGet", TreeStateStorageKey(contextId));
-            if (string.IsNullOrWhiteSpace(raw))
+            if (generation != _loadGeneration || string.IsNullOrWhiteSpace(raw))
                 return;
 
             var state = JsonSerializer.Deserialize<PersistedTreeState>(raw, TreeStateJson);
@@ -73,7 +73,7 @@ public sealed partial class WorkspaceGitChanges
     private async Task PersistTreeStateAsync()
     {
         if (_disposed || _hydrationMode != GitChangesHydrationMode.Summary
-            || _selectedContextId is not { } ctxId || _view is null)
+            || _treeContextId is not { } ctxId || _view is null)
         {
             return;
         }

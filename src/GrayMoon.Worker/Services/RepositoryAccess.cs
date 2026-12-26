@@ -397,6 +397,16 @@ internal static class RepositoryPathKey
     /// <summary>True when <paramref name="ancestor"/> is a proper ancestor of <paramref name="path"/>.</summary>
     public static bool IsStrictAncestor(string ancestor, string path) => IsStrictlyUnder(path, ancestor);
 
+    /// <summary>
+    /// How two paths are compared when the answer allows a deletion. The access broker ignores the letter case everywhere: on
+    /// a system where case matters that only makes a claim wider. A record that allows a deletion must not get wider, so
+    /// there "api" never stands for "Api".
+    /// </summary>
+    public static StringComparison DeletionComparison { get; } =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    public static StringComparer DeletionComparer { get; } = StringComparer.FromComparison(DeletionComparison);
+
     private static bool IsStrictlyUnder(string path, string root) =>
         path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 }

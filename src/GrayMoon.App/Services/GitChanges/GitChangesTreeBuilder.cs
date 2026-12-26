@@ -86,6 +86,17 @@ public static class GitChangesTreeBuilder
     public static string FolderRelativePathOf(GitChangesTreeRow row) =>
         string.Join('/', row.Key.Split('/').Skip(2));
 
+    /// <summary>The keys of the rows that have to be open for the row of this file to be in the tree, from the section down.</summary>
+    public static IEnumerable<string> AncestorKeysOf(string filePath, int workspaceRepositoryId, bool isStagedSection)
+    {
+        var section = isStagedSection ? "staged" : "changed";
+        yield return section;
+        var current = $"{section}/{workspaceRepositoryId}";
+        yield return current;
+        foreach (var folder in filePath.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1))
+            yield return current = $"{current}/{folder}";
+    }
+
     /// <summary>
     /// True when a change entry names a directory rather than a file. Git marks those with a trailing "/" (an untracked
     /// folder it does not list file by file, such as a nested repository). Node kind is decided from this, never from

@@ -244,7 +244,8 @@ public sealed class MarkdownPreviewLinkTests
     [Fact]
     public void Mermaid_keeps_the_strict_security_level()
     {
-        Assert.Contains("securityLevel: 'strict'", Function("configureMermaid"));
+        Assert.Contains("api.initialize({ ...MERMAID_CONFIG });", Function("configureMermaid"));
+        Assert.Matches(@"const MERMAID_CONFIG = \{[^}]*securityLevel: 'strict',", Script);
     }
 
     [Fact]
@@ -303,13 +304,14 @@ public sealed class MarkdownPreviewLinkTests
     [Fact]
     public void Diagram_links_work_inline_and_expanded()
     {
+        Assert.Contains("host.innerHTML = svg;\n    openSafeLinks(host);", Function("drawInPage").Replace("\r\n", "\n"));
         var inline = Function("renderMermaidIn");
-        Assert.Contains("openSafeLinks(host);", inline);
+        Assert.Contains("await drawInPage(mermaid, ", inline);
         Assert.Contains("onLink: (anchor) => activateLink(entry, anchor),", inline);
-        Assert.Contains("onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap)),", inline);
+        Assert.Contains("onExpand: () => openMermaidLightbox(entry, source, findPrecedingHeadingTitle(wrap), image),", inline);
 
         var lightbox = Function("openMermaidLightbox");
-        Assert.Contains("openSafeLinks(host);", lightbox);
+        Assert.Contains("await drawInPage(mermaid, ", lightbox);
         Assert.Contains("onLink: (anchor) => activateLink(entry, anchor),", lightbox);
         Assert.Contains("overlay.addEventListener('click', (e) => onPreviewLinkClick(entry, e));", lightbox);
     }

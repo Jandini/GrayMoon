@@ -16,6 +16,11 @@ public sealed partial class WorkspaceGitChanges
         _multiSelectAnchorKey = null;
     }
 
+    /// <summary>The names as the page shows them at the click. A job does not ask the page: it can show something else by then.</summary>
+    private Dictionary<int, string> NamesOf(IEnumerable<int> workspaceRepositoryIds) => workspaceRepositoryIds.ToDictionary(
+        id => id,
+        id => _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == id)?.RepositoryName ?? $"repository {id}");
+
     private void StageSelectedAsync() => RunSelectedSectionMutationAsync(unstage: false);
 
     private void UnstageSelectedAsync() => RunSelectedSectionMutationAsync(unstage: true);
@@ -28,6 +33,9 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private void RunSelectedSectionMutationAsync(bool unstage)
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -53,20 +61,17 @@ public sealed partial class WorkspaceGitChanges
             ? $"Unstaging {fileCount} selected file{(fileCount == 1 ? "" : "s")}..."
             : $"Staging {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
 
-        var contextId = RequireSelectedContextId();
-        StartPageJob(label, unstage ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
+        var names = NamesOf(targets.Keys);
+        StartPageJob(mutation, label, unstage ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
         {
-            string NameOf(int id) =>
-                _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == id)?.RepositoryName ?? $"repository {id}";
-
-            var outcomes = new RepositoryOutcomes(targets.Keys.Select(id => (id, NameOf(id))));
+            var outcomes = new RepositoryOutcomes(targets.Keys.Select(id => (id, names[id])));
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
 
             var tasks = targets.Select(async kvp =>
             {
                 var (workspaceRepositoryId, paths) = (kvp.Key, kvp.Value);
-                var name = NameOf(workspaceRepositoryId);
+                var name = names[workspaceRepositoryId];
                 try
                 {
                     await semaphore.WaitAsync(ct);
@@ -79,18 +84,18 @@ public sealed partial class WorkspaceGitChanges
 
                 try
                 {
-                    var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-                    if (resolved == null)
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+                    if (checkout is null)
                     {
-                        outcomes.Failed(workspaceRepositoryId, name, "Repository not found or workspace root is not configured.");
+                        outcomes.Failed(workspaceRepositoryId, name, refusal);
                         return;
                     }
 
                     var result = unstage
-                        ? await GitChangesOperations.UnstageAsync(WorkspaceId, contextId, resolved.Value.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct)
-                        : await GitChangesOperations.StageAsync(WorkspaceId, contextId, resolved.Value.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct);
+                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct)
+                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct);
 
-                    await PersistMutationResultAsync(workspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
 
                     if (result.Success)
                         outcomes.Succeeded(workspaceRepositoryId, name);
@@ -119,7 +124,7 @@ public sealed partial class WorkspaceGitChanges
 
             await Task.WhenAll(tasks);
 
-            ReportBulkOutcomes(job, outcomes, unstage ? "Unstaged" : "Staged", unstage ? "Not unstaged" : "Not staged");
+            await ReportBulkOutcomesAsync(mutation, job, outcomes, unstage ? "Unstaged" : "Staged", unstage ? "Not unstaged" : "Not staged");
             SafeInvoke(ClearMultiSelection);
         });
     }

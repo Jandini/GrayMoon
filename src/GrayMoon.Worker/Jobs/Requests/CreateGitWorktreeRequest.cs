@@ -6,7 +6,8 @@ namespace GrayMoon.Worker.Jobs.Requests;
 /// Creates a linked Feature worktree from a committed base SHA:
 /// <c>git worktree add -b &lt;branch&gt; &lt;worktreePath&gt; &lt;baseCommitSha&gt;</c>, or
 /// <c>git worktree add --detach &lt;worktreePath&gt; &lt;baseCommitSha&gt;</c> when <see cref="Detach"/> is set.
-/// Offline-safe; never uses <c>--force</c>.
+/// Offline-safe. <c>--force</c> is only used to replace the registration of this same path when its folder is gone or
+/// empty; an existing branch is then checked out as it is instead of created.
 /// </summary>
 /// <remarks>
 /// The command itself runs no version or project enrichment. It carries

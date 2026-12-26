@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Components.Features;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Features;
@@ -128,7 +129,7 @@ public sealed class RemoveFeatureSafeFirstTests
     {
         await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
         var plan = s.Plan(
-            ("source-00", r => r with { HasUncommittedChanges = true, HeadCommit = "aaaa000000000000000000000000000000000000", IsLocked = true }),
+            ("source-00", r => r with { HasUncommittedChanges = true, HeadCommit = "aaaa000000000000000000000000000000000000", WorkingTreeFingerprint = "reviewed-changes", IsLocked = true }),
             ("source-01", r => r));
 
         var result = await s.RemoveAsync(new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowUnlockWorktrees = true, AnalyzedPlan = plan });
@@ -141,10 +142,523 @@ public sealed class RemoveFeatureSafeFirstTests
         Assert.True(reviewedDirty.GetProperty("force").GetBoolean());
         Assert.True(reviewedDirty.GetProperty("unlock").GetBoolean());
         Assert.Equal("aaaa000000000000000000000000000000000000", reviewedDirty.GetProperty("expectedHeadSha").GetString());
+        Assert.Equal("reviewed-changes", reviewedDirty.GetProperty("expectedWorkingTreeFingerprint").GetString());
         var reviewedClean = removals[s.WorktreePath("source-01")];
         Assert.False(reviewedClean.GetProperty("force").GetBoolean());
         Assert.False(reviewedClean.GetProperty("unlock").GetBoolean());
         Assert.Equal(JsonValueKind.Null, reviewedClean.GetProperty("expectedHeadSha").ValueKind);
+        Assert.Equal(JsonValueKind.Null, reviewedClean.GetProperty("expectedWorkingTreeFingerprint").ValueKind);
+    }
+
+    [Fact]
+    public async Task A_discard_consent_for_changes_the_review_could_not_read_forces_nothing()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Worktree["source-00"] = Scenario.Refused("UncommittedChanges", "fatal: contains modified or untracked files");
+        var plan = s.Plan(("source-00", r => r with { HasUncommittedChanges = true, DiscardUnavailableReason = "Its uncommitted changes could not be read. 'notes.txt' is in use." }));
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { AllowDiscardUncommitted = true, AnalyzedPlan = plan });
+
+        Assert.False(result.Success);
+        Assert.Contains("'notes.txt' is in use, so the folder was kept.", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(WorkspaceFeatureOperations.ChangedSinceCheckMessage, result.Error, StringComparison.Ordinal);
+        var removal = JsonSerializer.SerializeToElement(Assert.Single(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.RemoveGitWorktree)));
+        Assert.False(removal.GetProperty("force").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_review_that_did_not_read_the_commit_authorizes_no_discard()
+    {
+        // The plan falls back to the stored commit, which nobody reviewed.
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { exists = true, isDirty = true, workingTreeFingerprint = "read" });
+
+        await using var scope = s.Ctx.CreateScope();
+        var operations = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var plan = await operations.AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+        await operations.RemoveFeatureAsync(s.FeatureContextId, new RemoveFeatureOptions { AllowDiscardUncommitted = true, AnalyzedPlan = plan });
+
+        Assert.Contains("commit", Assert.Single(plan.Repositories).DiscardUnavailableReason, StringComparison.Ordinal);
+        var removal = JsonSerializer.SerializeToElement(Assert.Single(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.RemoveGitWorktree)));
+        Assert.False(removal.GetProperty("force").GetBoolean());
+    }
+
+    /// <summary>The names come from the Worker with the fingerprint. An older one sends none, and that is not "nothing".</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_review_carries_the_changes_the_Worker_names(bool isNamed)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
+        {
+            exists = true, isRegistered = true, isDirty = true, headSha = "abc123", stagedCount = 0, unstagedCount = 0, untrackedCount = 1, conflictCount = 0, workingTreeFingerprint = "read",
+            uncommitted = isNamed ? new { pathCount = 17, entries = new object[] { new { path = "web-old/", kind = "untrackedFolder", fileCount = 14, oldPath = (string?)null }, new { path = "b.cs", kind = "renamed", fileCount = 1, oldPath = "a.cs" } } } : null,
+        });
+
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+
+        var row = Assert.Single(plan.Repositories);
+        Assert.True(row.HasUncommittedChanges);
+        if (!isNamed)
+        {
+            Assert.Null(row.Changes);
+            return;
+        }
+
+        Assert.Equal(17, row.Changes!.PathCount);
+        Assert.Equal([new UncommittedChange("web-old/", "untrackedFolder", 14), new("b.cs", "renamed", 1, "a.cs")], row.Changes.Entries);
+    }
+
+    /// <summary>
+    /// Regression (measured 2026-12-26): a repository folder that no .gitignore covers makes git report the live worktree of the
+    /// Feature as a repository inside the root. A person was told to move it out, and a consent to discard it was always refused,
+    /// because the folder is gone before the root is. The Worker leaves these folders out of the list and of the fingerprint, so
+    /// the review and the removal have to name the same ones.
+    /// </summary>
+    [Fact]
+    public async Task The_review_and_the_removal_of_the_root_name_the_same_folders_of_the_Feature()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 3, withRoot: true);
+        await using var scope = s.Ctx.CreateScope();
+
+        await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+        var reviewed = Folders(WorkerHubMethods.InspectWorktree);
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        string[] sources = [.. new[] { "source-00", "source-01", "source-02" }.Select(s.WorktreePath)];
+        Assert.Equal(sources, reviewed[s.WorktreePath(Root)]!.Order());
+        Assert.Equal(reviewed[s.WorktreePath(Root)], Folders(WorkerHubMethods.RemoveGitWorktree)[s.WorktreePath(Root)]);
+        Assert.All(sources, path => Assert.Null(reviewed[path]));
+
+        Dictionary<string, List<string>?> Folders(string command) => WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(command)
+            .Select(a => JsonSerializer.SerializeToElement(a))
+            .Where(a => command != WorkerHubMethods.InspectWorktree || a.TryGetProperty("includeWorkingTreeFingerprint", out _))
+            .ToDictionary(
+                a => a.GetProperty("worktreePath").GetString()!,
+                a => a.TryGetProperty("repositoryFolderPaths", out var paths) && paths.ValueKind == JsonValueKind.Array
+                    ? paths.EnumerateArray().Select(p => p.GetString()!).ToList() : null);
+    }
+
+    /// <summary>The way out when Repair fails every time: a folder that was not finished is removed with the consent to its changes.</summary>
+    [Fact]
+    public async Task A_folder_that_was_not_finished_is_removed_with_the_consent_although_its_branch_has_commits()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: true);
+        s.Found["source-00"] = () => WorkerCommandCounts.Of(s.Ctx.WorkerBridge).Count(WorkerHubMethods.RemoveGitWorktree) > 0
+            ? new { exists = false, isRegistered = false }
+            : new
+            {
+                exists = true, isRegistered = true, isFinished = false, isDirty = true, headSha = "abc123", branch = FeatureName, aheadOfDefault = 2,
+                stagedCount = 3, unstagedCount = 0, untrackedCount = 1, conflictCount = 0, workingTreeFingerprint = "read",
+                featureBranchExists = true, featureBranchAheadOfDefault = 2, featureBranchSha = "abc123",
+            };
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+        Assert.True(plan.Repositories.Single(r => r.RepositoryName == "source-00") is { HasUncommittedChanges: true, CanDiscard: true });
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { AllowDiscardUncommitted = true, AnalyzedPlan = plan });
+
+        Assert.True(result.Success, result.Error);
+        var removal = WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.RemoveGitWorktree).Select(a => JsonSerializer.SerializeToElement(a))
+            .Single(a => a.GetProperty("worktreePath").GetString() == s.WorktreePath("source-00"));
+        Assert.True(removal.GetProperty("force").GetBoolean());
+        Assert.Equal("read", removal.GetProperty("expectedWorkingTreeFingerprint").GetString());
+    }
+
+    [Fact]
+    public async Task The_review_names_a_folder_that_is_no_worktree_any_more_and_does_not_block_the_removal()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        // Git answers for the folder from whatever repository is around it, or not at all: neither is this repository's state.
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { isRegistered = false, exists = true, error = "fatal: not a git repository" });
+
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+
+        var row = Assert.Single(plan.Repositories);
+        Assert.Equal((true, true, false, WorkspaceFeatureOperations.UnregisteredFolderMessage), (row.IsUnregisteredFolder, row.WorktreeExists, row.WorktreeStatusUnknown, row.Warning));
+        Assert.False(plan.IsAutomaticallySafe);
+    }
+
+    [Fact]
+    public async Task The_review_says_that_the_rest_of_an_earlier_removal_is_deleted()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { isRegistered = false, exists = true, isRemovalLeftover = true });
+
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+
+        var row = Assert.Single(plan.Repositories);
+        Assert.Equal((true, true, "Its folder holds only the rest of an earlier removal. GrayMoon deletes it."), (row.IsUnregisteredFolder, row.IsRemovalLeftover, row.Warning));
+    }
+
+    [Fact]
+    public async Task A_folder_the_Worker_keeps_for_a_reason_of_its_own_shows_that_reason_and_the_others_go_on()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        const string kept = "The folder is not a worktree of the repository any more. Check it, delete it, and run Remove again.";
+        s.Worktree["source-00"] = Scenario.Refused("AKindThisAppDoesNotKnow", kept);
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { AnalyzedPlan = s.Plan(("source-00", r => r), ("source-01", r => r)) });
+
+        Assert.False(result.Success);
+        Assert.Contains(kept, result.Error, StringComparison.Ordinal);
+        Assert.Equal(["source-01"], result.RemoveFeatureReport!.Select(r => r.RepositoryName));
+        Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_no_longer_connected_to_its_repository_is_kept_with_a_reason_of_its_own()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        const string kept = "This folder is no longer connected to its repository.";
+        s.Worktree["source-00"] = Scenario.Refused("DisconnectedFolder", kept);
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.False(result.Success);
+        var step = s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.Worktree);
+        Assert.Equal((OperationOutcomeStatus.Blocked, "DisconnectedFolder", kept + " Then remove the Feature again."), (step.Status, step.ReasonCode, step.Message));
+        Assert.Equal(["source-01"], result.RemoveFeatureReport!.Select(r => r.RepositoryName));
+    }
+
+    /// <summary>The Worker says what to do with the folder. That Remove comes next is for the App to say; Roll back uses the same refusals.</summary>
+    [Theory]
+    [InlineData("NestedRepository", "The folder contains another Git repository at 'x'. Move it out.", "The folder contains another Git repository at 'x'. Move it out. Then remove the Feature again.")]
+    [InlineData("OperationInProgress", "A bisect is not finished. Finish or abort it.", "A bisect is not finished. Finish or abort it. Then remove the Feature again.")]
+    [InlineData("UnpreservedCommits", "The commit is on no branch. Create a branch for it (git branch <name> abc).", "The commit is on no branch. Create a branch for it (git branch <name> abc). Then remove the Feature again.")]
+    [InlineData("DisconnectedFolder", "Api: This folder is not connected. Check it and delete it yourself.", "Api: This folder is not connected. Check it and delete it yourself. Then remove the Feature again.")]
+    [InlineData("ChangedSinceReview", "These are other changes. Review the details.", "These are other changes. Review the details, then remove the Feature again.")]
+    [InlineData("ChangedSinceReview", "The folder is on another commit.", "The folder is on another commit. Review the details, then remove the Feature again.")]
+    [InlineData("WorktreeMoved", "The folder is now at 'web-old'. Move it back.", "The folder is now at 'web-old'. Move it back. Then remove the Feature again.")]
+    [InlineData("DriveNotConnected", "The folder is on 'X:', which is not connected. Connect it.", "The folder is on 'X:', which is not connected. Connect it. Then remove the Feature again.")]
+    [InlineData("WorktreeUnreadable", "Git cannot read the worktree. To connect it, run 'git worktree repair' in 'C:\\ws\\web'.", "Git cannot read the worktree. To connect it, run 'git worktree repair' in 'C:\\ws\\web'. Then remove the Feature again.")]
+    [InlineData("OperationInProgress", "A revert is not finished. If it is only left over, run 'git cherry-pick --quit' in this folder.", "A revert is not finished. If it is only left over, run 'git cherry-pick --quit' in this folder. Then remove the Feature again.")]
+    [InlineData("AKindThisAppDoesNotKnow", "Something new is in the way.", "Something new is in the way.")]
+    public async Task A_refusal_of_the_Worker_ends_with_the_next_step(string kind, string reason, string said)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        // These come as a plain refusal with a code of their own.
+        var isPlainRefusal = kind is "WorktreeMoved" or "DriveNotConnected" or "WorktreeUnreadable";
+        s.Worktree["source-00"] = isPlainRefusal
+            ? () => new WorkerCommandResponse(false, new { success = false, errorCode = kind, errorMessage = reason, failureKind = "GitRefusal" }, reason)
+            : Scenario.Refused(kind, reason);
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        var step = s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.Worktree);
+        Assert.Equal(said, step.Message);
+        if (isPlainRefusal)
+        {
+            Assert.Equal((OperationOutcomeStatus.Blocked, kind, null), (step.Status, step.ReasonCode, step.RequiredAuthorization));
+            Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
+        }
+
+        if (kind != "OperationInProgress")
+            Assert.DoesNotContain("Discard", JsonSerializer.Serialize(step), StringComparison.Ordinal);
+        Assert.Contains(said, result.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The whole Feature is on a drive that never comes back. Its worktrees are kept until a person has git forget them
+    /// ('git worktree remove' for each path, in its main repository); then the Worker finds neither an entry nor a folder, and Remove ends.
+    /// </summary>
+    [Fact]
+    public async Task A_Feature_on_a_drive_that_never_comes_back_can_be_removed_once_git_has_forgotten_its_worktrees()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: true);
+        await s.UseManagedStorageRootAsync();
+        const string gone = "The worktree is on 'X:', which is not connected. Connect it, or run 'git worktree remove' for it in the main repository if it never comes back.";
+        Func<WorkerCommandResponse> notConnected = () =>
+            new WorkerCommandResponse(false, new { success = false, errorCode = "DriveNotConnected", errorMessage = gone, failureKind = "GitRefusal" }, gone);
+        s.Worktree["source-00"] = s.Worktree["source-01"] = notConnected;
+
+        var refused = await s.RemoveAsync(new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowUnlockWorktrees = true });
+
+        Assert.False(refused.Success);
+        Assert.Contains(gone + " Then remove the Feature again.", refused.Error, StringComparison.Ordinal);
+        Assert.Equal(3, (await s.ReadRowsAsync()).Count(r => r.State != WorkspaceFeatureRepositoryState.Removed));
+        var first = WorkerCommandCounts.Of(s.Ctx.WorkerBridge);
+        first.AssertNone("DeleteBranch", WorkerHubMethods.CleanupFeatureFolder);
+
+        // Git has forgotten one of them: only the other one is still in the way.
+        Func<WorkerCommandResponse> forgotten = () => new WorkerCommandResponse(true, new { success = true, alreadyRemoved = true }, null);
+        s.Worktree["source-00"] = forgotten;
+        refused = await s.RemoveAsync(new RemoveFeatureOptions());
+        Assert.False(refused.Success);
+        Assert.Equal("source-00", Assert.Single(refused.RemoveFeatureReport!).RepositoryName);
+
+        s.Worktree["source-01"] = s.Worktree[Root] = forgotten;
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(3, result.RemoveFeatureReport!.Count);
+        Assert.Empty(await s.ReadRowsAsync());
+    }
+
+    [Fact]
+    public void A_missing_folder_says_that_staged_changes_go_with_the_entry_of_git()
+    {
+        static string Describe(RemoveFeatureRepositoryPlan plan) => GrayMoon.App.Components.Features.RemoveFeatureModal.DescribeRepository(plan);
+
+        Assert.Equal(
+            "Folder is already missing on disk; changes that were staged in it, if there are any, go with Git's entry for it",
+            Describe(new RemoveFeatureRepositoryPlan { WorktreeExists = false }));
+        Assert.DoesNotContain("staged in it", Describe(new RemoveFeatureRepositoryPlan { WorktreeExists = true, LiveStatusEstablished = true }), StringComparison.Ordinal);
+        Assert.DoesNotContain("staged in it", Describe(new RemoveFeatureRepositoryPlan { WorktreeStatusUnknown = true }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unfinished_operation_is_not_called_a_conflict_alone()
+    {
+        var bisect = new RemoveFeatureRepositoryPlan { WorktreeExists = true, LiveStatusEstablished = true, HasConflicts = true };
+
+        Assert.Contains(
+            "Has conflicts or an unfinished merge, rebase, revert or bisect",
+            GrayMoon.App.Components.Features.RemoveFeatureModal.DescribeRepository(bisect), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The Worker deletes a disconnected folder only when it is named here. A confirmation of an earlier run says nothing about
+    /// files somebody wrote into the folder since; what that run left behind carries the Worker's own marker.
+    /// </summary>
+    [Fact]
+    public async Task The_folder_cleanup_names_only_the_worktrees_the_Worker_confirmed_as_removed_in_this_run()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 3, withRoot: false);
+        await s.UseManagedStorageRootAsync();
+        s.Worktree["source-02"] = Scenario.Refused("UncommittedChanges", "changes");
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        s.Worktree.TryRemove("source-02", out _);
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        var cleanup = JsonSerializer.SerializeToElement(Assert.Single(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.CleanupFeatureFolder)));
+        Assert.Equal(
+            [s.WorktreePath("source-02")],
+            cleanup.GetProperty("removedWorktreePaths").EnumerateArray().Select(p => p.GetString()!));
+    }
+
+    /// <summary>git deletes ignored folders with the root, and the repository folders are ignored there.</summary>
+    [Theory]
+    [InlineData("unknown content")]
+    [InlineData("a worktree again")]
+    [InlineData("no answer")]
+    public async Task Files_written_into_a_removed_folder_between_two_removals_keep_the_root_until_a_person_looked(string found)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: true);
+        await s.UseManagedStorageRootAsync();
+        s.Worktree["source-01"] = Scenario.Refused("UncommittedChanges", "changes");
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        s.Worktree.Clear();
+        s.Found["source-00"] = found switch
+        {
+            "unknown content" => () => new { isRegistered = false, exists = true, isRemovalLeftover = false },
+            "a worktree again" => () => new { isRegistered = true, exists = true },
+            _ => () => null,
+        };
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.False(result.Success);
+        AssertRootKeptFor(s, result, "source-00", found switch
+        {
+            "unknown content" => OperationReasonCodes.DisconnectedFolder,
+            "a worktree again" => OperationReasonCodes.PrerequisiteNotMet,
+            _ => OperationReasonCodes.OutcomeUnknown,
+        });
+        if (found == "unknown content")
+            Assert.Contains("source-00: " + WorkspaceFeatureOperations.UnregisteredFolderMessage, result.Error, StringComparison.Ordinal);
+        if (found == "a worktree again")
+            Assert.EndsWith("Check it for work you want to keep, then remove that worktree yourself and try again.", result.Error, StringComparison.Ordinal);
+        Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
+
+        // The person looked at the folder and deleted it.
+        s.Found.Clear();
+        result = await s.RemoveAsync(new RemoveFeatureOptions());
+        Assert.True(result.Success, result.Error);
+        var cleanup = JsonSerializer.SerializeToElement(Assert.Single(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.CleanupFeatureFolder)));
+        Assert.Equal([s.WorktreePath(Root)], cleanup.GetProperty("removedWorktreePaths").EnumerateArray().Select(p => p.GetString()!));
+    }
+
+    [Fact]
+    public async Task Files_written_into_a_removed_folder_before_the_root_goes_keep_the_root_also_in_the_same_run()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: true);
+        s.Found["source-01"] = () => new { isRegistered = false, exists = true, isRemovalLeftover = false };
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.False(result.Success);
+        Assert.Equal(["source-00", "source-01"], result.RemoveFeatureReport!.Select(r => r.RepositoryName).Order());
+        AssertRootKeptFor(s, result, "source-01", OperationReasonCodes.DisconnectedFolder);
+    }
+
+    /// <summary>What was in use when it was removed is deleted with the root: it is GrayMoon's own leftover.</summary>
+    [Fact]
+    public async Task A_leftover_of_an_own_removal_does_not_keep_the_root()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: true);
+        s.Found["source-00"] = () => new { isRegistered = false, exists = true, isRemovalLeftover = true, error = "fatal: not a git repository" };
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+    }
+
+    /// <summary>The Worker looks at the folders once more directly before git deletes the root with them.</summary>
+    [Fact]
+    public async Task The_removal_of_the_root_names_the_repository_folders_that_have_to_be_gone()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: true);
+        // Not in the root, so it does not go with it, and the Worker refuses such a path.
+        await s.MutateRowAsync("source-01", r => r.WorktreePath = @"D:\elsewhere\source-01");
+        s.Worktree[Root] = Scenario.Refused("DisconnectedFolder", "source-00: This folder is no longer connected to its repository.");
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.False(result.Success);
+        var removals = WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.RemoveGitWorktree).Select(a => JsonSerializer.SerializeToElement(a)).ToList();
+        Assert.Equal([s.WorktreePath("source-00")], removals[^1].GetProperty("repositoryFolderPaths").EnumerateArray().Select(p => p.GetString()!));
+        Assert.All(removals[..^1], r => Assert.Equal(JsonValueKind.Null, r.GetProperty("repositoryFolderPaths").ValueKind));
+        var step = s.Step(result.Outcome!, Root, RemoveFeatureSteps.Worktree);
+        Assert.Equal((OperationOutcomeStatus.Blocked, OperationReasonCodes.DisconnectedFolder), (step.Status, step.ReasonCode));
+        Assert.Contains("source-00", result.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>The Worker answered, so the review says what it found and not that the Worker may be away. No branch is known then.</summary>
+    [Fact]
+    public async Task The_review_says_why_a_registered_folder_cannot_be_read()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Found["source-00"] = () => new { isRegistered = true, exists = true, isFinished = false, error = "The folder is empty." };
+
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+
+        var row = Assert.Single(plan.Repositories);
+        Assert.True(row is { WorktreeStatusUnknown: true, IsOffFeatureBranch: false }, row.ToString());
+        Assert.Equal("Its worktree could not be read. The folder is empty.", row.Warning);
+        Assert.False(plan.IsAutomaticallySafe);
+    }
+
+    private static void AssertRootKeptFor(Scenario s, OperationResult result, string repositoryName, string reason)
+    {
+        var step = s.Step(result.Outcome!, Root, RemoveFeatureSteps.Worktree);
+        Assert.Equal(reason, step.ReasonCode);
+        Assert.Contains(repositoryName, step.Message, StringComparison.Ordinal);
+        Assert.Contains(repositoryName, result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.RemoveGitWorktree),
+            a => JsonSerializer.SerializeToElement(a).GetProperty("worktreePath").GetString() == s.WorktreePath(Root));
+    }
+
+    [Fact]
+    public async Task Changes_that_are_not_the_reviewed_ones_keep_their_repository_and_the_others_go_on()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 3, withRoot: false);
+        const string changed = "Its uncommitted changes are not the ones that were reviewed, so nothing was discarded.";
+        s.Worktree["source-01"] = Scenario.Refused("ChangedSinceReview", changed);
+        var dirty = (RemoveFeatureRepositoryPlanSeed r) => r with { HasUncommittedChanges = true, WorkingTreeFingerprint = "reviewed-changes" };
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions
+        {
+            AllowDiscardUncommitted = true, AnalyzedPlan = s.Plan(("source-00", dirty), ("source-01", dirty), ("source-02", r => r)),
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains(changed, result.Error, StringComparison.Ordinal);
+        Assert.Equal(["source-00", "source-02"], result.RemoveFeatureReport!.Select(r => r.RepositoryName).Order());
+        Assert.Equal(OperationReasonCodes.ChangedSinceReview, s.Step(result.Outcome!, "source-01", RemoveFeatureSteps.Worktree).ReasonCode);
+        Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
+        // Nothing was tried again.
+        WorkerCommandCounts.Of(s.Ctx.WorkerBridge).AssertCount(WorkerHubMethods.RemoveGitWorktree, 3);
+    }
+
+    [Fact]
+    public async Task A_branch_that_was_pushed_after_the_review_keeps_its_remote_branch_and_the_result_says_so()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        s.LocalBranch["source-00"] = Scenario.BranchDeleted("pushed-tip", hasUpstream: true);
+
+        // Nothing was pushed at the review, so the dialog offers no remote branch to delete.
+        var options = await DiscardConsentDialogTests.OptionsTheDialogSendsAsync(s.Plan(("source-00", r => r), ("source-01", r => r)));
+        Assert.False(options.DeleteRemoteBranches);
+        var result = await s.RemoveAsync(options);
+
+        Assert.True(result.Success, result.Error);
+        Assert.DoesNotContain(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf("DeleteBranch"), a => JsonSerializer.SerializeToElement(a).GetProperty("isRemote").GetBoolean());
+        const string kept = "The branch was pushed after the details were reviewed, so its remote branch was kept. Delete it yourself if you no longer need it.";
+        var step = s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.RemoteBranch);
+        Assert.Equal((OperationOutcomeStatus.Blocked, OperationReasonCodes.ChangedSinceReview, kept), (step.Status, step.ReasonCode, step.Message));
+        Assert.True(RemoveFeatureModal.HasReportWarnings(result.RemoveFeatureReport));
+        Assert.Equal([$"source-00: {kept}"], RemoveFeatureModal.BuildReportWarnings(result.RemoveFeatureReport));
+        // Not pushed then and not pushed now: there is nothing to delete.
+        Assert.Equal(OperationOutcomeStatus.Skipped, s.Step(result.Outcome!, "source-01", RemoveFeatureSteps.RemoteBranch).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_branch_that_is_kept_and_was_pushed_after_the_review_is_named_from_what_GrayMoon_recorded(bool pushed)
+    {
+        // The local branch is kept, so no Worker command reads it; a push records the upstream.
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        await s.RecordUpstreamAsync("source-00", pushed);
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { DeleteLocalBranches = false, AnalyzedPlan = s.Plan(("source-00", r => r)) });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(
+            pushed ? RemoveFeatureRemoteBranchOutcome.PushedAfterReview : RemoveFeatureRemoteBranchOutcome.NotApplicable,
+            Assert.Single(result.RemoveFeatureReport!).RemoteBranchOutcome);
+    }
+
+    [Fact]
+    public async Task Without_a_fresh_answer_a_branch_reviewed_as_not_pushed_has_no_remote_branch_to_delete()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { DeleteLocalBranches = false, DeleteRemoteBranches = true, AnalyzedPlan = s.Plan(("source-00", r => r)) });
+
+        Assert.True(result.Success, result.Error);
+        var step = s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.RemoteBranch);
+        Assert.Equal((OperationOutcomeStatus.Skipped, OperationReasonCodes.NotApplicable), (step.Status, step.ReasonCode));
+    }
+
+    [Theory]
+    [InlineData("fingerprint-of-the-changes", null)]
+    [InlineData(null, "'notes.txt' could not be read.")]
+    [InlineData(null, null)]
+    public async Task The_review_binds_a_discard_to_the_changes_it_saw_or_says_why_it_cannot(string? fingerprint, string? error)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
+        {
+            exists = true, isDirty = true, stagedCount = 0, unstagedCount = 1, untrackedCount = 2, conflictCount = 0, hasOperationInProgress = false,
+            branch = FeatureName, headSha = "abc123", workingTreeFingerprint = fingerprint, error,
+        });
+
+        await using var scope = s.Ctx.CreateScope();
+        var plan = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().AnalyzeRemoveFeatureAsync(s.FeatureContextId);
+
+        var asked = JsonSerializer.SerializeToElement(Assert.Single(WorkerCommandCounts.Of(s.Ctx.WorkerBridge).ArgsOf(WorkerHubMethods.InspectWorktree)));
+        Assert.True(asked.GetProperty("includeWorkingTreeFingerprint").GetBoolean());
+        var row = Assert.Single(plan.Repositories);
+        Assert.True(row.HasUncommittedChanges);
+        Assert.Equal(fingerprint, row.WorkingTreeFingerprint);
+        Assert.Equal(fingerprint is not null, row.CanDiscard);
+        if (fingerprint is not null)
+            Assert.Null(row.DiscardUnavailableReason);
+        else if (error is not null)
+            Assert.Contains(error, row.DiscardUnavailableReason, StringComparison.Ordinal);
+        else
+            Assert.False(string.IsNullOrWhiteSpace(row.DiscardUnavailableReason));
     }
 
     [Fact]
@@ -205,6 +719,8 @@ public sealed class RemoveFeatureSafeFirstTests
         var kept = s.Step(result.Outcome!, "source-01", RemoveFeatureSteps.RemoteBranch);
         Assert.Equal(OperationOutcomeStatus.Blocked, kept.Status);
         Assert.Equal(OperationReasonCodes.UnmergedCommits, kept.ReasonCode);
+        // The Feature is gone: there are no details left to review.
+        Assert.Equal("The local branch was not deleted as merged, so its remote branch was kept. Delete it yourself if you no longer need it.", kept.Message);
         var report = result.RemoveFeatureReport!.Single(r => r.RepositoryName == "source-01");
         Assert.Equal(RemoveFeatureBranchOutcome.KeptUnmerged, report.BranchOutcome);
         Assert.Equal(RemoveFeatureRemoteBranchOutcome.Kept, report.RemoteBranchOutcome);
@@ -255,6 +771,38 @@ public sealed class RemoveFeatureSafeFirstTests
         Assert.Equal(RemoveFeatureRemoteBranchOutcome.RefusedLease, report.RemoteBranchOutcome);
         Assert.Equal(OperationReasonCodes.LeaseRefused, s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.RemoteBranch).ReasonCode);
         Assert.Empty(await s.ReadRowsAsync());
+    }
+
+    /// <summary>The answer to the local delete also says whether the branch was pushed.</summary>
+    [Theory]
+    [InlineData("the branch was still there")]
+    [InlineData("git had deleted it")]
+    public async Task Without_an_answer_about_the_local_branch_the_remote_one_stays_open(string retry)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.LocalBranch["source-00"] = Scenario.NoAnswer("timed out");
+
+        var first = await s.RemoveAsync(new RemoveFeatureOptions { DeleteRemoteBranches = true });
+
+        Assert.False(first.Success);
+        Assert.Equal(OperationOutcomeStatus.Unknown, s.Step(first.Outcome!, "source-00", RemoveFeatureSteps.LocalBranch).Status);
+        Assert.Throws<InvalidOperationException>(() => s.Step(first.Outcome!, "source-00", RemoveFeatureSteps.RemoteBranch));
+
+        s.LocalBranch["source-00"] = retry == "the branch was still there"
+            ? Scenario.BranchDeleted("tip-00", hasUpstream: true)
+            : () => new WorkerCommandResponse(false, new { success = false, errorMessage = "not found", failureKind = "NotFound" }, "not found");
+        var second = await s.RemoveAsync(new RemoveFeatureOptions { DeleteRemoteBranches = true });
+
+        Assert.True(second.Success, second.Error);
+        var remote = s.Step(second.Outcome!, "source-00", RemoveFeatureSteps.RemoteBranch);
+        if (retry == "the branch was still there")
+        {
+            Assert.Equal(OperationOutcomeStatus.Succeeded, remote.Status);
+            return;
+        }
+
+        Assert.Equal((OperationOutcomeStatus.Blocked, OperationReasonCodes.PrerequisiteNotMet), (remote.Status, remote.ReasonCode));
+        Assert.Contains("delete it yourself", Assert.Single(second.RemoveFeatureReport!).RemoteBranchMessage, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -309,33 +857,33 @@ public sealed class RemoveFeatureSafeFirstTests
     }
 
     [Fact]
-    public async Task A_lost_reply_is_settled_by_reading_the_worktree_list_and_the_removal_is_never_sent_twice()
+    public async Task A_lost_reply_is_settled_by_what_the_Worker_finds_and_the_removal_is_not_sent_again()
     {
-        await using var s = await Scenario.CreateAsync(sourceCount: 3, withRoot: false);
-        // git removed source-00 and the answer was lost; source-01 timed out before git ran; for source-02 the list cannot be read either.
-        s.Worktree["source-00"] = Scenario.NoAnswer("Worker command timed out: no response or output for 120s.");
-        s.Worktree["source-01"] = Scenario.NoAnswer("Worker command timed out: no response or output for 120s.");
-        s.Worktree["source-02"] = Scenario.NoAnswer("The connection to the Worker was lost.");
-        s.Registered["source-00"] = false;
-        s.Registered["source-01"] = true;
-        s.Registered["source-02"] = null;
+        await using var s = await Scenario.CreateAsync(sourceCount: 4, withRoot: false);
+        await s.UseManagedStorageRootAsync();
+        foreach (var name in new[] { "source-00", "source-01", "source-02", "source-03" })
+            s.Worktree[name] = Scenario.NoAnswer("Worker command timed out: no response or output for 120s.");
+        s.Found["source-00"] = () => new { isRegistered = false, exists = false };
+        s.Found["source-01"] = () => new { isRegistered = true, exists = true };
+        // Its own removal, with files that were in use. Git answers nothing for such a folder, which says nothing here.
+        s.Found["source-02"] = () => new { isRegistered = false, exists = true, isRemovalLeftover = true, error = "fatal: not a git repository" };
+        s.Found["source-03"] = () => new { isRegistered = false, exists = false, error = "Failed to list worktrees." };
 
         var result = await s.RemoveAsync(new RemoveFeatureOptions());
 
         Assert.False(result.Success);
         var counts = WorkerCommandCounts.Of(s.Ctx.WorkerBridge);
-        counts.AssertCount(WorkerHubMethods.RemoveGitWorktree, 3);
-        counts.AssertCount(WorkerHubMethods.ListGitWorktrees, 3);
+        counts.AssertCount(WorkerHubMethods.RemoveGitWorktree, 4);
+        counts.AssertCount(WorkerHubMethods.InspectWorktree, 4);
 
         // Removed after all: recorded as removed, and its branch step ran.
-        Assert.Equal(OperationOutcomeStatus.Succeeded, s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.Worktree).Status);
-        Assert.Equal("source-00", Assert.Single(result.RemoveFeatureReport!).RepositoryName);
+        Assert.Equal(["source-00", "source-02"], result.RemoveFeatureReport!.Select(r => r.RepositoryName).Order());
         // Verified as still there: a failure, with the cause.
         var notRemoved = s.Step(result.Outcome!, "source-01", RemoveFeatureSteps.Worktree);
         Assert.Equal(OperationOutcomeStatus.Failed, notRemoved.Status);
         Assert.Contains("timed out", notRemoved.Message, StringComparison.Ordinal);
         // Not known: neither done nor failed, and the whole run says so.
-        var unknown = s.Step(result.Outcome!, "source-02", RemoveFeatureSteps.Worktree);
+        var unknown = s.Step(result.Outcome!, "source-03", RemoveFeatureSteps.Worktree);
         Assert.Equal(OperationOutcomeStatus.Unknown, unknown.Status);
         Assert.Equal(OperationReasonCodes.OutcomeUnknown, unknown.ReasonCode);
         Assert.True(unknown.Invalidated.HasFlag(OperationFactGroups.WorktreeRegistration));
@@ -343,7 +891,85 @@ public sealed class RemoveFeatureSafeFirstTests
 
         var rows = await s.ReadRowsAsync();
         Assert.Equal(WorkspaceFeatureRepositoryState.Removed, rows.Single(r => r.WorktreePath == s.WorktreePath("source-00")).State);
-        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, rows.Single(r => r.WorktreePath == s.WorktreePath("source-02")).State);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, rows.Single(r => r.WorktreePath == s.WorktreePath("source-03")).State);
+
+    }
+
+    /// <summary>"Not listed" was also true before the command when the main repository was cloned again, and then the folder may hold work.</summary>
+    [Theory]
+    [InlineData("unknown content")]
+    [InlineData("being removed")]
+    [InlineData("no answer")]
+    public async Task After_a_lost_reply_a_folder_that_is_still_there_is_kept_unless_the_Worker_knows_it_as_its_own_leftover(string found)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        await s.UseManagedStorageRootAsync();
+        s.Worktree["source-00"] = Scenario.NoAnswer("The connection to the Worker was lost.");
+        s.Found["source-00"] = () => found == "no answer" ? null : new
+        {
+            isRegistered = false, exists = true, isRemovalLeftover = found == "unknown content" ? false : (bool?)null,
+            error = found == "unknown content" ? null : "The folder is being removed right now. Ask again when that has finished.",
+        };
+        var plan = s.Plan(("source-00", r => r with { HasUncommittedChanges = true, HeadCommit = "abc123", WorkingTreeFingerprint = "reviewed" }));
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { AllowDiscardUncommitted = true, AnalyzedPlan = plan });
+
+        Assert.False(result.Success);
+        var step = s.Step(result.Outcome!, "source-00", RemoveFeatureSteps.Worktree);
+        Assert.Equal(
+            found == "unknown content"
+                ? (OperationOutcomeStatus.Blocked, OperationReasonCodes.DisconnectedFolder)
+                : (OperationOutcomeStatus.Unknown, OperationReasonCodes.OutcomeUnknown),
+            (step.Status, step.ReasonCode));
+        if (found == "unknown content")
+            Assert.Contains("source-00: " + WorkspaceFeatureOperations.UnregisteredFolderMessage, result.Error, StringComparison.Ordinal);
+        Assert.NotEqual(WorkspaceFeatureRepositoryState.Removed, Assert.Single(await s.ReadRowsAsync()).State);
+        var counts = WorkerCommandCounts.Of(s.Ctx.WorkerBridge);
+        counts.AssertNone("DeleteBranch", WorkerHubMethods.CleanupFeatureFolder);
+        counts.AssertCount(WorkerHubMethods.RemoveGitWorktree, 1);
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_being_removed_when_the_answer_was_lost_is_asked_about_again()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Worktree["source-00"] = Scenario.NoAnswer("The connection to the Worker was lost.");
+        var asked = 0;
+        s.Found["source-00"] = () => Interlocked.Increment(ref asked) == 1
+            ? new { isRegistered = false, exists = true, isRemovalLeftover = (bool?)null, error = "The folder is being removed right now." }
+            : new { isRegistered = false, exists = false };
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(2, asked);
+    }
+
+    /// <summary>The Feature is gone then, so this is the last time the person hears about the folder.</summary>
+    [Theory]
+    [InlineData("Refused", "DisconnectedFolder", "source-00: This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. Check it and delete it yourself.",
+        " was kept. source-00: This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. Check it and delete it yourself.")]
+    [InlineData("Refused", "DisconnectedFolder", "This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. Check it and delete it yourself.",
+        " was kept. This folder is no longer connected to its repository, so GrayMoon cannot tell whether it holds work. Check it and delete it yourself.")]
+    [InlineData("Refused", "UnknownFiles", "'notes.txt' was not made by GrayMoon.", " was kept. 'notes.txt' was not made by GrayMoon.")]
+    [InlineData(null, null, "disk problem", " was deleted could not be checked. disk problem. If it is still there, look at it and delete it yourself.")]
+    // The message corner leaves out what only says that the Worker is away; this names a folder.
+    [InlineData(null, null, "Worker not connected", " was deleted could not be checked. The Worker did not answer. If it is still there, look at it and delete it yourself.")]
+    public async Task A_Feature_folder_that_was_kept_is_said_with_the_result(string? outcome, string? errorCode, string reason, string said)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        await s.UseManagedStorageRootAsync();
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.CleanupFeatureFolder, _ => outcome is null
+            ? new WorkerCommandResponse(false, null, reason)
+            : new WorkerCommandResponse(true, new { outcome, message = reason, errorCode }, null));
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.True(result.Success, result.Error);
+        const string folder = $@"C:\gm-test-root\.graymoon\test-ws\features\{FeatureName}";
+        Assert.Equal(folder, result.RemoveFeatureKeptFolder?.Path);
+        Assert.EndsWith($"he Feature folder {folder}{said}", result.RemoveFeatureKeptFolder?.Message, StringComparison.Ordinal);
+        Assert.Equal([result.RemoveFeatureKeptFolder!.Message], result.Warnings!);
     }
 
     [Fact]
@@ -367,7 +993,7 @@ public sealed class RemoveFeatureSafeFirstTests
 
         // After the restart nothing is removing: the Feature is released for another Remove.
         using var queue = new FeatureRemovalQueue(
-            s.Ctx.Resolve<IServiceScopeFactory>(), new NoFolderCleanup(), s.Ctx.Resolve<IWorkspaceRemoteRefresh>(),
+            s.Ctx.Resolve<IServiceScopeFactory>(), new NoFolderCleanup(), s.Ctx.Resolve<IWorkspaceRemoteRefresh>(), s.Ctx.Resolve<IWorkspaceOperationLock>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FeatureRemovalQueue>.Instance);
         Assert.Equal(1, await queue.RecoverInterruptedRemovalsAsync(CancellationToken.None));
         Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
@@ -509,8 +1135,8 @@ public sealed class RemoveFeatureSafeFirstTests
         /// <summary>Repository name -> the answer to a remote DeleteBranch. Not listed: deleted.</summary>
         public ConcurrentDictionary<string, Func<WorkerCommandResponse>> RemoteBranch { get; } = new();
 
-        /// <summary>Repository name -> whether ListGitWorktrees still lists its worktree; null fails the listing.</summary>
-        public ConcurrentDictionary<string, bool?> Registered { get; } = new();
+        /// <summary>Repository name -> what InspectWorktree finds; null: the Worker does not answer. Not listed: the folder is gone.</summary>
+        public ConcurrentDictionary<string, Func<object?>> Found { get; } = new();
 
         public static Func<WorkerCommandResponse> Refused(string failureKind, string message)
             => () => new WorkerCommandResponse(false, new { success = false, errorCode = failureKind, errorMessage = message, failureKind }, message);
@@ -582,6 +1208,29 @@ public sealed class RemoveFeatureSafeFirstTests
             await using var scope = Ctx.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             return await db.WorkspaceFeatures.AsNoTracking().Where(f => f.Name == FeatureName).Select(f => f.LifecycleState).SingleAsync();
+        }
+
+        /// <summary>The Workspace manages the folder its Features are in, so their folders are cleaned up.</summary>
+        public async Task UseManagedStorageRootAsync()
+        {
+            await using var scope = Ctx.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Workspaces.SingleAsync(w => w.WorkspaceId == Ctx.WorkspaceId)).ManagedFeatureStorageRoot = @"C:\gm-test-root\.graymoon\test-ws\features";
+            await db.SaveChangesAsync();
+        }
+
+        public async Task RecordUpstreamAsync(string repositoryName, bool hasUpstream)
+        {
+            await using var scope = Ctx.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = FeatureContextId.Value,
+                WorkspaceRepositoryId = _linkIdByName[repositoryName],
+                BranchName = FeatureName,
+                BranchHasUpstream = hasUpstream,
+            });
+            await db.SaveChangesAsync();
         }
 
         public async Task MutateRowAsync(string repositoryName, Action<WorkspaceFeatureRepository> mutate)
@@ -675,7 +1324,7 @@ public sealed class RemoveFeatureSafeFirstTests
         private void WireWorker()
         {
             string NameOfPath(string? worktreePath)
-                => _linkIdByName.Keys.Single(n => string.Equals(WorktreePath(n), worktreePath, StringComparison.OrdinalIgnoreCase));
+                => _linkIdByName.Keys.Single(n => string.Equals(WorktreePath(n), worktreePath, StringComparison.OrdinalIgnoreCase) || worktreePath == @"D:\elsewhere\" + n);
 
             Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, args =>
             {
@@ -693,17 +1342,12 @@ public sealed class RemoveFeatureSafeFirstTests
                     ? answer()
                     : new WorkerCommandResponse(true, new { success = true, branchSha = "tip-" + name, hasUpstream = false }, null);
             });
-            Ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, args =>
+            Ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args =>
             {
-                // The main repository path ends with the repository's folder name.
-                var mainPath = JsonSerializer.SerializeToElement(args).GetProperty("mainRepositoryPath").GetString() ?? "";
-                var name = _linkIdByName.Keys.FirstOrDefault(n => mainPath.EndsWith(n, StringComparison.OrdinalIgnoreCase)) ?? Root;
-                if (!Registered.TryGetValue(name, out var registered) || registered is null)
-                    return new WorkerCommandResponse(false, null, "git worktree list failed");
-                var worktrees = registered == true
-                    ? new object[] { new { worktreePath = mainPath }, new { worktreePath = WorktreePath(name) } }
-                    : [new { worktreePath = mainPath }];
-                return new WorkerCommandResponse(true, new { worktrees }, null);
+                var name = NameOfPath(JsonSerializer.SerializeToElement(args).GetProperty("worktreePath").GetString());
+                return (Found.TryGetValue(name, out var found) ? found() : new { isRegistered = false, exists = false }) is { } data
+                    ? new WorkerCommandResponse(true, data, null)
+                    : new WorkerCommandResponse(false, null, "The Worker is not connected.");
             });
             Ctx.WorkerBridge.Respond(WorkerHubMethods.CleanupFeatureFolder, new { outcome = "Removed", remainingFileCount = 0 });
         }
@@ -713,6 +1357,8 @@ public sealed class RemoveFeatureSafeFirstTests
     private sealed record RemoveFeatureRepositoryPlanSeed
     {
         public bool HasUncommittedChanges { get; init; }
+        public string? WorkingTreeFingerprint { get; init; }
+        public string? DiscardUnavailableReason { get; init; }
         public bool IsLocked { get; init; }
         public string? HeadCommit { get; init; } = "abc123";
         public int? FeatureBranchAheadOfDefault { get; init; } = 0;
@@ -732,6 +1378,8 @@ public sealed class RemoveFeatureSafeFirstTests
             CheckedOutBranch = FeatureName,
             HeadCommit = HeadCommit,
             HasUncommittedChanges = HasUncommittedChanges,
+            WorkingTreeFingerprint = WorkingTreeFingerprint,
+            DiscardUnavailableReason = DiscardUnavailableReason,
             IsLocked = IsLocked,
             FeatureBranchAheadOfDefault = FeatureBranchAheadOfDefault,
             FeatureBranchSha = FeatureBranchSha,

@@ -28,12 +28,11 @@ public sealed class NestedFeatureRemovalTests : IDisposable
     [Trait("Category", "Long")]
     public async Task Sources_removed_concurrently_then_the_containing_root_worktree_are_removed_with_live_watchers_and_processes()
     {
-        var access = new RepositoryAccess(NullLogger<RepositoryAccess>.Instance);
-        var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var commandLine = new RepositoryAccessCommandLineService(inner, access);
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var worktrees = new GitWorktreeService(runner, reader, NullLogger<GitWorktreeService>.Instance, access);
+        var services = new WorktreeTestServices();
+        var access = services.Access;
+        var commandLine = services.CommandLine;
+        var reader = services.Reader;
+        var worktrees = services.Worktrees;
 
         // Special Workspace: the workspace repository's checkout holds the Source clones as ignored subfolders.
         var workspacePath = Path.Combine(_root, "ws");

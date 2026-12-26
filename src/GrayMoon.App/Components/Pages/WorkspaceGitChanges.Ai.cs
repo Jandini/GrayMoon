@@ -4,6 +4,7 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Ai;
+using GrayMoon.Application.Features;
 using GrayMoon.Common.Ai;
 using Microsoft.AspNetCore.Components;
 
@@ -86,10 +87,10 @@ public sealed partial class WorkspaceGitChanges
 
     private bool IsSameAiScope(AiCommitScope scope) => scope.WorkspaceId == WorkspaceId && scope.ContextId == _selectedContextId;
 
-    private AiCommitScope BuildAiCommitScope(WorkspaceCommitMode mode, IEnumerable<WorkspaceGitChangesRepositoryView> targets) =>
+    private AiCommitScope BuildAiCommitScope(int workspaceId, WorkspaceFeatureContextId contextId, WorkspaceCommitMode mode, IEnumerable<WorkspaceGitChangesRepositoryView> targets) =>
         new(
-            WorkspaceId,
-            RequireSelectedContextId(),
+            workspaceId,
+            contextId,
             mode == WorkspaceCommitMode.Staged ? GitCommitEvidenceMode.Staged : GitCommitEvidenceMode.All,
             targets.Select(r => new AiCommitRepository(r.RepositoryId, r.BranchName)).ToList());
 
@@ -256,7 +257,8 @@ public sealed partial class WorkspaceGitChanges
 
         var messageAtClick = _workspaceCommitMessage;
         var fingerprint = AiTextApplyPolicy.CommitScopeFingerprint(mode, targets);
-        var scope = BuildAiCommitScope(mode, targets);
+        var contextId = RequireSelectedContextId();
+        var scope = BuildAiCommitScope(WorkspaceId, contextId, mode, targets);
         // Read on the renderer thread at the click: true when another operation on this Workspace is changing files now.
         var mutationBusyAtClick = IsJobRunning;
         _aiLocalError = null;

@@ -42,6 +42,7 @@ public sealed class CancelCommandDispatchTests
             readQueue,
             other,
             other,
+            other,
             factory,
             new CommandJobCancellationRegistry(),
             new FakeWorkerSecretProvider("secret"),
@@ -119,7 +120,7 @@ public sealed class CancelCommandDispatchTests
         }
     }
 
-    private sealed class NoQueue : Abstractions.IJobQueue, Abstractions.IReadJobQueue, Abstractions.IDiffJobQueue, Abstractions.IAiJobQueue
+    private sealed class NoQueue : Abstractions.IJobQueue, Abstractions.IReadJobQueue, Abstractions.IDiffJobQueue, Abstractions.IAiJobQueue, Abstractions.ICodeSymbolJobQueue
     {
         public ValueTask EnqueueAsync(JobEnvelope job, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 

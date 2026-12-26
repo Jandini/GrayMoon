@@ -806,23 +806,9 @@ public sealed class WorkspaceFileVersionService(
 
         if (items.Count == 0)
         {
-            await ApplyFileConfigLinkCountersAsync(
-                workspaceId,
-                contextId,
-                contextInfo.IsSpecialWorkspace,
-                configs,
-                nameToRepoId,
-                repoOutOfDateTokens,
-                cancellationToken);
-
-            await dbContext.WorkspaceFileLineStatuses
-                .Where(s => s.WorkspaceId == workspaceId && s.WorkspaceFeatureContextId == contextId.Value)
-                .ExecuteDeleteAsync(cancellationToken);
-            if (newStatuses.Count > 0)
-            {
-                dbContext.WorkspaceFileLineStatuses.AddRange(newStatuses);
-                await dbContext.SaveChangesAsync(cancellationToken);
-            }
+            if (!await StoreCheckAsync(
+                    workspaceId, contextId, contextInfo.IsSpecialWorkspace, configs, nameToRepoId, repoOutOfDateTokens, newStatuses, cancellationToken))
+                return;
 
             await BroadcastCheckedAsync(workspaceId, contextId, contextInfo.IsSpecialWorkspace, deferDependencyRecompute, cancellationToken);
             logger.LogDebug("CheckAndPersist completed for workspace {WorkspaceId} context {ContextId} in {ElapsedMs}ms (no items)", workspaceId, contextId.Value, sw.ElapsedMilliseconds);
@@ -948,17 +934,9 @@ public sealed class WorkspaceFileVersionService(
                 }
             }
 
-            await dbContext.WorkspaceFileLineStatuses
-                .Where(s => s.WorkspaceId == workspaceId && s.WorkspaceFeatureContextId == contextId.Value)
-                .ExecuteDeleteAsync(cancellationToken);
-
-            if (newStatuses.Count > 0)
-            {
-                dbContext.WorkspaceFileLineStatuses.AddRange(newStatuses);
-            }
-
-            await ApplyFileConfigLinkCountersAsync(
-                workspaceId, contextId, contextInfo.IsSpecialWorkspace, configs, nameToRepoId, repoOutOfDateTokens, cancellationToken);
+            if (!await StoreCheckAsync(
+                    workspaceId, contextId, contextInfo.IsSpecialWorkspace, configs, nameToRepoId, repoOutOfDateTokens, newStatuses, cancellationToken))
+                return;
 
             if (missingFlagChanged && capabilities.UsesDependencyGraph && !deferDependencyRecompute)
                 await workspaceProjectRepository.RecomputeAndPersistRepositoryDependencyStatsAsync(workspaceId, contextId.Value, cancellationToken);
@@ -1136,6 +1114,41 @@ public sealed class WorkspaceFileVersionService(
         [System.Text.Json.Serialization.JsonPropertyName("version")] public string? Version { get; set; }
     }
 
+    /// <summary>
+    /// Stores the result of a check: the line rows of the context in place of its earlier ones, its counters, and what the
+    /// caller changed. Line rows name their context without a foreign key, so whether the context is still there is read in
+    /// the same transaction: a Feature removed while the check ran gets no rows. Returns false then.
+    /// </summary>
+    private async Task<bool> StoreCheckAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        bool isSpecialWorkspace,
+        IReadOnlyList<WorkspaceFileVersionConfig> configs,
+        Dictionary<string, int> nameToRepoId,
+        Dictionary<int, HashSet<string>> repoOutOfDateTokens,
+        IReadOnlyList<WorkspaceFileLineStatus> newStatuses,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        if (!await dbContext.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value, cancellationToken))
+        {
+            // Nothing of this check may reach a later save of the same scope.
+            dbContext.ChangeTracker.Clear();
+            logger.LogInformation(
+                "File version check not stored: its Feature was removed meanwhile. WorkspaceId={WorkspaceId} ContextId={ContextId}", workspaceId, contextId.Value);
+            return false;
+        }
+
+        await dbContext.WorkspaceFileLineStatuses
+            .Where(s => s.WorkspaceId == workspaceId && s.WorkspaceFeatureContextId == contextId.Value)
+            .ExecuteDeleteAsync(cancellationToken);
+        dbContext.WorkspaceFileLineStatuses.AddRange(newStatuses);
+        await ApplyFileConfigLinkCountersAsync(
+            workspaceId, contextId, isSpecialWorkspace, configs, nameToRepoId, repoOutOfDateTokens, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
     private async Task ApplyFileConfigLinkCountersAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -1192,17 +1205,8 @@ public sealed class WorkspaceFileVersionService(
             state.HasSelfFileVersionToken = hasSelf;
         }
 
-        // A state row added above can have been stored by the state writer meanwhile: the counters then go onto that row.
-        await dbContext.SaveAdoptingStoredStateRowsAsync(
-            (lost, stored) =>
-            {
-                stored.OutOfDateFileRepos = lost.OutOfDateFileRepos;
-                stored.OutOfDateFileLines = lost.OutOfDateFileLines;
-                stored.TotalFileLines = lost.TotalFileLines;
-                stored.TotalFileConfigRepos = lost.TotalFileConfigRepos;
-                stored.HasSelfFileVersionToken = lost.HasSelfFileVersionToken;
-            },
-            cancellationToken);
+        // The state rows were read in the transaction of the caller, which holds the write lock: nobody stored one meanwhile.
+        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     private static Dictionary<int, HashSet<string>> BuildTotalFileConfigReposByDependentRepo(

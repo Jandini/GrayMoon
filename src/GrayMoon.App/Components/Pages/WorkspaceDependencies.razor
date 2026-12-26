@@ -1,4 +1,5 @@
 @page "/workspaces/{WorkspaceId:int}/dependencies"
+@attribute [KeepsInstanceOnQueryChange]
 @rendermode InteractiveServer
 @using GrayMoon.App.Models
 @using GrayMoon.App.Repositories
@@ -251,6 +252,7 @@
         await LoadStoredViewAsync();
         _pageAccess = await PageAccess.LoadIfAvailableAsync(WorkspaceId, WorkspacePage.Dependencies, async () =>
         {
+            _contextBinding.OpenedWith(ContextQuery);
             var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
             await SelectContextAsync(info);
             ApplySelectionFromQuery();
@@ -263,16 +265,25 @@
         if (!_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             await SelectContextAsync(info);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => await SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
+    }
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        if (_disposed)
+            return;
         ClearSelection();
         _selectedContextId = info.ContextId;
         // Feature contexts keep their own layout. The workspace itself is keyed by workspace id only.
@@ -491,10 +502,11 @@
 
     private async Task ReadLayoutSavedAsync()
     {
+        var generation = _contextBinding.Generation;
         try
         {
             var saved = await JSRuntime.InvokeAsync<bool>("cytoscapeDependencyLayoutSaved", WorkspaceId, _layoutFeatureContextId);
-            if (saved == _hasSavedLayout) return;
+            if (!_contextBinding.IsCurrent(generation, _disposed) || saved == _hasSavedLayout) return;
             _hasSavedLayout = saved;
             await InvokeAsync(StateHasChanged);
         }
@@ -541,6 +553,7 @@
     private async Task ResetLayoutAsync()
     {
         if (!_hasSavedLayout) return;
+        var generation = _contextBinding.Generation;
         try
         {
             await JSRuntime.InvokeVoidAsync("clearCytoscapeDependencyLayout", WorkspaceId, _layoutFeatureContextId);
@@ -551,12 +564,19 @@
             return;
         }
 
+        // Every context has a layout of its own.
+        if (!_contextBinding.IsCurrent(generation, _disposed))
+            return;
+
         _hasSavedLayout = false;
         _layoutRevision++;
     }
 
     private async Task LoadAsync()
     {
+        // It can have waited for its turn. The page that is shown now uses the same DbContext.
+        if (_disposed)
+            return;
         // The context this load is for. What it read for a context that was left meanwhile is not assigned.
         var generation = _contextBinding.Generation;
         var contextId = _selectedContextId;
@@ -565,7 +585,7 @@
             isLoading = true;
             errorMessage = null;
             var loadedWorkspace = await WorkspaceRepository.GetByIdAsync(WorkspaceId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             workspace = loadedWorkspace;
@@ -576,7 +596,7 @@
                 return;
             }
             var loadedGraph = await WorkspaceProjectRepository.GetRepositoryDependencyGraphAsync(WorkspaceId, contextId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             SetExplorer(new RepositoryDependencyExplorer(loadedGraph));
@@ -584,7 +604,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading dependencies for workspace {WorkspaceId}", WorkspaceId);
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
             {
                 errorMessage = "Failed to load dependencies. Please try again later.";
                 SetExplorer(null);
@@ -593,7 +613,7 @@
         finally
         {
             // A load that was overtaken leaves the indicator to the load of the context that is selected now.
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
                 isLoading = false;
         }
     }

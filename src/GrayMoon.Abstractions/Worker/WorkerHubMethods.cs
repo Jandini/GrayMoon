@@ -92,6 +92,24 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: list the repository folders the Worker holds file watchers on, for one Workspace or for all.</summary>
     public const string GetGitChangesMonitoring = "GetGitChangesMonitoring";
 
+    /// <summary>App -&gt; Worker, read only: commits of the checked-out branch that its parent does not have, with their files, in pages.</summary>
+    public const string GetGitBranchHistory = "GetGitBranchHistory";
+
+    /// <summary>App -&gt; Worker, read only: the files that differ between two commits, in pages.</summary>
+    public const string CompareGitRevisions = "CompareGitRevisions";
+
+    /// <summary>App -&gt; Worker, read only: both sides of one file between two commits.</summary>
+    public const string GetGitRevisionFileDiff = "GetGitRevisionFileDiff";
+
+    /// <summary>App -&gt; Worker, read only: the direct children of a folder in the tree of a commit.</summary>
+    public const string GetGitRevisionTree = "GetGitRevisionTree";
+
+    /// <summary>App -&gt; Worker, read only: the bytes of one file as a commit has it; never the file on disk.</summary>
+    public const string GetGitRevisionFile = "GetGitRevisionFile";
+
+    /// <summary>App -&gt; Worker, read only: symbols from an existing CodeGraph index; never builds one.</summary>
+    public const string QueryCodeSymbols = "QueryCodeSymbols";
+
     /// <summary>App → Worker: list the folders directly under the workspace root (candidates for Import from disk).</summary>
     public const string ListWorkspaceRootFolders = "ListWorkspaceRootFolders";
 

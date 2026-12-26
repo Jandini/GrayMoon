@@ -81,6 +81,9 @@ public enum GitDiffComparison
 
     /// <summary>Index -&gt; Working tree.</summary>
     Unstaged,
+
+    /// <summary>One commit -&gt; another commit. Never the index or the working tree.</summary>
+    Revision,
 }
 
 /// <summary>Special-case content state a diff viewer must render without attempting a normal text diff.</summary>

@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Components.Modals;
@@ -20,7 +21,7 @@ public sealed partial class WorkspaceRepositories
     private BulkMergePullRequestsModalState _bulkMergeModal = new();
     private string? _bulkReturnReconciliationError;
     /// <summary>What the return step of the last bulk run still has to say after a full success: a branch that was not deleted.</summary>
-    private string? _bulkReturnWarning;
+    private IReadOnlyList<string> _bulkReturnWarnings = [];
     /// <summary>The repositories the return step of the last bulk run left out (read only, on a tag), as one sentence.</summary>
     private string? _bulkReturnSkipped;
 
@@ -58,15 +59,12 @@ public sealed partial class WorkspaceRepositories
         $"The dependencies of Level {levelKey} are out of date. Push Updated will change these repositories and their pull requests, "
         + "so merging now merges the old dependency versions. Do you want to merge anyway?";
 
-    private async Task OpenMergePullRequestsDialogForLevelCoreAsync(int? levelKey)
-    {
-        var ids = (await GetRepositoryIdsAtLevelAsync(levelKey)).ToHashSet();
-        await OpenMergePullRequestsDialogAsync(
-            ids,
+    private Task OpenMergePullRequestsDialogForLevelCoreAsync(int? levelKey) =>
+        ForLevelAsync(levelKey, ids => OpenMergePullRequestsDialogAsync(
+            ids.ToHashSet(),
             levelKey,
             levelKey.HasValue ? $"Level {levelKey}" : "No dependencies",
-            "No open pull requests in this level.");
-    }
+            "No open pull requests in this level."));
 
     /// <summary>Header-menu "Merge PRs..." over an explicit repository id set (Workspace / Repositories headers of a flat grid).</summary>
     private Task OpenMergePullRequestsDialogForIdsAsync(IReadOnlyList<int> repositoryIds, string scopeLabel) =>
@@ -75,7 +73,10 @@ public sealed partial class WorkspaceRepositories
     /// <summary>Header-menu entry for a flat grid (no level headers): the same dialog over every repository.</summary>
     private async Task OpenMergePullRequestsDialogForAllAsync()
     {
-        var ids = (await GetAllLinksForOperationAsync()).Select(wr => wr.RepositoryId).ToHashSet();
+        var clicked = ShownContext;
+        var ids = (await GetAllLinksForOperationAsync(clicked)).Select(wr => wr.RepositoryId).ToHashSet();
+        if (!IsStillShown(clicked))
+            return;
         await OpenMergePullRequestsDialogAsync(ids, null, "All repositories", "No open pull requests.");
     }
 
@@ -91,12 +92,13 @@ public sealed partial class WorkspaceRepositories
             return;
         }
 
+        var clicked = ShownContext;
         IReadOnlyList<WorkspaceRepositoryLink> links;
         IReadOnlyDictionary<int, PullRequestInfo?> persistedPrs;
         try
         {
-            links = await GetAllLinksForOperationAsync();
-            if (_isFeatureContext && _selectedContextId is { } featureContextId)
+            links = await GetAllLinksForOperationAsync(clicked);
+            if (clicked.IsFeature && clicked.Id is { } featureContextId)
             {
                 persistedPrs = await ScopedExecutor.ExecuteAsync<WorkspacePullRequestService, IReadOnlyDictionary<int, PullRequestInfo?>>(
                     svc => svc.GetPersistedPullRequestsForWorkspaceContextAsync(WorkspaceId, featureContextId.Value));
@@ -113,6 +115,9 @@ public sealed partial class WorkspaceRepositories
             ToastService.ShowError("Could not load pull requests for this level.");
             return;
         }
+
+        if (!IsStillShown(clicked))
+            return;
 
         var linkByRepoId = links.Where(wr => ids.Contains(wr.RepositoryId)).ToDictionary(wr => wr.RepositoryId);
 
@@ -171,6 +176,7 @@ public sealed partial class WorkspaceRepositories
         _bulkMergeModal = new BulkMergePullRequestsModalState
         {
             IsVisible = true,
+            ContextId = clicked.Id ?? default,
             LevelKey = levelKey,
             LevelLabel = scopeLabel,
             Rows = rows,
@@ -210,11 +216,11 @@ public sealed partial class WorkspaceRepositories
                 try
                 {
                     localState = await ScopedExecutor.ExecuteAsync<WorkspacePullRequestService, LocalGitState>(
-                        svc => svc.GetLocalGitStateAsync(WorkspaceId, row.RepositoryId));
+                        svc => svc.GetLocalGitStateAsync(WorkspaceId, modalGeneration.ContextId, row.RepositoryId));
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogDebug(ex, "Failed to load local git state for repo {RepositoryId}", row.RepositoryId);
+                    Logger.LogWarning(ex, "Failed to load local git state for repo {RepositoryId}", row.RepositoryId);
                 }
 
                 SafeInvoke(() =>
@@ -233,6 +239,7 @@ public sealed partial class WorkspaceRepositories
                         row.IsSelected = snapshot.Mergeable != false;
                     }
 
+                    row.IsLocalStateUnknown = !localState.IsKnown;
                     row.HasLocalWarning = localState.HasLocalWarning;
                     row.UncommittedChangesCount = localState.UncommittedChangesCount;
                     row.UnpushedCommitsCount = localState.UnpushedCommitsCount;
@@ -404,26 +411,32 @@ public sealed partial class WorkspaceRepositories
         if (touchedRows.Count == 0 || IsJobRunning || !_bulkMergeModal.IsVisible)
             return;
 
+        // The dialog of this run: the page can have another one by the time the run ends.
+        var modal = _bulkMergeModal;
+        var clicked = ShownContext;
+        var contextId = RequireSelectedContextId();
+        var confirmed = ConfirmedIn((contextId, ShownContextName), "bulk-merge", "Bulk merge finished with failures", branch: null, touchedRows.Select(row => (row.RepositoryId, (string?)row.RepositoryName)));
         _bulkReturnReconciliationError = null;
-        _bulkReturnWarning = null;
+        _bulkReturnWarnings = [];
         _bulkReturnSkipped = null;
 
+        var before = (modal.HasRun, modal.Completed, modal.Failed, Rows: rowsToMerge.Select(row => (Row: row, row.Status, row.ErrorMessage)).ToList());
         foreach (var row in rowsToMerge)
         {
             row.Status = BulkMergeRowStatus.Merging;
             row.ErrorMessage = null;
         }
 
-        _bulkMergeModal.IsRunning = true;
-        _bulkMergeModal.HasRun = false;
-        _bulkMergeModal.Completed = 0;
-        _bulkMergeModal.Failed = 0;
-        _bulkMergeModal.IsVisible = false;
+        modal.IsRunning = true;
+        modal.HasRun = false;
+        modal.Completed = 0;
+        modal.Failed = 0;
+        modal.IsVisible = false;
         StateHasChanged();
 
-        var returnToDefault = _bulkMergeModal.ReturnToDefault;
-        var returnScope = _bulkMergeModal.ReturnToDefaultScope;
-        var method = ToMergeMethod(_bulkMergeModal.SelectedMethod);
+        var returnToDefault = modal.ReturnToDefault;
+        var returnScope = modal.ReturnToDefaultScope;
+        var method = ToMergeMethod(modal.SelectedMethod);
         var requests = rowsToMerge.Select(r => new MergePullRequestRequest
         {
             RepositoryId = r.RepositoryId,
@@ -439,7 +452,7 @@ public sealed partial class WorkspaceRepositories
             : (rowsToReturnOnly.Count == 1 ? "Returning 1 repository to default..." : $"Returning {rowsToReturnOnly.Count} repositories to default...");
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(label, async (job, ct) =>
+        StartPageJob(label, jobContextId, async (job, ct) =>
         {
             try
             {
@@ -449,19 +462,25 @@ public sealed partial class WorkspaceRepositories
                     var progress = new Progress<MergePullRequestProgress>(p =>
                     {
                         job.ReportProgress(p.Total == 1 ? "Merging 1 pull request..." : $"Merging {p.Completed} of {p.Total} pull requests...");
-                        SafeInvoke(() =>
+                        ApplyAlso(() =>
                         {
-                            _bulkMergeModal.Completed = p.Completed;
-                            _bulkMergeModal.Failed = p.Failed;
-                            if (p.CurrentRepositoryId is int repoId && rowByRepoId.TryGetValue(repoId, out var row))
-                            {
-                                row.Status = p.CurrentSuccess == true ? BulkMergeRowStatus.Merged : BulkMergeRowStatus.Failed;
-                                row.ErrorMessage = p.CurrentSuccess == true ? null : p.CurrentErrorMessage;
-                                if (p.CurrentSuccess == true)
-                                    ClearRepositoryError(repoId);
-                            }
+                            modal.Completed = p.Completed;
+                            modal.Failed = p.Failed;
+                            if (p.CurrentRepositoryId is int repoId)
+                                ShowMerged(repoId, p.CurrentSuccess == true, p.CurrentErrorMessage);
                         });
                     });
+
+                    // A report can arrive after the result of the whole run, so it only says something about a row that waits.
+                    void ShowMerged(int repositoryId, bool success, string? error)
+                    {
+                        if (!rowByRepoId.TryGetValue(repositoryId, out var row) || row.Status != BulkMergeRowStatus.Merging)
+                            return;
+                        row.Status = success ? BulkMergeRowStatus.Merged : BulkMergeRowStatus.Failed;
+                        row.ErrorMessage = success ? null : error;
+                        if (success)
+                            ClearRepositoryError(jobContextId, repositoryId);
+                    }
 
                     // Not re-thrown: rowsToReturnOnly below is an independent step (previously-merged rows only
                     // needing their sync retried) and must still run even if this merge phase blew up entirely,
@@ -474,11 +493,16 @@ public sealed partial class WorkspaceRepositories
                     try
                     {
                         results = await PullRequestOperations.MergeManyAsync(WorkspaceId, requests, progress, ct);
+                        ApplyAlso(() =>
+                        {
+                            foreach (var result in results)
+                                ShowMerged(result.RepositoryId, result.Success, result.ErrorMessage);
+                        });
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         Logger.LogError(ex, "Bulk merge failed for workspace {WorkspaceId}", WorkspaceId);
-                        SafeInvoke(() =>
+                        ApplyAlso(() =>
                         {
                             foreach (var row in rowsToMerge.Where(r => r.Status == BulkMergeRowStatus.Merging))
                             {
@@ -498,12 +522,12 @@ public sealed partial class WorkspaceRepositories
 
                 var includeNoOpenPrReturns = returnToDefault &&
                     returnScope == BulkMergeReturnToDefaultScope.AllRepositories &&
-                    _bulkMergeModal.NoOpenPrRepositories.Count > 0;
+                    modal.NoOpenPrRepositories.Count > 0;
 
                 if (rowsToReturnOnly.Count > 0 || (returnToDefault && succeededFromMerge.Count > 0) || includeNoOpenPrReturns)
                 {
                     var returnRows = new List<BulkMergePrRow>(
-                        rowsToReturnOnly.Count + succeededFromMerge.Count + (includeNoOpenPrReturns ? _bulkMergeModal.NoOpenPrRepositories.Count : 0));
+                        rowsToReturnOnly.Count + succeededFromMerge.Count + (includeNoOpenPrReturns ? modal.NoOpenPrRepositories.Count : 0));
                     var seenRepositoryIds = new HashSet<int>();
                     foreach (var row in rowsToReturnOnly)
                     {
@@ -524,9 +548,7 @@ public sealed partial class WorkspaceRepositories
                             List<BulkMergePrRow> extras = [];
                             await InvokeAsync(() =>
                             {
-                                if (_disposed)
-                                    return;
-                                extras = EnsureNoOpenPrReturnRows(seenRepositoryIds);
+                                extras = EnsureNoOpenPrReturnRows(modal, seenRepositoryIds);
                                 if (extras.Count > 0)
                                 {
                                     returnRows.AddRange(extras);
@@ -551,13 +573,22 @@ public sealed partial class WorkspaceRepositories
                 // Always runs - on success, fault, and Abort-triggered cancellation alike - so the dialog can never
                 // get stuck with close disabled if a later phase (the return-to-default step) is what actually threw/was cancelled
                 // rather than the merge call itself.
-                SafeInvoke(() => FinishBulkMergeRun(touchedRows));
+                ApplyAlso(() => FinishBulkMergeRun(modal, clicked, touchedRows, confirmed));
             }
         }, new PageJobOptions
         {
             NeedsWorker = false,
             RefreshOnSuccess = false,
             CancelToast = "Merge cancelled.",
+            OnNotRun = () =>
+            {
+                foreach (var (row, status, error) in before.Rows)
+                    (row.Status, row.ErrorMessage) = (status, error);
+                (modal.HasRun, modal.Completed, modal.Failed) = (before.HasRun, before.Completed, before.Failed);
+                modal.IsRunning = false;
+                modal.IsVisible = _bulkMergeModal == modal && IsShown(clicked);
+                StateHasChanged();
+            },
             OnError = ex => Logger.LogError(ex, "Bulk merge job failed for workspace {WorkspaceId}", WorkspaceId)
         });
     }
@@ -568,15 +599,15 @@ public sealed partial class WorkspaceRepositories
     /// (merged PRs) and repositories already successfully returned. New rows are appended to the modal list so
     /// a failed return can surface in the completed-run summary.
     /// </summary>
-    private List<BulkMergePrRow> EnsureNoOpenPrReturnRows(HashSet<int> seenRepositoryIds)
+    private List<BulkMergePrRow> EnsureNoOpenPrReturnRows(BulkMergePullRequestsModalState modal, HashSet<int> seenRepositoryIds)
     {
         var extras = new List<BulkMergePrRow>();
-        foreach (var repo in _bulkMergeModal.NoOpenPrRepositories)
+        foreach (var repo in modal.NoOpenPrRepositories)
         {
             if (!seenRepositoryIds.Add(repo.RepositoryId))
                 continue;
 
-            var existing = _bulkMergeModal.Rows.FirstOrDefault(r =>
+            var existing = modal.Rows.FirstOrDefault(r =>
                 r.HasNoOpenPullRequest && r.RepositoryId == repo.RepositoryId);
             if (existing != null)
             {
@@ -595,7 +626,7 @@ public sealed partial class WorkspaceRepositories
                 IsSelected = false,
                 Status = BulkMergeRowStatus.ReturningToDefault
             };
-            _bulkMergeModal.Rows.Add(row);
+            modal.Rows.Add(row);
             extras.Add(row);
         }
 
@@ -608,13 +639,13 @@ public sealed partial class WorkspaceRepositories
     /// </summary>
     private async Task RunBulkReturnToDefaultAsync(GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId, IReadOnlyList<BulkMergePrRow> succeededRows, BackgroundJobHandle job, CancellationToken ct)
     {
+        // The rows are kept also when the page was left: what did not work is told from them in the message corner.
         await InvokeAsync(() =>
         {
-            if (_disposed)
-                return;
             foreach (var row in succeededRows)
                 row.Status = BulkMergeRowStatus.ReturningToDefault;
-            StateHasChanged();
+            if (!_disposed)
+                StateHasChanged();
         });
 
         UnattendedReturnToDefaultBatchResult batch;
@@ -632,30 +663,30 @@ public sealed partial class WorkspaceRepositories
         {
             await InvokeAsync(() =>
             {
-                if (_disposed)
-                    return;
                 foreach (var row in succeededRows.Where(row => row.Status == BulkMergeRowStatus.ReturningToDefault))
                 {
                     row.Status = BulkMergeRowStatus.ReturnFailed;
                     row.ErrorMessage = ex.Message;
-                    SetRepositoryError(row.RepositoryId, ex.Message);
+                    SetRepositoryError(jobContextId, row.RepositoryId, ex.Message);
                 }
-                StateHasChanged();
+                if (!_disposed)
+                    StateHasChanged();
             });
             return;
         }
 
         await InvokeAsync(() =>
         {
-            if (_disposed)
-                return;
-            BulkMergeReturnStatus.Apply(succeededRows, batch.Results, ClearRepositoryError, SetRepositoryError);
+            BulkMergeReturnStatus.Apply(succeededRows, batch.Results,
+                repositoryId => ClearRepositoryError(jobContextId, repositoryId),
+                (repositoryId, message) => SetRepositoryError(jobContextId, repositoryId, message));
             _bulkReturnReconciliationError = batch.ReconciliationSucceeded ? null : batch.ReconciliationError;
-            _bulkReturnWarning = ReturnToDefaultWarnings.Summarize(batch.Warnings);
+            _bulkReturnWarnings = batch.Warnings;
             _bulkReturnSkipped = RepositorySkipSummary.Describe(batch.Skipped);
             foreach (var warning in batch.Warnings)
                 Logger.LogWarning("Bulk merge return to default: {Warning}", warning);
-            StateHasChanged();
+            if (!_disposed)
+                StateHasChanged();
         });
 
         ct.ThrowIfCancellationRequested();
@@ -668,27 +699,32 @@ public sealed partial class WorkspaceRepositories
     /// and toasts; any failure (or cancel mid-run) brings the dialog back with results. Runs unconditionally from the
     /// job's own finally, so it fires whether the run finished, faulted, or was cancelled via the overlay Abort.
     /// </summary>
-    private void FinishBulkMergeRun(IReadOnlyList<BulkMergePrRow> touchedRows)
+    private void FinishBulkMergeRun(BulkMergePullRequestsModalState modal, ContextView clicked, IReadOnlyList<BulkMergePrRow> touchedRows, ConfirmedWork confirmed)
     {
         BulkMergeRunFinalizer.FinalizeInterruptedRows(touchedRows);
 
-        _bulkMergeModal.IsRunning = false;
-        _bulkMergeModal.HasRun = true;
+        modal.IsRunning = false;
+        modal.HasRun = true;
 
         var counts = BulkMergeRunFinalizer.Count(touchedRows);
         if (counts.Failed == 0 && counts.ReturnFailed == 0 && counts.Skipped == 0)
         {
-            _bulkMergeModal.IsVisible = false;
-            if (!string.IsNullOrWhiteSpace(_bulkReturnReconciliationError))
+            modal.IsVisible = false;
+            if (!IsShowing(confirmed.ContextId))
+            {
+                // Everything merged. What the return after it could not do is no success.
+                PostBulkMergeResults(touchedRows, confirmed);
+            }
+            else if (!string.IsNullOrWhiteSpace(_bulkReturnReconciliationError))
             {
                 ToastService.ShowError(counts.Succeeded == 1
                     ? "The repository returned to the default branch, but refreshing the workspace failed."
                     : "Repositories returned to the default branch, but refreshing the workspace failed.");
             }
-            else if (_bulkReturnWarning is not null)
+            else if (ReturnToDefaultWarnings.Summarize(_bulkReturnWarnings) is { } returnWarning)
             {
                 // Everything merged and returned, but a branch the run was to delete is still there.
-                ToastService.ShowWarning(_bulkReturnWarning);
+                ToastService.ShowWarning(returnWarning);
             }
             else
             {
@@ -700,9 +736,15 @@ public sealed partial class WorkspaceRepositories
             return;
         }
 
+        if (_bulkMergeModal != modal || !IsShown(clicked))
+        {
+            PostBulkMergeResults(touchedRows, confirmed);
+            return;
+        }
+
         // Incomplete / failed / cancelled - reopen the completed-run summary. Cancel already toasts via
         // PageJobOptions.CancelToast, so only real merge/return failures get a red toast here.
-        _bulkMergeModal.IsVisible = true;
+        modal.IsVisible = true;
 
         if (counts.Failed == 0 && counts.RealReturnFailed == 0)
             return;
@@ -725,6 +767,26 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
+    /// <summary>The page shows another context now or was left, so the summary cannot open again: what did not work, and the warnings about the others, stay in the message corner.</summary>
+    private void PostBulkMergeResults(IReadOnlyList<BulkMergePrRow> touchedRows, ConfirmedWork confirmed)
+    {
+        var failures = touchedRows
+            .Where(row => row.Status is BulkMergeRowStatus.Failed or BulkMergeRowStatus.ReturnFailed)
+            .Select(row => $"{row.RepositoryName}: {(row.Status == BulkMergeRowStatus.Failed ? "not merged" : "merged, not returned to default")}"
+                + (string.IsNullOrWhiteSpace(row.ErrorMessage) ? "." : $" ({row.ErrorMessage.TrimEnd('.')})."))
+            .Select(CornerLine.Parse)
+            .ToList();
+        List<CornerLine> warnings = [.. _bulkReturnWarnings.Select(CornerLine.Parse)];
+        if (!string.IsNullOrWhiteSpace(_bulkReturnReconciliationError))
+            warnings.Add(new CornerLine("The Workspace was not refreshed after the return to the default branch", _bulkReturnReconciliationError));
+
+        // Without a line nothing failed: the run was cancelled, and that was said.
+        if (failures.Count > 0)
+            PostToCorner(confirmed, [.. failures, .. warnings]);
+        else
+            PostToCorner(confirmed with { Title = "Bulk merge finished with warnings" }, warnings, MessageSeverity.Warning);
+    }
+
     private static MergeMethod? ToMergeMethod(BulkMergeMethodSelection selection) => selection switch
     {
         BulkMergeMethodSelection.Squash => MergeMethod.Squash,
@@ -739,7 +801,10 @@ public sealed partial class WorkspaceRepositories
         if (_bulkMergeModal.IsRunning || row.HasNoOpenPullRequest)
             return;
 
+        var modal = _bulkMergeModal;
         var link = await TryGetLinkAsync(row.RepositoryId);
+        if (_bulkMergeModal != modal || !modal.IsVisible)
+            return;
         if (link == null)
         {
             ToastService.ShowError("Could not load this repository's details.");
@@ -782,20 +847,22 @@ public sealed partial class WorkspaceRepositories
             return;
 
         LocalGitState localState = default;
+        var contextId = _bulkMergeModal.ContextId;
         try
         {
             localState = await ScopedExecutor.ExecuteAsync<WorkspacePullRequestService, LocalGitState>(
-                svc => svc.GetLocalGitStateAsync(WorkspaceId, row.RepositoryId));
+                svc => svc.GetLocalGitStateAsync(WorkspaceId, contextId, row.RepositoryId));
         }
         catch (Exception ex)
         {
-            Logger.LogDebug(ex, "Failed to refresh local git state after drill-in for repo {RepositoryId}", repositoryId);
+            Logger.LogWarning(ex, "Failed to refresh local git state after drill-in for repo {RepositoryId}", repositoryId);
         }
 
         row.Title = snapshot.Title;
         row.HeadSha = snapshot.HeadSha;
         row.Mergeable = snapshot.Mergeable;
         row.MergeableState = snapshot.MergeableState;
+        row.IsLocalStateUnknown = !localState.IsKnown;
         row.HasLocalWarning = localState.HasLocalWarning;
         row.UncommittedChangesCount = localState.UncommittedChangesCount;
         row.UnpushedCommitsCount = localState.UnpushedCommitsCount;
@@ -838,6 +905,8 @@ public sealed partial class WorkspaceRepositories
     private sealed class BulkMergePullRequestsModalState
     {
         public bool IsVisible { get; set; }
+        /// <summary>The context whose checkouts the rows describe.</summary>
+        public WorkspaceFeatureContextId ContextId { get; init; }
         public int? LevelKey { get; set; }
         public string LevelLabel { get; set; } = string.Empty;
         public List<BulkMergePrRow> Rows { get; set; } = new();

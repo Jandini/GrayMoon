@@ -1,0 +1,1459 @@
+// Branch Activity: runs the map in the page. It loads the data, owns the one frame loop, takes the input of the person, stores what is remembered, and tells
+// .NET what the page has to show. Everything it decides is decided by the pure modules beside it, which have to be loaded before `mount` is called.
+//
+// The renderer is registered, not known here. One file sets
+//   activity.renderer = { create(), theme(readToken) }
+//   create()          a new { init(container, theme, askForFrame), resize(width, height, dpr), draw(drawList, transform), dispose() }
+//   theme(readToken)  whatever init takes; readToken('--name') is the value of a CSS variable of the page
+// `draw` returns true when something is still missing in the picture and it wants to be called again in the next frame. When it
+// has something to show or to report while the map is at rest, it calls `askForFrame()`.
+// `container` is empty, positioned and belongs to the renderer until `dispose`. Without a registered renderer, or when one fails, the map is not drawn and
+// the report says why (`rendererError`); the outline and the details go on.
+//
+// mount(root, options) returns what BranchActivityView.razor.cs calls. `options`:
+//   workspaceId, contextId
+//   visit             names the visit of the page: the next map of the same visit goes on with what this one learned about the machine
+//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnFocusSearch(number), OnUsed(number), OnLastSeen(number, list). The number
+//                     names this map there, because a call can still be on its way when the map has ended
+//   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element
+// Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
+// written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself.
+//
+// .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
+// sent. While the playback runs, the commit in it follows at most once in REPORT_MS; the timeline shows every step without .NET.
+//
+// Time: everything that moves gets `clock()`, never the time stamp of a frame, so that commands and frames count on one clock. Only watchFrames takes the
+// time stamps: a callback can come late, and the next one in time again.
+//
+// remembered(workspaceId, contextId) and remember(workspaceId, contextId, { intent, comparison }) are for the page around the view, also while no
+// view is mounted. They work like another tab on the same storage: activity-state.js joins what both change.
+(function () {
+    'use strict';
+    const activity = window.grayMoonActivity = window.grayMoonActivity || {};
+
+    const PARALLEL = 4, MOST_RESTARTS = 5; // requests at a time; how often a generation can be gone while its pieces are read
+    const FIRST_SLICE_MS = 12, NEXT_SLICE_MS = 6; // of the layout, before there is a picture and behind one
+    const REPORT_MS = 500, SAVE_MS = 800, AUTHOR_SIGNS = 60;
+    const CLICK_PX = 4, DOUBLE_MS = 400, PAN_PX = 60, KEY_ZOOM = 1.25;
+    const MOST_RESULTS = 100, MOST_NAME = 300, MOST_ROWS = 200;
+    const WATCH_MS = 2000, SLOW_MS = 24, EMPTY_FRAMES = 4, EMPTY_EVERY = 6, ASK_AGAIN_MS = 60000; // see watchFrames
+    const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20; // see followOutline
+    const CALM_MS = 30000, MOST_CALM_MS = 480000, AGAIN_MS = 10000; // see judge
+    const STOP_MS = 250; // see isStop
+    const GONE = new Error('The generation is gone.');
+    const LIST_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '];
+    // The dialogs of the App (.modal.show), its other ones (the image of a document, the error that needs a reload, the lost connection), the overlay of a job, menus.
+    const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"]';
+    const INTERACTIVE = 'input, select, textarea, button, a, summary, [contenteditable]';
+    const SVG = 'http://www.w3.org/2000/svg';
+
+    function clock() { return window.performance.now(); }
+    function storage() { return window.localStorage; }
+    /** Text from Git as it can be shown. */
+    function clean(text, most) { return activity.scene.displayText(text || '', most || MOST_NAME); }
+    /** Seconds since 1970 in the time zone of the person; '' when there is no such date. The App can run in another one. */
+    function whenOf(seconds) {
+        const date = new Date(seconds * 1000);
+        return seconds === null || Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    let machine = null; // what the maps of this visit of the page know about its speed
+
+    /**
+     * last: the time of the frame before. least, before: the shortest gap, now and when the last two seconds ended. frames, since: the gaps of these two
+     * seconds and their sum. hasStopped: one long gap of them was left out. empty: while the screen is asked for its pace. isKnown: it was asked just before
+     * these two seconds. sinceAsked: the movement since then, quickest: the shortest gap of the two seconds that led to it. isReduced: there is less detail.
+     * calm: the movement since a slow time, by hand too, calmNeeded: how much brings the detail back. sinceBack: the movement since it came back.
+     */
+    function newMachine(visit) {
+        return { visit: visit, last: null, least: Infinity, before: Infinity, frames: [], since: 0, hasStopped: false, empty: null, isKnown: false, sinceAsked: Infinity, quickest: 0, isReduced: false, calm: 0, calmNeeded: CALM_MS, sinceBack: Infinity };
+    }
+
+    function mount(root, options) {
+        const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state;
+        const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
+        const parts = {};
+        ['stage', 'canvas', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
+        const stage = parts.stage, motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const removals = [], timers = new Set(), requests = new Map(), waiters = [];
+        const store = State.open(storage, options.workspaceId, options.contextId);
+
+        let disposed = false, shown = true, inSight = true;
+        let state = store.state, savedSeen = '', sendingSeen = '', isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0;
+        let model = null, layout = null, scene = null; // null until the first data is open
+        let phase = 'loading', error = null, waitingFor = [], loadError = null, notice = null;
+        let loading = null, needsLoad = false, noWait = false;
+        let renderer = null, rendererError = null, dpr = 0, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
+        let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, reportedAt = -Infinity;
+        let selectedAt = null, selected = -1; // what was chosen, by path; and its node, -1 while it is not in the data
+        const folders = new Map(); // opened folders by repository id and path, the one opened last at the end: { repositoryId, path, start, pages, next }
+        const entered = new Set(); // their nodes that have a place in the layout
+        const outline = { open: new Set(), version: 0, rows: null, key: '' };
+        // The outline goes with the camera, see followOutline. steps: what the camera was given last. current: see currentNodes. done, at: what was followed last, and
+        // when. auto: the folders this opened, with the number of the last target that needed them; shut: the ones the person closed since following began.
+        // handAt: when a hand was in the list.
+        const trail = {
+            isOn: false, steps: null, current: null, done: '', at: -Infinity, number: 0, row: -1, isCommits: false, auto: new Map(), shut: new Set(),
+            handAt: -Infinity, handX: NaN, handY: NaN, isOnBar: false, isWaiting: false
+        };
+        let query = { text: '', result: null, items: [], index: -1, before: null }; // before: where the person was when the search began
+        const pending = new Map();
+        const pointers = new Map();
+        let miniPointer = null, gesture = null, lastClick = null, unnamed = '', timeline = null, isUsed = false, isSending = false, isNoted = false, isNoting = false, sent = '';
+        const watch = machine = machine && machine.visit === options.visit ? machine : newMachine(options.visit);
+        restWatch();
+        const mini = { revision: -1, layout: null, dots: [], hidden: true };
+
+        const playback = P.create({ speed: state.speed, reducedMotion: motion.matches });
+        const camera = C.create({ reducedMotion: motion.matches });
+
+        function listen(target, type, handler, how) {
+            target.addEventListener(type, handler, how);
+            removals.push(function () { target.removeEventListener(type, handler, how); });
+        }
+        function later(act, ms) {
+            const timer = window.setTimeout(function () { timers.delete(timer); act(); }, ms);
+            timers.add(timer);
+        }
+        function pause() { return new Promise(function (resolve) { later(resolve, 0); }); }
+        function isVisible() { return shown && inSight && !page.hidden; }
+
+        // To .NET.
+
+        /** True when it arrived. Without a circuit there is nobody to tell; the browser keeps what it has, and the next occasion sends it again. */
+        async function call(name, value) {
+            try {
+                await (value === undefined ? options.calls.invokeMethodAsync(name, options.number) : options.calls.invokeMethodAsync(name, options.number, value));
+                return true;
+            } catch (e) {
+                if (!disposed) window.console.warn('Branch Activity could not reach the page: ' + e.message);
+                return false;
+            }
+        }
+
+        /** The person did something here on purpose, so the page does not close the map by itself any more. A pointer that passes and a page that scrolls are not that. */
+        function use() {
+            if (isUsed || disposed) return;
+            isUsed = true;
+            call('OnUsed').then(function (isThere) { if (!isThere) isUsed = false; });
+        }
+
+        /** There is something new to show. Everything that happens in this turn is one report. */
+        function note() {
+            if (disposed) return;
+            isNoted = true;
+            if (!isSending) { isSending = true; Promise.resolve().then(send); }
+        }
+
+        async function send() {
+            while (isNoted && !disposed) {
+                isNoted = false;
+                reportedAt = clock();
+                followOutline();
+                const report = describe(), text = JSON.stringify(report);
+                if (text === sent) continue;
+                if (await call('OnReport', report)) sent = text;
+            }
+            isSending = false;
+        }
+
+        function describe() {
+            const isOpen = scene !== null, position = isOpen ? model.position : 0;
+            return {
+                phase: phase, error: error, waitingFor: waitingFor, loadError: loadError, rendererError: rendererError, notice: notice,
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isAtNow: isAtNow(),
+                repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
+                isFollowing: camera.following, isInspectorOpen: state.inspectorOpen, showsAllDependencies: state.showAllEdges,
+                moment: isOpen && position > 0 ? commitRow(position - 1) : null,
+                selection: isOpen && selected >= 0 && state.inspectorOpen ? describeNode(selected) : null,
+                overview: isOpen && state.inspectorOpen ? describeAll() : null,
+                search: describeSearch(),
+                outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version].join('/') : '',
+                outlineFollow: isOpen && trail.isOn && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits } : null
+            };
+        }
+
+        function commitRow(step) {
+            const repository = model.manifest.repositories[model.stepRepo[step]], flags = model.stepFlags[step];
+            return {
+                position: step + 1, repositoryId: repository.id, repository: clean(repository.name), sha: model.stepSha[step], subject: clean(model.stepSubject[step], 1000),
+                author: clean(model.authors[model.stepAuthor[step]]), when: whenOf(model.stepCommittedAt[step]), isMerge: (flags & 1) !== 0, isIntegration: (flags & 2) !== 0,
+                fileCount: model.stepEventCount[step], sideCount: model.stepSideCount[step], isCurrent: step + 1 === model.position, isAhead: step >= model.position,
+                isNew: playback.unseen.has(step)
+            };
+        }
+
+        function kindOf(node) { return node < model.repoCount ? 'Repository' : model.isFile[node] ? 'File' : 'Folder'; }
+        function keyOf(repositoryId, path) { return repositoryId + '/' + path; }
+        function placeOf(node) { return { repositoryId: model.manifest.repositories[model.repoOf[node]].id, path: M.pathOf(model, node) }; }
+        function totalsOf(node) { return Array.from(model.totals.subarray(node * M.NETS, node * M.NETS + M.NETS)); }
+
+        function describeNode(node) {
+            const r = model.repoOf[node], repository = model.manifest.repositories[r], at = placeOf(node), kind = kindOf(node), opened = folders.get(keyOf(at.repositoryId, at.path));
+            const spine = model.vector[r];
+            return {
+                kind: kind, repositoryId: at.repositoryId, repository: clean(repository.name), repositoryName: repository.name, path: at.path, title: clean(node < model.repoCount ? repository.name : at.path, 4096),
+                net: model.net[node], sign: model.sign[node], changeCount: kind === 'File' ? model.count[node] : model.events[node], totals: totalsOf(node),
+                isPinned: L.isPinned(layout, node), canOpen: kind !== 'File' && !!repository.tipSha, isOpen: !!opened, hasMore: !!opened && opened.next > 0,
+                sha: spine > 0 ? shaAt(r, spine) : repository.anchorSha || null, about: node < model.repoCount ? describeRepository(r) : null
+            };
+        }
+
+        function shaAt(r, spine) {
+            for (let s = model.position - 1; s >= 0; s--) if (model.stepRepo[s] === r && model.stepSpine[s] === spine) return model.stepSha[s];
+            return null;
+        }
+
+        /** The newest commits are shown, nothing is on the way to them, and the scrubber is not held over an earlier moment. Only then uncommitted changes and the current code are about what is shown. */
+        function isAtNow() {
+            const status = P.status(playback), held = playback.drag;
+            return scene !== null && (status.state === 'Live' || status.state === 'Idle') && status.atEnd && (held === null || held.position === status.stepCount);
+        }
+
+        function describeRepository(r) {
+            const info = model.manifest.repositories[r], isLive = isAtNow();
+            return {
+                repositoryId: info.id, name: clean(info.name), state: info.state, coverage: info.coverage || null, policy: info.policy || null, reason: clean(info.reason, 1000) || null, error: clean(info.error, 1000) || null,
+                branch: clean(info.branch) || null, parentRef: clean((info.parentRef || '').replace(/^refs\/(remotes|heads)\//, '')) || null, isParentDetected: info.parentSource === 'DetectedDefault',
+                isReference: !!info.isReference, level: info.level === undefined ? null : info.level,
+                dependsOn: info.dependsOn.filter(function (id) { return model.repoOfId.has(id); }).map(function (id) { return clean(model.name[model.repoOfId.get(id)]); }),
+                commitsShown: model.vector[r], commitCount: info.spineCount, sideCount: info.sideCount,
+                // Uncommitted changes are about now, never about an earlier moment.
+                isLive: isLive, pendingCount: isLive && pending.has(info.id) ? pending.get(info.id) : null
+            };
+        }
+
+        /** The history is known, and this branch has no commit in it. */
+        function hasNoCommits(info) { return info.state === 'Ready' && (info.coverage === 'InParent' || (info.coverage === 'Complete' && info.spineCount === 0)); }
+
+        function nameOf(r) { return { repositoryId: model.manifest.repositories[r].id, name: clean(model.name[r]) }; }
+
+        function describeAll() {
+            const totals = new Array(M.NETS).fill(0), notes = [], withoutCommits = [], isLive = isAtNow();
+            for (let r = 0; r < model.repoCount; r++) {
+                totalsOf(r).forEach(function (n, i) { totals[i] += n; });
+                const info = model.manifest.repositories[r];
+                if (hasNoCommits(info)) withoutCommits.push(Object.assign(nameOf(r), { pendingCount: isLive && pending.has(info.id) ? pending.get(info.id) : null }));
+                else if (info.state !== 'Ready' || info.coverage !== 'Complete') notes.push(describeRepository(r));
+            }
+            return {
+                totals: totals, notes: notes, withoutCommits: withoutCommits, failedCount: notes.filter(function (n) { return n.state === 'Failed'; }).length,
+                overlaps: layout.lastSettle.overlaps.map(function (pair) { return pair.map(function (id) { return clean(model.name[model.repoOfId.get(id)]); }); }),
+                unnamed: scene.list.unnamed.map(nameOf)
+            };
+        }
+
+        // The data.
+
+        function isCurrent(job) { return !disposed && loading === job; }
+
+        /** One piece of work with the data at a time. A new one ends the one before it, and what that one wanted to load is loaded after it. */
+        async function run(act) {
+            const before = loading, job = loading = { controller: new AbortController(), again: before !== null };
+            if (before) before.controller.abort();
+            try {
+                await act(job);
+            } catch (e) {
+                if (!isCurrent(job)) return; // it was ended, and what it says is about nothing
+                job.controller.abort(); // the other requests of a piece that failed
+                failed(e);
+            }
+            if (!isCurrent(job)) return;
+            loading = null;
+            if (job.again) load(); else note();
+        }
+
+        /** Reads what the App has now. While that is under way it is done once more afterwards: the answer can be older than the reason to ask. */
+        function load() {
+            if (disposed) return;
+            if (loading) { loading.again = true; return; }
+            if (!isVisible()) { needsLoad = true; return; }
+            needsLoad = false;
+            run(read);
+        }
+
+        function failed(e) {
+            const text = e && e.message ? e.message : 'Unknown error';
+            if (scene) loadError = text; else { phase = 'failed'; error = text; }
+        }
+
+        function setPhase(next) { phase = next; if (next !== 'waiting') waitingFor = []; if (next !== 'failed') error = null; note(); }
+
+        async function ask(job, rest) {
+            const signal = job.controller.signal; // the job gets another one when its generation is gone
+            let response;
+            try { response = await window.fetch(base + rest, { signal: signal, headers: { Accept: 'application/json' } }); } catch (e) {
+                if (!signal.aborted) window.console.warn('Branch Activity: ' + e.message);
+                throw new Error('GrayMoon did not answer.');
+            }
+            if (response.status === 409) throw GONE;
+            if (response.ok) return response.json();
+            let detail = '';
+            try { detail = (await response.json()).detail || ''; } catch (e) { detail = ''; }
+            const problem = new Error(detail || 'The App answered with status ' + response.status + '.');
+            problem.status = response.status;
+            throw problem;
+        }
+
+        /** As in activity-state.js: the first answer about its history is on its way. */
+        function isAwaited(repository) { return (repository.state === 'Missing' || repository.state === 'Loading') && !repository.coverage; }
+
+        async function read(job) {
+            if (!scene && phase !== 'waiting') { setPhase('loading'); showProgress(0, 'Loading the history...'); }
+            for (let restarts = 0; ; restarts++) {
+                let manifest;
+                try { manifest = await ask(job, 'manifest'); } catch (e) {
+                    if (!isCurrent(job)) throw e;
+                    if (e === GONE && restarts < MOST_RESTARTS) continue;
+                    if (e === GONE) throw new Error('The histories change faster than they can be loaded.');
+                    if (e.status !== 404) throw e;
+                    setPhase('gone');
+                    return;
+                }
+                if (!isCurrent(job)) return;
+                loadError = null;
+                if (scene && isSameData(manifest)) { describeAgain(manifest); return; }
+                if (!scene && manifest.repositories.length === 0) { setPhase('empty'); return; }
+                const awaited = scene || noWait ? [] : manifest.repositories.filter(isAwaited);
+                if (awaited.length > 0) {
+                    waitingFor = awaited.map(function (r) { return { repositoryId: r.id, name: clean(r.name) }; });
+                    setPhase('waiting');
+                    return;
+                }
+                if (!scene && phase !== 'loading') setPhase('loading');
+                const next = await readPieces(job, manifest);
+                if (!isCurrent(job)) return;
+                if (next) { await arrange(job, next, scene ? null : state.layout, layout); return; }
+                if (restarts >= MOST_RESTARTS) throw new Error('The histories change faster than they can be loaded.');
+            }
+        }
+
+        /** The complete model, or null when its generation is gone. A damaged piece throws, and the model with it is dropped. */
+        async function readPieces(job, manifest) {
+            const next = M.create(manifest), wanted = [], generation = encodeURIComponent(manifest.projectionGeneration);
+            for (let i = 0; i < manifest.pathPageCount; i++) wanted.push(['paths/' + generation + '/' + i, M.addPathPage]);
+            for (let i = 0; i < manifest.chunkCount; i++) wanted.push(['chunks/' + generation + '/' + i, M.addChunk]);
+            let at = 0, done = 0, isOver = false;
+            async function lane() {
+                while (at < wanted.length && !isOver) {
+                    const item = wanted[at++];
+                    try {
+                        const piece = await ask(job, item[0]);
+                        if (isOver || !isCurrent(job)) return;
+                        if (item[1](next, piece) === 'refused') throw GONE;
+                    } catch (e) { isOver = true; throw e; }
+                    showProgress(0.7 * ++done / wanted.length, 'Loading the history...');
+                }
+            }
+            const lanes = [];
+            for (let i = 0; i < PARALLEL; i++) lanes.push(lane());
+            try { await Promise.all(lanes); } catch (e) {
+                if (!isCurrent(job)) throw e;
+                job.controller.abort();
+                job.controller = new AbortController();
+                if (e === GONE) return null;
+                throw e;
+            }
+            if (isCurrent(job) && !M.isComplete(next)) throw new Error('The activity data is not complete.');
+            return next;
+        }
+
+        /** Makes the layout in slices, never while something is held, and shows it in the turn in which it is done. */
+        async function arrange(job, next, snapshot, previous) {
+            const work = previous ? L.begin(next, null, previous) : L.begin(next, snapshot), slice = scene ? NEXT_SLICE_MS : FIRST_SLICE_MS;
+            for (; ;) {
+                await whenFree();
+                if (!isCurrent(job)) return;
+                const until = clock() + slice;
+                if (L.advance(work, function () { return clock() >= until; })) break;
+                showProgress(0.7 + 0.3 * work.share, 'Arranging the map...');
+                await pause();
+            }
+            if (scene) replace(next, work.layout); else open(next, work.layout);
+        }
+
+        function open(next, places) {
+            const begun = State.begin(state, next, { noWait: noWait });
+            if (!begun) throw new Error('The map cannot begin with this data.');
+            P.open(playback, next, begun.how);
+            state = begun.state;
+            if (begun.notice) notice = begun.notice;
+            model = next;
+            layout = places;
+            scene = S.create(model, layout);
+            S.set(scene, { reducedDetail: watch.isReduced });
+            if (size) S.resize(scene, size.width, size.height);
+            camera.following = state.followCamera;
+            if (state.camera) C.restore(camera, state.camera, state.followCamera);
+            state.expanded.forEach(function (e) { folders.set(keyOf(e.repositoryId, e.path), { repositoryId: e.repositoryId, path: e.path, start: null, pages: [], next: 0 }); });
+            selectedAt = state.selected;
+            setPhase('open');
+            begin();
+            saveNow(); // what is there at the first visit was seen, also when the page is left in the next moment
+        }
+
+        function replace(next, places) {
+            const isNewData = next !== model;
+            if (isNewData) {
+                const moved = P.adopt(playback, next);
+                if (!moved) throw new Error('New data arrived while the position was held.'); // whenFree waits for the end of a drag
+                if (!moved.exact) notice = 'rewritten';
+                outline.version++;
+            }
+            model = next;
+            layout = places;
+            entered.clear();
+            S.replace(scene, model, layout);
+            setPhase(model.repoCount === 0 ? 'empty' : 'open');
+            begin();
+        }
+
+        /** What is the same for the first data and for every later one. */
+        function begin() {
+            C.setWorld(camera, L.boundsOf(layout), clock());
+            findNodes();
+            S.set(scene, { showAllDependencies: state.showAllEdges, step: model.position - 1 });
+            setPending();
+            timeline.setTrack(P.track(model));
+            if (query.text !== '') find(query.text);
+            tick();
+            save();
+            wake();
+            openFolders();
+        }
+
+        function isSameData(manifest) {
+            const own = model.manifest.repositories;
+            return manifest.projectionGeneration === model.generation && manifest.repositories.length === own.length && manifest.repositories.every(function (r, i) { return r.id === own[i].id; });
+        }
+
+        /** The same commits with another description: states, reasons and dependencies. */
+        function describeAgain(manifest) {
+            manifest.repositories.forEach(function (repository, r) { model.manifest.repositories[r] = repository; });
+            scene.dirty = true;
+            setPhase(phase);
+            wake();
+        }
+
+        /** The nodes of what is kept by path, after the numbers of the nodes changed or entries were added. */
+        function findNodes() {
+            const open = [];
+            folders.forEach(function (f) { const node = M.nodeAt(model, f.repositoryId, f.path); if (node >= 0) open.push(node); });
+            selected = selectedAt ? M.nodeAt(model, selectedAt.repositoryId, selectedAt.path) : -1;
+            S.set(scene, { expanded: new Set(open), selected: selected });
+        }
+
+        function showProgress(share, text) {
+            if (scene) return; // the picture before it stays, and nothing covers it
+            const percent = String(Math.round(share * 100));
+            parts.progress.style.width = percent + '%';
+            parts.progress.parentNode.setAttribute('aria-valuenow', percent);
+            if (parts.progressText.textContent !== text) parts.progressText.textContent = text;
+        }
+
+        // Folders that show their untouched entries. Those are the same in every commit of the branch, so a page stays good while the start of the branch is the same.
+
+        async function openFolders() {
+            const own = layout;
+            for (const folder of Array.from(folders.values())) {
+                if (disposed || layout !== own) return;
+                // It stays remembered. Who opens it again hears what is wrong.
+                try { await fillFolder(folder, false); } catch (e) { window.console.warn('Branch Activity could not open a folder again: ' + e.message); return; }
+            }
+        }
+
+        /** Adds the entries of a folder that are known, and asks for the next page when there is none yet or `more` is wanted. */
+        async function fillFolder(folder, more) {
+            const node = M.nodeAt(model, folder.repositoryId, folder.path), repository = node < 0 ? null : model.manifest.repositories[model.repoOf[node]];
+            if (!repository || !repository.tipSha) return;
+            const start = repository.anchorSha || '';
+            if (folder.start !== start) { folder.start = start; folder.pages = []; folder.next = 0; }
+            if (folder.pages.length === 0 || (more && folder.next > 0)) {
+                const offset = folder.next, answer = await askAlone('tree/' + folder.repositoryId + '/' + repository.tipSha + '?folder=' + encodeURIComponent(folder.path) + '&offset=' + offset);
+                if (folder.start !== start) return;
+                // Two that ask at once get the same answer.
+                if (folder.next === offset && !folder.pages.includes(answer)) { folder.pages.push(answer); folder.next = answer.nextOffset || 0; }
+            }
+            await whenFree();
+            if (disposed || folders.get(keyOf(folder.repositoryId, folder.path)) !== folder) return;
+            const added = [];
+            folder.pages.forEach(function (p) {
+                M.addTreePage(model, p);
+                p.entries.forEach(function (entry) {
+                    const id = M.nodeAt(model, folder.repositoryId, folder.path === '' ? entry.name : folder.path + '/' + entry.name);
+                    if (id >= model.rowEnd && !entered.has(id)) { entered.add(id); added.push(id); }
+                });
+            });
+            if (added.length > 0) { L.addNodes(layout, added); C.setWorld(camera, L.boundsOf(layout), clock()); }
+            outline.version++;
+            findNodes();
+            save();
+            note();
+            wake();
+        }
+
+        /** A request that is not a part of loading. It ends with the view. While it is under way, who asks for the same gets the same answer. */
+        function askAlone(rest) {
+            const known = requests.get(rest);
+            if (known) return known.answer;
+            const request = { controller: new AbortController(), answer: null };
+            requests.set(rest, request);
+            return request.answer = ask(request, rest).finally(function () { requests.delete(rest); });
+        }
+
+        /** What a request of the person says when it fails: '' or a text. */
+        async function answer(act) {
+            try { await act(); return ''; } catch (e) {
+                if (e === GONE) { load(); return 'The history has just changed. Try again.'; }
+                return disposed ? '' : e.message;
+            }
+        }
+
+        // Holding: while something is dragged, nothing under the hand is replaced.
+
+        function isHeld() { return playback.drag !== null || (gesture !== null && gesture.kind === 'node'); }
+        async function whenFree() { while (isHeld() && !disposed) await new Promise(function (resolve) { waiters.push(resolve); }); }
+        function free() { if (!isHeld()) waiters.splice(0).forEach(function (resolve) { resolve(); }); }
+
+        // The playback.
+
+        /** A command, a frame or new data: carries out what the playback answers. It can be called again from inside, when the timeline finds itself gone. */
+        function tick() {
+            if (!scene) return;
+            if (ticking) { tickAgain = true; return; }
+            ticking = true;
+            try { do { tickAgain = false; step(); } while (tickAgain); } finally { ticking = false; }
+        }
+
+        function step() {
+            const now = clock(), r = P.advance(playback, now), status = P.status(playback);
+            if (r.changed) {
+                M.seek(model, r.position);
+                S.set(scene, { step: r.position - 1 });
+                const author = r.position > 0 ? 'Git author: ' + clean(model.authors[model.stepAuthor[r.position - 1]], AUTHOR_SIGNS) : '';
+                if (parts.author.textContent !== author) parts.author.textContent = author;
+            }
+            r.pulses.forEach(function (s) { S.pulse(scene, s, now); });
+            if (r.focus) trail.steps = r.focus === 'overview' ? null : { first: r.focus.first, last: r.focus.last, generation: model.generation };
+            if (r.focus === 'overview') C.overview(camera, now);
+            else if (r.focus) { const bounds = C.boundsFor(layout, P.focusNodes(model, r.focus)); if (bounds) C.target(camera, bounds, now, P.timeToNextFocus(playback)); }
+            if (statusRevision !== P.revision(playback)) { statusRevision = P.revision(playback); setPending(); note(); }
+            // Only a held scrubber gets here. .NET hears that it is not now any more, or is again, and no more of the way.
+            else if (isAtNow() !== showsPending) { setPending(); noteSoon(); }
+            if (r.changed && !playback.drag) { if (P.isRunning(playback)) noteSoon(); else note(); }
+            if ((r.changed && !playback.drag) || r.settled) save();
+            if (r.settled) note();
+            if (r.show) timeline.show(P.describe(model, r.position), { playing: status.isPlaying, now: now, unseen: r.unseen });
+        }
+
+        function noteSoon() {
+            if (isNoting) return;
+            isNoting = true;
+            later(function () { isNoting = false; note(); }, Math.max(0, REPORT_MS - (clock() - reportedAt)));
+        }
+
+        /** Runs a command of the playback. */
+        function command(act) { if (!scene) return; act(); tick(); free(); note(); save(); wake(); }
+
+        /** Uncommitted changes are about now, so they are shown at the end only. */
+        function setPending() {
+            showsPending = isAtNow();
+            S.set(scene, { pending: showsPending ? pending : new Map() });
+        }
+
+        // Drawing.
+
+        function wake() {
+            mustDraw = true;
+            requestNext();
+        }
+        function requestNext() { if (!frameRequest && !disposed && scene && size && isVisible()) frameRequest = window.requestAnimationFrame(frame); }
+
+        function frame(stamp) {
+            frameRequest = 0;
+            if (disposed || !scene || !isVisible()) return;
+            if (watch.empty && isLeftOut(stamp)) { requestNext(); return; }
+            const now = clock();
+            if (P.isRunning(playback)) tick();
+            S.set(scene, { isPlaying: P.isRunning(playback) });
+            const c = C.update(camera, now), t = c.transform, rebuilt = S.update(scene, t, now), pulses = scene.list.pulses.count > 0;
+            if (mustDraw || rebuilt || pulses || hadPulses || !drawn || drawn.k !== t.k || drawn.x !== t.x || drawn.y !== t.y) draw(t);
+            hadPulses = pulses;
+            // The hand moves between two frames. Another one is asked for after its movement, or nobody would know how long this one took.
+            const isMoving = c.moving || isMovedByHand || P.isRunning(playback) || S.isAnimating(scene, now) || pulses;
+            isMovedByHand = false;
+            const names = scene.list.unnamed.join();
+            if (names !== unnamed) { unnamed = names; noteSoon(); }
+            watchFrames(stamp);
+            if (isMoving) { requestNext(); return; }
+            restWatch();
+            // Between two moves of a drag nothing moves either, but nothing appears under the hand.
+            if (watch.isReduced && watch.calm >= watch.calmNeeded && pointers.size === 0 && miniPointer === null && !playback.drag) setReduced(false);
+            if (mustDraw) requestNext(); // the renderer is not ready, or the detail is back
+        }
+
+        function draw(t) {
+            mustDraw = false;
+            drawn = t;
+            showMinimap(t);
+            if (rendererError) return;
+            try {
+                if (!renderer) startRenderer();
+                if (dpr !== window.devicePixelRatio || !size.isGiven) {
+                    dpr = window.devicePixelRatio;
+                    size.isGiven = true;
+                    renderer.resize(size.width, size.height, dpr);
+                }
+                mustDraw = renderer.draw(scene.list, t) === true;
+            } catch (e) {
+                window.console.error('Branch Activity cannot draw the map.', e);
+                rendererError = e.message || 'Unknown error';
+                stopRenderer();
+                note();
+            }
+        }
+
+        function startRenderer() {
+            const kind = activity.renderer;
+            if (!kind || typeof kind.create !== 'function' || typeof kind.theme !== 'function') throw new Error('No renderer is loaded.');
+            const style = window.getComputedStyle(root);
+            renderer = kind.create();
+            renderer.init(parts.canvas, kind.theme(function (name) { return style.getPropertyValue(name).trim(); }), wake);
+        }
+
+        function stopRenderer() {
+            const old = renderer;
+            renderer = null;
+            dpr = 0;
+            // One that failed can fail here too, and there is nothing left to do about it.
+            if (old) { try { old.dispose(); } catch (e) { window.console.warn('The renderer of Branch Activity did not end cleanly: ' + e.message); } }
+            parts.canvas.replaceChildren();
+        }
+
+        /**
+         * A machine that cannot keep up gets less detail. A slow screen is not a slow machine. The shortest time between two frames is the pace of the screen,
+         * but the window can have come to a slower one since: before detail goes, the screen is asked with a few frames without work, and only the two seconds
+         * right after that decide: a load of half a second is over by then. Two seconds with frames of both screens decide nothing. A gap counts when the
+         * frame before asked for this one and the page was visible all the time; at rest and out of sight `last` is null.
+         */
+        function watchFrames(stamp) {
+            const gap = watch.last === null ? 0 : stamp - watch.last;
+            watch.last = stamp;
+            if (gap <= 0 || watch.empty || isStop(gap)) return;
+            watch.least = Math.min(watch.least, gap);
+            watch.frames.push(gap);
+            watch.since += Math.min(gap, WATCH_MS);
+            if (watch.since < WATCH_MS) return;
+            const sorted = watch.frames.sort(function (a, b) { return a - b; }), p95 = sorted[Math.floor(sorted.length * 0.95)];
+            const isFaster = watch.before < Infinity && watch.before > watch.least * 1.25;
+            watch.sinceAsked += watch.since;
+            if (!isFaster) judge(p95, sorted[0]);
+            watch.isKnown = false;
+            watch.before = watch.least;
+            watch.frames = [];
+            watch.since = 0;
+            watch.hasStopped = false;
+        }
+
+        /** The whole computer can stop once, asleep or in a debugger, and nobody says so. One long gap in two seconds is that; the next one is the machine. */
+        function isStop(gap) {
+            if (gap <= STOP_MS || watch.hasStopped) return false;
+            return watch.hasStopped = true;
+        }
+
+        /**
+         * Two more seconds of movement. The detail comes back at the next rest after a calm time without slow ones, because a load ends. When the machine
+         * is slow again at once, it was the detail: the calm time doubles, so that a slow machine does not go back and forth.
+         */
+        function judge(p95, quickest) {
+            const isSlow = p95 > SLOW_MS && p95 > watch.least * 1.5, was = watch.calm;
+            if (!watch.isReduced) watch.sinceBack += watch.since;
+            watch.calm = isSlow ? 0 : watch.calm + watch.since;
+            if (!watch.isKnown) {
+                const isBack = watch.isReduced && was < watch.calmNeeded && watch.calm >= watch.calmNeeded;
+                if (p95 <= SLOW_MS || !canChange(isSlow, isBack, quickest)) return;
+                watch.empty = { gaps: [], wait: 0, isOut: false, quickest: quickest };
+                if (isBack) watch.calm = was; // the two seconds after the answer decide
+            } else if (isSlow && !watch.isReduced) {
+                watch.calmNeeded = watch.sinceBack <= AGAIN_MS ? Math.min(watch.calmNeeded * 2, MOST_CALM_MS) : CALM_MS;
+                setReduced(true);
+            }
+        }
+
+        /** The pace is asked for at first, before detail goes or comes back, when no frame comes at the pace of the screen any more, and else once in a minute. */
+        function canChange(isSlow, isBack, quickest) {
+            const isOther = quickest > watch.least * 1.25 && quickest > watch.quickest * 1.25;
+            return watch.sinceAsked === Infinity || isBack || isOther || isSlow && (!watch.isReduced || watch.sinceAsked >= ASK_AGAIN_MS);
+        }
+
+        function setReduced(isReduced) {
+            watch.isReduced = isReduced;
+            watch.calm = watch.sinceBack = 0;
+            S.set(scene, { reducedDetail: isReduced });
+            mustDraw = true;
+        }
+
+        /** True for a frame without work: the time to the next one shows how fast the screen is now. They are single ones between others, so nothing stops. */
+        function isLeftOut(stamp) {
+            const asked = watch.empty;
+            if (asked.isOut && !isStop(stamp - watch.last)) asked.gaps.push(stamp - watch.last);
+            watch.last = stamp;
+            asked.isOut = !asked.isOut && ++asked.wait % EMPTY_EVERY === 0;
+            if (asked.gaps.length < EMPTY_FRAMES) return asked.isOut;
+            watch.least = watch.before = Math.min.apply(null, asked.gaps);
+            watch.empty = null;
+            watch.isKnown = true;
+            watch.sinceAsked = 0;
+            watch.quickest = asked.quickest;
+            return false;
+        }
+
+        /** The next frame does not follow the last one. */
+        function restWatch() { watch.last = watch.empty = null; }
+
+        function showMinimap(t) {
+            const world = camera.world, left = -t.x / t.k, top = -t.y / t.k, width = size.width / t.k, height = size.height / t.k;
+            const hidden = model.repoCount === 0 || (left <= world.left && top <= world.top && left + width >= world.right && top + height >= world.bottom);
+            if (hidden !== mini.hidden) { mini.hidden = hidden; parts.minimap.toggleAttribute('hidden', hidden); }
+            if (hidden) return;
+            if (mini.layout !== layout || mini.revision !== layout.revision) {
+                mini.layout = layout;
+                mini.revision = layout.revision;
+                parts.minimap.setAttribute('viewBox', [world.left, world.top, world.right - world.left, world.bottom - world.top].join(' '));
+                parts.map.replaceChildren.apply(parts.map, layout.repositories.map(function (area) {
+                    const dot = page.createElementNS(SVG, 'circle');
+                    dot.setAttribute('cx', area.x + area.cx);
+                    dot.setAttribute('cy', area.y + area.cy);
+                    dot.setAttribute('r', area.reach);
+                    return dot;
+                }));
+            }
+            [['x', left], ['y', top], ['width', width], ['height', height]].forEach(function (a) { parts.window.setAttribute(a[0], a[1]); });
+        }
+
+        // What the person does with the map.
+
+        function selectNode(node) {
+            selected = node;
+            selectedAt = node >= 0 ? placeOf(node) : null;
+            S.set(scene, { selected: node });
+            outline.version++;
+            save();
+            note();
+            wake();
+        }
+
+        function focusNode(node) {
+            const bounds = C.boundsFor(layout, [node]);
+            if (bounds) C.focus(camera, bounds, clock());
+            save();
+            note();
+            wake();
+        }
+
+        /** A movement by hand. Following ends with it, and the page has to know. */
+        function byHand(act) {
+            const followed = camera.following;
+            act();
+            isMovedByHand = true;
+            if (followed) note();
+            save();
+            wake();
+        }
+
+        function pointOf(e) { const box = stage.getBoundingClientRect(); return { x: e.clientX - box.left, y: e.clientY - box.top }; }
+        function worldOf(p) { const t = C.transformOf(camera); return { x: (p.x - t.x) / t.k, y: (p.y - t.y) / t.k }; }
+        function isControl(target) { return !!(target && target.closest && target.closest(INTERACTIVE)); }
+
+        function onPointerDown(e) {
+            if (!scene || e.button !== 0 || isControl(e.target)) return;
+            const p = pointOf(e);
+            use();
+            pointers.set(e.pointerId, p);
+            try { stage.setPointerCapture(e.pointerId); } catch (gone) { pointers.delete(e.pointerId); return; } // it was lifted already
+            if (pointers.size === 1) {
+                gesture = { kind: 'press', start: p, at: p, hit: S.hit(scene, C.transformOf(camera), p.x, p.y) };
+            } else {
+                endGesture(true);
+                gesture = pointers.size === 2 ? { kind: 'pinch', was: pinchOf() } : null;
+            }
+        }
+
+        function pinchOf() {
+            const two = Array.from(pointers.values());
+            return { x: (two[0].x + two[1].x) / 2, y: (two[0].y + two[1].y) / 2, distance: Math.max(1, Math.hypot(two[0].x - two[1].x, two[0].y - two[1].y)) };
+        }
+
+        function onPointerMove(e) {
+            if (!pointers.has(e.pointerId)) return;
+            const p = pointOf(e);
+            pointers.set(e.pointerId, p);
+            if (!gesture) return;
+            if (gesture.kind === 'pinch') {
+                const was = gesture.was, is = gesture.was = pinchOf();
+                byHand(function () { C.panBy(camera, is.x - was.x, is.y - was.y); C.zoomAt(camera, is.x, is.y, is.distance / was.distance); });
+                return;
+            }
+            if (gesture.kind === 'press') {
+                if (Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) < CLICK_PX) return;
+                beginDrag();
+            }
+            if (gesture.kind === 'pan') byHand(function () { C.panBy(camera, p.x - gesture.at.x, p.y - gesture.at.y); });
+            else {
+                const w = worldOf(p);
+                if (L.move(layout, gesture.node, w.x + gesture.dx, w.y + gesture.dy)) droppedPins++;
+                wake();
+            }
+            gesture.at = p;
+        }
+
+        function beginDrag() {
+            const node = gesture.hit ? gesture.hit.node : -1, place = node < 0 ? null : node < model.repoCount ? layout.repositories[node] : L.placeOf(layout, node);
+            if (!place) { gesture.kind = 'pan'; return; }
+            C.setFollowing(camera, false); // the map stands still under the hand
+            const w = worldOf(gesture.start);
+            Object.assign(gesture, { kind: 'node', node: node, dx: place.x - w.x, dy: place.y - w.y, from: { x: place.x, y: place.y }, wasPinned: L.isPinned(layout, node) });
+            note();
+        }
+
+        function onPointerUp(e) {
+            if (!pointers.delete(e.pointerId)) return;
+            const done = gesture;
+            if (done && done.kind === 'press') { gesture = null; click(done.start, done.hit); return; }
+            endGesture(true);
+            // One finger of two is still there: it goes on with the map.
+            if (pointers.size === 1) { const rest = Array.from(pointers.values())[0]; gesture = { kind: 'pan', start: rest, at: rest, hit: null }; }
+            requestNext(); // at rest now, see frame
+        }
+        function onPointerLost(e) { if (pointers.delete(e.pointerId)) endGesture(false); }
+
+        function endGesture(isKept) {
+            const done = gesture;
+            gesture = null;
+            if (!done || done.kind !== 'node') return;
+            if (isKept) L.makeRoom(layout, done.node);
+            else { L.move(layout, done.node, done.from.x, done.from.y); if (!done.wasPinned) L.unpin(layout, done.node); }
+            C.setWorld(camera, L.boundsOf(layout), clock());
+            free();
+            save();
+            note();
+            wake();
+        }
+
+        function click(p, hit) {
+            const now = clock(), node = hit ? hit.node : -1, isDouble = lastClick !== null && now - lastClick.at < DOUBLE_MS && Math.hypot(p.x - lastClick.x, p.y - lastClick.y) < 2 * CLICK_PX;
+            lastClick = isDouble ? null : { at: now, x: p.x, y: p.y };
+            if (!isDouble) { selectNode(node); return; }
+            if (node >= 0) focusNode(node); else byHand(function () { C.fit(camera, clock()); });
+        }
+
+        function onWheel(e) {
+            if (!scene) return;
+            use();
+            e.preventDefault();
+            const p = pointOf(e), delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? size.height : 1);
+            // A pinch on a touch pad comes as a wheel with Ctrl and small numbers.
+            byHand(function () { C.zoomAt(camera, p.x, p.y, Math.exp(-Math.max(-300, Math.min(300, delta)) * (e.ctrlKey ? 0.01 : 0.0015))); });
+        }
+
+        // The minimap lies in the stage and has its pointer for itself: nothing of it reaches the map below.
+
+        function onMinimapDown(e) {
+            e.stopPropagation();
+            if (!scene || e.button !== 0 || miniPointer !== null) return;
+            try { parts.minimap.setPointerCapture(e.pointerId); } catch (gone) { return; } // it was lifted already
+            miniPointer = e.pointerId;
+            use();
+            showAround(e);
+        }
+        function onMinimapMove(e) {
+            e.stopPropagation();
+            if (scene && e.pointerId === miniPointer) showAround(e);
+        }
+        function onMinimapEnd(e) {
+            e.stopPropagation();
+            if (e.pointerId === miniPointer) miniPointer = null;
+        }
+        function onMinimapWheel(e) { e.preventDefault(); e.stopPropagation(); }
+
+        /** The place under the pointer comes to the middle of the map. */
+        function showAround(e) {
+            const matrix = parts.minimap.getScreenCTM();
+            if (!matrix) return;
+            const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse()), t = C.transformOf(camera);
+            byHand(function () { C.panBy(camera, size.width / 2 - (at.x * t.k + t.x), size.height / 2 - (at.y * t.k + t.y)); });
+        }
+
+        /** Something of the App is open over the page and has the keys. One that is closed can still be in the page, hidden by its style. */
+        function isCovered() {
+            return Array.from(page.querySelectorAll(OVER_THE_PAGE)).some(function (one) {
+                return one.getClientRects().length > 0 && window.getComputedStyle(one).visibility === 'visible';
+            });
+        }
+
+        function onKeyDown(e) {
+            if (!scene || !isVisible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+            const target = e.target, isOnPage = target === page.body || target === page.documentElement;
+            if ((!isOnPage && !root.contains(target)) || isCovered()) return;
+            if (e.key === 'Escape' && gesture) { e.preventDefault(); endGesture(false); return; }
+            if (isControl(target)) return;
+            // A list moves its own mark, and .NET hears the key too; the page must not scroll with it.
+            if (LIST_KEYS.indexOf(e.key) >= 0 && target.closest && target.closest('[data-activity-keys]')) { e.preventDefault(); use(); return; }
+            const act = keys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+            if (!act) return;
+            e.preventDefault();
+            use();
+            act();
+        }
+
+        function pan(x, y) { return function () { byHand(function () { C.panBy(camera, x * PAN_PX, y * PAN_PX); }); }; }
+        const keys = {
+            ArrowLeft: pan(1, 0), ArrowRight: pan(-1, 0), ArrowUp: pan(0, 1), ArrowDown: pan(0, -1),
+            '+': function () { api.zoom(1); }, '=': function () { api.zoom(1); }, '-': function () { api.zoom(-1); }, '0': function () { api.fit(); },
+            ' ': function () { command(function () { if (P.status(playback).isPlaying) P.pause(playback); else P.play(playback); }); },
+            '[': function () { command(function () { P.previous(playback); }); }, ']': function () { command(function () { P.next(playback); }); },
+            Home: function () { api.first(); }, End: function () { api.last(); },
+            f: function () { api.setFollowing(!camera.following); }, l: function () { command(function () { P.goLive(playback); }); },
+            Enter: function () { api.review(null, null); }, '/': function () { call('OnFocusSearch'); }
+        };
+
+        // Search.
+
+        function find(text) {
+            const result = M.search(model, text, MOST_RESULTS), kept = query.result && query.index >= 0 ? nameOfResult(query.items[query.index]) : null;
+            query.text = text;
+            query.result = result;
+            query.items = result.items.map(function (item) {
+                const step = item.kind === 'author' ? lastStepOf(item.author) : item.step;
+                return { kind: item.kind, node: item.node, step: step, label: labelOf(item), repository: item.repository >= 0 ? clean(model.name[item.repository]) : '', sha: step >= 0 ? model.stepSha[step] : null };
+            });
+            query.index = kept ? query.items.findIndex(function (item) { return nameOfResult(item) === kept; }) : -1;
+            S.set(scene, { matches: result.nodes });
+        }
+        function nameOfResult(item) { return [item.kind, item.repository, item.label, item.sha].join('\n'); }
+        function labelOf(item) {
+            if (item.kind === 'commit') return clean(model.stepSubject[item.step]);
+            if (item.kind === 'author') return clean(model.authors[item.author]);
+            return clean(item.node < model.repoCount ? model.name[item.node] : M.pathOf(model, item.node), 4096);
+        }
+        function lastStepOf(author) { return model.stepAuthor.lastIndexOf(author); }
+
+        function describeSearch() {
+            if (query.text === '' || !query.result) return null;
+            return {
+                text: query.text, total: query.result.total, index: query.index,
+                items: query.items.map(function (item) { return { kind: item.kind, label: item.label, repository: item.repository, sha: item.sha }; })
+            };
+        }
+
+        function showResult(index) {
+            const item = query.items[index];
+            if (!item) return;
+            query.index = index;
+            if (item.node >= 0) { selectNode(item.node); focusNode(item.node); return; }
+            command(function () { P.seek(playback, item.step + 1); });
+        }
+
+        function clearSearch() {
+            const before = query.before;
+            query = { text: '', result: null, items: [], index: -1, before: null };
+            if (!scene) return;
+            S.set(scene, { matches: [] });
+            if (!before) return;
+            if (before.view) C.restore(camera, before.view, before.isFollowing);
+            selectNode(before.selected ? M.nodeAt(model, before.selected.repositoryId, before.selected.path) : -1);
+            const at = before.sha === '' ? 0 : stepOf(before.repositoryId, before.sha) + 1;
+            if (before.isLive) { if (P.status(playback).state !== 'Live') command(function () { P.goLive(playback); }); }
+            else if ((at > 0 || before.sha === '') && at !== playback.position) command(function () { P.seek(playback, at); });
+        }
+
+        function whereNow() {
+            const view = C.snapshot(camera), at = playback.position - 1;
+            return {
+                view: view.view, isFollowing: view.following, selected: selectedAt, isLive: P.status(playback).state === 'Live',
+                repositoryId: at >= 0 ? model.manifest.repositories[model.stepRepo[at]].id : 0, sha: at >= 0 ? model.stepSha[at] : ''
+            };
+        }
+
+        // Lists for the details and the outline. Each answer is one part of a list: { total, rows }.
+
+        function part(all, offset, count, rowOf) {
+            const from = Math.max(0, offset | 0), rows = all.slice(from, from + Math.max(0, Math.min(MOST_ROWS, count | 0)));
+            return { total: all.length, rows: rows.map(rowOf) };
+        }
+        function nothing() { return { total: 0, rows: [] }; }
+
+        function stepOf(repositoryId, sha) {
+            const r = model.repoOfId.get(repositoryId);
+            for (let s = 0; s < model.stepCount; s++) if (model.stepSha[s] === sha && model.stepRepo[s] === r) return s;
+            return -1;
+        }
+
+        /** The commits up to this moment that changed a file or something in a folder or repository, the newest first. */
+        function historyOf(node) {
+            if (kindOf(node) === 'File') return M.fileHistory(model, node).reverse().map(function (h) { return { step: h.step, kind: h.kind, net: h.net, from: h.kind === M.KIND.renamed || h.kind === M.KIND.copied ? h.from : -1 }; });
+            const steps = [], r = model.repoOf[node];
+            for (let s = model.position - 1; s >= 0; s--) {
+                if (model.stepRepo[s] !== r) continue;
+                let isIn = node < model.repoCount;
+                for (let e = model.stepFirstEvent[s]; e < model.stepFirstEvent[s + 1] && !isIn; e++) {
+                    for (let id = model.eventNode[e]; id >= node && !isIn; id = model.parent[id]) isIn = id === node;
+                }
+                if (isIn) steps.push({ step: s, kind: 0, net: 0, from: -1 });
+            }
+            return steps;
+        }
+
+        function outlineNodes() {
+            const key = [model.generation, model.position, model.nodeCount, outline.version].join('/');
+            if (outline.key === key) return outline.rows;
+            const rows = [];
+            function add(node, depth) {
+                rows.push({ node: node, depth: depth });
+                const at = placeOf(node);
+                if (!isListed(keyOf(at.repositoryId, at.path))) return;
+                const inside = [], isOpened = folders.has(keyOf(at.repositoryId, at.path));
+                for (let id = model.firstChild[node]; id >= 0; id = model.nextSibling[id]) if (isOpened || isTouched(id)) inside.push(id);
+                inside.sort(function (a, b) { return model.isFile[a] - model.isFile[b] || (model.name[a] < model.name[b] ? -1 : 1); }).forEach(function (id) { add(id, depth + 1); });
+            }
+            for (let r = 0; r < model.repoCount; r++) add(r, 0);
+            outline.key = key;
+            return outline.rows = rows;
+        }
+        function isTouched(node) { return model.net[node] !== 0 || M.touchedIn(model, node) > 0; }
+
+        /** The folder is open in the outline. */
+        function isListed(key) { return outline.open.has(key) || trail.auto.has(key); }
+
+        /** The list in the page, or null: then nothing follows. */
+        function listOfOutline() { return isVisible() && state.inspectorOpen ? root.querySelector('[data-activity-outline]') : null; }
+
+        /** The nodes above a node, the repository first. */
+        function wayTo(node) {
+            const way = [];
+            for (let id = node; id >= model.repoCount;) { id = model.parent[id]; way.unshift(id); }
+            return way;
+        }
+
+        /**
+         * What the outline follows: what the shown commit changed, { list, nodes, above }. At a high speed the camera shows several commits at once, and these are
+         * the ones; the newest is first in the list. above: the folders that something of it is in.
+         */
+        function currentNodes() {
+            const at = model.position, s = trail.steps, first = s && s.generation === model.generation && s.first < at && s.last >= at ? s.first : at - 1;
+            const key = [model.generation, model.nodeCount, first, at].join('/');
+            if (trail.current && trail.current.key === key) return trail.current;
+            const now = trail.current = { key: key, list: [], nodes: new Set(), above: new Set() };
+            for (let step = at - 1; step >= Math.max(0, first); step--) {
+                for (let e = model.stepFirstEvent[step]; e < model.stepFirstEvent[step + 1]; e++) {
+                    const node = model.eventNode[e];
+                    if (now.nodes.has(node)) continue;
+                    now.nodes.add(node);
+                    now.list.push(node);
+                    for (let id = node; id >= model.repoCount;) { id = model.parent[id]; if (now.above.has(id)) break; now.above.add(id); }
+                }
+            }
+            return now;
+        }
+
+        /** The shown commit changed it, or something in it while it is closed. */
+        function isShownNow(node, key) {
+            const now = currentNodes();
+            return now.nodes.has(node) || (now.above.has(node) && !isListed(key));
+        }
+
+        /**
+         * While the camera follows, the outline shows what the shown commit changed: it opens the folders on the way, as many as have room in the visible list,
+         * and says which row comes into view. A folder that this opened closes when none of the last targets needed it, so two places in turn change nothing.
+         * What the person opened or closed is left alone. Nothing moves under a hand that is in the list, and nothing of this reaches the map.
+         */
+        function followOutline() {
+            if (!scene || !camera.following) { trail.isOn = false; return; }
+            if (!trail.isOn) { trail.isOn = true; trail.shut.clear(); beginTrail(); }
+            const list = listOfOutline(), isCommits = !!list && list.getAttribute('data-activity-outline') === 'commits';
+            const key = [model.generation, model.position].join('/'), now = clock();
+            if (!list || model.position === 0 || key === trail.done || playback.drag) return;
+            const wait = Math.max(trail.handAt + HAND_MS - now, P.isRunning(playback) ? trail.at + REPORT_MS - now : 0);
+            if (wait > 0) {
+                if (!trail.isWaiting) { trail.isWaiting = true; later(function () { trail.isWaiting = false; note(); }, wait); }
+                return;
+            }
+            trail.done = key;
+            const row = isCommits ? model.stepCount - model.position : openWay(list);
+            if (row < 0) return; // a merge without files of its own
+            trail.at = now;
+            trail.number++;
+            trail.row = row;
+            trail.isCommits = isCommits;
+        }
+
+        /** Switched on anew, the outline begins anew too, also when no report was made while it was off. */
+        function setFollowing(on) {
+            if (on && !camera.following) trail.isOn = false;
+            C.setFollowing(camera, on, clock());
+        }
+
+        /** Following goes to the shown commit at once. */
+        function beginTrail() { trail.done = ''; trail.row = -1; trail.at = trail.handAt = -Infinity; }
+
+        /** Opens and closes folders for what is followed. Returns the row of the first of it, or of the closed folder that it is in; -1 when there is nothing. */
+        function openWay(list) {
+            const now = currentNodes(), target = trail.number + 1, seen = new Set(), counted = new Set();
+            if (now.list.length === 0) return -1;
+            const height = list.firstElementChild ? list.firstElementChild.offsetHeight : 0;
+            let room = height > 0 ? Math.floor(list.clientHeight / height) : ROOM;
+            for (const node of now.list) {
+                if (seen.has(model.parent[node])) continue;
+                seen.add(model.parent[node]);
+                const way = [];
+                for (const id of wayTo(node)) {
+                    const at = placeOf(id), key = keyOf(at.repositoryId, at.path);
+                    if (trail.shut.has(key)) break;
+                    way.push({ id: id, key: key });
+                }
+                let rows = 0;
+                way.forEach(function (folder) {
+                    if (counted.has(folder.id)) return;
+                    for (let id = model.firstChild[folder.id]; id >= 0; id = model.nextSibling[id]) if (folders.has(folder.key) || isTouched(id)) rows++;
+                });
+                if (counted.size > 0 && rows > room) break;
+                room -= rows;
+                way.forEach(function (folder) { counted.add(folder.id); if (!outline.open.has(folder.key)) trail.auto.set(folder.key, target); });
+            }
+            trail.auto.forEach(function (last, key) { if (last <= target - KEPT_TARGETS) trail.auto.delete(key); });
+            outline.version++;
+            // The rows go down the tree, so the last one on the way is the nearest.
+            const way = new Set(wayTo(now.list[0]).concat(now.list[0]));
+            return outlineNodes().reduce(function (found, row, i) { return way.has(row.node) ? i : found; }, -1);
+        }
+
+        /** A hand is in the list: it scrolls, presses, or moves over it. A list that moves below a pointer at rest is not that, and neither is its own scrolling. */
+        function onHand(e) {
+            const list = e.target && e.target.closest ? e.target.closest('[data-activity-outline]') : null;
+            if (e.type === 'pointermove' || e.type === 'pointerdown') {
+                const isSame = e.type === 'pointermove' && e.clientX === trail.handX && e.clientY === trail.handY;
+                trail.handX = e.clientX;
+                trail.handY = e.clientY;
+                if (isSame) return;
+            }
+            // The scroll bar is dragged without any other event than that of the scrolling.
+            if (e.type === 'scroll') { if (!trail.isOnBar) return; } else trail.isOnBar = e.type === 'pointerdown' && !!list && e.target === list;
+            if (list) trail.handAt = clock();
+            else if (e.type === 'pointerdown' || e.type === 'keydown') trail.handAt = -Infinity; // it uses something else now
+        }
+
+        function outlineRow(row) {
+            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node);
+            let hasRows = false;
+            for (let id = model.firstChild[node]; id >= 0 && !hasRows; id = model.nextSibling[id]) hasRows = folders.has(key) || isTouched(id);
+            return {
+                repositoryId: at.repositoryId, path: at.path, name: clean(model.name[node]), kind: kind, depth: row.depth, net: model.net[node], sign: model.sign[node],
+                touchedCount: M.touchedIn(model, node), canExpand: hasRows, isExpanded: isListed(key), isSelected: node === selected, isCurrent: isShownNow(node, key),
+                state: kind === 'Repository' ? model.manifest.repositories[node].state : null
+            };
+        }
+
+        // Storing.
+
+        function save() {
+            if (isSaveDue || !scene || disposed) return;
+            isSaveDue = true;
+            later(function () { isSaveDue = false; saveNow(); }, SAVE_MS);
+        }
+
+        function saveNow() {
+            if (!scene) return;
+            const open = [];
+            folders.forEach(function (f) { const node = M.nodeAt(model, f.repositoryId, f.path); if (node >= 0) open.push(node); });
+            const now = { model: model, layout: layout, playback: playback, camera: camera, expanded: open, visible: isVisible() && phase === 'open' };
+            if (selected >= 0 || !selectedAt) now.selected = selected; // one that is not in the data now can come back
+            state = State.capture(state, now);
+            const result = State.save(store, state, Date.now());
+            // Every time the ones that do not fit are the same ones again.
+            if (unsavedPins !== result.dropped.pins) { unsavedPins = result.dropped.pins; note(); }
+            if (storageProblem !== store.problem) { storageProblem = store.problem; note(); }
+            const seen = JSON.stringify(state.lastSeen);
+            if (seen === savedSeen || seen === sendingSeen) return;
+            sendingSeen = seen;
+            call('OnLastSeen', state.lastSeen).then(function (isThere) {
+                if (isThere) savedSeen = seen;
+                if (sendingSeen === seen) sendingSeen = '';
+            });
+        }
+
+        // Around the view.
+
+        function onVisibility() {
+            if (!root.isConnected) { api.dispose(); return; } // the page is gone, and nobody could say so
+            if (isVisible()) { if (needsLoad) load(); wake(); return; }
+            timeline.cancel(); // nobody hears any more how a drag ends
+            endGesture(false);
+            pointers.clear();
+            miniPointer = null;
+            if (frameRequest) window.cancelAnimationFrame(frameRequest);
+            frameRequest = 0;
+            restWatch();
+            saveNow();
+        }
+
+        function onSize() {
+            const width = stage.clientWidth, height = stage.clientHeight;
+            if (!(width > 0 && height > 0)) return; // hidden
+            size = { width: width, height: height, isGiven: false };
+            // The minimap lies over the right side; a narrow map has no room to leave it free.
+            C.resize(camera, width, height, { right: width > 900 ? 190 : 0 }, clock());
+            if (scene) S.resize(scene, width, height);
+            wake();
+        }
+
+        // What the page can do.
+
+        const api = {
+            /** There can be newer data. */
+            load: function () { load(); },
+            tryAgain: function () { if (rendererError) { rendererError = null; wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
+            /** Begins without the histories that are still being read. */
+            showNow: function () { noWait = true; if (phase === 'waiting') setPhase('loading'); load(); },
+            /** False while something else is shown in place of the map. Nothing is loaded or drawn then. */
+            setShown: function (on) { if (shown === on) return; shown = on; onVisibility(); if (on) onSize(); },
+            dismissNotice: function () { notice = null; note(); },
+
+            play: function () { command(function () { P.play(playback); }); },
+            pause: function () { command(function () { P.pause(playback); }); },
+            next: function () { command(function () { P.next(playback); }); },
+            previous: function () { command(function () { P.previous(playback); }); },
+            replay: function () { command(function () { P.replay(playback); setFollowing(true); }); },
+            /** The start of the branch, and nothing plays. */
+            first: function () { command(function () { P.pause(playback); P.seek(playback, 0); }); },
+            last: function () { command(function () { P.seek(playback, model.stepCount); }); },
+            goLive: function () { command(function () { P.goLive(playback); }); },
+            setSpeed: function (speed) { command(function () { P.setSpeed(playback, speed); }); },
+            goTo: function (repositoryId, sha) { const s = scene ? stepOf(repositoryId, sha) : -1; if (s >= 0) command(function () { P.seek(playback, s + 1); }); },
+
+            zoom: function (way) { if (scene) byHand(function () { C.zoomAt(camera, size.width / 2, size.height / 2, way > 0 ? KEY_ZOOM : 1 / KEY_ZOOM); }); },
+            fit: function () { if (scene) byHand(function () { C.fit(camera, clock()); }); },
+            setFollowing: function (on) { if (!scene) return; setFollowing(on); note(); save(); wake(); },
+            resetLayout: function () {
+                if (!scene) return;
+                state = State.resetLayout(state);
+                folders.clear();
+                outline.version++;
+                run(function (job) {
+                    return arrange(job, model, null, null).then(function () {
+                        if (!isCurrent(job)) return;
+                        if (camera.following) C.follow(camera, clock()); else C.fit(camera, clock());
+                        wake();
+                    });
+                });
+            },
+            unpin: function () { if (scene && selected >= 0 && L.unpin(layout, selected)) { C.setWorld(camera, L.boundsOf(layout), clock()); note(); save(); wake(); } },
+            setInspectorOpen: function (on) { state = State.capture(state, { inspectorOpen: on }); note(); save(); },
+            setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
+
+            select: function (repositoryId, path) { const node = scene ? M.nodeAt(model, repositoryId, path) : -1; if (node >= 0) { selectNode(node); focusNode(node); } },
+            /** A row of the outline: as select, but the camera goes on following when it does. */
+            visit: function (repositoryId, path) {
+                const node = scene ? M.nodeAt(model, repositoryId, path) : -1;
+                if (node < 0) return;
+                selectNode(node);
+                if (!camera.following) { focusNode(node); return; }
+                const bounds = C.boundsFor(layout, [node]);
+                if (bounds) C.look(camera, bounds, clock());
+            },
+            /** Selects a file by its path below the folder of the context. False when no commit here has it. */
+            selectFile: function (path) {
+                const r = scene ? model.manifest.repositories.findIndex(function (info) { return path.toLowerCase().startsWith(info.name.toLowerCase() + '/'); }) : -1;
+                const node = r < 0 ? -1 : M.nodeAt(model, model.manifest.repositories[r].id, path.slice(model.name[r].length + 1));
+                if (node < 0) return false;
+                selectNode(node);
+                focusNode(node);
+                return true;
+            },
+            clearSelection: function () { if (scene) selectNode(-1); },
+            /** Opens the untouched entries of a folder, or more of them. Returns '' or what went wrong. */
+            openFolder: function (repositoryId, path) {
+                const key = keyOf(repositoryId, path), known = folders.get(key), wasListed = outline.open.has(key);
+                if (!scene || M.nodeAt(model, repositoryId, path) < 0) return '';
+                const folder = known || { repositoryId: repositoryId, path: path, start: null, pages: [], next: 0 };
+                folders.set(key, folder);
+                outline.open.add(key);
+                return answer(function () { return fillFolder(folder, true); }).then(function (problem) {
+                    if (problem && !disposed && !known && folders.get(key) === folder) {
+                        folders.delete(key);
+                        if (!wasListed) outline.open.delete(key);
+                        outline.version++;
+                        findNodes();
+                        note();
+                        wake();
+                    }
+                    return problem;
+                });
+            },
+            closeFolder: function (repositoryId, path) { if (!scene || !folders.delete(keyOf(repositoryId, path))) return; outline.version++; findNodes(); save(); note(); wake(); },
+
+            /** Marks what fits the text. '' ends the search and goes back to what was shown before it. */
+            search: function (text) {
+                if (text === '') { clearSearch(); note(); wake(); return; }
+                if (!scene) { query.text = text; return; }
+                if (!query.before) query.before = whereNow();
+                find(text);
+                note();
+                wake();
+            },
+            showResult: function (index) { if (scene && query.result) { showResult(index); note(); } },
+            stepResult: function (way) {
+                const count = scene && query.result ? query.items.length : 0;
+                if (count > 0) { showResult(query.index < 0 ? (way > 0 ? 0 : count - 1) : (query.index + way + count) % count); note(); }
+            },
+
+            /** Scrolls a row of a list into view. */
+            reveal: function (id) { const row = page.getElementById(id); if (row) row.scrollIntoView({ block: 'nearest' }); },
+            /** The row that the outline follows comes into view, away from the edges. The focus stays where it is. */
+            revealFollowed: function (id) {
+                const row = page.getElementById(id), list = row && row.closest('[data-activity-outline]');
+                if (!list) return;
+                const at = row.getBoundingClientRect(), top = at.top - list.getBoundingClientRect().top;
+                if (top >= at.height && top + 2 * at.height <= list.clientHeight) return;
+                list.scrollBy({ top: Math.round(top - list.clientHeight / 3), behavior: motion.matches ? 'auto' : 'smooth' });
+            },
+            /** The outline is in the page with its rows, or lists something else now. */
+            outlineShown: function () { beginTrail(); note(); },
+            outline: function (offset, count) { return scene ? part(outlineNodes(), offset, count, outlineRow) : nothing(); },
+            toggleOutline: function (repositoryId, path) { const key = keyOf(repositoryId, path); if (isListed(key)) { outline.open.delete(key); trail.auto.delete(key); trail.shut.add(key); } else { outline.open.add(key); trail.shut.delete(key); } outline.version++; note(); },
+            commits: function (offset, count) { return scene ? part(Array.from({ length: model.stepCount }, function (_, i) { return model.stepCount - 1 - i; }), offset, count, commitRow) : nothing(); },
+            history: function (repositoryId, path, offset, count) {
+                const node = scene ? M.nodeAt(model, repositoryId, path) : -1;
+                if (node < 0) return nothing();
+                return part(historyOf(node), offset, count, function (h) { return Object.assign(commitRow(h.step), { kind: h.kind, net: h.net, from: h.from >= 0 ? clean(M.pathOf(model, h.from), 4096) : null }); });
+            },
+            files: function (repositoryId, sha, offset, count) {
+                const s = scene ? stepOf(repositoryId, sha) : -1;
+                if (s < 0) return nothing();
+                const events = Array.from({ length: model.stepEventCount[s] }, function (_, i) { return model.stepFirstEvent[s] + i; });
+                return part(events, offset, count, function (e) {
+                    const path = M.pathOf(model, model.eventNode[e]), from = model.eventKind[e] === M.KIND.renamed || model.eventKind[e] === M.KIND.copied ? model.eventFrom[e] : -1;
+                    return { path: path, title: clean(path, 4096), kind: model.eventKind[e], net: model.eventNet[e], from: from >= 0 ? clean(M.pathOf(model, from), 4096) : null };
+                });
+            },
+            /** The commits that a merge brought, from the first one to the end of the next page when `more`. */
+            sideCommits: async function (repositoryId, sha, more) {
+                if (!scene) return { problem: '', rows: [], hasMore: false };
+                const own = model, known = M.sideCommits(own, repositoryId, sha);
+                let problem = '';
+                if (known.nextOffset !== null && (more || known.commits.length === 0)) {
+                    problem = await answer(async function () {
+                        const got = await askAlone('side/' + encodeURIComponent(own.generation) + '/' + repositoryId + '/' + sha + '?offset=' + known.nextOffset);
+                        M.addSideCommits(own, got, known.nextOffset);
+                    });
+                }
+                const now = M.sideCommits(own, repositoryId, sha);
+                return {
+                    problem: problem, hasMore: now.nextOffset !== null,
+                    rows: now.commits.map(function (c) { return { sha: c.sha, subject: clean(c.subject, 1000), author: clean(c.author), when: whenOf(c.committedAt), fileCount: c.fileCount, isMerge: (c.flags & 1) !== 0, isCut: (c.flags & 4) !== 0 }; })
+                };
+            },
+
+            /** Edits that are not committed: [{ repositoryId, count }], count null when it is not known. */
+            setPending: function (counts) {
+                pending.clear();
+                counts.forEach(function (c) { if (c.count !== null && c.count !== undefined) pending.set(c.repositoryId, c.count); });
+                if (scene) { setPending(); note(); wake(); }
+            },
+            /** Asks the page to open the review of a commit, or of the one at this moment. The playback waits there. One that a merge brought in is not a step: the map stays where it is. */
+            review: function (repositoryId, sha) {
+                const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : playback.position - 1;
+                if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
+                command(function () { if (s >= 0 && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
+                saveNow();
+                const id = s < 0 ? repositoryId : model.manifest.repositories[model.stepRepo[s]].id, isFile = selected >= 0 && kindOf(selected) === 'File' && selectedAt.repositoryId === id;
+                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: remembered(options.workspaceId, options.contextId).comparison });
+            },
+
+            dispose: function () {
+                if (disposed) return;
+                timeline.dispose(); // ends a drag, and what it shows is stored then
+                endGesture(false);
+                saveNow();
+                disposed = true;
+                if (loading) loading.controller.abort();
+                loading = null;
+                requests.forEach(function (r) { r.controller.abort(); });
+                requests.clear();
+                if (frameRequest) window.cancelAnimationFrame(frameRequest);
+                frameRequest = 0;
+                timers.forEach(function (t) { window.clearTimeout(t); });
+                timers.clear();
+                removals.splice(0).forEach(function (remove) { remove(); });
+                waiters.splice(0).forEach(function (resolve) { resolve(); });
+                pointers.clear();
+                stopRenderer();
+                parts.map.replaceChildren();
+                scene = layout = model = null;
+            }
+        };
+        // After the end nothing answers any more: a call of the page can still be on its way.
+        Object.keys(api).forEach(function (name) { const act = api[name]; api[name] = function () { return disposed ? null : act.apply(api, arguments); }; });
+
+        timeline = options.timeline.mount(options.timelineElement, {
+            begin: function () { use(); const r = P.beginSeek(playback); tick(); return r; },
+            preview: function (position) { const r = P.preview(playback, position); tick(); wake(); return r; },
+            commit: function () { return endDrag(P.endSeek); },
+            cancel: function () { return endDrag(P.cancelSeek); }
+        });
+        function endDrag(end) { const r = end(playback); tick(); free(); save(); note(); wake(); return r; }
+
+        ['click', 'input', 'change'].forEach(function (type) { listen(root, type, use); }); // the buttons, the panel, the speed
+        ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'touchmove', 'keydown', 'scroll'].forEach(function (type) { listen(root, type, onHand, { capture: true, passive: true }); });
+        listen(stage, 'pointerdown', onPointerDown);
+        listen(stage, 'pointermove', onPointerMove);
+        listen(stage, 'pointerup', onPointerUp);
+        listen(stage, 'pointercancel', onPointerLost);
+        listen(stage, 'lostpointercapture', onPointerLost);
+        listen(stage, 'wheel', onWheel, { passive: false });
+        listen(parts.minimap, 'pointerdown', onMinimapDown);
+        listen(parts.minimap, 'pointermove', onMinimapMove);
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) { listen(parts.minimap, type, onMinimapEnd); });
+        listen(parts.minimap, 'wheel', onMinimapWheel, { passive: false });
+        listen(page, 'keydown', onKeyDown);
+        listen(page, 'visibilitychange', onVisibility);
+        listen(window, 'pagehide', saveNow);
+        listen(motion, 'change', function () { P.setReducedMotion(playback, motion.matches); C.setReducedMotion(camera, motion.matches); tick(); wake(); });
+        // Another screen or another zoom can change the pixel ratio and not the size. A question to the browser knows one ratio only, so each change asks a new one.
+        let ratio = null;
+        function onRatio() {
+            if (ratio) ratio.removeEventListener('change', onRatio);
+            ratio = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)');
+            ratio.addEventListener('change', onRatio);
+            wake();
+        }
+        onRatio();
+        removals.push(function () { ratio.removeEventListener('change', onRatio); });
+        const sizes = new ResizeObserver(onSize), sights = new IntersectionObserver(function (entries) {
+            const now = entries[entries.length - 1].isIntersecting;
+            if (now !== inSight) { inSight = now; onVisibility(); }
+        });
+        sizes.observe(stage);
+        sights.observe(root); // and not only the map: in a low window it can be scrolled away while the timeline is used
+        removals.push(function () { sizes.disconnect(); sights.disconnect(); });
+        onSize();
+        note();
+        load();
+        return api;
+    }
+
+    // For the page, also without a view.
+
+    function remembered(workspaceId, contextId) {
+        const state = activity.state.open(storage, workspaceId, contextId).state;
+        return { intent: state.intent, comparison: state.comparison, lastSeen: state.lastSeen };
+    }
+
+    /** `changes`: { intent, comparison }, each optional. False when the browser does not keep it. */
+    function remember(workspaceId, contextId, changes) {
+        const store = activity.state.open(storage, workspaceId, contextId), next = {};
+        ['intent', 'comparison'].forEach(function (name) { if (changes[name]) next[name] = changes[name]; });
+        return activity.state.save(store, activity.state.capture(store.state, next), Date.now()).saved;
+    }
+
+    activity.host = { mount: mount, remembered: remembered, remember: remember };
+})();
