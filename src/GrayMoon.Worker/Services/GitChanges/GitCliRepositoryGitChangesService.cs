@@ -72,6 +72,8 @@ public sealed class GitCliRepositoryGitChangesService(
                 GitLockIntent.Read)
             : null;
 
+        // All of them, also when one fails: no git process of a scan runs on after its answer.
+        await Task.WhenAll([statusTask, .. new[] { unstagedNumstatTask, stagedNumstatTask }.OfType<Task>()]);
         var (exitCode, stdout, stderr) = await statusTask;
         if (exitCode != 0)
         {

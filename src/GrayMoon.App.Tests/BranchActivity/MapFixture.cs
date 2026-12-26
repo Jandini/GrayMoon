@@ -231,6 +231,23 @@ internal sealed class MapFixture : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// As <see cref="UntilAsync"/>, for what an update of the bridge brings. It counts no time: as long as the bridge reads or tells, it can still come, however
+    /// long the threads of a busy computer let that wait. When the bridge is done and it is not so, it never will be.
+    /// The end after minutes is only against a hang.
+    /// </summary>
+    public async Task UntilToldAsync(Func<bool> isSo)
+    {
+        var hangs = DateTime.UtcNow.AddMinutes(5);
+        while (!isSo())
+        {
+            Assert.True((Bridge.IsBusy && DateTime.UtcNow < hangs) || isSo(), "The bridge is done or hangs, and it did not happen. The browser was asked: " + string.Join("; ", Browser.Commands));
+            if (Bridge.IsReading && Rig.Clock.NextTimerDelay <= BranchActivityBridge.CollectTime)
+                Rig.Clock.Advance(BranchActivityBridge.CollectTime);
+            await Task.Delay(1);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Page.DisposeAsync();

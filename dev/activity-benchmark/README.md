@@ -1,6 +1,6 @@
 # Branch Activity renderer benchmark
 
-Runs one scripted trace on the same generated graph through three renderers (Cytoscape as shipped, Canvas 2D, WebGL2) in a visible Edge window, and writes raw and summarized numbers. It serves the renderer decision of the work item `branch-activity` (task ba-t06, design section 8). It needs Node.js 24, PowerShell 7 and Edge, installs nothing and downloads nothing. After the decision the losing adapters are deleted. The WebGL2 candidate is the file of the App itself, `src/GrayMoon.App/wwwroot/js/activity/activity-renderer.js`, with its own theme. It prepares text for some milliseconds in each frame, so a picture counts as painted when no name is missing in it any more.
+Runs one scripted trace on a generated graph through the renderer of the App in a visible Edge window, and writes raw and summarized numbers. It holds the limits of the work item `branch-activity` (design section 8). It needs Node.js 24, PowerShell 7 and Edge, installs nothing and downloads nothing. The renderer is the file of the App itself, `src/GrayMoon.App/wwwroot/js/activity/activity-renderer.js` (WebGL2), with its own theme. It was chosen on 2026-12-25 over Canvas 2D and Cytoscape, which ran through the same trace; their adapters are deleted, and their numbers are below under "The saved runs". It prepares text for some milliseconds in each frame, so a picture counts as painted when no name is missing in it any more.
 
 ## Run
 
@@ -10,18 +10,18 @@ node run.mjs --out <folder outside the repository>
 
 Just before a measuring run, on the quiet machine: `node empty-picture.mjs --window`. It shows an empty picture in a window for about half a minute (it flickers) and says whether the pace on this screen is within the gate of M and what other programs, the window manager of Windows among them, use meanwhile. When it says `NOT READY`, a measuring run would fail for a reason that is not the map's.
 
-Before a measuring run: nothing else uses the machine, it runs on mains power, the screen stays on and unlocked, and nobody uses the mouse or keyboard. Each candidate opens its own window; the harness ends only the browser it started. The default plan is `decision` with 3 runs: M and L at 1920x1080, paced at pixel ratio 1 and 1.5, and with vsync at 1.5; 54 runs, a little over 2 hours. `--plan full` runs every fixture, viewport, pixel ratio and mode: 216 runs, about 8.5 hours.
+Before a measuring run: nothing else uses the machine, it runs on mains power, the screen stays on and unlocked, and nobody uses the mouse or keyboard. Each run opens its own window; the harness ends only the browser it started. The default plan is `decision` with 3 runs: M and L at 1920x1080, paced at pixel ratio 1 and 1.5, and with vsync at 1.5; 18 runs, about 40 minutes. `--plan full` runs every fixture, viewport, pixel ratio and mode: 72 runs, a little under 3 hours.
 
-The set that decides about WebGL2 (design section 8): eight cells, 24 runs, about an hour, after the renderer and the harness are committed:
+The set for the limits of design section 8: eight cells, 24 runs, about an hour, after the renderer and the harness are committed:
 
 ```
-node run.mjs --out <folder> --fixtures M,L --renderers webgl --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes paced --runs 3
+node run.mjs --out <folder> --fixtures M,L --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes paced --runs 3
 ```
 
 A short part, for a look:
 
 ```
-node run.mjs --out <folder> --fixtures M --renderers canvas,webgl --viewports 1366x768 --dpr 1.5 --modes vsync --runs 1 --playback 6 --screenshots
+node run.mjs --out <folder> --fixtures M --viewports 1366x768 --dpr 1.5 --modes vsync --runs 1 --playback 6 --screenshots
 ```
 
 `--screenshots` (only with `vsync`) saves pictures for a comparison by eye and changes the run; leave it out when numbers count. `--summarize` builds the summary again from `raw/`. `node --test benchmark.test.mjs` checks the fixtures, the shared modules and the summary without a browser.
@@ -32,6 +32,8 @@ The harness does not start on battery, with a locked screen, or in a folder that
 - after the load, each step and the ten mounts: a lost graphics context (counted for the whole page, not for the last mount), a page that was hidden, a minimized window, a window that someone moved or resized, a restarted GPU process, an error in the page.
 
 The exit code is 1 when a run failed. Not found: a monitor that is off while the screen is not locked, and a window that another one covers.
+
+In `environment.json` and the raw files, the field `webgl` of the environment record comes from a throwaway canvas, `rendererInfo` from the map's own context.
 
 Written to the folder: `environment.json` (the machine, the plan, the Git revision, the files of the renderer and of the harness that differ from it, and a hash of the renderer file and of the harness), `fixtures/`, `raw/` (one file for each run, also a failed one, with one row for each frame), `summary.json` and `summary.md`.
 
@@ -45,39 +47,39 @@ These rules were decided on 2026-12-25, before the measuring run they are for.
 - Every run is kept and reported, also a failed, busy or repeated one.
 - All eight cells have to pass. The verdict of a cell is that of the run in the middle (by the p95 of all moving frames), and every run that misses a gate is named.
 
-`summary.md` has the verdicts with the share of frames with missing names beside each, then all runs with all gates and the load, then the numbers of the middle run. The load that other programs cause during a run is in it too (`Others during`: the whole machine without this browser and this program, from two readings outside the measured parts). What Windows does for the picture of this browser, for example in its window manager, counts as others.
+`summary.md` names the graphics context that the map really drew with (version and card, read from the context itself; `rendererInfo` in the raw files), and has the verdicts with the share of frames with missing names beside each, then all runs with all gates and the load, then the numbers of the middle run. The load that other programs cause during a run is in it too (`Others during`: the whole machine without this browser and this program, from two readings outside the measured parts). What Windows does for the picture of this browser, for example in its window manager, counts as others.
 
 ## What flickers in the window, and why
 
-Every picture that Edge showed in this trace was compared with the ones before and after it (M, 1920x1080, pixel ratio 1, in Edge without a window, on a busy machine). While the picture moves, no candidate had an empty picture or one that differs from two equal neighbors. A person who watches the windows still sees this:
+Every picture that Edge showed in this trace was compared with the ones before and after it (M, 1920x1080, pixel ratio 1, in Edge without a window, on a busy machine). While the picture moves, there was no empty picture and none that differs from two equal neighbors. A person who watches the windows still sees this:
 
-| What one sees | Candidates | Why |
-|---|---|---|
-| The map goes away and comes back, ten times, near the end | All. Without a map each time, once measured for each: about 0.1 s for Canvas, 0.15 s for WebGL2, 0.4 s for Cytoscape | The step `remount` closes and opens the map to find a leak |
-| The map jumps between 50 moments | All | The step `seek` goes to random moments without a transition |
-| Rings appear on up to 200 marks at once, and go | All | The step `search` |
-| Names go and come back within 0.05 to 0.4 s while the map moves | All | `page/scene.js`, the simple stand-in of this benchmark, chooses the names anew whenever it builds its list. That stays as it is. The App had the same defect in `activity-scene.js`; there it is fixed |
-| A horizontal line through a moving picture | All, only in `paced` | `--disable-gpu-vsync`: a new picture can come while the screen draws the old one. Expected from the option; a record of pictures cannot show it |
-| The whole window changes between two dark colors all the time | None | `page/empty.html`, when it is opened in a window. It tests the pace |
+| What one sees | Why |
+|---|---|
+| The map goes away and comes back, ten times, near the end | The step `remount` closes and opens the map to find a leak. About 0.15 s without a map each time, measured once |
+| The map jumps between 50 moments | The step `seek` goes to random moments without a transition |
+| Rings appear on up to 200 marks at once, and go | The step `search` |
+| Names go and come back within 0.05 to 0.4 s while the map moves | `page/scene.js`, the simple stand-in of this benchmark, chooses the names anew whenever it builds its list. That stays as it is. The App had the same defect in `activity-scene.js`; there it is fixed |
+| A horizontal line through a moving picture | Only in `paced`. `--disable-gpu-vsync`: a new picture can come while the screen draws the old one. Expected from the option; a record of pictures cannot show it |
+| The whole window changes between two dark colors all the time | Not in `run.mjs`. `page/empty.html`, when it is opened in a window. It tests the pace |
 
 ## Two modes
 
-- `paced`: Edge starts with `--disable-frame-rate-limit --disable-gpu-vsync`, and the page draws at 60 Hz by its own clock, whatever the screen can do. A candidate that needs longer than a slot loses the slot. Use it for the frame time gates on a screen below 60 Hz. The page must keep the pace: without it Edge queues frames until it stands still for seconds.
+- `paced`: Edge starts with `--disable-frame-rate-limit --disable-gpu-vsync`, and the page draws at 60 Hz by its own clock, whatever the screen can do. A picture that needs longer than a slot loses the slot. Use it for the frame time gates on a screen below 60 Hz. The page must keep the pace: without it Edge queues frames until it stands still for seconds.
 - `vsync`: the frame rate of the screen; what a person sees there. At 30 Hz every interval is 33 ms, so the frame time gates are left out.
 
 ## What is measured
 
 | Metric | How | Limit |
 |---|---|---|
-| Frame time (`shown`), decides the gates | The browser's own record of shown frames: `DrawFrame` events of the DevTools timeline between two marks, only those of the process of the page (the other windows of the browser have a compositor in another process). A frame that was drawn and never shown counts as late | Frames given to the compositor, not photons. Counted, not matched: a library that paints more often than it is asked can hide a frame that was not shown. `late` counts intervals over one and a half slots; the gate of M is a p95 of 25 ms, which is one and a half slots; the former 16.7 ms is reported beside it. L has 33 ms and no tolerance |
+| Frame time (`shown`), decides the gates | The browser's own record of shown frames: `DrawFrame` events of the DevTools timeline between two marks, only those of the process of the page (the other windows of the browser have a compositor in another process). A frame that was drawn and never shown counts as late | Frames given to the compositor, not photons. Counted, not matched: a frame that nobody asked for can hide one that was not shown. `late` counts intervals over one and a half slots; the gate of M is a p95 of 25 ms, which is one and a half slots; the former 16.7 ms is reported beside it. L has 33 ms and no tolerance |
 | `callback`, `timestamp` | The page's clock at the start of two drawn frames, and the time stamps `requestAnimationFrame` gave them | For comparison only, see below |
 | Names missing | The share of the drawn frames in which WebGL2 left names out because their text was not ready. Such a frame costs less than a whole one and still counts in the frame time | Reported and no gate. `-`: runs from before this was recorded. The fixtures have only plain Latin names, so it says nothing about a Workspace with many Chinese ones |
-| Script | Sum of all animation frame callbacks until the next drawn frame, also those of a library; `scene` is the shared part, `draw` the call into the adapter | Cytoscape paints in its own callback, so for it compare `script`, not `draw` |
-| Input | Real key and wheel events through DevTools; from the event's timestamp to the start of the frame after the adapter painted | Up to one refresh too long, the same for all candidates |
-| `nextPresentedAfterKey` | Event Timing API, steps of 8 ms, nothing below 16 ms | The next frame, whether or not it has the change: wrong for Cytoscape, which paints one frame later |
+| Script | Sum of all animation frame callbacks until the next drawn frame; `scene` is the stand-in of the scene, `draw` the call into the renderer | |
+| Input | Real key and wheel events through DevTools; from the event's timestamp to the start of the frame after the renderer painted | Up to one refresh too long |
+| `nextPresentedAfterKey` | Event Timing API, steps of 8 ms, nothing below 16 ms | The next frame, whether or not it has the change |
 | First render, interactive | From navigation to the frame after the first paint; interactive is the end of the last task over 50 ms in the second after it | Local files, no server work |
 | Heap | JavaScript objects and array buffers after garbage collection. The gate is the growth from the first to the tenth time the map was opened; the growth since the first load, the former gate, is reported beside it | No GPU memory: see `processMemory` |
-| Idle | Draw calls, adapter paints, animation callbacks and presented frames in 10 s | |
+| Idle | Draw calls, paints of the renderer, animation callbacks and presented frames in 10 s | |
 | CPU time | Per process and step, from `SystemInfo.getProcessInfo`. For the GPU process it is the raster and driver work | Includes the short preparation of a step; the time of the GPU itself is not measured |
 
 ## The way of measuring and two gates changed after a result
@@ -114,6 +116,8 @@ The machine was not quiet: 33 to 87% of the processor was in use, by other work 
 
 ### The saved runs
 
+This comparison cannot be repeated, because the two other renderers are deleted; its raw files are kept outside the repository, with the evidence of the work item `branch-activity`.
+
 The saved runs of 2026-12-25 (1920x1080, pixel ratio 1.5, paced), old and new. The values are the worst of the runs:
 
 | Cell | Runs | Late, old | Late, new | Worst p95 of a gated step, old | new | Longest, old | new | Frame gate, old way of measuring | new way, former limit | new way, limit of today | Memory since load, former gate | Memory, first to tenth time, gate of today |
@@ -131,7 +135,7 @@ One run of M WebGL2 and one of L Cytoscape failed because their windows had anot
 
 ### What the picture has since 2026-12-26
 
-The runs of 2026-12-25 drew the map as it was then. Since 2026-12-26 the App draws more, and `page/scene.js` gives a renderer the same: signs for renamed, copied and type-changed files, light dots and dashed rings of uncommitted files with calm rings when they are saved (`pan`, `zoom` and `travel`), what steps back while a commit is shown and two circles for each changed file with the times of the App (`playback`). So a run from now on has more to draw than the saved ones, and its numbers are not compared with theirs. The other two candidates draw the circles and leave the rest out. Not in the picture: the curves from where a renamed file came, the marks of a repository with a state that is not known, and names beside a circle.
+The runs of 2026-12-25 drew the map as it was then. Since 2026-12-26 the App draws more, and `page/scene.js` gives a renderer the same: signs for renamed, copied and type-changed files, light dots and dashed rings of uncommitted files with calm rings when they are saved (`pan`, `zoom` and `travel`), what steps back while a commit is shown and two circles for each changed file with the times of the App (`playback`). So a run from now on has more to draw than the saved ones, and its numbers are not compared with theirs. Not in the picture: the curves from where a renamed file came, the marks of a repository with a state that is not known, and names beside a circle.
 
 The page could not draw with the renderer of the App from the first commit of the map (names beside a circle) until this change. No measuring run was made in that time. `ActivityBenchmarkSceneTests` in `GrayMoon.App.Tests` compares the columns, constants and styles of the stand-in with those of `activity-scene.js` and fails when they differ.
 
@@ -139,7 +143,7 @@ The page could not draw with the renderer of the App from the first commit of th
 
     node live.mjs --out <folder>
 
-`run.mjs` compares renderers with stand-ins for the rest of the map. `live.mjs` measures the map of the App as it is: `activity-host.js` mounts it with all its modules, and the server of the harness answers its requests. .NET, SignalR and the Worker are not in it.
+`run.mjs` measures the renderer with stand-ins for the rest of the map. `live.mjs` measures the map of the App as it is: `activity-host.js` mounts it with all its modules, and the server of the harness answers its requests. .NET, SignalR and the Worker are not in it.
 
 - `follow` and `free`: fixture M, ten repositories, each with a new list of one to three files every 500 ms for 60 s, with Follow on and off. Then ten cycles in which 1,500 new files appear and go.
 - `pointer`: 15 s each with Follow on and the pointer still, Follow on and the pointer moving over the map, Follow off and the pointer moving. It has no gate and counts the full builds.
@@ -152,4 +156,4 @@ Gates: 95% of the pictures within 25 ms; no drawing, no frame and nothing shown 
 
 ## Files
 
-`run.mjs` is the measurement; in `lib/`, `summary.mjs` has the numbers, the gates and the rules of the verdict, `state.mjs` what is checked around a run, `trace.mjs` the record of the shown frames. `empty-picture.mjs` with `page/empty.html` measures the pace without a picture. `crossing.mjs` with `page/crossing.html` looks at the pixels of the marks of files around the size where the letter begins, `--software` without the graphics card. `names-cost.mjs` counts and times, in Node and without a browser, how often the scene of the App is built with and without names that wait before they come back. `generate-fixtures.mjs` writes the fixtures in the payload format of design section 3 with a fixed seed. `page/` holds the trace and simple stand-ins for the shared modules (model, layout, scene, camera). `adapters/` holds one file for each of the other candidates with `init(container, theme)`, `resize(width, height, dpr)`, `draw(drawList, transform, serial)` and `dispose()`; the DrawList is described in `page/scene.js`. `live.mjs` with `page/live.html` and `page/live.js` measures uncommitted changes; its lists come from `lib/live-fixture.mjs`, its numbers from `lib/live-summary.mjs`, and `live.test.mjs` holds both. `lib/payload.mjs` turns a fixture into the form of the App.
+`run.mjs` is the measurement; in `lib/`, `summary.mjs` has the numbers, the gates and the rules of the verdict, `state.mjs` what is checked around a run, `trace.mjs` the record of the shown frames. `empty-picture.mjs` with `page/empty.html` measures the pace without a picture. `crossing.mjs` with `page/crossing.html` looks at the pixels of the marks of files around the size where the letter begins, `--software` without the graphics card. `names-cost.mjs` counts and times, in Node and without a browser, how often the scene of the App is built with and without names that wait before they come back. `generate-fixtures.mjs` writes the fixtures in the payload format of design section 3 with a fixed seed. `page/` holds the trace and simple stand-ins for the shared modules (model, layout, scene, camera). The DrawList that the renderer gets is described in `page/scene.js`. `live.mjs` with `page/live.html` and `page/live.js` measures uncommitted changes; its lists come from `lib/live-fixture.mjs`, its numbers from `lib/live-summary.mjs`, and `live.test.mjs` holds both. `lib/payload.mjs` turns a fixture into the form of the App.

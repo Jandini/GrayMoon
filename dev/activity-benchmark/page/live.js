@@ -5,7 +5,7 @@ import * as timeline from '/timeline/BranchActivityTimeline.razor.js';
 const activity = window.grayMoonActivity, probe = window.benchProbe, params = new URLSearchParams(location.search), SLOT_MS = 1000 / 60;
 const plan = JSON.parse(params.get('targets')), isPaced = params.get('mode') === 'paced', round = v => Math.round(v * 1000) / 1000;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-let api = null, report = null, rows = null, started = 0, draws = 0, frame = null, reduced = 0, statuses = new Map(), lists = 0, moves = 0, model = null, again = 0;
+let api = null, report = null, rows = null, started = 0, draws = 0, frame = null, reduced = 0, statuses = new Map(), lists = 0, moves = 0, model = null, again = 0, drawnWith = null;
 
 // The pace: as in harness.js. `asked` is when the host wanted the frame. At rest it asks for none, and that time is nobody's delay.
 
@@ -52,7 +52,7 @@ activity.renderer.create = function () {
     const real = create(), { init, draw, dispose } = real;
     let endWatch = () => { };
     return Object.assign({}, real, {
-        init(container) { init.apply(real, arguments); const canvas = container.querySelector('canvas'); endWatch = probe.watchContext(canvas, canvas.getContext('webgl2')); },
+        init(container) { init.apply(real, arguments); const canvas = container.querySelector('canvas'), gl = canvas.getContext('webgl2'); drawnWith = probe.contextOf(gl); endWatch = probe.watchContext(canvas, gl); },
         draw() {
             const from = performance.now(), wantsMore = draw.apply(real, arguments);
             draws++;
@@ -129,6 +129,7 @@ window.live = {
         await rest();
         return { loaded, repositories: report.repositoryCount, steps: report.stepCount };
     },
+    rendererInfo: () => drawnWith,
     environment: () => ({ userAgent: navigator.userAgent, devicePixelRatio, width: innerWidth, height: innerHeight, visibility: document.visibilityState }),
     async following(on) { api.setFollowing(on); await rest(); return report.isFollowing; },
     /** One repository after the other gets a new list, each one every 500 ms. The first lists of a visit are no change and come before the measured part. */

@@ -155,6 +155,12 @@ export function judge(key, runs, asked, notes = []) {
     return { key, runs, chosen, reasons, misses, verdict: reasons.length || !chosen ? 'not decided' : passes ? 'pass' : 'FAIL' };
 }
 
+/** The graphics contexts that the runs drew with, as the page of each run recorded its own. */
+export function contextsOf(runs) {
+    const named = runs.map(r => r.raw.rendererInfo?.version ? `${r.raw.rendererInfo.version} on ${r.raw.rendererInfo.gpu}` : 'a context whose version was not recorded');
+    return `Drawn with ${[...new Set(named)].join('; ')}.`;
+}
+
 /** `cells`: results of judge. */
 export function toMarkdown(cells) {
     const pass = v => v === null ? '-' : v ? 'pass' : 'FAIL', percent = v => typeof v === 'number' ? (v * 100).toFixed(1) + '%' : '-', ms = v => Number.isFinite(v) ? v : 'never';
@@ -177,7 +183,7 @@ export function toMarkdown(cells) {
     }));
     return [
         `**${cells.filter(c => c.verdict === 'pass').length} of ${cells.length} cells pass.** A cell has a verdict only with ${RUNS_NEEDED} complete runs, none of them BUSY; the verdict is that of the middle run.`,
-        verdicts, 'All runs:', all, 'The numbers of the middle run:', numbers,
+        contextsOf(cells.flatMap(c => c.runs)), verdicts, 'All runs:', all, 'The numbers of the middle run:', numbers,
         'Frame times are the intervals between shown frames (DrawFrame), unless a column says otherwise.\n' +
         'Gates (design section 8): p95 at most 25 ms at M, 33 ms and no frame over 100 ms at L; heap growth from the first to the tenth cycle under 5%; nothing drawn at rest. ' +
         'Former text, until 2026-12-25, decides nothing: 16.7 ms at M; heap growth since the load under 5%.\n' +

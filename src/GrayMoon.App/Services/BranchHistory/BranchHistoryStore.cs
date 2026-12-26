@@ -276,7 +276,8 @@ public sealed class BranchHistoryStore(
     /// Stores an answer in one transaction. Commits that are still in the range keep their rows and files, new ones are
     /// added, and those that left the range are deleted. An answer that finds what is stored writes nothing: a sync asks
     /// for every watched history of its repositories. Returns the generation now stored, or null when the row the read
-    /// started from is gone: the answer is dropped then.
+    /// started from is gone: the answer is dropped then. A history has no upper limit, and every other write of the App
+    /// waits while it is stored: new rows are ready before the transaction begins, and go in with prepared commands.
     /// </summary>
     public async Task<long?> PublishAsync(BranchHistoryTarget target, BranchHistoryAnswer answer, CancellationToken cancellationToken)
     {
@@ -338,6 +339,7 @@ public sealed class BranchHistoryStore(
             foreach (var ids in difference.GoneCommits.Chunk(IdsPerStatement))
                 await db.WorkspaceGitContextCommits.Where(c => ids.Contains(c.Id)).ExecuteDeleteAsync(cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
+            Insert(db, difference, cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -444,7 +446,32 @@ public sealed class BranchHistoryStore(
         return commitIds.Count > 0 ? null : true;
     }
 
-    /// <summary>What has to change so that the stored commits are those of <paramref name="layout"/>. New and moved commits are staged on <paramref name="db"/>.</summary>
+    private static void Insert(AppDbContext db, CommitDifference difference, CancellationToken cancellationToken)
+    {
+        using var insertCommit = difference.CommitInsert.Prepare(db);
+        using var insertFile = difference.FileInsert.Prepare(db);
+        var commitId = difference.FileInsert.IndexOf(nameof(WorkspaceGitContextCommitFile.CommitId));
+        foreach (var (commit, files) in difference.NewCommits)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            insertCommit.Insert(commit);
+            var id = insertCommit.ReadLastId();
+            foreach (var file in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                file[commitId] = id;
+                insertFile.Insert(file);
+            }
+        }
+
+        foreach (var file in difference.NewFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            insertFile.Insert(file);
+        }
+    }
+
+    /// <summary>What has to change so that the stored commits are those of <paramref name="layout"/>. Moved commits are staged on <paramref name="db"/>.</summary>
     private static async Task<CommitDifference> CompareAsync(AppDbContext db, int historyId, BranchHistoryLayout layout, CancellationToken cancellationToken)
     {
         var wanted = layout.Commits.ToDictionary(p => p.Commit.Sha, StringComparer.Ordinal);
@@ -452,6 +479,9 @@ public sealed class BranchHistoryStore(
 
         var gone = new List<int>();
         var withoutFiles = new List<int>();
+        var commitInsert = new PreparedInsert<WorkspaceGitContextCommit>(db);
+        var fileInsert = new PreparedInsert<WorkspaceGitContextCommitFile>(db);
+        var newFiles = new List<object?[]>();
         foreach (var commit in stored)
         {
             if (!wanted.Remove(commit.Sha, out var placed))
@@ -468,17 +498,13 @@ public sealed class BranchHistoryStore(
             if (wasBoundary != placed.Flags.HasFlag(BranchHistoryCommitFlags.IsShallowBoundary) || commit.FileCount != placed.Commit.Files.Count)
             {
                 withoutFiles.Add(commit.Id);
-                foreach (var file in FilesOf(placed.Commit))
-                {
-                    file.CommitId = commit.Id;
-                    db.WorkspaceGitContextCommitFiles.Add(file);
-                }
+                newFiles.AddRange(FilesOf(placed.Commit, commit.Id).Select(fileInsert.ValuesOf));
             }
 
             Place(commit, placed);
         }
 
-        db.WorkspaceGitContextCommits.AddRange(wanted.Values.OrderBy(p => p.Ordinal).Select(placed =>
+        var newCommits = wanted.Values.OrderBy(p => p.Ordinal).Select(placed =>
         {
             var commit = new WorkspaceGitContextCommit
             {
@@ -488,12 +514,12 @@ public sealed class BranchHistoryStore(
                 AuthoredAtUtc = placed.Commit.AuthoredAt?.UtcDateTime,
                 CommittedAtUtc = placed.Commit.CommittedAt?.UtcDateTime,
                 Subject = placed.Commit.Subject,
-                Files = FilesOf(placed.Commit).ToList(),
             };
             Place(commit, placed);
-            return commit;
-        }));
-        return new CommitDifference(gone, withoutFiles);
+            // The id of the commit is not known yet.
+            return (commitInsert.ValuesOf(commit), FilesOf(placed.Commit, commitId: 0).Select(fileInsert.ValuesOf).ToList());
+        }).ToList();
+        return new CommitDifference(gone, withoutFiles, commitInsert, newCommits, fileInsert, newFiles);
     }
 
     private static void Place(WorkspaceGitContextCommit commit, PlacedCommit placed)
@@ -506,9 +532,10 @@ public sealed class BranchHistoryStore(
         commit.FileCount = placed.Commit.Files.Count;
     }
 
-    private static IEnumerable<WorkspaceGitContextCommitFile> FilesOf(GitHistoryCommit commit) =>
+    private static IEnumerable<WorkspaceGitContextCommitFile> FilesOf(GitHistoryCommit commit, int commitId) =>
         commit.Files.Select((file, seq) => new WorkspaceGitContextCommitFile
         {
+            CommitId = commitId,
             Seq = seq,
             Kind = file.Kind,
             Path = file.Path,
@@ -600,5 +627,13 @@ public sealed class BranchHistoryStore(
     private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     /// <param name="CommitsWithoutTheirFiles">Commits whose stored files go, because the commit goes or its files are stored again.</param>
-    private sealed record CommitDifference(IReadOnlyList<int> GoneCommits, IReadOnlyList<int> CommitsWithoutTheirFiles);
+    /// <param name="NewCommits">The values of each new commit and of its files, which still miss its id.</param>
+    /// <param name="NewFiles">The values of the files that are stored again, for a commit that stays.</param>
+    private sealed record CommitDifference(
+        IReadOnlyList<int> GoneCommits,
+        IReadOnlyList<int> CommitsWithoutTheirFiles,
+        PreparedInsert<WorkspaceGitContextCommit> CommitInsert,
+        IReadOnlyList<(object?[] Commit, List<object?[]> Files)> NewCommits,
+        PreparedInsert<WorkspaceGitContextCommitFile> FileInsert,
+        IReadOnlyList<object?[]> NewFiles);
 }

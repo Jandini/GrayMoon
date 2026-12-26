@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     var activity = window.grayMoonActivity, probe = window.benchProbe, params = new URLSearchParams(location.search);
-    var fixture = params.get('fixture'), rendererName = params.get('renderer'), playbackSeconds = Number(params.get('playback') || 60), paced = params.get('mode') === 'paced';
+    var fixture = params.get('fixture'), playbackSeconds = Number(params.get('playback') || 60), paced = params.get('mode') === 'paced';
     var SPEED = 4, STEP_MS = 500, WINDOW_MS = 1500, TRAVEL_MS = 1000, SLOT_MS = 1000 / 60;
     var stage = document.getElementById('stage');
     var view = null;      // everything a mount creates; null after dispose
@@ -40,12 +40,12 @@
         var scene = activity.scene.create(model, layout);
         scene.width = innerWidth; scene.height = innerHeight;
         var readToken = function (name) { return style.getPropertyValue(name); };
-        var renderer = rendererName === 'webgl' ? shipped() : activity.renderers[rendererName]();
-        renderer.init(stage, rendererName === 'webgl' ? activity.renderer.theme(readToken) : activity.theme.create(readToken), function () {}); // a lost graphics card is an error of the run and not drawn again
+        var renderer = shipped();
+        renderer.init(stage, activity.renderer.theme(readToken), function () {}); // a lost graphics card is an error of the run and not drawn again
         renderer.resize(innerWidth, innerHeight, devicePixelRatio);
         view = { model: model, layout: layout, scene: scene, renderer: renderer, camera: null, manifest: manifest };
         view.camera = overview();
-        await drawAndWait(); // painted by the adapter, and the next frame has begun: the first picture was handed to the compositor
+        await drawAndWait(); // painted by the renderer, and the next frame has begun: the first picture was handed to the compositor
         times.firstRender = performance.now() - started;
         times.firstRenderFromNavigation = performance.now();
         return times;
@@ -60,8 +60,8 @@
             name: 'webgl', painted: 0, info: {}, resize: real.resize,
             init: function (container, theme, askForFrame) {
                 real.init(container, theme, askForFrame);
-                var canvas = container.querySelector('canvas'), gl = canvas.getContext('webgl2'), names = gl.getExtension('WEBGL_debug_renderer_info');
-                renderer.info.gpu = gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+                var canvas = container.querySelector('canvas'), gl = canvas.getContext('webgl2');
+                renderer.info = probe.contextOf(gl);
                 endWatch = probe.watchContext(canvas, gl);
             },
             draw: function (list, transform, serial) { renderer.wantsMore = real.draw(list, transform) === true; if (!renderer.wantsMore) renderer.painted = serial; },
@@ -91,7 +91,7 @@
         return rebuilt;
     }
 
-    /** One picture, then wait until the adapter painted it and the following frame began. Fails instead of waiting for ever. */
+    /** One picture, then wait until the renderer painted it and the following frame began. Fails instead of waiting for ever. */
     async function drawAndWait() {
         await frame();
         draw(performance.now());
@@ -99,7 +99,7 @@
         do {
             await frame();
             if (view.renderer.wantsMore) { draw(performance.now()); target = serial; }
-            if (performance.now() > limit) throw new Error('The adapter did not paint within 15 s.');
+            if (performance.now() > limit) throw new Error('The renderer did not paint within 15 s.');
         } while (view.renderer.painted < target);
     }
 
@@ -207,7 +207,7 @@
         };
     };
 
-    /** Follow mode as a function of the time only: the same flight for every candidate, whatever its frame rate is. */
+    /** Follow mode as a function of the time only: the same flight in every run, whatever the frame rate is. */
     function flightPlan(first, seconds) {
         var plan = [], stepsPerWindow = WINDOW_MS / (STEP_MS / SPEED), count = view.model.steps.length, current = overview(), wide = current.k;
         for (var w = 0; w * WINDOW_MS < seconds * 1000; w++) {
@@ -321,7 +321,7 @@
             inputs.waiting = [];
             draw(performance.now()); target = serial;
             (function check() {
-                // The adapter paints inside a frame callback. The one after it starts when that frame was handed over.
+                // The renderer paints inside a frame callback. The one after it starts when that frame was handed over.
                 if (view.renderer.painted < target && performance.now() < limit) {
                     if (view.renderer.wantsMore) { draw(performance.now()); target = serial; }
                     requestAnimationFrame(check);
@@ -342,11 +342,11 @@
 
     steps.idleBegin = async function () {
         view.scene.live = []; view.scene.showAllDependencies = false; view.camera = overview();
-        await settle(1500); // Cytoscape refines its textures for a moment after the last change
+        await settle(1500); // what the last change still asks for is over
         return {};
     };
     steps.idle = async function () {
-        // The rendered callback of a library that draws by itself counts through the 'painted' setter below.
+        // A picture that the renderer paints without being asked counts through the 'painted' setter below.
         var callbacks = probe.callbacks, drawn = draws, paints = 0, renderer = view.renderer, value = renderer.painted;
         Object.defineProperty(renderer, 'painted', { configurable: true, get: function () { return value; }, set: function (v) { value = v; paints++; } });
         var start = performance.now();

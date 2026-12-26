@@ -1,4 +1,4 @@
-// Stand-in for activity-model.js: decodes the payload, applies steps, seeks through checkpoints. Shared by all candidates.
+// Stand-in for activity-model.js: decodes the payload, applies steps, seeks through checkpoints.
 (function () {
     'use strict';
     var activity = window.grayMoonActivity = window.grayMoonActivity || {};

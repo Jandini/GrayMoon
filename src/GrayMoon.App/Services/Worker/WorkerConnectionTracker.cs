@@ -1,4 +1,6 @@
 using System.Reflection;
+using GrayMoon.App.Services.Jobs;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Services.Worker;
 
@@ -29,23 +31,25 @@ public sealed class WorkerConnectionTracker
     private int _selfUpdateGeneration;
     private readonly TimeSpan _selfUpdateTimeout;
     private readonly TimeProvider _time;
+    private readonly ILogger _logger;
     private ITimer? _selfUpdateWatchdog;
     private event Action<WorkerConnectionState>? _onStateChanged;
     private long _connectionNumber;
 
-    public WorkerConnectionTracker()
-        : this(Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion)
+    public WorkerConnectionTracker(ILogger<WorkerConnectionTracker>? logger = null)
+        : this(Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, logger: logger)
     {
     }
 
     /// <summary>An update that neither finishes nor reports a failure within this time is treated as failed.</summary>
     public static readonly TimeSpan DefaultSelfUpdateTimeout = TimeSpan.FromMinutes(15);
 
-    internal WorkerConnectionTracker(string? appSemVer, TimeSpan? selfUpdateTimeout = null, TimeProvider? timeProvider = null)
+    internal WorkerConnectionTracker(string? appSemVer, TimeSpan? selfUpdateTimeout = null, TimeProvider? timeProvider = null, ILogger? logger = null)
     {
         _appSemVer = appSemVer;
         _selfUpdateTimeout = selfUpdateTimeout ?? DefaultSelfUpdateTimeout;
         _time = timeProvider ?? TimeProvider.System;
+        _logger = logger ?? NullLogger.Instance;
     }
 
     public WorkerConnectionState State
@@ -300,7 +304,7 @@ public sealed class WorkerConnectionTracker
             return isTold;
         });
         if (isReplaced)
-            ConnectionReplaced?.Invoke();
+            Listeners.Tell(ConnectionReplaced, listener => listener(), _logger);
     }
 
     public void ReportWorkerSemVer(string connectionId, string workerSemVer)
@@ -406,6 +410,6 @@ public sealed class WorkerConnectionTracker
             handler = _onStateChanged;
             state = _state;
         }
-        handler?.Invoke(state);
+        Listeners.Tell(handler, listener => listener(state), _logger);
     }
 }

@@ -1,9 +1,9 @@
-// Stand-in for activity-camera.js: framing and zoom-out / pan / zoom-in travel. Time is an argument. Shared by all candidates.
+// Stand-in for activity-camera.js: framing and zoom-out / pan / zoom-in travel. Time is an argument.
 (function () {
     'use strict';
     var activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
-    /** A view is the world point in the middle and the scale; a transform is what the adapters take: screen = world * k + (x, y). */
+    /** A view is the world point in the middle and the scale; a transform is what the renderer takes: screen = world * k + (x, y). */
     function transformOf(view, width, height) { return { k: view.k, x: width / 2 - view.cx * view.k, y: height / 2 - view.cy * view.k }; }
 
     function frame(bounds, width, height, padding, minimum, maximum) {

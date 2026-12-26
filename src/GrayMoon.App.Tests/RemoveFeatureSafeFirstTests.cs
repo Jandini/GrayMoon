@@ -401,12 +401,12 @@ public sealed class RemoveFeatureSafeFirstTests
     }
 
     [Fact]
-    public void A_missing_folder_says_that_staged_changes_go_with_the_entry_of_git()
+    public void A_missing_folder_says_that_staged_changes_go_with_the_entry_of_git_when_that_is_removed()
     {
         static string Describe(RemoveFeatureRepositoryPlan plan) => GrayMoon.App.Components.Features.RemoveFeatureModal.DescribeRepository(plan);
 
         Assert.Equal(
-            "Folder is already missing on disk; changes that were staged in it, if there are any, go with Git's entry for it",
+            "Folder is already missing on disk; if Git's entry for it is removed, changes that were staged in it, if there are any, go with the entry",
             Describe(new RemoveFeatureRepositoryPlan { WorktreeExists = false }));
         Assert.DoesNotContain("staged in it", Describe(new RemoveFeatureRepositoryPlan { WorktreeExists = true, LiveStatusEstablished = true }), StringComparison.Ordinal);
         Assert.DoesNotContain("staged in it", Describe(new RemoveFeatureRepositoryPlan { WorktreeStatusUnknown = true }), StringComparison.Ordinal);

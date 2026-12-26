@@ -28,7 +28,7 @@ public sealed record UncommittedChanges(int PathCount, IReadOnlyList<Uncommitted
     /// <summary><see cref="WorktreeIgnoredFilesNote"/> next to a list of the changes.</summary>
     public const string WorktreeIgnoredFilesNotListedNote = "Not listed, but d" + IgnoredFilesOfOneFolder;
 
-    /// <summary>For a worktree whose folder is gone: the index is in git's entry for it, so a removal deletes what was staged. Each place names the entry after it.</summary>
+    /// <summary>For a worktree whose folder is gone: the index is in git's entry for it, so what was staged goes when that entry is removed. A removal can be refused (a drive that is not connected, a folder that was moved) and keeps it. Each place says so and names the entry after it.</summary>
     public const string StagedInMissingFolderGoWith = "changes that were staged in it, if there are any, go with";
 
     /// <summary>A repository of its own comes first: it stops the removal, so it is never behind a closed line.</summary>

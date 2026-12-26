@@ -54,11 +54,14 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         _statusScanGate = new SemaphoreSlim(Math.Max(1, _options.MaxParallelRepositoryOperations));
     }
 
+    /// <summary>How many repositories have a state here. Used by tests.</summary>
+    internal int TrackerCount => _trackers.Count;
+
     /// <summary>Raised on the thread that completes a scan, with the repository path and the new snapshot.</summary>
     public event Action<string, GitChangeSnapshot>? SnapshotReady;
 
-    /// <summary>Marks a repository dirty from a watcher event and schedules a debounced scan. Fire-and-forget.</summary>
-    public void MarkDirty(string repoPath)
+    /// <summary>Marks a repository dirty from a watcher event and schedules a debounced scan. Fire-and-forget. A watcher does so on the tracker it follows (<see cref="FollowFolder"/>); by path only tests do.</summary>
+    internal void MarkDirty(string repoPath)
     {
         if (_disposed)
         {
@@ -69,8 +72,8 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     /// <summary>What can have made scans fail is gone: the folder is back, has another git folder or is watched again.
-    /// Forgets the failures and schedules a debounced scan.</summary>
-    public void MarkRecovered(string repoPath)
+    /// Forgets the failures and schedules a debounced scan. By path only tests do so, as with <see cref="MarkDirty"/>.</summary>
+    internal void MarkRecovered(string repoPath)
     {
         if (_disposed)
         {
@@ -80,9 +83,17 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         GetOrAddTracker(repoPath).ScheduleAfterRecovery();
     }
 
-    /// <summary>Tells how to ask whether somebody waits for the folder of a repository and calls
-    /// <see cref="MarkRecovered"/> when it is back. Until then a scan that did not find it is not tried again.</summary>
-    internal void FollowFolder(string repoPath, Func<bool> isAwaited) => GetOrAddTracker(repoPath).IsFolderAwaited = isAwaited;
+    /// <summary>
+    /// For somebody who watches the folder of a repository. The events go to the tracker that is returned and not through the path: a
+    /// tracker that <see cref="RemoveTracker"/> has ended ignores them, so one that comes late does not bring the repository back.
+    /// </summary>
+    /// <param name="isAwaited">Whether the watcher waits for the folder and reports when it is back. Until then a scan that did not find it is not tried again.</param>
+    internal RepositoryRefreshTracker FollowFolder(string repoPath, Func<bool> isAwaited)
+    {
+        var tracker = GetOrAddTracker(repoPath);
+        tracker.IsFolderAwaited = isAwaited;
+        return tracker;
+    }
 
     /// <summary>Immediate scan for manual refresh / on-demand status requests. Bypasses any pending debounce
     /// timer but still coalesces with a scan that is already in flight for the same repository.</summary>

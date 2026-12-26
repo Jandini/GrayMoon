@@ -128,7 +128,7 @@ Files are a ring with a letter, folders are filled. Letters are those of the Cha
 - Diagrams of a markdown preview from history are drawn in a frame that can load nothing and are shown as images (`wwwroot/js/diagram-frame.js`).
 - A double click on a file with uncommitted changes in Live opens those changes. What is shown then never changes by itself: a line says that the file changed, was committed or renamed, or has no uncommitted changes any more, with a button to show the new state.
 - Escape goes back, also while the keyboard is in the text of the diff. It does nothing while a dialog, a menu or an overlay is open; what the diff has open takes it first (find box, selection, menu, hover, see `07-git-changes-projection-and-tree.md`). In the search box with text the first Escape clears it, and with an empty box it goes back. While the tree is hidden, the first Escape shows it.
-- A file that the search hides stays open and is remembered; Next and Previous go on from its place in the order of all files to the nearest shown file, and it stays open when there is none in that direction. After "Refresh" both sides of the diff keep their place.
+- A file that the search hides stays open and is remembered; Next and Previous go on from its place in the order of all files to the nearest shown file, and it stays open when there is none in that direction. The order of all files is kept and made anew when the files are read again (another comparison, "Refresh"); a search changes only which of them are shown. After "Refresh" both sides of the diff keep their place.
 
 ## Keys
 
@@ -155,11 +155,25 @@ The other browser keys of the page are listed in `03-data-model-and-persistence.
 
 `activity-renderer.js` draws with WebGL 2 and no library, in instanced draw calls. It prepares text over several frames and builds itself again after a lost context. When the map cannot be drawn, the outline and the details go on, with "Try again". A slow machine gets fewer details.
 
-`dev/activity-benchmark` measures the drawing; its `README.md` says how to run it. `node run.mjs --out <folder>` compares drawing techniques in a visible Edge window. `node live.mjs --out <folder>` runs the map of the App with all its modules against a server that answers its reads, without .NET, SignalR or the Worker: following and free camera over 10 repositories that change twice a second, and the pointer. It measures the time of pictures, that nothing is drawn after the last change, and the growth of the heap. `ActivityBenchmarkSceneTests` holds the stand-in scene of the benchmark equal to `activity-scene.js`.
+`dev/activity-benchmark` measures the drawing; its `README.md` says how to run it. `node run.mjs --out <folder>` measures the renderer on a generated graph in a visible Edge window. WebGL 2 was chosen over two other techniques measured with it on 2026-12-25: Canvas 2D missed the limits of the large map L, and Cytoscape missed those of both M and L. `node live.mjs --out <folder>` runs the map of the App with all its modules against a server that answers its reads, without .NET, SignalR or the Worker: following and free camera over 10 repositories that change twice a second, and the pointer. It measures the time of pictures, that nothing is drawn after the last change, and the growth of the heap. `ActivityBenchmarkSceneTests` holds the stand-in scene of the benchmark equal to `activity-scene.js`.
+
+Measured on 2026-12-26 (GrayMoon `064eb8b9`, WebGL 2, Edge, 3840x2160 at 29 Hz, Intel UHD):
+
+```text
+map  p95 of a picture            longest frame     heap growth (under 5%)
+M    up to 18.5 ms (limit 25)    35.3 ms           2.8-3.4%
+L    up to 18.9 ms (limit 33)    35.0 ms (lim 100) 1.5-1.6%
+```
+
+While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. WebView2, a 60 Hz screen and VDI were not measured.
+
+While following, memory stayed level in runs of up to 150 cycles. Two lists of the drawing double once when more than 8,192 circles are shown (about 0.46 MB together) and stay at that size.
 
 ## Known limits
 
 - The search does not find the commits that a merge brought in.
+- After a `git fetch` in a terminal that moves the parent branch, the map learns of it with the next commit, GrayMoon operation, Refresh or opening of the page.
+- A branch with more than 64 MB of history data is read again by Git for every page of the answer.
 - While playback runs the outline moves at most every 500 ms, so commits that are shown for less are left out, at every speed (a commit in a group is shown for as little as 70 to 230 ms at 1x). Circles last about a second, so those of commits that follow sooner overlap; when several commits come in one frame only the last one has circles.
 - After a reload a rewritten repository is arranged anew. Pinned areas can cover each other; the panel says so.
 - The cards of the message corner can cover a part of the map; the camera does not make room for them.

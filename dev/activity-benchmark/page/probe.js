@@ -15,6 +15,11 @@
             canvas.removeEventListener('webglcontextlost', onLost);
         };
     };
+    /** What the context of the map says about itself, not what was asked for. */
+    probe.contextOf = function (gl) {
+        var names = gl.getExtension('WEBGL_debug_renderer_info');
+        return { version: gl.getParameter(gl.VERSION), gpu: gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER) };
+    };
     window.requestAnimationFrame = function (callback) {
         return native(function (timestamp) {
             if (timestamp !== probe.timestamp) {

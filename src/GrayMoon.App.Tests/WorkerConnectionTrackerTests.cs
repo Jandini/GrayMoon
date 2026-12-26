@@ -31,6 +31,43 @@ public sealed class WorkerConnectionTrackerTests
     }
 
     [Fact]
+    public void A_listener_that_fails_keeps_no_other_one_from_hearing_of_another_connection()
+    {
+        var logger = new CapturingLogger<WorkerConnectionTracker>();
+        var tracker = new WorkerConnectionTracker(logger);
+        tracker.OnWorkerConnected("old");
+        var heard = 0;
+        tracker.ConnectionReplaced += () => throw new InvalidOperationException("broken");
+        tracker.ConnectionReplaced += () => heard++;
+
+        tracker.OnWorkerConnected("new");
+
+        Assert.Equal(1, heard);
+        Assert.Contains("broken", Assert.Single(logger.Entries).Message);
+    }
+
+    [Fact]
+    public void A_listener_that_fails_keeps_no_other_one_from_hearing_of_another_state()
+    {
+        var logger = new CapturingLogger<WorkerConnectionTracker>();
+        var tracker = new WorkerConnectionTracker(logger);
+        var isBroken = false;
+        tracker.OnStateChanged(_ =>
+        {
+            if (isBroken)
+                throw new InvalidOperationException("broken");
+        });
+        var heard = new List<WorkerConnectionState>();
+        tracker.OnStateChanged(heard.Add);
+        isBroken = true;
+
+        tracker.OnWorkerConnected("one");
+
+        Assert.Equal([WorkerConnectionState.Offline, WorkerConnectionState.Online], heard);
+        Assert.Contains("broken", Assert.Single(logger.Entries).Message);
+    }
+
+    [Fact]
     public void BeginSelfUpdate_survives_disconnect_and_stale_reconnect_until_matching_version()
     {
         var tracker = new WorkerConnectionTracker("2.0.0");

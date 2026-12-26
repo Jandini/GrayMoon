@@ -81,6 +81,10 @@ public sealed partial class HistoricalChangesView
     /// <summary>Every answer so far, in the order they came in.</summary>
     private readonly List<HistoricalRepositoryChanges> _loaded = [];
     private readonly Dictionary<int, List<GitChangesTreeRow>> _rowsOf = [];
+
+    // For the steps from file to file: a comparison can have tens of thousands, and a held key asks for them each time. Null until they are asked for.
+    private List<GitChangesTreeRow>? _files;
+    private HashSet<string>? _found;
     private readonly HashSet<string> _collapsed = new(StringComparer.Ordinal);
     private List<GitChangesTreeRow> _rows = [];
 
@@ -274,6 +278,7 @@ public sealed partial class HistoricalChangesView
         {
             _shownFilter = FilterQuery;
             _rowsOf.Clear();
+            _found = null;
             BuildRows();
         }
 
@@ -309,6 +314,7 @@ public sealed partial class HistoricalChangesView
         var cancellation = Restart(ref _load);
         _loaded.Clear();
         _rowsOf.Clear();
+        (_files, _found) = (null, null);
         _rows = [];
         _loadError = null;
         _isLoading = true;
@@ -321,6 +327,7 @@ public sealed partial class HistoricalChangesView
                 if (cancellation.IsCancellationRequested)
                     return selecting;
                 _loaded.Add(answer);
+                (_files, _found) = (null, null);
                 if (answer.Files.Count > CollapsedAbove && !_areFoldersChosen)
                     _collapsed.Add(RepositoryKey(answer.Range.RepositoryId));
                 BuildRows();
@@ -390,8 +397,20 @@ public sealed partial class HistoricalChangesView
             .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
             .SelectMany(l => _rowsOf.TryGetValue(l.Range.RepositoryId, out var rows) ? rows : _rowsOf[l.Range.RepositoryId] = RowsOf(l, _collapsed, FilterQuery))
             .ToList();
-        _shownFileCount = string.IsNullOrWhiteSpace(FilterQuery) ? FileCount : _loaded.SelectMany(AllRowsOf).Count(r => r.Kind == GitChangesTreeRowKind.File);
+        _shownFileCount = Found?.Count ?? FileCount;
     }
+
+    /// <summary>Every file in the order of the list, also those that the search hides.</summary>
+    private List<GitChangesTreeRow> AllFiles => _files ??= _loaded
+        .Where(l => l.Files.Count > 0)
+        .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
+        .SelectMany(l => RowsOf(l, NothingCollapsed, search: null))
+        .Where(r => r.Kind == GitChangesTreeRowKind.File)
+        .ToList();
+
+    /// <summary>The keys of the files that the search finds. Null without a search.</summary>
+    private HashSet<string>? Found => string.IsNullOrWhiteSpace(FilterQuery) ? null
+        : _found ??= _loaded.SelectMany(AllRowsOf).Where(r => r.Kind == GitChangesTreeRowKind.File).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// The rows of the tree of Changes for one repository, without its "Changed" heading. The kind of change is where that
@@ -540,9 +559,13 @@ public sealed partial class HistoricalChangesView
         _revealAttempts = 0;
         if (reveal)
         {
+            var closed = _collapsed.Count;
             _collapsed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOf(row.FilePath!, row.WorkspaceRepositoryId, isStagedSection: false));
-            _rowsOf.Remove(row.WorkspaceRepositoryId);
-            BuildRows();
+            if (_collapsed.Count != closed)
+            {
+                _rowsOf.Remove(row.WorkspaceRepositoryId);
+                BuildRows();
+            }
         }
 
         _linked = null;
@@ -804,6 +827,7 @@ public sealed partial class HistoricalChangesView
             _loaded.Clear();
             _loaded.Add(now);
             _rowsOf.Clear();
+            (_files, _found) = (null, null);
             BuildRows();
             var row = change is null ? null : FindRow(now, change.Path);
             if (row is null)
@@ -1037,16 +1061,11 @@ public sealed partial class HistoricalChangesView
                 return;
         }
 
-        var files = _loaded.Where(l => l.Files.Count > 0)
-            .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(l => RowsOf(l, NothingCollapsed, search: null))
-            .Where(r => r.Kind == GitChangesTreeRowKind.File)
-            .ToList();
-        var shown = _loaded.SelectMany(AllRowsOf).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        var (files, found) = (AllFiles, Found);
         var next = _selected is { } selected
             ? files.FindIndex(r => r.Key == selected.Row.Key) is var at and >= 0 ? at + direction : -1
             : direction > 0 ? 0 : files.Count - 1;
-        while (next >= 0 && next < files.Count && !shown.Contains(files[next].Key))
+        while (found is not null && next >= 0 && next < files.Count && !found.Contains(files[next].Key))
             next += direction;
         if (next < 0 || next >= files.Count)
             return;

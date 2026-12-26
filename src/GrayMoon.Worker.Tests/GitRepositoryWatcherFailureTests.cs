@@ -235,6 +235,43 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         Assert.False(watcher.IsWaitingForReturn);
     }
 
+    /// <summary>
+    /// What <c>git worktree remove</c> does when it comes to the <c>.git</c> file first: the watcher starts again while the folder is still
+    /// there. No error is raised by the test, because Linux raises none when a watched folder goes.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_folder_that_goes_after_its_git_file_is_waited_for(bool isBackAtOnce)
+    {
+        using var watcher = Watch();
+        var recoveries = 0;
+        watcher.Recovered += () => Interlocked.Increment(ref recoveries);
+        int Starts() => Started().Count(w => w.Path == _worktree);
+        File.Delete(Path.Combine(_worktree, ".git"));
+        Assert.True(SpinWait.SpinUntil(() => Starts() == 2 && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        Assert.False(watcher.IsWaitingForReturn);
+
+        Git(_main, "worktree prune");
+        Directory.Delete(_worktree, recursive: true);
+        if (!isBackAtOnce)
+            Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        // The git folder is watched only by a watcher that has seen the new folder. The event follows the state.
+        Assert.True(SpinWait.SpinUntil(
+            () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0, TimeSpan.FromSeconds(20)));
+        Assert.False(watcher.IsWaitingForReturn);
+
+        var changes = 0;
+        watcher.Changed += () => Interlocked.Increment(ref changes);
+        File.WriteAllText(Path.Combine(_worktree, "new.txt"), "new");
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref changes) > 0, TimeSpan.FromSeconds(20)));
+
+        watcher.Dispose();
+        AssertNothingIsLeft();
+    }
+
     [Fact]
     public void An_error_while_waiting_for_the_folder_ends_the_waiting()
     {
@@ -242,7 +279,7 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => Started().Any(w => w.Path == _root && w.EnableRaisingEvents), TimeSpan.FromSeconds(20)));
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
         Assert.False(watcher.IsHealthy);
 
         Fail(Last(_root));
@@ -251,6 +288,109 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
         Assert.True(watcher.TryRecover());
         Assert.True(watcher.IsHealthy);
+    }
+
+    /// <summary>
+    /// Stopping an OS watcher does not wait for an event that is being delivered. The old parent watcher says nothing about the folder
+    /// that is watched now.
+    /// </summary>
+    [Fact]
+    public void A_late_event_of_a_parent_watcher_that_was_stopped_changes_nothing()
+    {
+        using var watcher = Watch();
+        var recoveries = 0;
+        watcher.Recovered += () => Interlocked.Increment(ref recoveries);
+        var workTree = Last(_worktree);
+        Git(_main, $"worktree remove --force \"{_worktree}\"");
+        Fail(workTree);
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        var parent = Last(_root);
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        Assert.True(SpinWait.SpinUntil(
+            () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0, TimeSpan.FromSeconds(20)));
+        Assert.False(parent.EnableRaisingEvents);
+        var current = Last(_worktree);
+
+        typeof(GitRepositoryWatcher).GetMethod("OnParentEvent", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(watcher, [parent, new FileSystemEventArgs(WatcherChangeTypes.Deleted, _root, "wt")]);
+
+        Assert.True(current.EnableRaisingEvents);
+        Assert.Same(current, Last(_worktree));
+        Assert.True(watcher.IsHealthy);
+    }
+
+    /// <summary>A busy parent folder loses events; it is watched on, and what they said is found out by looking.</summary>
+    [Fact]
+    public void An_overflow_of_the_parent_while_the_folder_is_gone_does_not_end_the_waiting()
+    {
+        using var watcher = Watch();
+        var workTree = Last(_worktree);
+        Git(_main, $"worktree remove --force \"{_worktree}\"");
+        Fail(workTree);
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+
+        Fail(Last(_root), new InternalBufferOverflowException());
+        Assert.True(watcher.IsWaitingForReturn);
+
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsMetadataWatching && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+    }
+
+    [Fact]
+    public void A_return_that_is_lost_in_an_overflow_of_the_parent_is_found()
+    {
+        using var watcher = Watch();
+        var recoveries = 0;
+        watcher.Recovered += () => Interlocked.Increment(ref recoveries);
+        var workTree = Last(_worktree);
+        Git(_main, $"worktree remove --force \"{_worktree}\"");
+        Fail(workTree);
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        var parent = Last(_root);
+        parent.EnableRaisingEvents = false;
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+
+        Fail(parent, new InternalBufferOverflowException());
+
+        Assert.True(watcher.IsMetadataWatching);
+        Assert.True(watcher.IsHealthy);
+        Assert.Equal(1, Volatile.Read(ref recoveries));
+        watcher.Dispose();
+        AssertNothingIsLeft();
+    }
+
+    /// <summary>On Linux nothing else reports the loss, and a folder that was replaced looks as if nothing had happened.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_deletion_that_is_lost_in_an_overflow_of_the_parent_is_found(bool isReplaced)
+    {
+        using var watcher = Watch();
+        File.Delete(Path.Combine(_worktree, ".git"));
+        Assert.True(SpinWait.SpinUntil(
+            () => Started().Count(w => w.Path == _worktree) == 2 && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        Git(_main, "worktree prune");
+        var parent = Last(_root);
+        parent.EnableRaisingEvents = false;
+        Directory.Delete(_worktree, recursive: true);
+        if (isReplaced)
+            Directory.CreateDirectory(_worktree);
+
+        Fail(parent, new InternalBufferOverflowException());
+
+        Assert.True(SpinWait.SpinUntil(() => isReplaced ? watcher.IsHealthy : watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        parent.EnableRaisingEvents = true;
+        if (isReplaced)
+        {
+            var changes = 0;
+            watcher.Changed += () => Interlocked.Increment(ref changes);
+            File.WriteAllText(Path.Combine(_worktree, "new.txt"), "new");
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref changes) > 0, TimeSpan.FromSeconds(20)));
+            return;
+        }
+
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        Assert.True(SpinWait.SpinUntil(() => watcher.IsMetadataWatching && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
     }
 
     [Fact]

@@ -813,11 +813,11 @@ flowchart LR
 
 A `GetGitChangeStatus` request acquires a lease on a repository path; `GitRepositoryWatcherManager.Touch` renews the watcher without a lease or a git scan. Both create the entry when it is missing. An entry has a deadline (`ExpiresAt`, idle grace `WatcherIdleGraceMinutes`, default 10) that every `Acquire`, `Touch` and release of the last lease pushes out. One sweeper (every 30 s) removes entries that hold no lease and are past their deadline, and prunes the matching tracker, snapshot cache and registry entries. Create, renew, release and expiry run under one lock, so an expiry and a renewal are ordered; watchers are disposed outside it. A lease captures its entry: releasing a lease whose entry was removed or replaced is a no-op and cannot decrement a newer entry.
 
-`Touch` returns `Renewed`, `Created`, `Recovered`, `Degraded` or `UnderRemoval`. `Created` and `Recovered` report `MarkRecovered` to the refresh coordinator, because changes made while nothing watched the folder are otherwise unseen.
+`Touch` returns `Renewed`, `Created`, `Recovered`, `Degraded` or `UnderRemoval`. After `Created` and `Recovered` the refresh tracker of the entry schedules a scan and forgets earlier failures (`ScheduleAfterRecovery`), because changes made while nothing watched the folder are otherwise unseen.
 
 Health is real: `GitRepositoryWatcher.IsHealthy` is true only while the work-tree watcher and, when the repository has them, the git metadata watcher and the shared git folder subscription are running. `ActiveWatcherCount` counts entries; `HealthyWatcherCount` counts healthy ones. A start that fails (an error raised while starting, a Linux watch limit) disposes what it started, so an entry is never half-started; it is `Degraded`, and a later `Acquire` or `Touch` restarts it, at most once per 30 s. A successful recovery raises `Recovered`.
 
-After lost events the watchers restart and the snapshot is marked stale. A buffer overflow restarts them; another loss within 1 s leaves them running and only refreshes the list of nested repositories. Any other watcher failure restarts them, and a second one within 10 s leaves the entry off until the next renewal. When the folder is gone, a watcher on the parent folder waits for it and restarts when it returns. Events while a removal claims a folder below are ignored and reported as lost once when the claim ends.
+After lost events the watchers restart and the snapshot is marked stale. A buffer overflow restarts them; another loss within 1 s leaves them running and only refreshes the list of nested repositories. Any other watcher failure restarts them, and a second one within 10 s leaves the entry off until the next renewal. When the folder is gone, a watcher on the parent folder waits for it and restarts when it returns. An overflow of the parent watcher does not end the waiting: the folder is looked at instead, and its watchers restart when it is there. A watched folder without a git folder is also watched from its parent, because Linux does not report the deletion of a watched folder. Events while a removal claims a folder below are ignored and reported as lost once when the claim ends.
 
 A linked worktree (every Feature checkout) has a `.git` file instead of a directory. The watcher reads its `gitdir:` line and watches that per-worktree directory (index, HEAD, merge and rebase markers) with the same relevance filter, so `git add` and `git commit` inside a Feature invalidate its status. What all worktrees share (`packed-refs`, `refs/`, `reftable/tables.list` in the common git folder) has one watcher per common folder (`GitCommonFolderWatchers`), which ends with its last subscriber. Under `refs/` only the checked-out branch counts; `worktrees/` and `logs/refs/` are ignored. When the `.git` file or `commondir` changes, the watchers are started again on the new folders. The watchers use a 64 KB buffer.
 
@@ -865,6 +865,7 @@ Logs (`[GCDiag]`): `ensure watchers` (per context, Information when something wa
 - **Worker restart detection relies on the instance id returned by Ensure** (or the `Online` event). A restart that happens and completes between two keeper ticks without an `Online` report is detected at the next tick, not immediately.
 - **Watcher scan retries stop after the last delay** (5, 30, 120 s); after that only the next event, a manual refresh or an audit repairs the view.
 - **Linked-worktree metadata** is watched only when the `gitdir:` target resolves to a readable directory; otherwise only the work tree is watched (the entry still reports healthy) and `git add` / `commit` in that Feature are seen by the audit only.
+- **A folder that is moved away with its `.git`** is not reported on Linux. Only the renewal finds it.
 
 ### Status scan, file stamps and lists of uncommitted files
 
@@ -906,7 +907,7 @@ After a snapshot commits, `GitChangesSnapshotPushHandler` publishes to `IWorkspa
 
 Worker: `IGitChangesRefreshSuppressor.BeginExternalRepositoryMutation(repoPath)` returns an `IDisposable` scope. It is implemented by `GitStatusRefreshCoordinator` (same singleton) and opened by `SyncRepositoryCommand` (fetch to response) and `CreateGitWorktreeCommand` (on the main checkout).
 
-- The open-scope count is per repository (`RepositoryRefreshTracker`). While it is above zero a watcher `MarkDirty` only sets a flag, and debounce timers armed earlier are neutralized.
+- The open-scope count is per repository (`RepositoryRefreshTracker`). While it is above zero a watcher event only sets a flag, and debounce timers armed earlier are neutralized.
 - Closing the last scope schedules exactly one debounced refresh, and only if a watcher event was seen.
 - Not suppressed: manual `RefreshNowAsync`, stage, unstage and commit.
 
@@ -981,7 +982,7 @@ Branch Activity shows the commits of the checked-out branch of every repository 
 
 Only contexts viewed in the last `WatchedDays` are read in the background; an older history is only marked `Stale`. There is one job per checkout, events during a read cause one more, and no transaction or lock is held while the Worker reads. A read or lookup that fails because the database is busy or full is kept until the next event; nothing retries on a timer. A lookup that fails otherwise is dropped and logged, and a read that fails otherwise, a refusal of the Worker included, is stored as `Failed`. A paused context or an unavailable Worker leaves the row `Stale`. A `Ready` history stays `Ready` while it is checked. At App start rows left `Loading` become `Stale`, then the cleanup runs beside the reads; a step of the start that fails is logged and not repeated until the next start. The cleanup leaves a history that is opened while it runs.
 
-`BranchHistoryStore` is the only reader and writer. A write names the row and its generation, so a late answer is dropped. An unchanged answer writes nothing; commits that stay in the range keep their rows and files. An incomplete answer of the Worker is refused.
+`BranchHistoryStore` is the only reader and writer. A write names the row and its generation, so a late answer is dropped. An unchanged answer writes nothing; commits that stay in the range keep their rows and files. An incomplete answer of the Worker is refused. An answer is stored in one transaction, so a history is always whole, and a range has no upper limit. All other writes of the App wait for that transaction, so the values of the new commits and files are ready before it begins, and it inserts them with one prepared command per table (`PreparedInsert`, columns and conversions from the EF model) instead of `SaveChanges`. Measured on 2026-12-26 in a debug build: 100,000 files hold the write lease for about 2 s, the first store after a start for up to about 4 s; 300,000 for about 3 s.
 
 ### What the Worker reads
 
@@ -1261,7 +1262,7 @@ The tracker is a singleton. A component that calls `OnStateChanged` keeps the de
 
 Commands go to the connection that connected last (`GetWorkerConnectionId`). When a restarted Worker connects before its old connection has closed, new commands therefore reach the new Worker, and the old connection's disconnect fails only the requests that were sent to it.
 
-Such a change of connection leaves the state as it was, so the handlers of `OnStateChanged` are not called; the tracker raises `ConnectionReplaced` instead, and only then, so a subscriber of both hears every change once. Whoever asks the Worker for something that lasts, or listens to it, subscribes to it: the Branch Activity bridge (sends the page a new status), the keeper of the watchers (renews and audits, section 9), `BranchHistoryHydrator` (section 9C) and the Changes page (loads the diff of the selected file if none is shown).
+Such a change of connection leaves the state as it was, so the handlers of `OnStateChanged` are not called; the tracker raises `ConnectionReplaced` instead, and only then, so a subscriber of both hears every change once. A handler of either one that fails is logged and keeps no other one from being told. Whoever asks the Worker for something that lasts, or listens to it, subscribes to it: the Branch Activity bridge (sends the page a new status), the keeper of the watchers (renews and audits, section 9), `BranchHistoryHydrator` (section 9C) and the Changes page (loads the diff of the selected file if none is shown).
 
 App and Worker are version-locked:
 

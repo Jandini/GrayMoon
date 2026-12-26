@@ -82,6 +82,21 @@ public sealed class BranchRangeTests : IDisposable
         Assert.Equal(0, _repo.Processes.Count);
     }
 
+    /// <summary>The key names commits and not the branch, so an unchanged range still says which branch it is.</summary>
+    [Fact]
+    public async Task A_renamed_branch_keeps_its_range_and_the_answer_has_the_new_name()
+    {
+        _repo.CheckOut("feature", _repo.Commit("f1", _repo.First));
+        var request = new GitBranchHistoryRequest { ParentBranch = "main" };
+        var before = await ReadAsync(request);
+
+        _repo.Git("branch", "-m", "renamed");
+        var after = await ReadAsync(request with { KnownRangeKey = before.RangeKey });
+
+        Assert.True(after.NotModified);
+        Assert.Equal(("feature", "renamed"), (before.BranchName, after.BranchName));
+    }
+
     [Fact]
     public async Task A_parent_that_moves_on_changes_the_range_and_takes_merged_commits_out_of_it()
     {

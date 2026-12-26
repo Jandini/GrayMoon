@@ -227,6 +227,8 @@ public sealed partial class BranchActivityOutline
             case "PageUp": await MoveAsync(_wanted.Offset + _wanted.Active - Jump); break;
             case "Home": await MoveAsync(0); break;
             case "End": await MoveAsync(Total - 1); break;
+            // The rest is done to a row, and after following left the marked one behind there is none until Home or End was read.
+            case var _ when _active < 0: break;
             case "Enter" or " ": await ActAsync(_active); break;
             case "ArrowRight" when !_showsCommits: await OpenOrEnterAsync(); break;
             case "ArrowLeft" when !_showsCommits: await CloseOrLeaveAsync(); break;

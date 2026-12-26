@@ -373,15 +373,24 @@ public sealed class HookRepositoryPathPolicyTests : IDisposable
         Assert.False(KnownWorkspaceRoots.Shared.Contains(Path.Combine(_root, "never-named", "Repo")));
     }
 
+    /// <summary>The root the App has just named is one it works with, however many it named before.</summary>
     [Fact]
-    public void The_known_root_list_is_bounded()
+    public void The_known_root_list_is_bounded_and_forgets_the_root_that_was_not_named_for_the_longest_time()
     {
         var known = new KnownWorkspaceRoots();
-        for (var i = 0; i <= KnownWorkspaceRoots.MaxRoots; i++)
+        for (var i = 0; i < KnownWorkspaceRoots.MaxRoots; i++)
             known.Add(Path.Combine(_root, "many", $"r{i}"));
+        Assert.True(IsKnown(0));
 
-        Assert.True(known.Contains(Path.Combine(_root, "many", "r0", "Repo")));
-        Assert.False(known.Contains(Path.Combine(_root, "many", $"r{KnownWorkspaceRoots.MaxRoots}", "Repo")));
+        known.Add(Path.Combine(_root, "many", "r0"));
+        known.Add(Path.Combine(_root, "many", $"r{KnownWorkspaceRoots.MaxRoots}"));
+
+        Assert.True(IsKnown(KnownWorkspaceRoots.MaxRoots));
+        Assert.True(IsKnown(0));
+        Assert.False(IsKnown(1));
+        Assert.All(Enumerable.Range(2, KnownWorkspaceRoots.MaxRoots - 1), i => Assert.True(IsKnown(i)));
+
+        bool IsKnown(int i) => known.Contains(Path.Combine(_root, "many", $"r{i}", "Repo"));
     }
 }
 

@@ -1,7 +1,7 @@
-// Stand-in for activity-scene.js: level of detail, viewport culling, label declutter. Its output, the DrawList, is what every adapter draws.
+// Stand-in for activity-scene.js: level of detail, viewport culling, label declutter. Its output, the DrawList, is what the renderer draws.
 //
 // DrawList (world coordinates unless noted):
-//   version      changes when nodes, edges, curves, rings or labels changed; an adapter may keep its buffers while it is the same
+//   version      changes when nodes, edges, curves, rings or labels changed; the renderer may keep its buffers while it is the same
 //   buildScale   the zoom the list was built for
 //   nodes        count, id, x, y, r, style, heat (0-4), alpha, sign (SIGNS of the App), isNew (a dashed ring). The order is the paint order.
 //                The first 'under' nodes (cluster areas) are painted below the edges, the others above them.
@@ -12,7 +12,7 @@
 //   pulses       count, x, y, r, style, alpha, width (of the line, in pixels). Changes in every frame, without a new version.
 //   edits        count, node, x, y, r, kind, isUnknown. Light dots of uncommitted files.
 //   level, was, fade   how far a mark steps back while a commit is shown, as in the App.
-// The App has more than this fixture can say, so some files get a sign, a dot or both by their number: the same ones for every candidate and run.
+// The App has more than this fixture can say, so some files get a sign, a dot or both by their number: the same ones in every run.
 // Without use here: align, isUnknown and nodes.node.
 (function () {
     'use strict';

@@ -370,7 +370,7 @@
                                                         }
                                                         @if (_worktreeCleanupPlan.IsFolderGone)
                                                         {
-                                                            <div class="small text-muted">@(_worktreeCleanupPlan.WorktreeStatusUnknown ? "Git does not find the folder." : "The folder is not there.") Only Git's entry for it is removed, and @UncommittedChanges.StagedInMissingFolderGoWith the entry.</div>
+                                                            <div class="small text-muted">@(_worktreeCleanupPlan.WorktreeStatusUnknown ? "Git does not find the folder." : "The folder is not there.") Only Git's entry for it can be removed. If it is, @UncommittedChanges.StagedInMissingFolderGoWith the entry.</div>
                                                         }
                                                         @if (RemovesFolderWithoutForce)
                                                         {

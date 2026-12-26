@@ -698,7 +698,7 @@
         }
         else if (!repo.WorktreeExists)
         {
-            parts.Add($"Folder is already missing on disk; {UncommittedChanges.StagedInMissingFolderGoWith} Git's entry for it");
+            parts.Add($"Folder is already missing on disk; if Git's entry for it is removed, {UncommittedChanges.StagedInMissingFolderGoWith} the entry");
         }
         else if (!repo.LiveStatusEstablished)
         {

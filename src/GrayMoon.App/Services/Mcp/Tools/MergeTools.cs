@@ -581,7 +581,7 @@ public sealed class MergeTool(
         if (With(FeatureRemovalRiskKinds.Uncommitted) is { Count: > 0 } uncommitted)
         {
             // The review read the changes just now. The stored state is older and speaks only where the review could not name them.
-            string Count(string name) => ChangesOf(review, name) is { PathCount: > 0 } read ? $" ({read.PathCount})"
+            string Count(string name) => ChangesOf(review, name) is { } read ? $" ({read.PathCount})"
                 : plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name) is { } t ? $" ({t.UncommittedChanges})" : "";
             string Files(string name) => ChangesOf(review, name) is { } read ? read.PathCount == 0 ? "no file is changed" : read.Describe()
                 : plan.Uncommitted.FirstOrDefault(t => t.RepositoryName == name && t.UncommittedPaths.Count > 0) is { } t ? WorkspaceMergeOperations.UncommittedPathsText(t.UncommittedChanges, t.UncommittedPaths)

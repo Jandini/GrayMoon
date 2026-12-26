@@ -1130,6 +1130,34 @@ public sealed class BranchActivityPanelTests
         Assert.Equal("49", Active(await fixture.Page.HtmlAsync()));
     }
 
+    /// <summary>Following left the row of the keyboard behind, and the row that Home goes to is still being read: no row is there for a key that acts on one.</summary>
+    [Theory]
+    [InlineData("Enter")]
+    [InlineData(" ")]
+    [InlineData("ArrowRight")]
+    [InlineData("ArrowLeft")]
+    public async Task A_key_before_the_first_row_after_following_is_read_does_nothing(string key)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var outline = await ListAsync(fixture);
+        TaskCompletionSource? held = null;
+        fixture.Browser.Wait = name => name == "outline" && held is not null ? held.Task : Task.CompletedTask;
+        Task PressAsync(string pressed) => fixture.OnPageAsync(async () => { await outline.OnKeyAsync(new KeyboardEventArgs { Key = pressed }); await outline.SetParametersAsync(ParameterView.Empty); });
+        await PressAsync("ArrowDown");
+        await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = "2", ["Follow"] = new BranchActivityFollow(1, 150, false) })));
+        Assert.DoesNotContain("aria-activedescendant", await fixture.Page.HtmlAsync());
+
+        held = new TaskCompletionSource();
+        var going = PressAsync("Home");
+        fixture.Browser.Forget();
+        await PressAsync(key);
+        Assert.DoesNotContain(fixture.Browser.Commands, c => c.StartsWith("visit", StringComparison.Ordinal) || c.StartsWith("toggleOutline", StringComparison.Ordinal));
+
+        held.SetResult();
+        await going;
+        Assert.Matches("aria-activedescendant=\"[^\"]*-0\"", await fixture.Page.HtmlAsync());
+    }
+
     /// <summary>Enter in the search selects a file on another page of the list: the keys go on from there, not from where they were.</summary>
     [Fact]
     public async Task The_keyboard_starts_at_what_was_selected_elsewhere()

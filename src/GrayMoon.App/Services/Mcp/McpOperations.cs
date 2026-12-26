@@ -329,7 +329,9 @@ public sealed class McpOperations
                     });
             case AdmissionRefusal.ContextRemoving:
                 return McpResult.Refused("ContextRemoving", McpNextAction.ListContexts,
-                    AdmissionRefusals.ContextRemovingText + " Nothing was started. Do not repeat the call.");
+                    AdmissionRefusals.ContextRemovingText + " Nothing was started. Do not repeat the call. "
+                    + "The removal may still wait for running work: until it begins, gm_workspace_status with view contexts still shows it as before. "
+                    + "If the removal fails, the Feature stays and can be used again.");
             default:
                 return McpResult.Refused(admission.Refusal?.ToString() ?? "Refused", McpNextAction.AskUser, "GrayMoon did not start the operation.");
         }

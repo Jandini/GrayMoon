@@ -1,4 +1,4 @@
-// Stand-in for activity-layout.js: deterministic radial placement. Shared by all candidates.
+// Stand-in for activity-layout.js: deterministic radial placement.
 // A folder is a point with its files in a sunflower around it and its sub folders packed around that; a subtree has one enclosing disc.
 (function () {
     'use strict';

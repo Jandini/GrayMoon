@@ -78,6 +78,7 @@ async function runCell(raw, port, fixture) {
         await page.evaluate('benchProbe.resized = 0');
         raw.load = await page.evaluate('live.load()');
         raw.environment = await page.evaluate('live.environment()');
+        raw.rendererInfo = await page.evaluate('live.rendererInfo()');
         if (Math.abs(raw.environment.devicePixelRatio - dpr) > 0.001) throw new Error('The device pixel ratio is ' + raw.environment.devicePixelRatio + '.');
         await checkPage(edge, 'the load');
 
@@ -124,7 +125,7 @@ function summarize() {
     if (plan.seconds < 60) notes.push(`the changes took ${plan.seconds} s and not 60 s`);
     if (plan.cycles !== 10) notes.push(`the heap had ${plan.cycles} cycles and not 10`);
     const all = readdirSync(folder).filter(f => f.endsWith('.json')).sort().map(f => readLive(f, readFileSync(join(folder, f), 'utf8'))), text = liveMarkdown(all, plan.runs, notes);
-    writeFileSync(join(out, 'summary.json'), JSON.stringify({ source: plan.source, notes, runs: all.map(({ key, run, failed, busy, gates, summary, raw }) => ({ key, run, failed, busy, gates, summary, machineLoadBefore: raw.machineLoadBefore, otherLoad: raw.otherLoad, machineLoadAfter: raw.machineLoadAfter })) }, null, 2));
+    writeFileSync(join(out, 'summary.json'), JSON.stringify({ source: plan.source, notes, runs: all.map(({ key, run, failed, busy, gates, summary, raw }) => ({ key, run, failed, busy, gates, summary, rendererInfo: raw.rendererInfo, machineLoadBefore: raw.machineLoadBefore, otherLoad: raw.otherLoad, machineLoadAfter: raw.machineLoadAfter })) }, null, 2));
     writeFileSync(join(out, 'summary.md'), text);
     console.log(text + '\nWritten: ' + join(out, 'summary.json') + ', summary.md, raw/');
 }

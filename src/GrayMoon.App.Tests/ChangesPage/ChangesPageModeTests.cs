@@ -414,9 +414,11 @@ public sealed class ChangesPageModeTests
 
     /// <summary>The person went to another Feature while a moment was opened. It is not shown there, and nothing is said of it.</summary>
     [Theory]
-    [InlineData("OpenStepAsync")]
-    [InlineData("OpenCommitAsync")]
-    public async Task A_moment_that_comes_after_another_Feature_was_chosen_opens_nothing(string way)
+    [InlineData("OpenStepAsync", false)]
+    [InlineData("OpenStepAsync", true)]
+    [InlineData("OpenCommitAsync", false)]
+    [InlineData("OpenCommitAsync", true)]
+    public async Task A_moment_that_comes_after_another_Feature_was_chosen_opens_nothing(string way, bool fails)
     {
         await using var page = await OpenAsync(Changed(FileName));
         await page.WhenAsync(ShowsActivity);
@@ -437,7 +439,10 @@ public sealed class ChangesPageModeTests
         await page.UntilAsync(() => page.Reviews.Named(way).Count == 1, "the question");
         await page.ChooseAsync(feature);
         await page.WhenAsync(ShowsActivity);
-        held.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        if (fails)
+            held.SetException(new InvalidOperationException("The database is busy."));
+        else
+            held.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
         await opening;
 
         Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
@@ -497,6 +502,124 @@ public sealed class ChangesPageModeTests
         await page.ReviewAsync();
 
         Assert.Single(page.Toasts.Toasts);
+    }
+
+    /// <summary>A moment is still being opened, and the person asks for one on the map of another context. Theirs opens, and the end of the first does not count for it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_moment_is_opened_while_one_of_the_context_before_is_still_read(bool isBackAgain)
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        var feature = await page.AddFeatureAsync("other");
+        var (first, second) = (page.Hold<HistoricalAnswer<HistoricalMoment>>(), page.Hold<HistoricalAnswer<HistoricalMoment>>());
+        var asked = 0;
+        page.Reviews.Answers["OpenStepAsync"] = _ => (asked++ == 0 ? first : second).Task;
+        var before = page.ReviewAsync();
+        await page.ChooseAsync(feature);
+        await page.WhenAsync(ShowsActivity);
+        if (isBackAgain)
+        {
+            await page.ChooseAsync(page.Workspace);
+            await page.WhenAsync(ShowsActivity);
+        }
+
+        var now = page.ReviewAsync();
+        Assert.Equal(2, asked);
+        first.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        await before;
+        Assert.Null(page.Field<HistoricalMoment?>("_moment"));
+        await page.ReviewAsync(); // one is on its way
+        Assert.Equal(2, asked);
+
+        var moment = FakeHistory.Moment();
+        second.SetResult(new(HistoricalOutcome.Ok, moment));
+        await now;
+        Assert.Same(moment, page.Field<HistoricalMoment?>("_moment"));
+    }
+
+    /// <summary>"Show the commit" was pressed, and the person went to another Feature and came back to the same review. It stays what it was.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_commit_that_comes_after_the_person_went_away_and_back_does_not_take_the_review(bool fails)
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        var feature = await page.AddFeatureAsync("other");
+        await page.ReviewAsync(new BranchActivityReview { RepositoryId = page.Ctx.RepositoryId, IsUncommitted = true, Path = FileName });
+        await page.WhenAsync(ShowsReview);
+        var held = page.Hold<HistoricalAnswer<HistoricalMoment>>();
+        page.Reviews.Answers["OpenCommitAsync"] = _ => held.Task;
+        var opening = page.OnPageAsync(() => page.Review.OnReviewCommit.InvokeAsync(new(page.Ctx.RepositoryId, FakeHistory.Commit, FileName)));
+        await page.ChooseAsync(feature);
+        await page.WhenAsync(ShowsActivity);
+        await page.ChooseAsync(page.Workspace);
+        await page.WhenAsync(ShowsReview);
+
+        if (fails)
+            held.SetException(new InvalidOperationException("The database is busy."));
+        else
+            held.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        await opening;
+
+        Assert.True(page.Field<HistoricalMoment?>("_moment")!.IsUncommitted);
+        Assert.Empty(page.Toasts.Toasts);
+    }
+
+    [Fact]
+    public async Task Review_on_the_map_does_not_wait_for_a_commit_that_was_asked_for_before()
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        await page.ReviewAsync(new BranchActivityReview { RepositoryId = page.Ctx.RepositoryId, IsUncommitted = true, Path = FileName });
+        await page.WhenAsync(ShowsReview);
+        var held = page.Hold<HistoricalAnswer<HistoricalMoment>>();
+        page.Reviews.Answers["OpenCommitAsync"] = _ => held.Task;
+        var opening = page.OnPageAsync(() => page.Review.OnReviewCommit.InvokeAsync(new(page.Ctx.RepositoryId, FakeHistory.Commit, FileName)));
+        await page.Renderer.ClickLabelledAsync("Back to Branch Activity");
+        var moment = FakeHistory.Moment();
+        page.Reviews.Answers["OpenStepAsync"] = _ => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, moment));
+
+        await page.ReviewAsync();
+        Assert.Same(moment, page.Field<HistoricalMoment?>("_moment"));
+        held.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        await opening;
+        Assert.Same(moment, page.Field<HistoricalMoment?>("_moment"));
+    }
+
+    /// <summary>
+    /// The map stores what was seen last and says it while it ends. In the list the page goes on, and its bridge hears it. A page that ends has closed the
+    /// bridge before its map ends: nobody hears it, and the next page reads what is stored.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_was_seen_last_is_known_after_the_map_ended(bool isPageGone)
+    {
+        await using var page = await ChangesPageFixture.CreateAsync();
+        var memory = page.KeepInBrowser();
+        await page.ScanAsync(files: Changed(FileName));
+        await page.OpenAsync();
+        if (!ShowsActivity(await page.WhenAsync(h => ShowsActivity(h) || ShowsWorking(h))))
+            await page.ToggleAsync();
+        await page.UntilAsync(() => page.Browser.Count("load") > 0 || page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+        var map = page.Map;
+        bool? isHeard = null;
+        page.Browser.Answer("dispose", _ =>
+        {
+            memory.Of(page.Workspace.Value)["lastSeen"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["repositoryId"] = page.Ctx.RepositoryId, ["sha"] = "seen" });
+            map.OnLastSeen(0, [new(page.Ctx.RepositoryId, "seen", null)]);
+            isHeard = page.LastSeen == "seen";
+            return null;
+        });
+        Assert.Null(page.LastSeen);
+
+        await (isPageGone ? page.ReplacePageAsync() : page.ToggleAsync());
+
+        await page.UntilAsync(() => page.LastSeen == "seen", "what was seen last");
+        Assert.Equal(!isPageGone, isHeard);
     }
 
     [Fact]

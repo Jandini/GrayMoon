@@ -477,6 +477,17 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 
     public T Field<T>(string name) => (T)typeof(WorkspaceGitChanges).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Page)!;
 
+    /// <summary>What the open bridge knows as seen last of the repository.</summary>
+    public string? LastSeen
+    {
+        get
+        {
+            var session = typeof(BranchActivityBridge).GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Bridge);
+            var seen = (IReadOnlyDictionary<int, BranchActivityLastSeen>?)session?.GetType().GetProperty("LastSeen")!.GetValue(session);
+            return seen?.GetValueOrDefault(Ctx.RepositoryId)?.Sha;
+        }
+    }
+
     /// <summary>Everything that reached a checkout and can change it.</summary>
     public List<string> Mutations
     {

@@ -69,7 +69,9 @@ public sealed partial class WorkspaceGitChanges
     private HistoricalChangesView? _historicalView;
     private string _historicalFilter = string.Empty;
     private bool _isMomentGone;
-    private bool _isMomentOpening;
+
+    /// <summary>The read of a moment that is on its way. It belongs to the shown context and view: after a change of one nothing waits for it, and what it finds is neither used nor said.</summary>
+    private object? _momentOpening;
 
     private bool _wasWorkingShown;
     private bool _wasReviewShown;
@@ -196,6 +198,7 @@ public sealed partial class WorkspaceGitChanges
         _activityMatches = null;
         _activityFileSteps = default;
         CloseMoment();
+        _momentOpening = null;
         ActivityBridge.HideActivity();
         _areHistoriesShown = false;
     }
@@ -336,6 +339,7 @@ public sealed partial class WorkspaceGitChanges
         if (next.View == before)
             return;
 
+        _momentOpening = null;
         CloseQuestions();
         if (before == ChangesPageView.Historical)
             CloseMoment();
@@ -489,10 +493,10 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task ReviewMomentAsync(BranchActivityReview review)
     {
-        if (_mode.View != ChangesPageView.Activity || _isMomentOpening || _modeContext is not { } context)
+        if (_mode.View != ChangesPageView.Activity || _momentOpening is not null || _modeContext is not { } context)
             return;
 
-        _isMomentOpening = true;
+        var opening = _momentOpening = new object();
         try
         {
             var answer = review.IsUncommitted
@@ -500,7 +504,7 @@ public sealed partial class WorkspaceGitChanges
                 : review is { Generation: { } generation, StepIndex: { } step }
                 ? await HistoricalChanges.OpenStepAsync(context.WorkspaceId, context.ContextId, generation, step)
                 : await HistoricalChanges.OpenSideCommitAsync(context.WorkspaceId, context.ContextId, review.RepositoryId, review.Sha);
-            if (_disposed || _modeContext != context || _mode.View != ChangesPageView.Activity)
+            if (_disposed || _momentOpening != opening || _mode.View != ChangesPageView.Activity)
                 return;
 
             if (answer is not { Outcome: HistoricalOutcome.Ok, Value: { } moment })
@@ -523,12 +527,13 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "A moment could not be opened. WorkspaceId={WorkspaceId}, ContextId={ContextId}", context.WorkspaceId, context.ContextId.Value);
-            if (!_disposed)
+            if (!_disposed && _momentOpening == opening)
                 ToastService.ShowError("The moment could not be opened. See logs for details.");
         }
         finally
         {
-            _isMomentOpening = false;
+            if (_momentOpening == opening)
+                _momentOpening = null;
         }
     }
 
@@ -578,14 +583,14 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>From an uncommitted file to the commit that took it. The review goes on with the commit.</summary>
     private async Task ReviewCommitAsync(ReviewedCommit commit)
     {
-        if (_isMomentOpening || _moment is not { } reviewed)
+        if (_momentOpening is not null || _moment is not { } reviewed)
             return;
 
-        _isMomentOpening = true;
+        var opening = _momentOpening = new object();
         try
         {
             var answer = await HistoricalChanges.OpenCommitAsync(reviewed.WorkspaceId, reviewed.ContextId, commit.RepositoryId, commit.Sha);
-            if (_disposed || !ReferenceEquals(_moment, reviewed))
+            if (_disposed || _momentOpening != opening || !ReferenceEquals(_moment, reviewed))
                 return;
 
             if (answer is not { Outcome: HistoricalOutcome.Ok, Value: { } moment })
@@ -604,12 +609,13 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "A commit could not be opened. WorkspaceId={WorkspaceId}, ContextId={ContextId}", reviewed.WorkspaceId, reviewed.ContextId.Value);
-            if (!_disposed)
+            if (!_disposed && _momentOpening == opening)
                 ToastService.ShowError("The commit could not be opened. See logs for details.");
         }
         finally
         {
-            _isMomentOpening = false;
+            if (_momentOpening == opening)
+                _momentOpening = null;
         }
     }
 

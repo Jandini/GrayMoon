@@ -1,5 +1,5 @@
 // The numbers and gates of live.mjs. The rules of a verdict are those of summary.mjs.
-import { BUSY, judge, percentile, RUNS_NEEDED } from './summary.mjs';
+import { BUSY, contextsOf, judge, percentile, RUNS_NEEDED } from './summary.mjs';
 
 const SLOT = 1000 / 60, round = v => v === null || v === undefined ? null : Math.round(v * 1000) / 1000;
 const spread = values => ({ median: round(percentile(values, 50)), p95: round(percentile(values, 95)), max: round(percentile(values, 100)) });
@@ -72,7 +72,7 @@ export function liveMarkdown(runs, asked, notes) {
     const pointer = table(['Cell', 'Run', 'Part', 'Pointer events', 'Pictures', 'Builds', 'Build p50 / p95 / longest', 'Script p95', 'p50 / p95 / longest', 'Late / never shown', 'Processor before', 'Others during', 'After', 'Remarks'], runs.filter(r => !isLive(r)).flatMap(r => !r.summary ? [[r.key, r.run, ...Array(8).fill('-'), ...load(r)]] : Object.entries(r.summary.parts).map(([name, p]) =>
         [r.key, r.run, name, p.moves, p.drawn, p.builds, `${p.buildMs.median ?? '-'} / ${p.buildMs.p95 ?? '-'} / ${p.buildMs.max ?? '-'}`, p.script.p95 ?? '-', `${p.shown.median ?? '-'} / ${p.shown.p95 === null ? '-' : ms(p.shown.p95)} / ${p.shown.max}`, `${percent(p.shown.late)} / ${p.shown.neverShown}`, ...load(r)])));
     return [
-        `**${cells.filter(c => c.verdict === 'pass').length} of ${cells.length} cells pass.** A cell has a verdict only with ${RUNS_NEEDED} complete runs, none of them BUSY; the verdict is that of the middle run.`, verdicts, 'Uncommitted changes, all runs:', all,
+        `**${cells.filter(c => c.verdict === 'pass').length} of ${cells.length} cells pass.** A cell has a verdict only with ${RUNS_NEEDED} complete runs, none of them BUSY; the verdict is that of the middle run.`, contextsOf(runs), verdicts, 'Uncommitted changes, all runs:', all,
         'The pointer on the map. No gate: these numbers answer a question of the review.', pointer,
         'Times are in ms. p50, p95 and the longest are the waits for a shown picture (DrawFrame), from the picture before or from the moment the map wanted this one. Gates: p95 at most 25 ms; nothing drawn from 2 s after the last change; heap growth from the first to the tenth cycle of 1,500 files under 5%.\n'
     ].join('\n\n');

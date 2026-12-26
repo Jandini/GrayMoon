@@ -16,7 +16,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = resolve(HERE, '../..'), WWWROOT = join(REPOSITORY, 'src/GrayMoon.App/wwwroot');
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const WEBVIEW = 'C:/Program Files (x86)/Microsoft/EdgeWebView/Application';
-const RENDERERS = ['cytoscape', 'canvas', 'webgl'];
+const NAME = 'webgl'; // in the key of each cell, as in the runs that compared it with others
 const PLANS = {
     // fixture, viewport, device pixel ratio, vsync or paced
     decision: ['M', 'L'].flatMap(f => [[f, '1920x1080', 1, 'paced'], [f, '1920x1080', 1.5, 'paced'], [f, '1920x1080', 1.5, 'vsync']]),
@@ -31,12 +31,12 @@ for (let i = 2; i < process.argv.length; i++) {
     const next = process.argv[i + 1];
     if (next === undefined || next.startsWith('--')) options[name] = true; else { options[name] = next; i++; }
 }
-const known = ['out', 'plan', 'fixtures', 'renderers', 'viewports', 'dpr', 'modes', 'runs', 'playback', 'screenshots', 'summarize'];
+const known = ['out', 'plan', 'fixtures', 'viewports', 'dpr', 'modes', 'runs', 'playback', 'screenshots', 'summarize'];
 const unknown = Object.keys(options).filter(o => !known.includes(o));
 if (!options.out || options.out === true || unknown.length) {
     console.error((unknown.length ? 'Unknown option: ' + unknown.join(', ') + '\n' : '') +
         'Usage: node run.mjs --out <folder> [--plan decision|full] [--runs 3]\n' +
-        '   or: node run.mjs --out <folder> --fixtures S,M,L --renderers cytoscape,canvas,webgl --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes vsync,paced [--runs 1] [--playback 60] [--screenshots with vsync only]\n' +
+        '   or: node run.mjs --out <folder> --fixtures S,M,L --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes vsync,paced [--runs 1] [--playback 60] [--screenshots with vsync only]\n' +
         '   or: node run.mjs --out <folder> --summarize');
     process.exit(2);
 }
@@ -47,7 +47,6 @@ const cellsToRun = options.plan || !options.fixtures
     : list('fixtures').flatMap(f => list('viewports', '1920x1080').flatMap(v => list('dpr', '1').flatMap(d => list('modes', 'paced').map(m => [f, v, Number(d), m]))));
 if (!cellsToRun) { console.error('Unknown plan: ' + options.plan); process.exit(2); }
 if (options.screenshots && cellsToRun.some(c => c[3] === 'paced')) { console.error('--screenshots needs --modes vsync: an Edge without a frame rate limit does not answer a screenshot request while the page is still.'); process.exit(2); }
-const renderers = list('renderers', RENDERERS.join(','));
 const runs = Number(options.runs ?? 3), playback = Number(options.playback ?? 60);
 
 function machine() {
@@ -60,15 +59,12 @@ function machine() {
     };
 }
 
-/** The candidate that ships is the file of the App. */
-const adapterOf = name => name === 'webgl' ? join(WWWROOT, 'js/activity/activity-renderer.js') : join(HERE, `adapters/activity-renderer-${name}.js`);
-
-/** Everything a run uses besides the renderer. A library or a style sheet of the App counts too. */
-const RENDERER = adapterOf('webgl'), HARNESS = [HERE, join(WWWROOT, 'app.css'), join(WWWROOT, 'js/cytoscape.min.js')];
+/** The renderer is the file of the App. HARNESS is everything a run uses besides it; the style sheet of the App counts too. */
+const RENDERER = join(WWWROOT, 'js/activity/activity-renderer.js'), HARNESS = [HERE, join(WWWROOT, 'app.css')];
 const hashOf = files => files.reduce((h, f) => h.update(readFileSync(f)), createHash('sha256')).digest('hex');
 
 function sources() {
-    const own = ['run.mjs', 'generate-fixtures.mjs', ...['page', 'adapters', 'lib'].flatMap(d => readdirSync(join(HERE, d)).sort().map(f => d + '/' + f))].map(f => join(HERE, f));
+    const own = ['run.mjs', 'generate-fixtures.mjs', ...['page', 'lib'].flatMap(d => readdirSync(join(HERE, d)).sort().map(f => d + '/' + f))].map(f => join(HERE, f));
     return { rendererSha256: hashOf([RENDERER]), harnessSha256: hashOf([...own, ...HARNESS.slice(1)]) };
 }
 
@@ -81,20 +77,15 @@ function checkState(expected, raw, when) {
     for (const name of Object.keys(now)) if (now[name] !== expected[name]) throw new Error('The files of the ' + name.replace('Sha256', '') + ' changed during the measurement.');
 }
 
-function codeSizes() {
-    const size = file => { const b = readFileSync(file); return { bytes: b.length, gzip: gzipSync(b).length }; };
-    const sizes = {};
-    for (const name of RENDERERS) sizes[name] = { adapter: size(adapterOf(name)), libraryAlreadyInApp: name === 'cytoscape' ? size(join(WWWROOT, 'js/cytoscape.min.js')) : null };
-    return sizes;
-}
+function codeSize() { const b = readFileSync(RENDERER); return { bytes: b.length, gzip: gzipSync(b).length }; }
 
 const keyOf = (cell, renderer) => [...cell, renderer].join('-');
 
-/** One browser, one candidate, the whole trace. The file is written also when the run failed, with the reason. */
-async function measure(cell, renderer, run, port, expected) {
+/** One browser, one cell, the whole trace. The file is written also when the run failed, with the reason. */
+async function measure(cell, run, port, expected) {
     const [fixture, viewport, dpr, mode] = cell, [width, height] = viewport.split('x').map(Number);
-    const key = keyOf(cell, renderer);
-    const raw = { key, fixture, viewport, dpr, mode, renderer, run, playback, startedAt: new Date().toISOString(), screen: {}, steps: {}, presented: {}, cpu: {}, heap: { cycles: [] }, processMemory: {} };
+    const key = keyOf(cell, NAME);
+    const raw = { key, fixture, viewport, dpr, mode, renderer: NAME, run, playback, startedAt: new Date().toISOString(), screen: {}, steps: {}, presented: {}, cpu: {}, heap: { cycles: [] }, processMemory: {} };
     try {
         checkState(expected, raw, 'before');
         raw.machineLoadBefore = await machineLoad(2000);
@@ -108,7 +99,7 @@ async function measure(cell, renderer, run, port, expected) {
 }
 
 async function runTrace(raw, port) {
-    const { key, fixture, viewport, dpr, mode, renderer, run } = raw, [width, height] = viewport.split('x').map(Number);
+    const { key, fixture, viewport, dpr, mode, run } = raw, [width, height] = viewport.split('x').map(Number);
     const edge = await startBrowser({ executable: EDGE, profile: join(out, 'profiles', `${key}-${run}-${process.pid}`), startUrl: `http://127.0.0.1:${port}/page/blank.html`, scale: dpr, uncapped: mode === 'paced', width, height });
     const { page, browser } = edge;
     const problems = raw.problems = [];
@@ -122,7 +113,7 @@ async function runTrace(raw, port) {
         await sleep(1500);
 
         const loaded = new Promise(r => { const off = page.on('Page.loadEventFired', () => { off(); r(); }); });
-        await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/page/index.html?renderer=${renderer}&fixture=${fixture}&playback=${playback}&mode=${mode}` });
+        await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/page/index.html?fixture=${fixture}&playback=${playback}&mode=${mode}` });
         await loaded;
         await edge.size(); // it can have been moved since the empty page
         await page.evaluate('benchProbe.resized = 0');
@@ -245,7 +236,7 @@ function summarize() {
     const cells = [...new Set([...planned, ...all.map(r => r.key)])].sort().map(key => judge(key, all.filter(r => r.key === key), plan.runs ?? runs, notes));
     const text = toMarkdown(cells);
     writeFileSync(join(out, 'summary.json'), JSON.stringify({
-        source, codeSizes: codeSizes(), cells: cells.map(({ key, verdict, reasons, misses, chosen, runs }) => ({
+        source, codeSize: codeSize(), cells: cells.map(({ key, verdict, reasons, misses, chosen, runs }) => ({
             key, verdict, reasons, misses, medianRun: chosen?.run ?? null, environment: chosen?.raw.environment, browser: chosen?.raw.browser, rendererInfo: chosen?.raw.rendererInfo, summary: chosen?.summary,
             runs: runs.map(r => ({ run: r.run, failed: r.failed, busy: r.busy, gates: r.gates, movingP95: r.summary?.moving.shown.p95, machineLoadBefore: r.raw.machineLoadBefore, otherLoad: r.raw.otherLoad, machineLoadAfter: r.raw.machineLoadAfter }))
         }))
@@ -263,24 +254,21 @@ if (problem) { console.error(problem + ' Change that and start again.'); process
 mkdirSync(out, { recursive: true });
 const fixtures = join(out, 'fixtures'), infos = [...new Set(cellsToRun.map(c => c[0]))].map(name => { if (!SIZES[name]) throw new Error('Unknown fixture: ' + name); return writeFixture(name, fixtures); });
 const path = f => relative(REPOSITORY, f), expected = sources(), source = { ...gitState(REPOSITORY, path(RENDERER), HARNESS.map(path)), ...expected };
-writeFileSync(join(out, 'environment.json'), JSON.stringify({ machine: computer, source, fixtures: infos, cells: cellsToRun, renderers, runs, playback }, null, 2));
+writeFileSync(join(out, 'environment.json'), JSON.stringify({ machine: computer, source, fixtures: infos, cells: cellsToRun, renderers: [NAME], runs, playback }, null, 2));
 if (source.rendererChanges.length || source.harnessChanges.length) console.log('This is no run that counts: these files differ from the revision ' + source.revision + ':\n' + [...source.rendererChanges, ...source.harnessChanges].join('\n'));
-const server = await startServer({ '/page/': join(HERE, 'page'), '/adapters/': join(HERE, 'adapters'), '/app/': WWWROOT, '/fixtures/': fixtures });
+const server = await startServer({ '/page/': join(HERE, 'page'), '/app/': WWWROOT, '/fixtures/': fixtures });
 const failed = [], busy = load => typeof load === 'number' && load <= BUSY ? '' : ' BUSY';
-const total = cellsToRun.length * runs * renderers.length, began = Date.now();
+const total = cellsToRun.length * runs, began = Date.now();
 let done = 0;
 try {
     for (let run = 1; run <= runs; run++) {
         for (const cell of cellsToRun) {
-            for (let i = 0; i < renderers.length; i++) {
-                const renderer = renderers[(i + run - 1) % renderers.length]; // another order in each run: a warm machine is not always the same candidate's
-                const name = `${cell.join(' ')} ${renderer} run ${run}`;
-                const { failed: reason, machineLoadBefore: before, otherLoad, machineLoadAfter: after } = await measure(cell, renderer, run, server.port, expected);
-                if (reason) failed.push(`${name}: ${reason}`);
-                const said = reason ? 'FAILED: ' + reason : `done, processor in use before ${percent(before)}${busy(before)}, by others during ${percent(otherLoad)}${busy(otherLoad)}, after ${percent(after)}${busy(after)}`;
-                done++;
-                console.log(`${done}/${total} ${name}, ${Math.round((Date.now() - began) / 1000)} s: ${said}`);
-            }
+            const name = `${cell.join(' ')} run ${run}`;
+            const { failed: reason, machineLoadBefore: before, otherLoad, machineLoadAfter: after } = await measure(cell, run, server.port, expected);
+            if (reason) failed.push(`${name}: ${reason}`);
+            const said = reason ? 'FAILED: ' + reason : `done, processor in use before ${percent(before)}${busy(before)}, by others during ${percent(otherLoad)}${busy(otherLoad)}, after ${percent(after)}${busy(after)}`;
+            done++;
+            console.log(`${done}/${total} ${name}, ${Math.round((Date.now() - began) / 1000)} s: ${said}`);
         }
     }
 } finally { server.close(); }

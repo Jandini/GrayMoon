@@ -392,6 +392,66 @@ public sealed class HistoricalChangesViewTests
         Assert.Equal(expected, rig.Tree.SelectedRow?.FilePath);
     }
 
+    /// <summary>A comparison can have tens of thousands of files, and a held key steps many times a second: they are put in order once.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("cs")]
+    public async Task A_step_to_the_next_file_does_not_go_through_all_files_again(string? search)
+    {
+        var files = new CountedFiles([.. Enumerable.Range(0, 30).Select(i => FakeHistory.Change($"src/{i:00}.cs", GitChangeKind.Added))]);
+        var history = new FakeHistory();
+        foreach (var file in files)
+            history.Put(Commit, file.Path, "text");
+        history.Changes.Add(new HistoricalRepositoryChanges(FakeHistory.ApiRange, HistoricalOutcome.Ok, files));
+        await using var rig = new ViewRig(history) { InitialFilter = search };
+        await rig.ShowAsync(Moment()).WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        files.ReadToTheEnd = 0;
+
+        for (var i = 0; i < 5; i++)
+            await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+
+        Assert.Equal("src/05.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.Equal(0, files.ReadToTheEnd);
+    }
+
+    private sealed class CountedFiles(List<GitRevisionFileChange> files) : IReadOnlyList<GitRevisionFileChange>
+    {
+        public int ReadToTheEnd { get; set; }
+        public int Count => files.Count;
+        public GitRevisionFileChange this[int index] => files[index];
+
+        public IEnumerator<GitRevisionFileChange> GetEnumerator()
+        {
+            foreach (var file in files)
+                yield return file;
+            ReadToTheEnd++;
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public async Task The_steps_follow_another_search_and_another_comparison()
+    {
+        await using var rig = new ViewRig(TwoFiles());
+        await rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere).WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/a.cs", rig.Tree.SelectedRow?.FilePath);
+
+        await rig.ChangeAsync(Moment(), HistoricalComparison.BranchToHere, filter: "index").WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("index.html", rig.Tree.SelectedRow?.FilePath);
+        await rig.ChangeAsync(Moment(), HistoricalComparison.BranchToHere).WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToPreviousChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+
+        // The file of the other repository is not in this commit.
+        await rig.ChangeAsync(Moment(), HistoricalComparison.ThisCommit).WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+    }
+
     [Fact]
     public async Task Next_change_goes_on_to_the_next_file_and_stops_at_the_last()
     {

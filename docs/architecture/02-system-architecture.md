@@ -864,7 +864,7 @@ The listener is bound to loopback, but a loopback caller is not trusted: any loc
 
 `HookRepositoryPathPolicy` accepts a path that is an existing directory with `.git` (a directory, or the pointer file of a Feature worktree) and either:
 
-- lies under a workspace root the App has named in a command since the Worker started (`KnownWorkspaceRoots`, fed by `WorkerRepositoryPaths.GetWorkspacePath`, at most 256 roots), or
+- lies under a workspace root the App has named in a command since the Worker started (`KnownWorkspaceRoots`, fed by `WorkerRepositoryPaths.GetWorkspacePath`, at most 256 roots; beyond that the one named longest ago is dropped), or
 - belongs to a repository whose hooks folder holds a GrayMoon sync hook for the same workspace and repository ids. This covers the time right after a Worker restart, before the App has sent a command, and a Feature worktree that is still being created. The check reads the `.git` pointer, `commondir` and the hook files; git is not started for an unvetted path.
 
 A network path (`\\host\share`) is accepted only under a known root and is never probed otherwise. Rejections are logged as warnings with the reason; the response carries only the status code.

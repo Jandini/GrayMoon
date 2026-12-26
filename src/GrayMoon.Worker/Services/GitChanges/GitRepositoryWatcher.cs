@@ -24,7 +24,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     private FileSystemWatcher? _workTreeWatcher;
     private FileSystemWatcher? _gitDirWatcher;
 
-    // Only while the watched folder is gone: waits in the parent folder for it to come back.
+    // In the parent folder, while the watched folder is gone or has no git folder: reports that it goes and that it comes back.
     private FileSystemWatcher? _returnWatcher;
 
     // Under the lifecycle lock. An error that a watcher reports from inside its own start is kept for that start.
@@ -57,7 +57,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         _logger = logger;
         lock (_lifecycleLock)
         {
-            Start_NoLock();
+            Restart_NoLock();
         }
     }
 
@@ -87,7 +87,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     public string? MetadataWatcherSkipReason { get; private set; }
 
     /// <summary>True while the folder is gone and its parent is watched for its return, which raises <see cref="Recovered"/>.</summary>
-    internal bool IsWaitingForReturn => _returnWatcher is not null;
+    internal bool IsWaitingForReturn => _returnWatcher is not null && !IsWorkTreeWatching;
 
     /// <summary>
     /// True when every OS watcher this repository needs is running: the work tree and, when the repository has a
@@ -326,11 +326,22 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     }
 
     /// <summary>Caller holds <see cref="_lifecycleLock"/>.</summary>
+    /// <remarks>
+    /// Linux raises nothing when a watched folder is removed. What a removal always deletes is <c>.git</c>, and that can be long before
+    /// the folder itself goes. So a folder without a git folder is watched from its parent too, which reports it on every system. That
+    /// starts before the folder is watched: it cannot go unseen in between.
+    /// </remarks>
     private void Restart_NoLock()
     {
         DisposeWatchers();
+        var wasWaiting = _returnWatcher is not null;
+        if (!wasWaiting && Directory.Exists(_repoPath) && ResolveGitMetadataDirectory(_repoPath, out _) is null)
+        {
+            WatchParent_NoLock();
+        }
+
         Start_NoLock();
-        if (IsWorkTreeWatching)
+        if (IsWorkTreeWatching ? _folders.Git is not null : !wasWaiting)
         {
             StopWaitingForReturn_NoLock();
         }
@@ -686,29 +697,14 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     /// </summary>
     private bool WaitForReturn_NoLock()
     {
-        if (IsWorkTreeWatching || _returnWatcher is not null || Path.GetDirectoryName(Path.GetFullPath(_repoPath)) is not { } parent)
+        if (IsWorkTreeWatching || _returnWatcher is not null)
         {
             return false;
         }
 
         var wasGone = !Directory.Exists(_repoPath);
-        try
-        {
-            _returnWatcher = new FileSystemWatcher(parent) { NotifyFilter = NotifyFilters.DirectoryName };
-            _returnWatcher.Created += OnParentEvent;
-            _returnWatcher.Renamed += OnParentEvent;
-            _returnWatcher.Error += OnReturnError;
-            _commonFolders.Enable(_returnWatcher);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            _logger.LogInformation(ex, "[GCDiag] cannot wait for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
-            StopWaitingForReturn_NoLock();
-            return false;
-        }
-
         // It can have come back before the wait began.
-        if (!Directory.Exists(_repoPath))
+        if (!WatchParent_NoLock() || !Directory.Exists(_repoPath))
         {
             return false;
         }
@@ -722,42 +718,105 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         return wasGone;
     }
 
-    /// <summary>The parent folder went too, or cannot be watched: the next renewal looks for the folder.</summary>
+    /// <summary>Returns whether the parent folder is watched now. Caller holds <see cref="_lifecycleLock"/>.</summary>
+    private bool WatchParent_NoLock()
+    {
+        if (Path.GetDirectoryName(Path.GetFullPath(_repoPath)) is not { } parent)
+        {
+            return false;
+        }
+
+        try
+        {
+            _returnWatcher = new FileSystemWatcher(parent) { NotifyFilter = NotifyFilters.DirectoryName };
+            _returnWatcher.Created += OnParentEvent;
+            _returnWatcher.Deleted += OnParentEvent;
+            _returnWatcher.Renamed += OnParentEvent;
+            _returnWatcher.Error += OnReturnError;
+            _commonFolders.Enable(_returnWatcher);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _logger.LogInformation(ex, "[GCDiag] cannot wait for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
+            StopWaitingForReturn_NoLock();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Events of a busy parent were lost: its watcher runs on, and the folder itself says what they were. Any other error means that the
+    /// parent folder went too, or cannot be watched: the next renewal looks for the folder.
+    /// </summary>
     private void OnReturnError(object sender, ErrorEventArgs e)
     {
+        var error = e.GetException();
+        var isBack = false;
         lock (_lifecycleLock)
         {
-            if (!ReferenceEquals(sender, _returnWatcher))
+            if (_disposed || !ReferenceEquals(sender, _returnWatcher))
             {
                 return;
             }
 
-            StopWaitingForReturn_NoLock();
+            if (error is not InternalBufferOverflowException)
+            {
+                StopWaitingForReturn_NoLock();
+                _logger.LogInformation(error, "[GCDiag] stopped waiting for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
+                return;
+            }
+
+            if (!IsWorkTreeWatching && !Directory.Exists(_repoPath))
+            {
+                return;
+            }
+
+            // Also when it is watched and there: it can be another folder than the one that is watched.
+            isBack = FollowFolder_NoLock();
         }
 
-        _logger.LogInformation(e.GetException(), "[GCDiag] stopped waiting for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
+        ReportFolder(isBack);
     }
 
     private void OnParentEvent(object sender, FileSystemEventArgs e)
     {
-        if (!IsSamePath(e.FullPath, _repoPath))
+        var gone = e.ChangeType == WatcherChangeTypes.Deleted ? e.FullPath : (e as RenamedEventArgs)?.OldFullPath;
+        var isGone = gone is not null && IsSamePath(gone, _repoPath);
+        if (!isGone && !IsSamePath(e.FullPath, _repoPath))
         {
             return;
         }
 
+        bool isBack;
         lock (_lifecycleLock)
         {
-            if (_disposed || IsWorkTreeWatching)
+            // An event of a watcher that was stopped can still arrive. Gone is news only while the folder is watched, and back only while it is not.
+            if (_disposed || !ReferenceEquals(sender, _returnWatcher) || IsWorkTreeWatching != isGone)
             {
                 return;
             }
 
-            _restarts.Reset();
-            Restart_NoLock();
+            isBack = FollowFolder_NoLock();
         }
 
-        _logger.LogInformation("[GCDiag] {RepoPath} is back: workTreeWatching={WorkTree}", _repoPath, IsWorkTreeWatching);
-        Recovered?.Invoke();
+        ReportFolder(isBack);
+    }
+
+    /// <summary>The folder came, went or was replaced: starts the watchers again. Returns whether it is back. Caller holds <see cref="_lifecycleLock"/>.</summary>
+    private bool FollowFolder_NoLock()
+    {
+        var wasWatched = IsWorkTreeWatching;
+        _restarts.Reset();
+        Restart_NoLock();
+        // Another folder can be in the place of the one that went.
+        return !wasWatched || IsWorkTreeWatching;
+    }
+
+    /// <summary>Must run outside of <see cref="_lifecycleLock"/>.</summary>
+    private void ReportFolder(bool isBack)
+    {
+        _logger.LogInformation("[GCDiag] {RepoPath} is {State}: workTreeWatching={WorkTree}", _repoPath, isBack ? "back" : "gone", IsWorkTreeWatching);
+        (isBack ? Recovered : Overflowed)?.Invoke();
     }
 
     /// <summary>Caller holds <see cref="_lifecycleLock"/>.</summary>
@@ -769,6 +828,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         }
 
         _returnWatcher.Created -= OnParentEvent;
+        _returnWatcher.Deleted -= OnParentEvent;
         _returnWatcher.Renamed -= OnParentEvent;
         _returnWatcher.Error -= OnReturnError;
         _returnWatcher.Dispose();

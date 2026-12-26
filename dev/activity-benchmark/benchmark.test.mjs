@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { buildFixture, KIND, NET, SEARCH_MATCHES, SEARCH_TOKEN, SIZES } from './generate-fixtures.mjs';
 import { loadBetween, machineProblem, problemOf, screenProblem } from './lib/state.mjs';
-import { framesOfPage, gates, judge, medianRun, percentile, readRun, summarizeFrames, summarizeRun, toMarkdown } from './lib/summary.mjs';
+import { contextsOf, framesOfPage, gates, judge, medianRun, percentile, readRun, summarizeFrames, summarizeRun, toMarkdown } from './lib/summary.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = Object.fromEntries(Object.keys(SIZES).map(name => [name, buildFixture(name)]));
@@ -277,6 +277,23 @@ test('a lost graphics context counts for the page, also after the next mount', (
     const third = mount(); third.lose(); third.gl.lost = false; third.lose(); third.end();
     const fourth = mount(); fourth.gl.lost = true; fourth.end();
     assert.equal(probe.contextsLost, 4);
+});
+
+test('the record names the context that the page really drew with', () => {
+    const native = { requestAnimationFrame() { }, addEventListener() { } }, context = vm.createContext({ window: native, performance, PerformanceObserver: class { observe() { } }, document: { addEventListener() { } } });
+    vm.runInContext(readFileSync(join(here, 'page', 'probe.js'), 'utf8'), context);
+    const gl = { VERSION: 1, RENDERER: 2, getParameter: what => ({ 1: 'WebGL 2.0 (test)', 2: 'hidden', 3: 'A card' })[what], getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 3 }) };
+    assert.deepEqual({ ...native.benchProbe.contextOf(gl) }, { version: 'WebGL 2.0 (test)', gpu: 'A card' });
+    assert.equal(native.benchProbe.contextOf({ ...gl, getExtension: () => null }).gpu, 'hidden');
+
+    const drawn = version => ({ raw: { rendererInfo: { version, gpu: 'A card' } } });
+    assert.equal(contextsOf([drawn('WebGL 2.0 (test)'), drawn('WebGL 2.0 (test)')]), 'Drawn with WebGL 2.0 (test) on A card.');
+    assert.equal(contextsOf([drawn('WebGL 2.0 (test)'), drawn('WebGL 1.0')]), 'Drawn with WebGL 2.0 (test) on A card; WebGL 1.0 on A card.', 'each one, when they differ');
+    assert.equal(contextsOf([{ raw: { rendererInfo: { gpu: 'A card' } } }]), 'Drawn with a context whose version was not recorded.', 'a run from before this was recorded');
+    assert.equal(contextsOf([{ raw: {}, failed: 'no page' }]), 'Drawn with a context whose version was not recorded.');
+
+    const raw = JSON.parse(file(1).text);
+    assert.match(toMarkdown([cellOf([1, 2, 3].map(run => ({ name: `M-webgl-r${run}.json`, text: JSON.stringify({ ...raw, run, rendererInfo: { version: 'WebGL 2.0 (test)', gpu: 'A card' } }) })))]), /Drawn with WebGL 2\.0 \(test\) on A card\./);
 });
 
 test('what ends a run is named', () => {

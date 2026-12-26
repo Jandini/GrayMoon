@@ -253,6 +253,10 @@ public sealed class BranchActivityViewTests
         Assert.Equal([first, null, second], raised);
     }
 
+    /// <summary>
+    /// The map ends while the bridge is open: the page went to another context, or (disposed) to the list of the working changes. A page that ends closes the
+    /// bridge first, see <c>ChangesPageModeTests.What_was_seen_last_is_known_after_the_map_ended</c>.
+    /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -267,7 +271,7 @@ public sealed class BranchActivityViewTests
         var delivered = new TaskCompletionSource();
         using var page = fixture.Bridge.Subscribe(async work => { await fixture.OnPageAsync(work); if (status is { UnseenCommits: 1 }) await delivered.Task; }, update => { status = update.Status; return Task.CompletedTask; });
         fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
-        await fixture.UntilAsync(() => status is not null);
+        await fixture.UntilToldAsync(() => status is not null);
         // The map says it while it ends.
         fixture.Browser.Answer("dispose", _ => { fixture.View.OnLastSeen(0, [new(fixture.Rig.Ctx.RepositoryId, Rig.Commit("one").Sha, null)]); return null; });
 
@@ -276,7 +280,7 @@ public sealed class BranchActivityViewTests
         else
             await SetAsync(fixture, ("ContextId", new WorkspaceFeatureContextId(77)));
 
-        await fixture.UntilAsync(() => status!.UnseenCommits == 1);
+        await fixture.UntilToldAsync(() => status!.UnseenCommits == 1);
         // Afterwards it is not heard any more: the bridge would begin to read at once. That the update above is still on its way out says nothing.
         await fixture.OnPageAsync(() => { fixture.View.OnLastSeen(0, []); return Task.CompletedTask; });
         Assert.False(fixture.Bridge.IsReading);

@@ -583,7 +583,7 @@ public sealed class DiscardConsentDialogTests
         Assert.Equal(isUnknown, html.Contains("GrayMoon could not check this worktree for uncommitted changes.", StringComparison.Ordinal));
         // Changes in a folder that is there keep it. What was staged in one that is gone goes with git's entry.
         Assert.Equal(review == "status unknown", html.Contains("If it has any, it is kept.", StringComparison.Ordinal));
-        const string OnlyTheEntry = " Only Git's entry for it is removed, and changes that were staged in it, if there are any, go with the entry.";
+        const string OnlyTheEntry = " Only Git's entry for it can be removed. If it is, changes that were staged in it, if there are any, go with the entry.";
         Assert.Equal(review == "folder gone", html.Contains("The folder is not there." + OnlyTheEntry, StringComparison.Ordinal));
         // Unread, git's word is all there is, and git also misses a folder that only lost its .git file.
         Assert.Equal(review == "status unknown, folder gone", html.Contains("Git does not find the folder." + OnlyTheEntry, StringComparison.Ordinal));

@@ -75,6 +75,21 @@ public sealed class UncommittedReviewTests
     }
 
     [Fact]
+    public async Task The_next_file_is_a_new_one_after_Refresh()
+    {
+        await using var rig = await OpenAsync();
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("b.cs", rig.Tree.SelectedRow?.FilePath);
+
+        _files.Save("b.cs", "two").Save("c.cs", "new");
+        await UpdateAsync(rig);
+        await rig.Renderer.ClickAsync("Refresh");
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+
+        Assert.Equal("c.cs", rig.Tree.SelectedRow?.FilePath);
+    }
+
+    [Fact]
     public async Task Refresh_shows_the_newest_text_at_the_same_place()
     {
         await using var rig = await OpenAsync();

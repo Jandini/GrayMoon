@@ -269,6 +269,9 @@ public sealed class McpOperationToolTests
         Assert.Equal("ContextRemoving", Reason(refused));
         var payload = McpResultReader.Read(refused).Payload;
         Assert.StartsWith("This Feature is being removed.", payload.GetProperty("message").GetString());
+        // The list has nothing about a removal that waits, so the agent must not read it as "it is over".
+        Assert.Contains("gm_workspace_status with view contexts still shows it as before", payload.GetProperty("message").GetString());
+        Assert.Contains("If the removal fails, the Feature stays and can be used again.", payload.GetProperty("message").GetString());
         Assert.Equal("list_contexts", payload.GetProperty("nextAction").GetString());
         Assert.Empty(f.Coordinator.ListActive(f.WorkspaceId));
         Assert.Empty(f.Changes.Seen);
