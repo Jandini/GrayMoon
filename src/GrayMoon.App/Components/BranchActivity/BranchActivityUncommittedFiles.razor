@@ -1,0 +1,67 @@
+@* The files with changes that are not committed: in a folder, in a repository, or in all of them. They can be looked at, and nothing here changes them. *@
+@if (Value.State == "TooMany")
+{
+    <p class="branch-activity-panel__quiet">@Words, too many to list them here.</p>
+}
+else
+{
+    @if (Value.Count > 0)
+    {
+        <BranchActivityDetails Summary="@Words" IsOpen="true">
+            <BranchActivityRows TRow="BranchActivityUncommittedFile" Subject="@(RepositoryId + "/" + Folder)" Version="@Version" Label="Files that are not committed" EmptyText="@EmptyText"
+                                Load="(offset, count) => Script.UncommittedAsync(RepositoryId, Folder, offset, count)">
+                <RowTemplate Context="file">
+                    @if (file.IsOnMap)
+                    {
+                        <button type="button" class="branch-activity-panel__item" @onclick="@(() => Script.RunAsync("select", file.RepositoryId, file.Path))">@Row(file)</button>
+                    }
+                    else
+                    {
+                        <div class="branch-activity-panel__entry" title="@NoPlace">@Row(file)<span class="visually-hidden">@NoPlace</span></div>
+                    }
+                </RowTemplate>
+            </BranchActivityRows>
+        </BranchActivityDetails>
+    }
+    @if (Value.State == "Unknown")
+    {
+        <p class="branch-activity-panel__quiet" role="status">The status is unknown at the moment.@(Value.Count > 0 ? " This was the last one." : "")</p>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public BranchActivityUncommitted Value { get; set; } = null!;
+    [Parameter, EditorRequired] public BranchActivityScript Script { get; set; } = null!;
+
+    /// <summary>0 for all repositories: then each file has the name of its own.</summary>
+    [Parameter] public int RepositoryId { get; set; }
+
+    /// <summary>Empty for the whole repository.</summary>
+    [Parameter] public string Folder { get; set; } = "";
+
+    /// <summary><see cref="BranchActivityReport.OutlineVersion"/>.</summary>
+    [Parameter, EditorRequired] public string Version { get; set; } = "";
+
+    private string Words => BranchActivityText.Count(Value.Count, "uncommitted file", "uncommitted files");
+
+    /// <summary>False when none of the repositories has a list, now or soon: too many files, or an unknown status.</summary>
+    [Parameter] public bool HasList { get; set; } = true;
+
+    private const string NoPlace = "There are more new files in this folder than the map shows";
+
+    // The number comes with the status, and the files a moment later.
+    private string EmptyText => Value.State == "Unknown" ? "There is no list of these files." : HasList ? "The files are being read." : "There is no list of these files: too many, or an unknown status.";
+
+    private RenderFragment Row(BranchActivityUncommittedFile file) =>
+        @<text>
+            <i class="bi bi-file-earmark" aria-hidden="true"></i>
+            <span class="branch-activity-panel__text"><FilePath Path="@file.Title" />@if (file.From is not null) {<span class="branch-activity-panel__below">from <FilePath Path="@file.From" /></span>}@if (Staged(file) is { } staged) {<span class="branch-activity-panel__below">@staged</span>}</span>
+            @if (RepositoryId == 0)
+            {
+                <span class="branch-activity-panel__detail"><bdi>@file.Repository</bdi></span>
+            }
+            <BranchActivityLetter Uncommitted="@(file.IsConflicted ? BranchActivityText.Conflict : file.Kind)" />
+        </text>;
+
+    private static string? Staged(BranchActivityUncommittedFile file) => !file.IsStaged || file.IsConflicted ? null : file.IsChanged ? "Staged in part" : "Staged";
+}

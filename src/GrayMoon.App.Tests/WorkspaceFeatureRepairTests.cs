@@ -242,6 +242,7 @@ public sealed class WorkspaceFeatureRepairTests
         // What an agent was allowed in the Feature ends with it.
         Assert.Equal(AgentApprovalStores.Ended, await stores.StatesAsync(asked));
         Assert.Equal(["work", "merge", "one-time"], stores.Announced);
+        Assert.Equal(0, ((GrayMoon.App.Services.GitChanges.WorkspaceGitChangesMonitoringPause)ctx.Resolve<GrayMoon.App.Services.GitChanges.IWorkspaceGitChangesMonitoringPause>()).KeptContexts);
 
         await using var read = ctx.CreateScope();
         var db = read.ServiceProvider.GetRequiredService<AppDbContext>();

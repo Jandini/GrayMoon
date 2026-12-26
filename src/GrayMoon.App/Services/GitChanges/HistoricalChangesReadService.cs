@@ -76,6 +76,18 @@ public sealed class HistoricalChangesReadService(
         });
     }
 
+    public async Task<HistoricalAnswer<HistoricalMoment>> OpenCommitAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default)
+    {
+        if (await projections.GetCurrentAsync(workspaceId, contextId.Value, cancellationToken) is not { Projection: var projection })
+            return new(HistoricalOutcome.NotFound, Error: "This Workspace has no such context.");
+
+        var step = Array.FindIndex(projection.Steps, s => projection.Repositories[s.Repository] is var r && r.RepositoryId == repositoryId && r.Commits[s.Commit].Sha == sha);
+        return step < 0
+            ? new(HistoricalOutcome.NotFound, Error: "This commit is not a step of the branch.")
+            : await OpenStepAsync(workspaceId, contextId, projection.Generation, step, cancellationToken);
+    }
+
     public async Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default)
     {

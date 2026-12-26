@@ -56,7 +56,7 @@ Every picture that Edge showed in this trace was compared with the ones before a
 | The map goes away and comes back, ten times, near the end | All. Without a map each time, once measured for each: about 0.1 s for Canvas, 0.15 s for WebGL2, 0.4 s for Cytoscape | The step `remount` closes and opens the map to find a leak |
 | The map jumps between 50 moments | All | The step `seek` goes to random moments without a transition |
 | Rings appear on up to 200 marks at once, and go | All | The step `search` |
-| Names go and come back within 0.05 to 0.4 s while the map moves | All | `page/scene.js`, the simple stand-in of this benchmark, chooses the names anew whenever it builds its list. It stays as it is, so that all runs can be compared. The App had the same defect in `activity-scene.js`; there it is fixed |
+| Names go and come back within 0.05 to 0.4 s while the map moves | All | `page/scene.js`, the simple stand-in of this benchmark, chooses the names anew whenever it builds its list. That stays as it is. The App had the same defect in `activity-scene.js`; there it is fixed |
 | A horizontal line through a moving picture | All, only in `paced` | `--disable-gpu-vsync`: a new picture can come while the screen draws the old one. Expected from the option; a record of pictures cannot show it |
 | The whole window changes between two dark colors all the time | None | `page/empty.html`, when it is opened in a window. It tests the pace |
 
@@ -129,6 +129,27 @@ The limit of L did not change, so its two columns are the same. The frames of th
 
 One run of M WebGL2 and one of L Cytoscape failed because their windows had another size. The WebGL2 candidate of these runs was the first version of the adapter, before it became the file of the App.
 
+### What the picture has since 2026-12-26
+
+The runs of 2026-12-25 drew the map as it was then. Since 2026-12-26 the App draws more, and `page/scene.js` gives a renderer the same: signs for renamed, copied and type-changed files, light dots and dashed rings of uncommitted files with calm rings when they are saved (`pan`, `zoom` and `travel`), what steps back while a commit is shown and two circles for each changed file with the times of the App (`playback`). So a run from now on has more to draw than the saved ones, and its numbers are not compared with theirs. The other two candidates draw the circles and leave the rest out. Not in the picture: the curves from where a renamed file came, the marks of a repository with a state that is not known, and names beside a circle.
+
+The page could not draw with the renderer of the App from the first commit of the map (names beside a circle) until this change. No measuring run was made in that time. `ActivityBenchmarkSceneTests` in `GrayMoon.App.Tests` compares the columns, constants and styles of the stand-in with those of `activity-scene.js` and fails when they differ.
+
+## Uncommitted changes: live.mjs
+
+    node live.mjs --out <folder>
+
+`run.mjs` compares renderers with stand-ins for the rest of the map. `live.mjs` measures the map of the App as it is: `activity-host.js` mounts it with all its modules, and the server of the harness answers its requests. .NET, SignalR and the Worker are not in it.
+
+- `follow` and `free`: fixture M, ten repositories, each with a new list of one to three files every 500 ms for 60 s, with Follow on and off. Then ten cycles in which 1,500 new files appear and go.
+- `pointer`: 15 s each with Follow on and the pointer still, Follow on and the pointer moving over the map, Follow off and the pointer moving. It has no gate and counts the full builds.
+
+Gates: 95% of the pictures within 25 ms; no drawing, no frame and nothing shown from 2 s after the last change; heap growth under 5% from the first to the tenth cycle with the same file names. The rules of the verdict are those above (3 complete runs, none of them BUSY).
+
+- The map draws only when something changed. So a wait begins at the picture before or at the moment when the map asked for a frame, whichever is later. A picture that was drawn and never shown counts as one that never came.
+- The heap is read after a forced collection. Files with new names have their own column, MB per 1,000 names, without a gate: a name has a number in the map until new history data arrives. The column before and after says whether the heap falls then.
+- `--software` and `--headless` are for trying the harness. Their frame times say nothing about the map.
+
 ## Files
 
-`run.mjs` is the measurement; in `lib/`, `summary.mjs` has the numbers, the gates and the rules of the verdict, `state.mjs` what is checked around a run, `trace.mjs` the record of the shown frames. `empty-picture.mjs` with `page/empty.html` measures the pace without a picture. `names-cost.mjs` counts and times, in Node and without a browser, how often the scene of the App is built with and without names that wait before they come back. `generate-fixtures.mjs` writes the fixtures in the payload format of design section 3 with a fixed seed. `page/` holds the trace and simple stand-ins for the shared modules (model, layout, scene, camera). `adapters/` holds one file for each of the other candidates with `init(container, theme)`, `resize(width, height, dpr)`, `draw(drawList, transform, serial)` and `dispose()`; the DrawList is described in `page/scene.js`.
+`run.mjs` is the measurement; in `lib/`, `summary.mjs` has the numbers, the gates and the rules of the verdict, `state.mjs` what is checked around a run, `trace.mjs` the record of the shown frames. `empty-picture.mjs` with `page/empty.html` measures the pace without a picture. `crossing.mjs` with `page/crossing.html` looks at the pixels of the marks of files around the size where the letter begins, `--software` without the graphics card. `names-cost.mjs` counts and times, in Node and without a browser, how often the scene of the App is built with and without names that wait before they come back. `generate-fixtures.mjs` writes the fixtures in the payload format of design section 3 with a fixed seed. `page/` holds the trace and simple stand-ins for the shared modules (model, layout, scene, camera). `adapters/` holds one file for each of the other candidates with `init(container, theme)`, `resize(width, height, dpr)`, `draw(drawList, transform, serial)` and `dispose()`; the DrawList is described in `page/scene.js`. `live.mjs` with `page/live.html` and `page/live.js` measures uncommitted changes; its lists come from `lib/live-fixture.mjs`, its numbers from `lib/live-summary.mjs`, and `live.test.mjs` holds both. `lib/payload.mjs` turns a fixture into the form of the App.

@@ -87,6 +87,142 @@ public sealed class SplitterScriptTests
         Assert.Equal("0  undefined 0", engine.Evaluate("gmHeard() + ' ' + document.body.style.userSelect + ' ' + own.left.style.width + ' ' + Object.keys(stored).length").AsString());
     }
 
+    // ---- Escape
+
+    /// <summary>A page with what lies over it, and a key as the browser gives it after everything under the document had its turn.</summary>
+    private static Engine Review() => Run("""
+        var over = [], asked = [], triggered = [], used = 0, phases = {};
+        window.getComputedStyle = function (e) { return { visibility: e.visibility || 'visible' }; };
+        var all = document.querySelectorAll, add = document.addEventListener;
+        document.querySelectorAll = function (s) { return s === '.graymoon-splitter' ? all(s) : over.filter(function (o) { return s.split(',').some(function (p) { return p.trim() === o.is; }); }); };
+        document.addEventListener = function (t, h, c) { phases[t] = c === true; add(t, h); };
+        function gmOver(is, shown) { return { is: is, getClientRects: function () { return shown === false ? [] : [1]; }, querySelector: function () { return null; } }; }
+        // The editors as Monaco lists them: both sides of a diff, and one that has no page yet.
+        function gmEditor(box) { return { getDomNode: function () { return box === null ? null : { contains: function (o) { return o === box; } }; }, trigger: function (from, command, value) { triggered.push(from + ' ' + command + ' ' + value + (box === over[0] ? '' : ' in the wrong one')); } }; }
+        function gmKey(change) { gmPage('keydown', Object.assign({ key: 'Escape', target: { closest: function () { return null; } }, preventDefault: function () { used++; } }, change)); return asked.length; }
+        """);
+
+    private static Engine Bound()
+    {
+        var engine = Review();
+        engine.Execute("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } });");
+        return engine;
+    }
+
+    /// <summary>Heard after the page, not before it: an open widget of the editor, a find box or a menu had the key first.</summary>
+    [Fact]
+    public void Escape_goes_back_from_a_review_wherever_the_focus_is()
+    {
+        var engine = Bound();
+        Assert.Equal("1 BackFromEscapeAsync 1 false", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used + ' ' + phases.keydown").AsString());
+    }
+
+    /// <summary>The keyboard of the editor is a text field that marks every Escape as used. What one of its commands or widgets really used is stopped and never comes here.</summary>
+    [Fact]
+    public void Escape_goes_back_from_the_text_of_the_editor()
+    {
+        var engine = Bound();
+        Assert.Equal(1, engine.Evaluate($"gmKey({InEditor})").AsNumber());
+        engine.Execute("over = [gmOver('.monaco-editor .find-widget.visible')]; window.monaco = { editor: { getEditors: function () { return [gmEditor(over[0])]; } } };");
+        Assert.Equal("1 graymoon closeFindWidget null", engine.Evaluate($"gmKey({InEditor}) + ' ' + triggered.join()").AsString());
+        Assert.Equal(2, engine.Evaluate($"over = [], gmKey({InEditor})").AsNumber());
+    }
+
+    private const string InEditor = "{ defaultPrevented: true, target: { tagName: 'TEXTAREA', closest: function (s) { return s === '.git-diff-viewer' || s === '.git-diff-viewer textarea' ? {} : null; } } }";
+
+    /// <summary>The accessible view of the differences (F7) lies in the viewer too. It closes with the key and marks it, but does not stop it.</summary>
+    [Fact]
+    public void Another_part_of_the_viewer_that_used_the_key_keeps_it() =>
+        Assert.Equal("0 0", Bound().Evaluate("gmKey({ defaultPrevented: true, target: { tagName: 'DIV', closest: function (s) { return s === '.git-diff-viewer' ? {} : null; } } }) + ' ' + used").AsString());
+
+    /// <summary>With a text in it the search box clears it, and with none the key goes back.</summary>
+    [Theory]
+    [InlineData("cs", 0)]
+    [InlineData("", 1)]
+    public void Escape_in_the_search_box_clears_the_text_first(string text, int back)
+    {
+        var engine = Bound();
+        engine.SetValue("text", text);
+        Assert.Equal(back, engine.Evaluate("gmKey({ target: { closest: function (s) { return s === '.filter-search-input' ? { value: text } : null; } } })").AsNumber());
+    }
+
+    [Theory]
+    [InlineData("key: 'Enter'")]
+    [InlineData("repeat: true")]
+    [InlineData("defaultPrevented: true")]
+    [InlineData("isComposing: true")]
+    [InlineData("keyCode: 229")]
+    [InlineData("ctrlKey: true")]
+    [InlineData("altKey: true")]
+    [InlineData("shiftKey: true")]
+    [InlineData("metaKey: true")]
+    [InlineData("target: { closest: function (s) { return s === 'select' ? {} : null; } }")]
+    public void Another_use_of_the_key_does_not_go_back(string change) =>
+        Assert.Equal("0 0", Bound().Evaluate($"gmKey({{ {change} }}) + ' ' + used").AsString());
+
+    [Theory]
+    [InlineData(".modal.show")]
+    [InlineData("[aria-modal=\"true\"]")]
+    [InlineData("dialog[open]")]
+    [InlineData(".loading-overlay.show")]
+    [InlineData(".dropdown-menu.show")]
+    [InlineData("[role=\"menu\"]")]
+    [InlineData(".markdown-find-widget:not([hidden])")]
+    public void What_lies_over_the_page_has_the_key_first(string selector)
+    {
+        var engine = Bound();
+        engine.SetValue("selector", selector);
+        Assert.Equal("0 0", engine.Evaluate("over = [gmOver(selector)], gmKey() + ' ' + used").AsString());
+        // One that is closed can stay in the page.
+        Assert.Equal(1, engine.Evaluate("over = [gmOver(selector, false)], gmKey()").AsNumber());
+        Assert.Equal(2, engine.Evaluate("over = [gmOver(selector)], over[0].visibility = 'hidden', gmKey()").AsNumber());
+    }
+
+    /// <summary>The focus can be in the other side of the diff or in the tree, where the editor does not hear the key.</summary>
+    [Fact]
+    public void An_open_find_box_of_the_editor_closes_first_and_only_it()
+    {
+        var engine = Bound();
+        engine.Execute("over = [gmOver('.monaco-editor .find-widget.visible')]; window.monaco = { editor: { getEditors: function () { return [gmEditor(null), gmEditor({}), gmEditor(over[0])]; } } };");
+        Assert.Equal("0 graymoon closeFindWidget null 1", engine.Evaluate("gmKey() + ' ' + triggered.join() + ' ' + used").AsString());
+        Assert.Equal(1, engine.Evaluate("over = [], gmKey()").AsNumber());
+    }
+
+    /// <summary>A box that no editor owns cannot be closed. The key is not lost in it.</summary>
+    [Theory]
+    [InlineData("{ editor: { getEditors: function () { return [gmEditor({})]; } } }")]
+    [InlineData("undefined")]
+    public void Escape_is_never_without_effect(string monaco)
+    {
+        var engine = Bound();
+        engine.Execute($"over = [gmOver('.monaco-editor .find-widget.visible')]; window.monaco = {monaco};");
+        Assert.Equal("1  1", engine.Evaluate("gmKey() + ' ' + triggered.join() + ' ' + used").AsString());
+    }
+
+    /// <summary>The command and the list of editors are Monaco's own. Another version can have others.</summary>
+    [Fact]
+    public void The_bundled_editor_has_the_command_that_closes_its_find_box()
+    {
+        var monaco = File.ReadAllText(Path.Combine(ChangesPage.ChangesPageFixture.AppSource(), "wwwroot", "monaco", "vs", "editor", "editor.main.js"));
+        Assert.Contains("CloseFindWidgetCommand:\"closeFindWidget\"", monaco);
+        // A key that a command used is stopped: that is how the page knows that the editor had no use for one that arrives.
+        Assert.Matches(@"_dispatch\((\w+),\1\.target\)&&\(\1\.preventDefault\(\),\1\.stopPropagation\(\)\)", monaco);
+        Assert.Matches(@"registerEditorCommand\)\(new \w+\(\{id:\w+\.FIND_IDS\.CloseFindWidgetCommand,", monaco);
+        Assert.Matches(@"return\{create:\w+,getEditors:\w+,", monaco);
+    }
+
+    /// <summary>The list and the review use one listener: the second takes the place of the first, and nothing stays behind.</summary>
+    [Fact]
+    public void There_is_one_listener_at_a_time_and_none_after_the_page()
+    {
+        var engine = Bound();
+        const string Listeners = "(onPage.keydown || []).length";
+        Assert.Equal(1, engine.Evaluate("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } }), " + Listeners).AsNumber());
+        Assert.Equal("1 true", engine.Evaluate("graymoonGitChangesBindDiffReviewEscape({ invokeMethodAsync: function () {} }), " + Listeners + " + ' ' + phases.keydown").AsString());
+        Assert.Equal(0, engine.Evaluate("graymoonGitChangesUnbindDiffReviewEscape(), " + Listeners).AsNumber());
+        Assert.Equal(0, engine.Evaluate("gmKey()").AsNumber());
+    }
+
     [Fact]
     public void The_view_says_a_least_width_that_the_script_reads() =>
         Assert.Matches("data-min-width-percent=\"1\\d\"", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityView.razor")));

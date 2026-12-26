@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using GrayMoon.App.Components.GitChanges;
+using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services;
@@ -96,6 +97,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             // No route value yet: OnParametersSetAsync reports it and the next parameter set loads the page.
             WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
             WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
+            WorkerConnectionTracker.ConnectionReplaced += OnDiffWorkerReplaced;
             return Task.CompletedTask;
         }
 
@@ -104,6 +106,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         _ = LoadAiMenuAsync();
         WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
         WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
+        WorkerConnectionTracker.ConnectionReplaced += OnDiffWorkerReplaced;
         return ResolveContextAndStartLoadAsync();
     }
 
@@ -143,15 +146,17 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     /// <summary>Clears the filter once every repository has no staged or changed files left (e.g. after a
     /// successful commit). Leaves <see cref="_appliedFilterQuery"/> alone so an unchanged <c>?q=</c> is not
-    /// immediately re-applied on the next parameters pass.</summary>
+    /// immediately re-applied on the next parameters pass. Files that could not be read are not files that are gone.</summary>
     private void ClearFilterIfNoChangesRemain()
     {
-        if (string.IsNullOrEmpty(_filterQuery) || ChangedRepositoryCount > 0)
+        if (_view is null || string.IsNullOrEmpty(_filterQuery) || ChangedRepositoryCount > 0)
         {
             return;
         }
 
         _filterQuery = string.Empty;
+        if (IsTreeOfShownContext)
+            Remember(v => v with { ListSearch = v.ListSearch is null ? null : string.Empty });
     }
 
     private void OnJobServiceChanged()
@@ -296,6 +301,10 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
                 _workspace = workspace;
             }
 
+            await ForgetRemovedContextsAsync();
+            if (generation != _loadGeneration)
+                return;
+
             StateHasChanged();
 
             var (contextBefore, hadSelection) = (_treeContextId, _selectedRow is not null);
@@ -379,9 +388,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return;
         }
 
-        // Circuit memory covers SPA navigate-away-and-back; localStorage covers F5.
-        var isRemembered = SelectionMemory.TryGet(WorkspaceId, out _)
-            || await LoadPersistedSelectionAsync() is not null;
+        var isRemembered = (await RememberedSelectionsAsync()).Count > 0;
         if (generation != _loadGeneration)
             return;
 
@@ -453,6 +460,18 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         if (_disposed || previous is null || previous == state)
             return;
 
+        FollowDiffWorker(state);
+    }
+
+    /// <summary>Another Worker took over and the state stayed the same. What was asked over the old connection gets no answer.</summary>
+    private void OnDiffWorkerReplaced()
+    {
+        if (!_disposed)
+            FollowDiffWorker(WorkerConnectionTracker.State);
+    }
+
+    private void FollowDiffWorker(WorkerConnectionState state)
+    {
         _ = InvokeAsync(async () =>
         {
             if (_disposed)
@@ -539,21 +558,28 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             if (_disposed || _selectedRow is { Kind: GitChangesTreeRowKind.File })
                 return false;
 
-            // The in-memory memory dies with the circuit (F5 / Ctrl+F5), so fall back to browser localStorage.
-            if (!SelectionMemory.TryGet(WorkspaceId, out var remembered))
-            {
-                var persisted = await LoadPersistedSelectionAsync();
-                if (persisted is null || _disposed || generation != _loadGeneration)
-                    return false;
-
-                remembered = persisted;
-            }
-
-            var exists = await SelectionStillExistsAsync(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection);
-            if (generation != _loadGeneration)
+            var candidates = await RememberedSelectionsAsync();
+            if (candidates.Count == 0)
                 return false;
 
-            if (!exists)
+            WorkspaceGitChangesSelectionMemory.Selection? remembered = null;
+            foreach (var candidate in candidates)
+            {
+                if (_disposed || generation != _loadGeneration)
+                    return false;
+
+                var exists = await SelectionStillExistsAsync(candidate.WorkspaceRepositoryId, candidate.FilePath, candidate.IsStagedSection);
+                if (_disposed || generation != _loadGeneration)
+                    return false;
+
+                if (exists)
+                {
+                    remembered = candidate;
+                    break;
+                }
+            }
+
+            if (remembered is null)
             {
                 ForgetSelection();
                 return false;
@@ -571,6 +597,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             }
 
             _selectedRow = row;
+            if (_selectedContextId is { } contextId)
+                SelectionMemory.Set(WorkspaceId, contextId, remembered); // one that came along from another context is its own from now on
             _scrollSelectionIntoViewPending = true;
             _scrollSelectionAttempts = 0;
             return true;
@@ -797,7 +825,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         try
         {
-            var inView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, GitChangesTree.RowHeightPx);
+            var inView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, FileTree.RowHeightPx);
             if (inView || ++_scrollSelectionAttempts >= MaxScrollSelectionAttempts)
             {
                 _scrollSelectionIntoViewPending = false;
@@ -1228,6 +1256,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         CommitGeneration.Changed -= OnCommitGenerationChanged;
         WorkerConnectionTracker.RemoveStateChanged(OnAiWorkerStateChanged);
         WorkerConnectionTracker.RemoveStateChanged(OnDiffWorkerStateChanged);
+        WorkerConnectionTracker.ConnectionReplaced -= OnDiffWorkerReplaced;
         JobService.Changed -= OnJobServiceChanged;
         ReleaseActivitySubscription();
         await UnbindDiffReviewEscListenerAsync();
@@ -1287,6 +1316,13 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         if (info is not null && info.ContextId != _selectedContextId)
             await OnSelectedContextChangedAsync(info.ContextId);
         ShowFilesOfTheLink();
+    }
+
+    /// <summary>The choice in the selector. It is newer than a link whose files were not shown yet.</summary>
+    private Task ChooseContextAsync(WorkspaceFeatureContextId contextId)
+    {
+        _isFilterAskedFor = false;
+        return OnSelectedContextChangedAsync(contextId);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)

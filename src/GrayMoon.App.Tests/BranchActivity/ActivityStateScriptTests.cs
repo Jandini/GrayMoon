@@ -6,7 +6,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// <summary><c>activity-state.js</c>: what is remembered between visits, and what becomes of it when it is damaged or the history changed.</summary>
 public sealed class ActivityStateScriptTests
 {
-    private static ActivityScripts Scripts() => PlaybackScripts.Create()
+    internal static ActivityScripts Scripts() => PlaybackScripts.Create()
         .Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-state.js")))
         .Run(Helpers);
 
@@ -44,7 +44,8 @@ public sealed class ActivityStateScriptTests
                     { id: 3, x: 7, y: 8, commits: null, sha: null }],
                     pins: [{ repositoryId: 1, path: '', x: 1 / 3, y: -7, since: 2 }, { repositoryId: 1, path: '__proto__/constructor', x: 3, y: 4, since: 0 }] },
                 expanded: [{ repositoryId: 1, path: 'src' }, { repositoryId: 2, path: '' }], selected: { repositoryId: 1, path: 'src/a.cs' },
-                lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true };
+                lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true,
+                showsOutline: true, listsCommits: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }] };
         }
         function gmReopen(storage) { return T.open(storage, 1, 1); }
         // Without whose state it is, and of `begin` only what it says about the start.
@@ -161,6 +162,9 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.expanded = { length: 1e9 }", "expanded")]
     [InlineData("raw.lastSeen = 'a1'", "lastSeen")]
     [InlineData("raw.showAllEdges = 'yes'", "showAllEdges")]
+    [InlineData("raw.showsOutline = 1", "showsOutline")]
+    [InlineData("delete raw.listsCommits", "listsCommits")]
+    [InlineData("raw.outlineOpen = 'src'", "outlineOpen")]
     [InlineData("raw.places = [[1, null, 0, 0, null]], raw.pins = []", "places", "layout")]
     [InlineData("raw.layoutVersion = 2", "places,pins", "layout")]
     public void A_damaged_part_falls_back_to_its_default_and_the_rest_stays(string damage, string parts, string? field = null)
@@ -344,9 +348,83 @@ public sealed class ActivityStateScriptTests
             var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage).state;
             """);
 
-        Assert.Equal("""{"expanded":3,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
+        Assert.Equal("""{"expanded":3,"outlineOpen":0,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
         Assert.Equal("2000 e3 e2002 2000 p2 p2001", scripts.Text(
             "[found.expanded.length, found.expanded[0].path, found.expanded[1999].path, found.layout.pins.length, found.layout.pins[0].path, found.layout.pins[1999].path].join(' ')"));
+    }
+
+    // The places of files that no commit has.
+
+    private const string Kept = """
+        var file = { path: 'src/new.cs', folder: 'src', bubble: 0, slot: 3, since: 2 }, gone = { path: 'x.cs', folder: '', bubble: 1, slot: 0, since: 1, until: 2 }, circle = { folder: 'brand', bubble: 0, x: 1 / 3, y: -2, capacity: 4, since: 2 },
+            closed = { folder: 'old', bubble: 0, x: 1, y: 2, capacity: 3, since: 0, until: 1 }, growth = { folder: 'src', bubble: 0, capacity: 9, was: 4, since: 2 }, before = { folder: 'src', bubble: 0, capacity: 4, was: 3, since: 0, until: 2 };
+        var early = [{ path: 'src', x: 1, y: 2, since: 1, until: 2 }];
+        function gmWith(rows) { var s = gmFull(); s.layout.repositories = rows; return s; }
+        function gmRow(id, kept, earlier) { var row = { id: id, x: 5, y: 6, commits: 2, sha: 'a1' }; if (earlier) row.earlier = earlier; if (kept) row.kept = kept; return row; }
+        function rows(storage) { return JSON.stringify(gmReopen(storage).state.layout.repositories); }
+        """;
+
+    [Fact]
+    public void Kept_places_come_back_as_they_were()
+    {
+        var scripts = Scripts().Run(Kept).Run("""
+            var storage = gmStorage(), all = [gmRow(1, [closed, file, gone, circle, growth, before]), gmRow(2, [file], early), gmRow(3, null, early), { id: 4, x: 1, y: 1, commits: 0, sha: null, kept: [Object.assign({}, file, { since: 0 })] }];
+            var result = T.save(gmReopen(storage), gmWith(all), 1), found = gmReopen(storage);
+            """);
+        Assert.Equal(scripts.Text("JSON.stringify(all)"), scripts.Text("rows(storage)"));
+        Assert.Empty(scripts.Get<string[]>("found.damaged"));
+        // Where there are none, the row is what the version before wrote.
+        Assert.Equal(6, scripts.Number("JSON.parse(storage.getItem(KEY)).places[2].length"));
+    }
+
+    /// <summary>A part of them would put what was committed in between at other places: the arrangement is good as a whole or not at all.</summary>
+    [Theory]
+    [InlineData("row[6] = 'x'")]
+    [InlineData("row[6].push(null)")]
+    [InlineData("row[6][0][3] = -1")]
+    [InlineData("row[6][0][0] = 5")]
+    [InlineData("row[6][0].pop()")]
+    [InlineData("row[6][1][3] = 1e300")]
+    [InlineData("while (row[6].length <= 400) row[6].push(row[6][0])")]
+    [InlineData("row.push(1)")]
+    public void Damaged_kept_places_cost_the_arrangement_of_that_repository(string damage)
+    {
+        var scripts = Scripts().Run(Kept).Run($$"""
+            var storage = gmStorage(); T.save(gmReopen(storage), gmWith([gmRow(1, [file, circle], early), gmRow(2, [file])]), 1);
+            var raw = JSON.parse(storage.getItem(KEY)), row = raw.places[0]; {{damage}}; storage.setItem(KEY, JSON.stringify(raw)); var found = gmReopen(storage);
+            """);
+        Assert.Equal("places", scripts.Text("found.damaged.join()"));
+        Assert.Equal(scripts.Text("JSON.stringify([{ id: 1, x: 5, y: 6, commits: null, sha: null }, gmRow(2, [file])])"), scripts.Text("rows(storage)"));
+    }
+
+    [Fact]
+    public void Over_the_size_limit_a_repository_loses_its_whole_arrangement_and_not_a_part_of_it()
+    {
+        var scripts = Scripts().Run(Kept).Run("""
+            var storage = gmStorage(), long = 'x'.repeat(300), all = Array.from({ length: 5 }, function (_, r) { return gmRow(r + 1, Array.from({ length: 200 }, function (_, i) { return Object.assign({}, file, { path: long + i, slot: i }); }), early); });
+            var result = T.save(gmReopen(storage), gmWith(all), 1), found = gmReopen(storage), kept = found.state.layout.repositories.filter(function (r) { return r.commits !== null; });
+            """);
+        Assert.True(scripts.Is("result.saved && storage.getItem(KEY).length <= 256 * 1024 && found.damaged.length === 0"));
+        Assert.InRange(scripts.Number("kept.length"), 1, 4);
+        Assert.True(scripts.Is("kept.every(function (r) { return JSON.stringify(r) === JSON.stringify(all[r.id - 1]); })"));
+        Assert.True(scripts.Is("found.state.layout.repositories.length === 5 && found.state.layout.repositories.every(function (r) { return r.x === 5 && (r.commits !== null || !r.kept && !r.earlier && r.sha === null); })"));
+        Assert.Equal(201 * (5 - scripts.Number("kept.length")), scripts.Number("result.dropped.earlier"));
+    }
+
+    [Fact]
+    public void Of_two_tabs_the_kept_places_go_with_the_arrangement_they_belong_to()
+    {
+        var scripts = Scripts().Run(Kept).Run("""
+            var storage = gmStorage(); T.save(gmReopen(storage), gmWith([gmRow(1, [file]), gmRow(2, [file])]), 1);
+            var one = gmReopen(storage), two = gmReopen(storage), other = Object.assign({}, file, { path: 'src/other.cs', slot: 4 });
+            function changed(state, id, kept) { return Object.assign({}, state, { layout: { version: 1, pins: state.layout.pins, repositories: state.layout.repositories.map(function (r) { return r.id === id ? gmRow(id, kept) : r; }) } }); }
+            // Each has another repository; then both the same one.
+            T.save(one, changed(one.state, 1, [file, other]), 2); T.save(two, changed(two.state, 2, [file, circle]), 3); var apart = JSON.parse(rows(storage)).sort(function (a, b) { return a.id - b.id; });
+            one = gmReopen(storage); two = gmReopen(storage);
+            T.save(one, changed(one.state, 1, [other]), 4); T.save(two, changed(two.state, 1, [growth]), 5); var same = JSON.parse(rows(storage)).filter(function (r) { return r.id === 1; });
+            """);
+        Assert.Equal(scripts.Text("JSON.stringify([gmRow(1, [file, other]), gmRow(2, [file, circle])])"), scripts.Text("JSON.stringify(apart)"));
+        Assert.Equal(scripts.Text("JSON.stringify([gmRow(1, [growth])])"), scripts.Text("JSON.stringify(same)"));
     }
 
     /// <summary>Longer and longer paths: each row needs more to go than the one before it. 0: all stay, 1: some, 2: none.</summary>

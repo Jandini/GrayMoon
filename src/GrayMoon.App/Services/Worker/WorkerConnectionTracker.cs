@@ -31,6 +31,7 @@ public sealed class WorkerConnectionTracker
     private readonly TimeProvider _time;
     private ITimer? _selfUpdateWatchdog;
     private event Action<WorkerConnectionState>? _onStateChanged;
+    private long _connectionNumber;
 
     public WorkerConnectionTracker()
         : this(Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion)
@@ -129,6 +130,30 @@ public sealed class WorkerConnectionTracker
             lock (_lock)
                 return _workerVersions.Values.FirstOrDefault();
         }
+    }
+
+    /// <summary>
+    /// Commands go to another connection now, and the state is the same as before: a restarted Worker connected before its old connection
+    /// closed. Who only looks whether a Worker is there needs no news. Who asks the Worker for something that lasts, or listens to it, has to
+    /// ask again. Raised only when the handlers of <see cref="OnStateChanged"/> are not, so that a listener to both hears every change once.
+    /// </summary>
+    public event Action? ConnectionReplaced;
+
+    /// <summary>Counts every change of the connection that commands go to, also its end.</summary>
+    public long ConnectionNumber
+    {
+        get
+        {
+            lock (_lock)
+                return _connectionNumber;
+        }
+    }
+
+    /// <summary><see cref="ConnectionNumber"/> when commands go to this connection, else 0.</summary>
+    public long NumberOf(string connectionId)
+    {
+        lock (_lock)
+            return _connectionIds.LastOrDefault() == connectionId ? _connectionNumber : 0;
     }
 
     public void OnStateChanged(Action<WorkerConnectionState> handler)
@@ -243,23 +268,39 @@ public sealed class WorkerConnectionTracker
 
     public void OnWorkerConnected(string connectionId)
     {
-        RaiseIfChanged(() =>
+        ChangeConnections(() =>
         {
             if (!_connectionIds.Contains(connectionId))
                 _connectionIds.Add(connectionId);
-            return ApplyConnectionState();
         });
     }
 
     public void OnWorkerDisconnected(string connectionId)
     {
-        RaiseIfChanged(() =>
+        ChangeConnections(() =>
         {
             _connectionIds.Remove(connectionId);
             _workerVersions.Remove(connectionId);
             _installDamage.Remove(connectionId);
-            return ApplyConnectionState();
         });
+    }
+
+    private void ChangeConnections(Action changeUnderLock)
+    {
+        var isReplaced = false;
+        RaiseIfChanged(() =>
+        {
+            var before = _connectionIds.LastOrDefault();
+            changeUnderLock();
+            isReplaced = _connectionIds.LastOrDefault() != before;
+            if (isReplaced)
+                _connectionNumber++;
+            var isTold = ApplyConnectionState();
+            isReplaced &= !isTold;
+            return isTold;
+        });
+        if (isReplaced)
+            ConnectionReplaced?.Invoke();
     }
 
     public void ReportWorkerSemVer(string connectionId, string workerSemVer)

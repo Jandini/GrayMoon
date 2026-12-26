@@ -46,12 +46,32 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-panel__sha"), StringComparison.Ordinal);
         // Without the pointer only: then it has the gold of every hash (code in app.css).
         Assert.DoesNotContain("color", Rule(".branch-activity-panel__sha"), StringComparison.Ordinal);
-        Assert.Matches(":where\\(\\.branch-activity-outline__row, \\.branch-activity-panel__item\\):not\\(:hover\\) > \\.branch-activity-panel__sha \\{\\s*color: var\\(--text-secondary\\);", Css);
+        Assert.Matches(":where\\(\\.branch-activity-outline__commit, \\.branch-activity-panel__item\\):not\\(:hover\\) > \\.branch-activity-panel__sha \\{\\s*color: var\\(--text-secondary\\);", Css);
     }
 
     [Fact]
     public void In_the_outline_the_name_gives_way_and_the_number_of_files_does_not() =>
         Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-outline__detail"), StringComparison.Ordinal);
+
+    /// <summary>The lists of the panel and the file trees have the same gray icons.</summary>
+    [Fact]
+    public void The_icons_of_the_lists_have_the_gray_of_the_trees() =>
+        Assert.Contains("color: var(--text-secondary);", Rule(".branch-activity-panel__item > .bi"), StringComparison.Ordinal);
+
+    /// <summary>Three signs where the others have one: what they need more lies outside the column on both sides, so that the letters above and below stay where they are.</summary>
+    [Fact]
+    public void Added_and_removed_again_has_the_room_of_one_letter_and_a_total_stays_in_one_piece()
+    {
+        var both = Rule(".branch-activity-letter--both");
+        Assert.DoesNotContain("letter-spacing", both, StringComparison.Ordinal);
+        Assert.Contains("width: 1.3rem;", both, StringComparison.Ordinal);
+        Assert.Contains("margin-inline: -0.1rem;", both, StringComparison.Ordinal); // 1.1rem in the row, as .git-changes-tree__status
+        Assert.Matches("margin-inline: 0\\.\\d+em;", Rule(".branch-activity-letter__plus"));
+        // In a total nothing is above or below: the number is as far away as from the other letters.
+        Assert.Contains("margin-inline: 0;", Rule(".branch-activity-panel__total > .git-changes-tree__status"), StringComparison.Ordinal);
+        Assert.Contains("white-space: nowrap;", Rule(".branch-activity-panel__total"), StringComparison.Ordinal);
+        Assert.Contains("width: auto;", Rule(".branch-activity-panel__total > .git-changes-tree__status"), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void The_type_of_a_change_does_not_give_way()

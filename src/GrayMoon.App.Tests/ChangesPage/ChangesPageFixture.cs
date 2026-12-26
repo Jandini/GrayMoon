@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Components.Features;
 using GrayMoon.App.Components.GitChanges;
@@ -139,9 +140,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         Recorder<T> Of<T>() where T : class => (Recorder<T>)(object)Get<T>();
     }
 
-    public static async Task<ChangesPageFixture> CreateAsync()
+    public static async Task<ChangesPageFixture> CreateAsync(Action<DbContextOptionsBuilder>? configureDb = null)
     {
-        var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
+        var ctx = await SyncStateTestContext.CreateAsync(configureDb: configureDb, configureServices: services =>
         {
             services.AddBranchActivity(new ConfigurationBuilder().Build());
             services.AddSingleton<IJSRuntime>(new StoringBrowser());
@@ -209,6 +210,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public static GitChangeEntry Changed(string path) => new() { Path = path, IndexChange = GitChangeKind.None, WorktreeChange = GitChangeKind.Modified };
     public static GitChangeEntry Staged(string path) => new() { Path = path, IndexChange = GitChangeKind.Modified, WorktreeChange = GitChangeKind.None };
 
+    /// <summary>What the last commit is called that a scan finds.</summary>
+    public string Head { get; set; } = "head";
+
     /// <summary>What a status scan of the repository found, stored and reported as in the App.</summary>
     public Task ScanAsync(WorkspaceFeatureContextId? contextId = null, string branch = "feature/x", params GitChangeEntry[] files) =>
         ScanAsync(contextId, branch, Ctx.RepositoryId, Ctx.WorkspaceRepositoryId, files);
@@ -222,7 +226,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             WorkspaceId = Ctx.WorkspaceId,
             RepositoryId = repositoryId,
             RepositoryPath = await scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>().GetRepositoryPathAsync(context, linkId),
-            Snapshot = new GitChangeSnapshot { Version = ++_version, BranchName = branch, HeadCommit = Rig.Sha("head"), Changes = files, ScannedAt = DateTimeOffset.UtcNow },
+            Snapshot = new GitChangeSnapshot { Version = ++_version, BranchName = branch, HeadCommit = Rig.Sha(Head), Changes = files, ScannedAt = DateTimeOffset.UtcNow },
         }, CancellationToken.None);
     }
 
@@ -316,6 +320,43 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 
     /// <summary>The folder of the App's source.</summary>
     public static string AppSource([CallerFilePath] string file = "") => Path.Combine(Path.GetDirectoryName(file)!, "..", "..", "GrayMoon.App");
+
+    /// <summary>The person chose the list of the working changes at an earlier visit, in every context.</summary>
+    public async Task OpenListAsync()
+    {
+        Remember(_ => "ExplicitWorking");
+        await OpenAsync();
+        await WhenAsync(ShowsWorking);
+    }
+
+    /// <summary>The browser has this intent for a context. The answer is what the script returns, read into the type the page asks for.</summary>
+    public void Remember(Func<int, string> intent) =>
+        Browser.Answer("grayMoonActivity.host.remembered", args => new { intent = intent((int)args[1]!), comparison = "commit", lastSeen = Array.Empty<object>() });
+
+    /// <summary>
+    /// The browser keeps what the page gives it, by context, and gives it back, as activity-host.js and the storage of the page do.
+    /// </summary>
+    public BrowserMemory KeepInBrowser()
+    {
+        var memory = new BrowserMemory();
+        Browser.Answer("grayMoonActivity.host.remembered", args => memory.Of((int)args[1]!));
+        Browser.Answer("grayMoonActivity.host.remember", args =>
+        {
+            foreach (var change in JsonSerializer.SerializeToNode(args[2], new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject().Where(c => c.Value is not null))
+                memory.Of((int)args[1]!)[change.Key] = change.Value!.DeepClone();
+            return true;
+        });
+        Browser.Answer("graymoonStorageGet", args => memory.Texts.GetValueOrDefault((string)args[0]!));
+        Browser.Answer("graymoonStorageSet", args => memory.Texts[(string)args[0]!] = (string?)args[1]);
+        return memory;
+    }
+
+    public sealed class BrowserMemory
+    {
+        private readonly Dictionary<int, JsonObject> _contexts = [];
+        public Dictionary<string, string?> Texts { get; } = [];
+        public JsonObject Of(int contextId) => _contexts.TryGetValue(contextId, out var kept) ? kept : _contexts[contextId] = new JsonObject { ["intent"] = "Auto", ["comparison"] = "commit", ["lastSeen"] = new JsonArray() };
+    }
 
     public Task OpenAsync(string? query = null) => Renderer.RenderAsync<Host>(new() { ["WorkspaceId"] = Ctx.WorkspaceId, ["Query"] = query });
 
@@ -428,9 +469,6 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public Task ReviewAsync(BranchActivityReview? review = null) => OnPageAsync(() => Map.OnReviewRequested.InvokeAsync(
         review ?? new BranchActivityReview { Generation = "generation", StepIndex = 0, RepositoryId = FakeHistory.ApiId, Sha = FakeHistory.Commit }));
 
-    /// <summary>A click, a movement or a key on the map: its script says it once.</summary>
-    public Task UseMapAsync() => OnPageAsync(() => Map.OnUsed.InvokeAsync());
-
     public Task TypeInSearchAsync(string text) => OnPageAsync(() => Header.FilterQueryChanged.InvokeAsync(text));
 
     /// <summary>Calls a method of the page as a click on an element that is gone by now would.</summary>
@@ -451,7 +489,23 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         }
     }
 
-    public bool IsJobRunning => Get<IBackgroundJobService>().IsRunning($"/workspaces/{Ctx.WorkspaceId}/changes");
+    /// <summary>The job itself is asked: in a Feature its key is not the address of the page.</summary>
+    public bool IsJobRunning => JobState == BackgroundJobState.Running;
+
+    /// <summary>
+    /// Whatever the page started before is over and has left its traces: this job gets the lock of the whole Workspace only when nothing else
+    /// runs in it. A job is admitted before the call that starts it returns, so none can come between.
+    /// </summary>
+    public async Task WaitForEarlierJobsAsync()
+    {
+        var jobs = Get<IBackgroundJobService>();
+        var hasRun = new TaskCompletionSource();
+        await UntilAsync(() => !jobs.IsRunning(WorkspaceJobKeys.RepositoriesOverlayKey(Ctx.WorkspaceId)), "the jobs before");
+        var probe = jobs.StartJob(WorkspaceJobKeys.RepositoriesOverlayKey(Ctx.WorkspaceId), "Nothing", (_, _) => { hasRun.SetResult(); return Task.CompletedTask; });
+        Assert.True(probe.WasStarted);
+        await hasRun.Task;
+        await UntilAsync(() => probe.State != BackgroundJobState.Running, "its end");
+    }
 
     /// <summary>How the last job of the page ended.</summary>
     public BackgroundJobState? JobState => LastJob?.State;
@@ -549,10 +603,11 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         public List<GitChangesSnapshotNotification> All { get; } = [];
         public Task Held { get; set; } = Task.CompletedTask;
 
-        public override async Task EnqueueAndWaitAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default)
+        public override async Task EnqueueAndWaitAsync(
+            GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default, ListeningPoint heardAt = default)
         {
             await using var scope = _scopes.CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<GitChangesSnapshotPushHandler>().HandleAsync(notification, cancellationToken);
+            await scope.ServiceProvider.GetRequiredService<GitChangesSnapshotPushHandler>().HandleAsync(notification, cancellationToken, heardAt);
             lock (All)
                 All.Add(notification);
             await Held;
@@ -584,7 +639,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         public IComponent CreateInstance(Type componentType)
         {
             var component = componentType == typeof(WorkspaceFeatureSelector) ? new Nothing()
-                : componentType == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows()
+                : componentType == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows<GitChangesTreeRow>()
                 : (IComponent)ActivatorUtilities.CreateInstance(services, componentType);
             Created.Add(component);
             return component;

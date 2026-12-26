@@ -291,3 +291,47 @@ public sealed record ActivityTreePage
 /// <param name="Name">Untrusted text.</param>
 /// <param name="Kind">File, Folder, Symlink or Submodule.</param>
 public sealed record ActivityTreeEntry(string Name, string Kind);
+
+/// <summary>The uncommitted files of one repository, always all of them.</summary>
+public sealed record ActivityPendingFiles
+{
+    public int SchemaVersion { get; init; } = ActivitySchema.Version;
+    public required int ContextId { get; init; }
+    public required int RepositoryId { get; init; }
+
+    /// <summary>Known, TooMany or Unknown.</summary>
+    public required string State { get; init; }
+
+    /// <summary>
+    /// Rises when the files, a <see cref="ActivityPendingEntry.Stamp"/> or <see cref="HeadSha"/> are others, and not with a scan that found the same again. Of two answers for a
+    /// repository the one with the higher version is the newer. A text of digits, because a number in JavaScript cannot hold it exactly.
+    /// Null when it was never scanned.
+    /// </summary>
+    public required string? Version { get; init; }
+
+    /// <summary>
+    /// A text such as 7:3.1, to compare for equality only. Another one than that of an earlier list: nobody listened for a time between the two, and what differs can be from
+    /// that time. Null when the repository was not scanned since such a time. It belongs to the scan of this list.
+    /// </summary>
+    public required string? Gap { get; init; }
+
+    /// <summary>The commit the files are compared with. Null on a branch without a commit and when it was never scanned.</summary>
+    public required string? HeadSha { get; init; }
+
+    /// <summary>Paths, as many as <see cref="Entries"/> has; null when it is not known now.</summary>
+    public required int? Count { get; init; }
+
+    /// <summary>By path, each path once. Null unless <see cref="State"/> is Known: no list is not an empty list.</summary>
+    public required IReadOnlyList<ActivityPendingEntry>? Entries { get; init; }
+}
+
+/// <param name="Path">Untrusted text.</param>
+/// <param name="OldPath">Untrusted text. The source of a rename or a copy, else null. The source of a rename has no entry of its own.</param>
+/// <param name="Kind">A, M, D, R, C or T, compared with the last commit; an untracked file is A.</param>
+/// <param name="IsStaged">Something of it is in the index.</param>
+/// <param name="IsChanged">Something of it is only in the folder; an untracked file is. Both can be true.</param>
+/// <param name="Stamp">
+/// Another text for the same path means that the file was saved again. Only to compare. Null when it is not known, as for a deleted file: that
+/// says nothing, so two stamps count only when both are there.
+/// </param>
+public sealed record ActivityPendingEntry(string Path, string? OldPath, string Kind, bool IsStaged, bool IsChanged, bool IsConflicted, string? Stamp);

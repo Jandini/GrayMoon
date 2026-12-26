@@ -128,7 +128,8 @@ public sealed class ActivitySceneScriptTests
             for (var i = 0; i < r.count; i++) rings.push(S.RING_STYLES[r.style[i]]);
             """);
 
-        Assert.Equal(["pending", "pending", "match", "selected"], scripts.Get<string[]>("rings"));
+        Assert.Equal(["match", "selected"], scripts.Get<string[]>("rings"));
+        Assert.Equal(2, scripts.Number("scene.list.edits.count"));
         Assert.Equal(["1 uncommitted change", "3 uncommitted changes"], scripts.Get<string[]>("scene.list.labels.text.filter(function (t) { return t.indexOf('uncommitted') > 0; }).sort()"));
         // The match is not touched yet at this moment, and is shown with the way to it all the same.
         Assert.Equal("file", scripts.Text("gmStyle(scene, 'lib.txt', 2)"));
@@ -640,7 +641,7 @@ public sealed class ActivitySceneScriptTests
         Assert.Equal("a b", scripts.Text(@"S.displayText('a\u0007b', 30)"));
         Assert.Equal("ThisIsAVeryLongNam...eFile.razor", scripts.Text("S.displayText('ThisIsAVeryLongNameThatGoesOnAndOn' + 'x'.repeat(5000) + 'TheFile.razor', 32)"));
         Assert.Equal(20, scripts.Number(@"Array.from(S.displayText('\uD83D\uDE00'.repeat(50), 20)).length"));
-        Assert.True(scripts.Is("S.NODE_STYLES.length === 30 && new Set(S.NODE_STYLES).size === 30"));
+        Assert.True(scripts.Is("S.NODE_STYLES.length === 31 && new Set(S.NODE_STYLES).size === 31"));
     }
 
     [Fact]

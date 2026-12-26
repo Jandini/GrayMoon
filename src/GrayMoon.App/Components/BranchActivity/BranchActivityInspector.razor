@@ -72,71 +72,87 @@
                 <h3 class="branch-activity-panel__title branch-activity-panel__path" title="@selection.Title"><bdi>@selection.Title</bdi></h3>
                 <button type="button" class="btn-close btn-close-white branch-activity-panel__close" aria-label="Clear the selection" title="Clear the selection" @onclick="@(() => Script.RunAsync("clearSelection"))"></button>
             </div>
-            <dl class="branch-activity-panel__facts">
-                @if (selection.Kind != BranchActivityNodeKind.Repository)
-                {
-                    <dt>Repository</dt><dd><bdi>@selection.Repository</bdi></dd>
-                    <dt>Now</dt>
-                    <dd>
-                        @if (selection.Kind == BranchActivityNodeKind.File)
-                        {
-                            <BranchActivityWord Net="selection.Net" Origin="selection.Sign" />
-                        }
-                        else
-                        {
-                            @Totals(selection.Totals)
-                        }
-                    </dd>
-                }
-                <dt>Changes</dt><dd>@selection.ChangeCount</dd>
-            </dl>
-            @if (selection.About is { } about)
+            @if (!selection.IsThere)
             {
-                @Describe(about)
-                <div>@Totals(selection.Totals)</div>
+                <p class="branch-activity-panel__quiet">@(selection.IsShownInLive ? "Uncommitted. Shown in Live." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
             }
-            <div class="branch-activity-panel__actions">
-                @if (selection.CanOpen && !selection.IsOpen)
-                {
-                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show untouched files</button>
-                }
-                @if (selection.IsOpen)
-                {
-                    @if (selection.HasMore)
+            else
+            {
+                <dl class="branch-activity-panel__facts">
+                    @if (selection.Kind != BranchActivityNodeKind.Repository)
                     {
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show more untouched files</button>
-                    }
-                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="@(() => Script.RunAsync("closeFolder", selection.RepositoryId, selection.Path))">Hide untouched files</button>
-                }
-                @if (selection.IsPinned)
-                {
-                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="Back to where the map would put it" @onclick="@(() => Script.RunAsync("unpin"))">Release position</button>
-                }
-            </div>
-            @if (_openProblem.Length > 0)
-            {
-                <p class="branch-activity-panel__quiet" role="status">@_openProblem</p>
-            }
-            @if (selection.Kind == BranchActivityNodeKind.File)
-            {
-                <BranchActivitySymbols ContextId="ContextId" RepositoryName="@selection.RepositoryName" Path="@selection.Path" Sha="@selection.Sha" IsLive="Report.IsAtNow" IsMoving="Report.Playback.IsPlaying && !Report.IsAtNow" />
-            }
-            <BranchActivityDetails Summary="Commits up to this moment" IsOpen="true">
-                <BranchActivityRows TRow="BranchActivityCommit" Subject="@(selection.RepositoryId + "/" + selection.Path)" Version="@Report.OutlineVersion" Label="Commits that changed it, the newest first" EmptyText="No commit changed it up to this moment."
-                                    Load="(offset, count) => Script.HistoryAsync(selection.RepositoryId, selection.Path, offset, count)">
-                    <RowTemplate Context="change">
-                        <button type="button" class="branch-activity-panel__item @(change.IsCurrent ? "branch-activity-panel__item--current" : "")" aria-current="@(change.IsCurrent ? "true" : null)" @onclick="@(() => Script.RunAsync("goTo", change.RepositoryId, change.Sha))">
-                            <span class="branch-activity-panel__text"><span class="branch-activity-panel__name"><bdi>@change.Subject</bdi></span>@From(change.From)</span>
-                            <span class="branch-activity-panel__detail"><bdi>@change.Author</bdi></span>
-                            <code class="branch-activity-panel__sha">@BranchActivityText.Sha(change.Sha)</code>
-                            @if (change.Kind > 0)
+                        <dt>Repository</dt><dd><bdi>@selection.Repository</bdi></dd>
+                        <dt>Now</dt>
+                        <dd>
+                            @if (selection.Kind == BranchActivityNodeKind.File)
                             {
-                                <BranchActivityLetter Kind="change.Kind" />
+                                <BranchActivityWord Net="selection.Net" Origin="selection.Sign" />
                             }
-                        </button>
-                    </RowTemplate>
-                </BranchActivityRows>
-            </BranchActivityDetails>
+                            else
+                            {
+                                @Totals(selection.Totals)
+                            }
+                        </dd>
+                    }
+                    <dt>Changes</dt><dd>@selection.ChangeCount</dd>
+                    @if (selection.UncommittedFile is { } file)
+                    {
+                        <dt>Not committed</dt>
+                        <dd>@Word(file)@(file is { IsStaged: true, IsConflicted: false } ? file.IsChanged ? ", staged in part" : ", staged" : "")@From(file.From)</dd>
+                    }
+                </dl>
+                @if (selection.About is { } about)
+                {
+                    @Describe(about)
+                    <div>@Totals(selection.Totals)</div>
+                }
+                @if (selection.Uncommitted is { } uncommitted)
+                {
+                    <BranchActivityUncommittedFiles Value="uncommitted" Script="Script" RepositoryId="selection.RepositoryId" Folder="@selection.Path" Version="@Report.OutlineVersion" />
+                }
+                <div class="branch-activity-panel__actions">
+                    @if (selection.CanOpen && !selection.IsOpen)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show untouched files</button>
+                    }
+                    @if (selection.IsOpen)
+                    {
+                        @if (selection.HasMore)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show more untouched files</button>
+                        }
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="@(() => Script.RunAsync("closeFolder", selection.RepositoryId, selection.Path))">Hide untouched files</button>
+                    }
+                    @if (selection.IsPinned)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="Back to where the map would put it" @onclick="@(() => Script.RunAsync("unpin"))">Release position</button>
+                    }
+                </div>
+                @if (_openProblem.Length > 0)
+                {
+                    <p class="branch-activity-panel__quiet" role="status">@_openProblem</p>
+                }
+                @if (selection.Kind == BranchActivityNodeKind.File)
+                {
+                    <BranchActivitySymbols ContextId="ContextId" RepositoryName="@selection.RepositoryName" Path="@selection.Path" Sha="@selection.Sha" IsLive="Report.IsAtNow" IsMoving="Report.Playback.IsPlaying && !Report.IsAtNow" />
+                }
+                <BranchActivityDetails Summary="Commits up to this moment" IsOpen="true">
+                    <BranchActivityRows TRow="BranchActivityCommit" Subject="@(selection.RepositoryId + "/" + selection.Path)" Version="@Report.OutlineVersion" Label="Commits that changed it, the newest first" EmptyText="No commit changed it up to this moment."
+                                        Load="(offset, count) => Script.HistoryAsync(selection.RepositoryId, selection.Path, offset, count)">
+                        <RowTemplate Context="change">
+                            <button type="button" class="branch-activity-panel__item @(change.IsCurrent ? "branch-activity-panel__item--current" : "")" aria-current="@(change.IsCurrent ? "true" : null)" @onclick="@(() => Script.RunAsync("goTo", change.RepositoryId, change.Sha))">
+                                <span class="branch-activity-panel__text"><span class="branch-activity-panel__name"><bdi>@change.Subject</bdi></span>@From(change.From)</span>
+                                <span class="branch-activity-panel__detail"><bdi>@change.Author</bdi></span>
+                                <code class="branch-activity-panel__sha">@BranchActivityText.Sha(change.Sha)</code>
+                                @if (change.Kind > 0)
+                                {
+                                    <BranchActivityLetter Kind="change.Kind" />
+                                }
+                            </button>
+                        </RowTemplate>
+                    </BranchActivityRows>
+                </BranchActivityDetails>
+            }
         </section>
     }
     else if (Report.Overview is { } overview)
@@ -144,6 +160,12 @@
         <section class="branch-activity-panel__section" aria-label="Overview">
             <h3 class="branch-activity-panel__title">@BranchActivityText.Count(Report.RepositoryCount, "repository", "repositories")</h3>
             <div>@Totals(overview.Totals)</div>
+            @if (overview.Uncommitted is { } uncommitted)
+            {
+                <BranchActivityUncommittedFiles Value="@(new(uncommitted.Count, "Known"))" HasList="@(uncommitted.Count > uncommitted.TooMany.Concat(uncommitted.Unknown).Sum(r => r.PendingCount ?? 0))" Script="Script" Version="@Report.OutlineVersion" />
+                @Names(uncommitted.TooMany.Select(r => (r.RepositoryId, r.Name, r.PendingCount)).ToList(), $"{BranchActivityText.Count(uncommitted.TooMany.Count, "repository has", "repositories have")} too many to list", "Repositories with too many uncommitted files to list")
+                @Names(uncommitted.Unknown.Select(r => (r.RepositoryId, r.Name, r.PendingCount)).ToList(), $"{BranchActivityText.Count(uncommitted.Unknown.Count, "repository", "repositories")} with an unknown status", "Repositories whose status is unknown")
+            }
             @foreach (var note in overview.Notes)
             {
                 <div class="branch-activity-panel__note" @key="note.RepositoryId">
@@ -168,7 +190,11 @@
             }
             @for (var net = 4; net < BranchActivityText.Nets.Count; net++)
             {
-                <li><BranchActivityLetter Net="net" HasWord="true" /> @BranchActivityText.Nets[net]</li>
+                <li><BranchActivityLetter Net="net" HasWord="true" /> @BranchActivityText.Nets[net]@(net == 5 ? ", \u00D7 on the map" : "")</li>
+            }
+            @if (Report.IsAtNow)
+            {
+                <li><BranchActivityUncommittedSign Value="@(new(1, "Known", "M"))" /> Not committed yet</li>
             }
         </ul>
         <p class="branch-activity-panel__quiet">A state compares with the start of the branch; in the list of files of a commit and in the list of commits of a file, the letters say what that commit did. On the map a file that was renamed, copied or changed its type has the color of its state. A line without an arrow leads to what is in a folder. A curve with an arrow is a dependency, or leads from where a file was renamed or copied. The brighter the glow, the more commits changed it.</p>
@@ -181,7 +207,7 @@
         @<text>
             @foreach (var net in Enumerable.Range(1, BranchActivityText.Nets.Count - 1).Where(n => n < totals.Count && totals[n] > 0))
             {
-                <span class="branch-activity-panel__total">@totals[net].ToString("N0", System.Globalization.CultureInfo.InvariantCulture) <BranchActivityWord Net="net" /></span>
+                <BranchActivityLetter Net="net" Count="totals[net]" />
             }
             @if (totals.Skip(1).All(n => n == 0))
             {
@@ -212,6 +238,14 @@
                 </BranchActivityDetails>
             }
         </text>;
+
+    /// <summary>What was done to a file that is not committed: the first letter of the word has the color that it has alone.</summary>
+    private static RenderFragment Word(BranchActivityUncommittedFile file)
+    {
+        var kind = file.IsConflicted ? BranchActivityText.Conflict : file.Kind;
+        var word = BranchActivityText.Uncommitted(kind);
+        return @<text><span class="@BranchActivityText.LetterOfUncommitted(kind).CssClass">@word[..1]</span>@word[1..]</text>;
+    }
 
     /// <summary>Where a file was before it was renamed or copied, below what it is now.</summary>
     private static RenderFragment From(string? path) =>

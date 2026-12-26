@@ -5,6 +5,32 @@ namespace GrayMoon.App.Tests;
 public sealed class WorkerConnectionTrackerTests
 {
     [Fact]
+    public void A_connection_that_takes_over_is_told_once_and_counts_also_when_the_state_stays_Online()
+    {
+        var tracker = new WorkerConnectionTracker("2.0.0");
+        var log = new List<string>();
+        tracker.OnStateChanged(state => log.Add(state.ToString()));
+        tracker.ConnectionReplaced += () => log.Add("replaced");
+        log.Clear();
+        List<string> Do(Action act)
+        {
+            log.Clear();
+            var before = tracker.ConnectionNumber;
+            act();
+            return [.. log, $"+{tracker.ConnectionNumber - before}"];
+        }
+
+        Assert.Equal(["Online", "+1"], Do(() => tracker.OnWorkerConnected("old")));
+        Assert.Equal(["+0"], Do(() => tracker.OnWorkerConnected("old")));
+        Assert.Equal(["replaced", "+1"], Do(() => tracker.OnWorkerConnected("new")));
+        Assert.Equal(["+0"], Do(() => tracker.OnWorkerDisconnected("old")));
+        Assert.Equal(["Offline", "+1"], Do(() => tracker.OnWorkerDisconnected("new")));
+        // The newer one can end first: commands go to the older one again.
+        Do(() => { tracker.OnWorkerConnected("a"); tracker.OnWorkerConnected("b"); });
+        Assert.Equal(["replaced", "+1"], Do(() => tracker.OnWorkerDisconnected("b")));
+    }
+
+    [Fact]
     public void BeginSelfUpdate_survives_disconnect_and_stale_reconnect_until_matching_version()
     {
         var tracker = new WorkerConnectionTracker("2.0.0");

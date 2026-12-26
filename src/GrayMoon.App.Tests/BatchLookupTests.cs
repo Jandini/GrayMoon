@@ -171,9 +171,11 @@ public sealed class BatchLookupTests
         services.AddSingleton<WorkspaceGitChangesWriteQueue>(new BatchLookupWriteQueue());
         services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
         await using var provider = services.BuildServiceProvider();
+        var pause = TestMonitoringPause.Create();
         var scanner = new GitChangesWorkspaceScanner(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            TestMonitoringPause.Create(),
+            pause,
+            new WorkspaceGitChangesListening(new GrayMoon.App.Services.Worker.WorkerConnectionTracker("1.0.0"), pause),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = limit }),
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 
@@ -264,7 +266,7 @@ public sealed class BatchLookupTests
             };
         }
 
-        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken)
+        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null)
             => throw new NotSupportedException();
 
         public Task<GitChangesFileTextResult> GetFileTextAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, CancellationToken cancellationToken)
@@ -302,9 +304,10 @@ public sealed class BatchLookupTests
         {
         }
 
-        public override bool Enqueue(GitChangesSnapshotNotification notification) => true;
+        public override bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default) => true;
 
-        public override Task EnqueueAndWaitAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default)
+        public override Task EnqueueAndWaitAsync(
+            GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default, ListeningPoint heardAt = default)
             => Task.CompletedTask;
     }
 }

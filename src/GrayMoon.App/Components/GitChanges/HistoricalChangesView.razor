@@ -2,8 +2,8 @@
 @using GrayMoon.Application.GitChanges
 @using GrayMoon.Common.Git
 @implements IAsyncDisposable
-@* The Changes view of commits. Everything it shows comes from IHistoricalChangesReadService, which can only read commits.
-   See HistoricalChangesIsolationConventionTests before adding a service, a callback or a shared component here. *@
+@* The read-only Changes view: of commits, from IHistoricalChangesReadService, and of the uncommitted files of one repository, from
+   IUncommittedChangesReadService. Both can only read. See HistoricalChangesIsolationConventionTests before adding a service, a callback or a shared component here. *@
 @if (HasStrips)
 {
     <div class="gm-strips">
@@ -51,20 +51,23 @@
     @* As wide as the panel of the map, and with the same line at the top: "Back" stands where "Review" was. *@
     <div class="graymoon-splitter__left git-changes-splitter__left branch-activity-side">
         <div class="branch-activity-panel__switches">
-            <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
-                                  FirstTitle="What the commit changed"
-                                  SecondTitle="@(Moment.IsWorkspaceMoment
-                                      ? "Everything that changed in all repositories from the start of the branch to this moment"
-                                      : "The Workspace was never in the state of this commit")"
-                                  IsSecond="@(Shown == HistoricalComparison.BranchToHere)" IsSecondDisabled="@(!Moment.IsWorkspaceMoment)"
-                                  IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
+            @if (!Moment.IsUncommitted)
+            {
+                <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
+                                      FirstTitle="What the commit changed"
+                                      SecondTitle="@(Moment.IsWorkspaceMoment
+                                          ? "Everything that changed in all repositories from the start of the branch to this moment"
+                                          : "The Workspace was never in the state of this commit")"
+                                      IsSecond="@(Shown == HistoricalComparison.BranchToHere)" IsSecondDisabled="@(!Moment.IsWorkspaceMoment)"
+                                      IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
+            }
             <span class="git-changes-tree__header-count">
                 @if (HasFiles)
                 {
                     <span>@(_shownFileCount < FileCount ? $"{_shownFileCount} of " : "")@FileCount @(FileCount == 1 ? "file" : "files")</span>
                 }
             </span>
-            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Back to Branch Activity" aria-label="Back to Branch Activity" @onclick="OnBackToActivity">Back</button>
+            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_expanded ? "Back" : "Back (Esc)")" aria-label="Back to Branch Activity" aria-keyshortcuts="@(_expanded ? null : "Escape")" @onclick="OnBackToActivity">Back</button>
         </div>
         @{ var showsEmptyTree = false; }
         @if (_isLoading)
@@ -113,6 +116,21 @@
     <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
 
     <div class="graymoon-splitter__right git-changes-splitter__right">
+        @if (Moment.IsUncommitted)
+        {
+            @* Always there and always as high: what it says must not move the text below. *@
+            <div class="git-changes-uncommitted">
+                <span class="text-truncate" role="status" title="@_news?.Text">@(_news?.Text ?? (_missed is null ? "Not committed yet." : null))</span>
+                @if (_news?.Sha is { } sha && FileOfTheNews is { } reviewed)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => OnReviewCommit.InvokeAsync(new(reviewed.RepositoryId, sha, _news.Path ?? reviewed.Path))">Show the commit</button>
+                }
+                @if (_news?.Refresh is { } refresh)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="RefreshAsync">@refresh</button>
+                }
+            </div>
+        }
         @if (_selected is null)
         {
             <div class="git-changes-diff-placeholder text-muted"><div>Select a file to view its diff</div></div>
@@ -138,7 +156,7 @@
         }
         else
         {
-            @if (_linked is null && _diff?.Note is { } note)
+            @if (_linked is null && Note is { } note)
             {
                 <Callout Severity="MessageSeverity.Info" Text="@note" Class="m-2" />
             }

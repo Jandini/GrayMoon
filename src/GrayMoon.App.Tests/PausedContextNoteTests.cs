@@ -162,6 +162,12 @@ public sealed class PausedContextNoteTests
         public IDisposable Pause(int workspaceId, int contextId) => throw new NotSupportedException();
 
         public bool IsPaused(int contextId) => false;
+
+        public long EndedPauses(int contextId) => 0;
+
+        public void Forget(int contextId)
+        {
+        }
     }
 
     private sealed class PausedScanner : IGitChangesWorkspaceScanner

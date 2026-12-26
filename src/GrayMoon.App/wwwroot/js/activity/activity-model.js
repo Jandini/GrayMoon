@@ -62,7 +62,7 @@
             loadedSteps: 0, // steps that can be shown: every event up to there has arrived
             position: 0, vector: new Int32Array(repoCount), revision: 0,
             interval: Math.max((options && options.checkpointInterval) || CHECKPOINT_INTERVAL, least), checkpoints: [],
-            side: new Map(), treeKind: new Map(), byPath: null, search: null, lineageEvents: null, problem: null,
+            side: new Map(), treeKind: new Map(), listed: new Map(), isListShown: true, byPath: null, shas: null, search: null, lineageEvents: null, problem: null,
             changes: null // what seek changed, one entry after the other, for whoever adds up; a new object means that everything may have changed
         };
         forgetChanges(model);
@@ -471,7 +471,7 @@
         const index = pathIndex(model);
         page.entries.forEach(function (entry) {
             const at = key(folder, entry.name);
-            if (index.has(at)) return;
+            if (index.has(at)) { if (index.get(at) >= model.rowEnd) model.treeKind.set(index.get(at), entry.kind); return; }
             const id = model.nodeCount;
             grow(model, id + 1);
             model.nodeCount++;
@@ -484,8 +484,231 @@
             index.set(at, id);
             added.push(id);
         });
-        if (added.length > 0) { model.search = null; model.revision++; }
+        if (added.length > 0) model.revision++;
         return added;
+    }
+
+    /**
+     * Nodes for files that no commit names, with the folders above them: `files` and `folders` are paths. What is there already is left alone. It needs all paths
+     * of the commits. Until `setListed` names it, such a node only holds a place: it is not found by a search (`isSilent`).
+     */
+    function addPaths(model, repositoryId, files, folders) {
+        const index = pathIndex(model), before = model.nodeCount, root = model.repoOfId.get(repositoryId);
+        function add(path, isFile) {
+            const names = path === '' ? [] : path.split('/');
+            let node = root;
+            names.forEach(function (name) {
+                const at = key(node, name);
+                let id = index.get(at);
+                if (id === undefined) {
+                    id = model.nodeCount;
+                    grow(model, id + 1);
+                    model.nodeCount++;
+                    model.parent[id] = node;
+                    model.repoOf[id] = root;
+                    model.name.push(name);
+                    link(model, id);
+                    index.set(at, id);
+                }
+                node = id;
+            });
+            if (isFile) model.isFile[node] = 1;
+        }
+        files.forEach(function (path) { add(path, true); });
+        (folders || []).forEach(function (path) { add(path, false); });
+        if (model.nodeCount > before) model.revision++;
+    }
+
+    /** The nodes of a repository that are uncommitted files: with the folders above them they are there for a person. */
+    function setListed(model, repositoryId, nodes) {
+        const listed = new Set();
+        nodes.forEach(function (node) { for (let id = node; id >= model.rowEnd && !listed.has(id); id = model.parent[id]) listed.add(id); });
+        model.listed.set(repositoryId, listed);
+    }
+
+    /** At an earlier moment the uncommitted files are not there. True when that changed what there is. */
+    function showListed(model, isShown) {
+        if (model.isListShown === isShown) return false;
+        model.isListShown = isShown;
+        return Array.from(model.listed.values()).some(function (listed) { return listed.size > 0; });
+    }
+
+    /** Not to be named: a place that is only kept, and at an earlier moment every file that no commit has. */
+    function isSilent(model, node) { return isUnlisted(model, node) || (!model.isListShown && node >= model.rowEnd && !model.treeKind.has(node)); }
+
+    /** Only a place: neither a commit nor the list of uncommitted files has it. */
+    function isUnlisted(model, node) {
+        if (node < model.rowEnd || model.treeKind.has(node)) return false;
+        const listed = model.listed.get(model.manifest.repositories[model.repoOf[node]].id);
+        return !listed || !listed.has(node);
+    }
+
+    /** The path that a file has after the steps before `end`, when it was renamed away: the node of its newest one. */
+    function newestOf(model, node, end) {
+        const last = end > 0 ? model.stepFirstEvent[end] : 0;
+        for (let from = 0; ;) {
+            let e = last - 1;
+            while (e >= from && model.eventNode[e] !== node && !(model.eventKind[e] === KIND.renamed && model.eventFrom[e] === node)) e--;
+            if (e < from || model.eventNode[e] === node) return node;
+            node = model.eventNode[e];
+            from = e + 1;
+        }
+    }
+
+    // Uncommitted files. The list of them and the history arrive on their own, in either order.
+
+    /** The commits of every repository, the oldest first. */
+    function shasOf(model) {
+        if (!model.shas) {
+            model.shas = model.manifest.repositories.map(function () { return []; });
+            for (let s = 0; s < model.stepCount; s++) model.shas[model.stepRepo[s]].push(model.stepSha[s]);
+        }
+        return model.shas;
+    }
+
+    /**
+     * How many commits of the repository are not newer than the one a list is about. All of them when the history does not have that one yet. One that was
+     * in the history before and is not any more was rewritten: then it is the commits that stayed.
+     */
+    function commitsBefore(model, r, headSha, previous) {
+        const info = model.manifest.repositories[r], shas = shasOf(model)[r], at = headSha === null ? -1 : shas.lastIndexOf(headSha);
+        if (at >= 0) return { count: at + 1, isKnown: true };
+        if (headSha === (info.tipSha || null)) return { count: shas.length, isKnown: true };
+        if (headSha !== null && headSha === info.anchorSha) return { count: 0, isKnown: true };
+        if (!previous || !previous.isKnown || previous.headSha !== headSha) return { count: shas.length, isKnown: false };
+        let same = 0;
+        while (same < previous.commits && same < shas.length && previous.shas[same] === shas[same]) same++;
+        return { count: same, isKnown: true };
+    }
+
+    /**
+     * The uncommitted files of a repository as they are shown, by path: { path, kind (A, M, D, R, C or T), from, isStaged, isChanged, isConflicted,
+     * node, isNew, isHeld }. `node` is that of the history, or -1 for a file that no commit here names: it needs a place of its own. `isNew`: it was never
+     * committed. `entry`: what activity-state.js keeps. `previous`: the last result for the same repository, or null.
+     * - A commit that is newer than the list has taken up what it touched: those files have no sign until the next list.
+     * - A file without a node that left the list was committed or thrown away. Which one, the history says: until it has the commit of the list (or will not
+     *   come), the file stays as it was (`isHeld`). Then it has a node, or it is in `gone`, once.
+     * When nothing is different the result is `previous` itself: most updates are about one repository of many.
+     */
+    function pendingFiles(model, repositoryId, entry, previous) {
+        const r = model.repoOfId.get(repositoryId), info = model.manifest.repositories[r], files = new Map(), gone = [], list = entry && entry.files, headSha = list ? entry.headSha : null;
+        if (previous && previous.model === model && previous.info === info && previous.list === list && previous.headSha === headSha && previous.gone.length === 0) return previous;
+        const before = commitsBefore(model, r, headSha, previous), touched = new Set();
+        function add(path, f, kind, from) {
+            const at = nodeAt(model, repositoryId, path), node = at < model.rowEnd ? at : -1;
+            if (node >= 0 && touched.has(node)) return;
+            files.set(path, {
+                path: path, kind: kind, from: from, isStaged: f.isStaged, isChanged: f.isChanged, isConflicted: f.isConflicted, stamp: f.stamp || null,
+                node: node, isNew: node < 0 && (kind === 'A' || kind === 'R' || kind === 'C'), isHeld: false
+            });
+        }
+        if (list) {
+            for (let s = model.stepCount - 1; s >= 0 && before.count < shasOf(model)[r].length; s--) {
+                if (model.stepRepo[s] !== r) continue;
+                if (model.stepSpine[s] <= before.count) break;
+                for (let e = model.stepFirstEvent[s]; e < model.stepFirstEvent[s] + model.stepEventCount[s]; e++) {
+                    touched.add(model.eventNode[e]);
+                    if (model.eventKind[e] === KIND.renamed) touched.add(model.eventFrom[e]);
+                }
+            }
+            list.forEach(function (f) {
+                add(f.path, f, f.kind, f.oldPath || null);
+                if (f.kind === 'R' && f.oldPath && !list.has(f.oldPath)) add(f.oldPath, { isStaged: true, isChanged: false, isConflicted: false }, 'D', null);
+            });
+        }
+        const isSettled = !list || info.state === 'Failed' || info.state === 'Deferred' || (info.state === 'Ready' && headSha === (info.tipSha || null));
+        if (previous) previous.files.forEach(function (f, path) {
+            if (f.node >= 0 || files.has(path)) return;
+            const at = nodeAt(model, repositoryId, path);
+            if (at >= 0 && at < model.rowEnd) return;
+            if (isSettled) gone.push(path); else files.set(path, Object.assign({}, f, { isHeld: true }));
+        });
+        return { model: model, info: info, list: list, files: files, gone: gone, headSha: headSha, isKnown: before.isKnown, commits: before.count, shas: shasOf(model)[r] };
+    }
+
+    // The walk from file to file.
+
+    /** The order of siblings in a tree: folders before files, then by name. */
+    function compareSiblings(model, a, b) { return model.isFile[a] - model.isFile[b] || (model.name[a] < model.name[b] ? -1 : model.name[a] > model.name[b] ? 1 : a - b); }
+
+    /** The files that a commit changed, each once and a renamed one at its new path, in the order of the tree. */
+    function stepFiles(model, step) {
+        if (model.walk && model.walk.step === step && model.walk.steps === model.loadedSteps) return model.walk.files;
+        const first = model.stepFirstEvent[step], changed = new Set(model.eventNode.slice(first, first + model.stepEventCount[step])), files = [], inside = new Map(), roots = [];
+        changed.forEach(place);
+        roots.forEach(list);
+        function place(node) {
+            if (inside.has(node)) return;
+            const above = model.parent[node];
+            inside.set(node, []);
+            if (above < 0) { roots.push(node); return; }
+            place(above);
+            inside.get(above).push(node);
+        }
+        function list(node) {
+            if (changed.has(node)) files.push(node);
+            inside.get(node).sort(function (a, b) { return compareSiblings(model, a, b); }).forEach(list);
+        }
+        model.walk = { step: step, steps: model.loadedSteps, files: files };
+        return files;
+    }
+
+    /**
+     * Where Next (way 1) and Previous (way -1) lead: { step, node } for a file of a commit, { uncommitted: i } for one of those that are not committed, null at
+     * an end. The commits come one after the other and those without files are left out; after the last one come the uncommitted files.
+     *   uncommitted  { count, at, isIn }: isIn says that the walk is in their list and not at a commit. at: its place there, a half before the place of one that
+     *                went away. It is kept while the walk goes through a commit, and null when it never was there.
+     */
+    function walk(model, position, selected, way, uncommitted) {
+        if (uncommitted.isIn) {
+            const next = Math.ceil(uncommitted.at) - 1;
+            return way > 0 ? nextUncommitted(uncommitted) : next >= 0 ? { uncommitted: next } : fileOf(model.stepCount - 1);
+        }
+        const files = position > 0 ? stepFiles(model, position - 1) : [], at = files.indexOf(selected);
+        if (files.length > 0 && at < 0) return { step: position - 1, node: files[way > 0 ? 0 : files.length - 1] };
+        if (at + way >= 0 && at + way < files.length) return { step: position - 1, node: files[at + way] };
+        return fileOf(position - 1 + way) || (way > 0 ? nextUncommitted(uncommitted) : null);
+
+        /** The first file of the next commit that has files, or the last file of one before. */
+        function fileOf(from) {
+            for (let s = from; s >= 0 && s < model.stepCount; s += way) {
+                if (model.stepEventCount[s] === 0) continue;
+                const there = stepFiles(model, s);
+                return { step: s, node: there[way > 0 ? 0 : there.length - 1] };
+            }
+            return null;
+        }
+    }
+
+    /** The next one in the list of uncommitted files, the first one at the start of it, or null after the last one. */
+    function nextUncommitted(uncommitted) {
+        const next = uncommitted.at === null ? 0 : Math.floor(uncommitted.at) + 1;
+        return next < uncommitted.count ? { uncommitted: next } : null;
+    }
+
+    /**
+     * Whether walk leads anywhere, for the buttons: after each step of a replay too, so no commit is put in order unless it is about its first or last file.
+     */
+    function canWalk(model, position, selected, way, uncommitted) {
+        if (way > 0 && nextUncommitted(uncommitted)) return true;
+        if (uncommitted.isIn) return way < 0 && (Math.ceil(uncommitted.at) >= 1 || hasFiles(model.stepCount - 1));
+        if (hasFiles(position - 1 + way)) return true;
+        if (position === 0 || model.stepEventCount[position - 1] === 0) return false;
+        if (!isInStep(model, position - 1, selected)) return true;
+        const files = stepFiles(model, position - 1);
+        return files[way > 0 ? files.length - 1 : 0] !== selected;
+
+        function hasFiles(from) {
+            for (let s = from; s >= 0 && s < model.stepCount; s += way) if (model.stepEventCount[s] > 0) return true;
+            return false;
+        }
+    }
+
+    /** The commit of the step changed the file. */
+    function isInStep(model, step, node) {
+        if (step < 0 || node < 0) return false;
+        const first = model.stepFirstEvent[step];
+        return model.eventNode.subarray(first, first + model.stepEventCount[step]).includes(node);
     }
 
     function grow(model, count) {
@@ -501,20 +724,22 @@
 
     // Search.
 
+    /** The texts that are searched. New nodes are added to them; what a person can find of all that is asked by each search. */
     function searchIndex(model) {
-        if (model.search) return model.search;
-        const paths = new Array(model.nodeCount), nameAt = new Int32Array(model.nodeCount);
-        for (let id = 0; id < model.nodeCount; id++) {
+        const index = model.search || (model.search = { paths: [], nameAt: [], authors: null, commits: null, steps: -1 }), paths = index.paths;
+        for (let id = paths.length; id < model.nodeCount; id++) {
             const parent = model.parent[id], before = parent < 0 ? '' : paths[parent] + '/';
-            nameAt[id] = before.length;
-            paths[id] = before + model.name[id].toLowerCase();
+            index.nameAt.push(before.length);
+            paths.push(before + model.name[id].toLowerCase());
         }
-        const authors = model.authors.map(function (name) { return name.toLowerCase(); });
-        const commits = model.stepSubject.map(function (subject, step) {
+        if (index.steps === model.loadedSteps) return index;
+        const authors = index.authors = model.authors.map(function (name) { return name.toLowerCase(); });
+        index.commits = model.stepSubject.map(function (subject, step) {
             const own = subject.toLowerCase();
             return { own: own, all: own + '\n' + (authors[model.stepAuthor[step]] || '') + '\n' + paths[model.stepRepo[step]] };
         });
-        return model.search = { paths: paths, nameAt: nameAt, authors: authors, commits: commits, steps: model.loadedSteps };
+        index.steps = model.loadedSteps;
+        return index;
     }
 
     /**
@@ -524,9 +749,9 @@
      */
     function search(model, text, limit) {
         const terms = text.toLowerCase().split(/\s+/).filter(function (t) { return t !== ''; });
-        const result = { total: 0, nodes: [], items: [] };
+        // steps: every commit that was found, by itself or by its author; items has only the first ones.
+        const result = { total: 0, nodes: [], steps: [], items: [] };
         if (terms.length === 0) return result;
-        if (model.search && model.search.steps !== model.loadedSteps) model.search = null;
         const index = searchIndex(model), found = { repository: [], folder: [], file: [], commit: [], author: [] };
         for (let id = 0; id < model.nodeCount; id++) {
             const path = index.paths[id], start = index.nameAt[id];
@@ -536,7 +761,7 @@
                 all = last >= 0;
                 own = own || last + terms[t].length > start;
             }
-            if (!all || !own) continue;
+            if (!all || !own || isSilent(model, id)) continue;
             const name = path.slice(start), rank = name === terms[terms.length - 1] ? 0 : name.startsWith(terms[terms.length - 1]) ? 1 : 2;
             const kind = id < model.repoCount ? 'repository' : model.isFile[id] ? 'file' : 'folder';
             result.nodes.push(id);
@@ -556,6 +781,8 @@
         index.authors.forEach(function (name, a) {
             if (terms.every(function (t) { return name.indexOf(t) >= 0; })) found.author.push({ kind: 'author', rank: name.startsWith(terms[0]) ? 0 : 1, node: -1, repository: -1, step: -1, author: a });
         });
+        const byAuthor = new Set(found.author.map(function (item) { return item.author; })), own = new Set(found.commit.map(function (item) { return item.step; }));
+        for (let s = 0; s < model.loadedSteps; s++) if (own.has(s) || byAuthor.has(model.stepAuthor[s])) result.steps.push(s);
         ['repository', 'folder', 'file', 'commit', 'author'].forEach(function (kind) {
             result.total += found[kind].length;
             [0, 1, 2].forEach(function (rank) {
@@ -566,9 +793,9 @@
     }
 
     activity.model = {
-        create: create, addPathPage: addPathPage, addChunk: addChunk, addSideCommits: addSideCommits, addTreePage: addTreePage,
+        create: create, addPathPage: addPathPage, addChunk: addChunk, addSideCommits: addSideCommits, addTreePage: addTreePage, pendingFiles: pendingFiles, newestOf: newestOf, addPaths: addPaths, setListed: setListed, showListed: showListed, isUnlisted: isUnlisted, isSilent: isSilent,
         isComplete: isComplete, pathsReady: pathsReady, problem: problem, seek: seek, intensity: intensity, groupIntensity: groupIntensity, touchedIn: touchedIn, mainChange: mainChange,
-        pathOf: pathOf, nodeAt: nodeAt, mapNodes: mapNodes, mapNodesInSteps: mapNodesInSteps, indexPathsInSteps: indexPathsInSteps, mapPosition: mapPosition, fileHistory: fileHistory, sideCommits: sideCommits, search: search,
+        pathOf: pathOf, nodeAt: nodeAt, mapNodes: mapNodes, mapNodesInSteps: mapNodesInSteps, indexPathsInSteps: indexPathsInSteps, mapPosition: mapPosition, fileHistory: fileHistory, sideCommits: sideCommits, search: search, compareSiblings: compareSiblings, stepFiles: stepFiles, walk: walk, canWalk: canWalk, isInStep: isInStep,
         KIND: KIND, NET: NET, NETS: NETS, SIGNS: SIGNS
     };
 })();

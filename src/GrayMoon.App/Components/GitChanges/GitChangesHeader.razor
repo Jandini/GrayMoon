@@ -98,7 +98,7 @@
             @* A review belongs to Activity: there too the button leads to the working changes. *@
             <GitChangesModeToggle IsActivityShown="@(ShownView != ChangesPageView.Working)"
                                   UnseenCommits="UnseenCommits"
-                                  HasUncommittedChanges="HasUncommittedChanges"
+                                  UncommittedFiles="UncommittedFiles"
                                   IsDisabled="@(SelectedContextId is null)"
                                   OnToggle="@(ShownView == ChangesPageView.Historical ? OnWorkingChanges : OnToggleActivity)" />
             <button type="button"
@@ -110,22 +110,25 @@
                 <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
             </button>
         </WorkspaceContextBar>
-        @if (ShownView == ChangesPageView.Historical || (ShownView == ChangesPageView.Working && HasChanges))
+        @if (ShownView != ChangesPageView.Working || HasChanges)
         {
+            @* On the map a button at the end of the way is not disabled, only marked so: disabled, it would lose the focus. *@
             <button type="button"
-                    class="btn btn-outline-secondary"
-                    title="Next change"
-                    aria-label="Next change"
-                    disabled="@IsChangeNavDisabled"
-                    @onclick="() => OnNextChange.InvokeAsync()">
+                    class="btn btn-outline-secondary @(IsActivityShown && IsNextDisabled ? "disabled" : "")"
+                    title="@(IsActivityShown ? "Next file (Alt+Down)" : "Next change")"
+                    aria-label="@(IsActivityShown ? "Next file" : "Next change")"
+                    disabled="@(IsNextDisabled && !IsActivityShown)"
+                    aria-disabled="@(IsNextDisabled && IsActivityShown ? "true" : null)"
+                    @onclick="() => IsActivityShown && IsNextDisabled ? Task.CompletedTask : OnNextChange.InvokeAsync()">
                 <i class="bi bi-chevron-down" aria-hidden="true"></i>
             </button>
             <button type="button"
-                    class="btn btn-outline-secondary"
-                    title="Previous change"
-                    aria-label="Previous change"
-                    disabled="@IsChangeNavDisabled"
-                    @onclick="() => OnPreviousChange.InvokeAsync()">
+                    class="btn btn-outline-secondary @(IsActivityShown && IsPreviousDisabled ? "disabled" : "")"
+                    title="@(IsActivityShown ? "Previous file (Alt+Up)" : "Previous change")"
+                    aria-label="@(IsActivityShown ? "Previous file" : "Previous change")"
+                    disabled="@(IsPreviousDisabled && !IsActivityShown)"
+                    aria-disabled="@(IsPreviousDisabled && IsActivityShown ? "true" : null)"
+                    @onclick="() => IsActivityShown && IsPreviousDisabled ? Task.CompletedTask : OnPreviousChange.InvokeAsync()">
                 <i class="bi bi-chevron-up" aria-hidden="true"></i>
             </button>
         }
@@ -142,7 +145,8 @@
 
     [Parameter] public ChangesPageView ShownView { get; set; } = ChangesPageView.Working;
     [Parameter] public int UnseenCommits { get; set; }
-    [Parameter] public bool HasUncommittedChanges { get; set; }
+    /// <summary>How many files are changed and not committed; null when that is not known of every repository.</summary>
+    [Parameter] public int? UncommittedFiles { get; set; }
     [Parameter] public EventCallback OnToggleActivity { get; set; }
 
     /// <summary>The commit that is reviewed. The summary then counts what <see cref="MomentSummary"/> says, and names the commit.</summary>
@@ -181,7 +185,8 @@
     [Parameter] public EventCallback OnRefresh { get; set; }
     [Parameter] public EventCallback OnPreviousChange { get; set; }
     [Parameter] public EventCallback OnNextChange { get; set; }
-    [Parameter] public bool IsChangeNavDisabled { get; set; }
+    [Parameter] public bool IsNextDisabled { get; set; }
+    [Parameter] public bool IsPreviousDisabled { get; set; }
 
     /// <summary>True while a background Git Changes rescan (warm-up or manual Refresh) is running: disables the
     /// Refresh button so it doesn't just relaunch an in-flight scan. Not in Activity, where Refresh checks the histories too.</summary>

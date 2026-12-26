@@ -141,7 +141,7 @@ public sealed class ChangesPageContextTests
             Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "", ModifiedContent = "text" },
         });
         await page.ScanAsync(files: [ChangesPageFixture.Changed("one.cs"), ChangesPageFixture.Changed("two.cs")]);
-        await page.OpenAsync();
+        await page.OpenListAsync();
         await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.cs"), "the files");
         var reading = SelectAsync("one.cs");
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the first file is read");
@@ -189,7 +189,7 @@ public sealed class ChangesPageContextTests
             Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "", ModifiedContent = "text of " + args[4] },
         });
         await page.ScanAsync(files: [ChangesPageFixture.Changed("one.md"), ChangesPageFixture.Changed("two.md")]);
-        await page.OpenAsync();
+        await page.OpenListAsync();
         await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
         await SelectAsync("one.md");
         await page.UntilAsync(() => Shown().Contains("one.md"), "the first document");
@@ -336,7 +336,7 @@ public sealed class ChangesPageContextTests
 
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 2, "the difference in the Workspace");
         Assert.Equal("src/a.cs", page.Worker.Named("GetDiffAsync")[1][4]);
-        Assert.True(page.Get<WorkspaceGitChangesSelectionMemory>().TryGet(page.Ctx.WorkspaceId, out var remembered));
+        Assert.True(page.Get<WorkspaceGitChangesSelectionMemory>().TryGet(page.Ctx.WorkspaceId, page.Workspace, out var remembered));
         Assert.Equal("src/a.cs", remembered.FilePath);
     }
 
@@ -548,7 +548,7 @@ public sealed class ChangesPageContextTests
 
         await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == to, "its files");
         Assert.Equal((pages, to, reads + 1), (page.Pages, Shown(page), ReadsOf(to)));
-        Assert.Equal(ChangesPageView.Activity, page.Field<ChangesPageMode>("_mode").View);
+        Assert.Equal(ChangesPageView.Working, page.Field<ChangesPageMode>("_mode").View);
 
         // Back.
         await page.FollowAddressAsync(from == feature ? $"/workspaces/1/changes?context={feature.Value}" : "/workspaces/1/changes");

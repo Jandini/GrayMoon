@@ -71,6 +71,7 @@ public static partial class Migrations
         (36, "Remove the Workspace agent skills switch", dbContext => MigrateRemovedAgentSkillsSwitchAsync(dbContext)),
         (37, "Work authorizations", dbContext => MigrateWorkAuthorizationsAsync(dbContext)),
         (38, "Branch history", dbContext => MigrateBranchHistoryAsync(dbContext)),
+        (39, "Git Changes file stamps and content version", dbContext => MigrateGitChangesFileStampsAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -117,6 +118,8 @@ public static partial class Migrations
             // Strict step 16 loads links through EF, whose model has the shared and local read only columns; strict
             // step 34 repeats this idempotently. The reference columns above exist by now, so the backfill reads them.
             await MigrateLocalSettingsProjectionAsync(dbContext, logger);
+            // Strict step 16 copies Git Changes rows through EF, whose model has these columns; strict step 39 repeats it idempotently.
+            await MigrateGitChangesFileStampsAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

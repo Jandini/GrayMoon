@@ -11,8 +11,20 @@ namespace GrayMoon.App.Services.GitChanges;
 /// commit and path before the two are compared: an image that was replaced under the same name is a difference, and a
 /// deleted one is shown as it was. Nothing in the result makes the browser load anything.
 /// </summary>
-public sealed class HistoricalMarkdownRenderer(IHistoricalChangesReadService reader, MarkdownProseDiffService prose)
+public sealed class HistoricalMarkdownRenderer
 {
+    private readonly IReviewSource reader;
+    private readonly MarkdownProseDiffService prose;
+
+    public HistoricalMarkdownRenderer(IHistoricalChangesReadService reader, MarkdownProseDiffService prose) : this(prose, reader)
+    {
+    }
+
+    private HistoricalMarkdownRenderer(MarkdownProseDiffService prose, IReviewSource reader) => (this.prose, this.reader) = (prose, reader);
+
+    /// <summary>One of its own that takes the images from there, and only from there. The links it marks are its own too.</summary>
+    public HistoricalMarkdownRenderer ReadingFrom(IReviewSource source) => new(prose, source);
+
     /// <summary>
     /// Part of what this renderer writes into a document, so that a document can neither choose the side of a link nor name an
     /// image as the renderer does. Two, because the mark of a link is in the page for all to see.

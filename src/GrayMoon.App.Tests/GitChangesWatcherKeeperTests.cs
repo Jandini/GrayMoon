@@ -170,6 +170,81 @@ public sealed class GitChangesWatcherKeeperTests
         Assert.Equal(2, rig.Audit.Requests.Count);
     }
 
+    /// <summary>
+    /// A restarted Worker connects before its old connection has closed. The state is Online all the time, and the new Worker
+    /// watches nothing until somebody asks it to.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "w")]
+    [InlineData(true, "w")]
+    [InlineData(false, "new")]
+    [InlineData(true, "new")]
+    public async Task A_Worker_that_connects_before_the_old_connection_closes_watches_and_scans_every_context(bool isDuringTheFirstRun, string endsFirst)
+    {
+        var rig = new KeeperRig(new FakeContextCatalog().With(1, 10).With(1, 11));
+        using var lease = rig.Activity.Subscribe(1);
+        var first = new TaskCompletionSource();
+        if (!isDuringTheFirstRun)
+            first.SetResult();
+        rig.Ensurer.Handler = async (_, _, _) =>
+        {
+            await first.Task;
+            return KeeperRig.Ok("a");
+        };
+        await rig.Keeper.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => rig.Ensurer.Calls.Count == 2);
+        if (!isDuringTheFirstRun)
+            await rig.Keeper.WhenReconnectIdleAsync();
+
+        rig.Tracker.OnWorkerConnected("new");
+        rig.Tracker.OnWorkerDisconnected(endsFirst);
+        first.TrySetResult();
+        await Wait.UntilAsync(() => rig.Clock.NextTimerDelay == GitChangesWatcherKeeper.ReconnectCoalesceWindow);
+        rig.Clock.Advance(GitChangesWatcherKeeper.ReconnectCoalesceWindow);
+        await rig.Keeper.WhenReconnectIdleAsync();
+
+        Assert.Equal([10, 10, 11, 11], rig.Ensurer.Calls.Select(c => c.ContextId).Order());
+        Assert.Equal([10, 10, 11, 11], rig.Audit.Requests.Select(r => r.ContextId).Order());
+        Assert.All(rig.Audit.Requests, r => Assert.Equal(GitChangesAuditReason.WorkerOnline, r.Reason));
+        await rig.Keeper.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>A Worker that starts again and again: a run for every moment of it, and one for the connection that stays.</summary>
+    [Fact]
+    public async Task Connections_that_follow_each_other_quickly_get_runs_with_a_distance_and_the_last_one_gets_its_own()
+    {
+        var rig = new KeeperRig(new FakeContextCatalog().With(1, 10));
+        using var lease = rig.Activity.Subscribe(1);
+        var connections = new List<long>();
+        rig.Ensurer.Handler = (_, _, _) =>
+        {
+            lock (connections)
+                connections.Add(rig.Tracker.ConnectionNumber);
+            return Task.FromResult(KeeperRig.Ok("a"));
+        };
+        await rig.Keeper.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => connections.Count == 1);
+        await rig.Keeper.WhenReconnectIdleAsync();
+        rig.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        for (var second = 0; second < 12; second++)
+        {
+            rig.Tracker.OnWorkerConnected($"c{second}");
+            rig.Tracker.OnWorkerDisconnected(second == 0 ? "w" : $"c{second - 1}");
+            await Wait.UntilAsync(() => rig.Keeper.WhenReconnectIdleAsync().IsCompleted
+                || rig.Clock.NextTimerDelay <= GitChangesWatcherKeeper.ReconnectCoalesceWindow);
+            rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        rig.Clock.Advance(GitChangesWatcherKeeper.ReconnectCoalesceWindow);
+        await rig.Keeper.WhenReconnectIdleAsync();
+
+        // One for the start, then after 0, 5, 10 and 15 seconds.
+        Assert.Equal(5, connections.Count);
+        Assert.Equal(rig.Tracker.ConnectionNumber, connections[^1]);
+        await rig.Keeper.StopAsync(CancellationToken.None);
+    }
+
     [Fact]
     public async Task A_changed_Worker_instance_requests_an_audit_even_without_an_Online_event()
     {

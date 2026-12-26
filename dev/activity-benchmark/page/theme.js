@@ -37,7 +37,8 @@
             glyphColor: rgba(background, 1),
             edges: [{ color: rgba(border, 1), width: 1.2 }, { color: rgba(border, 1), width: 0.8 }, { color: rgba(token('--info'), 1), width: 1.3, arrow: 7 }],
             rings: [{ color: rgba(token('--warning'), 1), width: 2 }],
-            pulses: changes.concat([token('--info')]).map(function (c) { return { color: rgba(c, 1), width: 2 }; }),
+            pulses: changes.concat([token('--info'), text]) // as in the App: renamed, saved
+                .map(function (c) { return { color: rgba(c, 1), width: 2 }; }),
             labels: [{ color: rgba(text, 1), size: 13, weight: 600 }, { color: rgba(quiet, 1), size: 11, weight: 400 }, { color: rgba(token('--info'), 1), size: 13, weight: 600 }],
             labelPlate: rgba(background, 0.72)
         };

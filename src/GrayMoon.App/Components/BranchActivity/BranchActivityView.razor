@@ -58,17 +58,17 @@
             @if (_script is not null && IsOpen && _report.IsInspectorOpen)
             {
                 <div class="branch-activity-panel__switches">
-                    <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" />
+                    <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="KeepPanelAsync" />
                     @if (_showsOutline)
                     {
-                        <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" />
+                        <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="KeepPanelAsync" />
                     }
                     <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
                 </div>
                 <div class="branch-activity-panel__content gm-thin-scrollbar">
                     @if (_showsOutline)
                     {
-                        <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" />
+                        <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Search="_report.Search" />
                     }
                     else
                     {

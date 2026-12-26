@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Services.Documents;
 
 /// <summary>One visible line of the documents tree.</summary>
+/// <param name="IsRepository">The folder of a repository, or a line that such a folder is joined into.</param>
 public sealed record DocumentTreeRow(
     string Key,
     bool IsFolder,
@@ -9,7 +10,8 @@ public sealed record DocumentTreeRow(
     string Path,
     bool IsExpanded,
     int DocumentCount,
-    DocumentRow? Document);
+    DocumentRow? Document,
+    bool IsRepository = false);
 
 /// <summary>
 /// The folders that lead to a document, built in memory from the grid rows. Folders come before files, both by
@@ -46,6 +48,8 @@ public sealed class DocumentTree
                         node.Folders.Add(name, child);
                     }
 
+                    // The repository owns the file, so its folder is the one on the way that is as deep.
+                    child.IsRepository |= row.Repository?.RelativePrefix.Length == end;
                     child.DocumentCount++;
                     node = child;
                     start = end + 1;
@@ -118,14 +122,16 @@ public sealed class DocumentTree
                 // Join a chain of folders that hold nothing but the next folder.
                 var last = folder;
                 var label = folder.Name;
+                var isRepository = folder.IsRepository;
                 while (last.Files is null && last.SortedFolders is { Count: 1 } only)
                 {
                     last = only[0];
                     label = $"{label}/{last.Name}";
+                    isRepository |= last.IsRepository;
                 }
 
                 var isExpanded = expanded.Contains(last.Path);
-                rows.Add(new DocumentTreeRow($"d:{last.Path}", true, depth, label, last.Path, isExpanded, last.DocumentCount, null));
+                rows.Add(new DocumentTreeRow($"d:{last.Path}", true, depth, label, last.Path, isExpanded, last.DocumentCount, null, isRepository));
                 if (isExpanded)
                     Append(last, depth + 1, expanded, rows);
             }
@@ -145,6 +151,7 @@ public sealed class DocumentTree
         public string Name { get; } = name;
         public string Path { get; } = path;
         public int DocumentCount { get; set; }
+        public bool IsRepository { get; set; }
         public Dictionary<string, Node>? Folders { get; set; }
         public List<Node>? SortedFolders { get; private set; }
         public List<DocumentRow>? Files { get; set; }

@@ -148,9 +148,11 @@ public class SqlitePerformanceTests
         services.AddScoped<GitChangesSnapshotPushHandler>(_ => throw new InvalidOperationException("request path resolved the snapshot handler"));
         services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
         await using var provider = services.BuildServiceProvider();
+        var pause = TestMonitoringPause.Create();
         var scanner = new GitChangesWorkspaceScanner(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            TestMonitoringPause.Create(),
+            pause,
+            new WorkspaceGitChangesListening(new GrayMoon.App.Services.Worker.WorkerConnectionTracker("1.0.0"), pause),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = 2 }),
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 
@@ -445,13 +447,14 @@ public class SqlitePerformanceTests
         {
         }
 
-        public override bool Enqueue(GitChangesSnapshotNotification notification)
+        public override bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default)
         {
             EnqueueCalls++;
             return true;
         }
 
-        public override Task EnqueueAndWaitAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default)
+        public override Task EnqueueAndWaitAsync(
+            GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default, ListeningPoint heardAt = default)
         {
             WaitCalls++;
             return Task.CompletedTask;
@@ -495,7 +498,7 @@ public class SqlitePerformanceTests
                 },
             });
 
-        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken)
+        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null)
             => throw new NotSupportedException();
 
         public Task<GitChangesFileTextResult> GetFileTextAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, CancellationToken cancellationToken)

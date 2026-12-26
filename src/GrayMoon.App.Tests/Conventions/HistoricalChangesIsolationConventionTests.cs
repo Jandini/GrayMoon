@@ -10,7 +10,8 @@ namespace GrayMoon.App.Tests.Conventions;
 /// <summary>
 /// The historical Changes view can only read commits (branch-activity, BA-10). It is kept so by what it can reach, not by
 /// the buttons it leaves out: these tests fail when someone gives it a service, a Worker command or a callback that can
-/// change a repository or read the working tree.
+/// change a repository or read the working tree. The review of uncommitted files (BA-26) is the same view over one more service,
+/// which reads the working tree and can do nothing else.
 /// </summary>
 public sealed class HistoricalChangesIsolationConventionTests
 {
@@ -33,7 +34,7 @@ public sealed class HistoricalChangesIsolationConventionTests
 
     /// <summary>What may be injected into the view: the reads, the preview, and services that only show something.</summary>
     private static readonly string[] AllowedServices =
-        ["HistoricalMarkdownRenderer", "IHistoricalChangesReadService", "IJSRuntime", "ILogger`1", "IToastService", "WorkerNoticeService"];
+        ["HistoricalMarkdownRenderer", "IHistoricalChangesReadService", "IJSRuntime", "ILogger`1", "IToastService", "IUncommittedChangesReadService", "WorkerNoticeService"];
 
     private static readonly string[] AllowedCommands = ["CompareGitRevisions", "GetGitRevisionFile", "GetGitRevisionFileDiff"];
 
@@ -98,14 +99,36 @@ public sealed class HistoricalChangesIsolationConventionTests
     {
         Assert.Equal(["IHistoricalChangesReadService", "MarkdownProseDiffService"], Dependencies<HistoricalMarkdownRenderer>());
         Assert.Empty(Dependencies<MarkdownProseDiffService>());
-        Assert.Equal(["IHistoricalChangesReadService", "HistoricalMoment", "HistoricalSide"], Dependencies<RevisionAssetSource>());
+        Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalSide"], Dependencies<RevisionAssetSource>());
         Assert.Equal(["BranchActivityProjectionStore", "IDbContextFactory`1", "GitRevisionWorkerClient", "RevisionComparisonCache"], Dependencies<HistoricalChangesReadService>());
         // A new member of the contract is a new thing a person can do from history: decide here that it only reads.
         Assert.Equal(
-            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenSideCommitAsync", "OpenStepAsync"],
-            typeof(IHistoricalChangesReadService).GetMethods().Select(m => m.Name).Order(StringComparer.Ordinal));
+            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStepAsync"],
+            Members<IHistoricalChangesReadService>());
+    }
 
-        static string[] Dependencies<T>() => Assert.Single(typeof(T).GetConstructors()).GetParameters().Select(p => p.ParameterType.Name).ToArray();
+    private static string[] Dependencies<T>() => Assert.Single(typeof(T).GetConstructors()).GetParameters().Select(p => p.ParameterType.Name).ToArray();
+
+    private static string[] Members<T>() => typeof(T).GetInterfaces().Append(typeof(T)).SelectMany(t => t.GetMethods()).Select(m => m.Name).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>Nothing in the review of uncommitted files can stage, unstage, discard or commit: all it can ask for is in these lists.</summary>
+    [Fact]
+    public void The_review_of_uncommitted_files_is_built_from_reads_only()
+    {
+        Assert.Equal(["FindEndAsync", "GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "OpenAsync"], Members<IUncommittedChangesReadService>());
+        Assert.Equal(
+            ["BranchActivityProjectionStore", "PendingFilesReader", "IDbContextFactory`1", "IWorkspaceBranchActivityOperations", "IHistoricalChangesReadService"],
+            Dependencies<UncommittedChangesReadService>());
+        Assert.Equal(["EnsureWatchedAsync", "GetPendingDiffAsync", "GetPendingFileAsync", "RequestRefreshAsync"], Members<GrayMoon.Application.BranchActivity.IWorkspaceBranchActivityOperations>());
+        Assert.Empty(Violations(Read("Services/GitChanges/UncommittedChangesReadService.cs").Replace("IWorkspaceBranchActivityOperations", "")));
+
+        // The facade has a client that can do more: these are the only two questions it asks the Worker.
+        var facade = Read("Services/Application/WorkspaceBranchActivityOperations.cs");
+        Assert.Equal(["GetDiffAsync"], Regex.Matches(facade, @"\bchanges\.(\w+)").Select(m => m.Groups[1].Value));
+        Assert.Equal(["GetFileContents"], Regex.Matches(facade, @"SendCommandAsync\(\s*""(\w+)""").Select(m => m.Groups[1].Value));
+        Assert.Single(Regex.Matches(facade, "SendCommandAsync"));
+        Assert.Contains("GitDiffComparison.WorkingTree", facade);
+        Assert.Contains("insideRepositoryOnly = true", facade);
     }
 
     [Fact]

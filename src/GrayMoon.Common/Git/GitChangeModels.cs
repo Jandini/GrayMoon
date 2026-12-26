@@ -14,6 +14,12 @@ public enum GitChangeKind
     Untracked,
 }
 
+/// <summary>
+/// What the file system says about a changed file. Another stamp for the same path means that the file was saved again,
+/// which <c>git status</c> does not show. A tool that writes the same bytes again counts as a save.
+/// </summary>
+public sealed record GitFileStamp(long WriteTicks, long Length);
+
 /// <summary>A single changed path from a git status scan. May carry both an index and a worktree change.</summary>
 public sealed record GitChangeEntry
 {
@@ -26,6 +32,12 @@ public sealed record GitChangeEntry
     public bool IsTracked { get; init; } = true;
     public bool IsConflicted { get; init; }
     public bool IsSubmodule { get; init; }
+
+    /// <summary>
+    /// Null when it is not known: no file on disk, a submodule or a folder, a scan of more than <see cref="GitChangePaths.MostListed"/>
+    /// paths, or a Worker that does not send it.
+    /// </summary>
+    public GitFileStamp? Stamp { get; init; }
 
     public bool IsStaged => IndexChange != GitChangeKind.None;
     public bool IsChanged => WorktreeChange != GitChangeKind.None;
@@ -84,6 +96,9 @@ public enum GitDiffComparison
 
     /// <summary>One commit -&gt; another commit. Never the index or the working tree.</summary>
     Revision,
+
+    /// <summary>The last commit -&gt; the file in the folder, whatever of it is staged.</summary>
+    WorkingTree,
 }
 
 /// <summary>Special-case content state a diff viewer must render without attempting a normal text diff.</summary>
@@ -113,6 +128,9 @@ public sealed record GitDiffDocument
 
     public string? LanguageId { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Only for <see cref="GitDiffComparison.WorkingTree"/>: what a person should know about the content shown, as in <see cref="GitRevisionFileDiff.Note"/>.</summary>
+    public string? Note { get; init; }
 }
 
 /// <summary>Result of a stage/unstage mutation. Always carries the post-operation snapshot when successful.</summary>

@@ -787,7 +787,7 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
         Directory.Delete(entry, true);
     }
 
-    private static async Task CreateJunctionAsync(string linkPath, string targetPath)
+    internal static async Task CreateJunctionAsync(string linkPath, string targetPath)
     {
         if (OperatingSystem.IsWindows())
         {

@@ -1,7 +1,9 @@
 @namespace GrayMoon.App.Components.GitChanges
-@* Working Changes and Branch Activity: one button, pressed while Activity is shown. The dot says that the other one has news. *@
+@using System.Globalization
+@* Working Changes and Branch Activity: one button, pressed while Activity is shown. There the number says how many files wait in
+   Working Changes; here the dot says that Activity has commits nobody has seen. *@
 @* Beside the button, because a change of its own description is not read. The words stay the same while more files change, so they are read once. *@
-<span class="visually-hidden" role="status">@(IsActivityShown && HasUncommittedChanges ? UncommittedChanges : "")</span>
+<span class="visually-hidden" role="status">@(IsActivityShown && UncommittedFiles > 0 ? "There are uncommitted changes" : "")</span>
 <button type="button"
         class="btn text-nowrap git-changes-header__segment"
         title="@Title"
@@ -13,29 +15,37 @@
     <i class="bi bi-activity" aria-hidden="true"></i>
     @if (News is not null)
     {
-        <span class="git-changes-header__dot" aria-hidden="true"></span>
+        @if (IsActivityShown)
+        {
+            <span class="git-changes-header__count" aria-hidden="true">@Number(UncommittedFiles)</span>
+        }
+        else
+        {
+            <span class="git-changes-header__dot" aria-hidden="true"></span>
+        }
         <span id="@NewsId" class="visually-hidden">@News</span>
     }
 </button>
 
 @code {
     private const string NewsId = "git-changes-mode-news";
-    private const string UncommittedChanges = "There are uncommitted changes";
 
     [Parameter] public bool IsActivityShown { get; set; }
 
     /// <summary>Commits the person has not seen; said while Working Changes are shown.</summary>
     [Parameter] public int UnseenCommits { get; set; }
 
-    /// <summary>Said while Activity is shown.</summary>
-    [Parameter] public bool HasUncommittedChanges { get; set; }
+    /// <summary>Shown while Activity is; null when it is not known, and then nothing is said.</summary>
+    [Parameter] public int? UncommittedFiles { get; set; }
 
     [Parameter] public bool IsDisabled { get; set; }
     [Parameter] public EventCallback OnToggle { get; set; }
 
     private string? News => IsActivityShown
-        ? HasUncommittedChanges ? UncommittedChanges : null
+        ? UncommittedFiles > 0 ? $"{Number(UncommittedFiles)} uncommitted {(UncommittedFiles == 1 ? "file" : "files")}" : null
         : UnseenCommits > 0 ? $"{UnseenCommits} new {(UnseenCommits == 1 ? "commit" : "commits")}" : null;
+
+    private static string Number(int? count) => count?.ToString("N0", CultureInfo.InvariantCulture) ?? "";
 
     private string Title
     {

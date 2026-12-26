@@ -19,11 +19,11 @@
                            WorkspaceId="WorkspaceId"
                            WorkspaceName="@(_workspace?.Name)"
                            SelectedContextId="_selectedContextId"
-                           SelectedContextIdChanged="OnSelectedContextChangedAsync"
+                           SelectedContextIdChanged="ChooseContextAsync"
                            IsContextSwitchDisabled="@IsOwnPageJobRunning"
                            ShownView="_mode.View"
                            UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
-                           HasUncommittedChanges="@(_mode.Changes == WorkingChangesState.Changed)"
+                           UncommittedFiles="@_activityStatus?.UncommittedFiles"
                            OnToggleActivity="ToggleModeAsync"
                            Moment="_moment"
                            MomentSummary="_momentSummary"
@@ -33,11 +33,12 @@
                            OnFilterKeyDown="OnSearchKeyDownAsync"
                            ActivityMatches="_activityMatches"
                            FocusFilter="@(!_hasViewChanged)"
-                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null))"
+                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null) || (IsActivityShown && _hasActivityFailed))"
                            OnRefresh="RefreshAsync"
                            OnPreviousChange="GoToPreviousChangeAsync"
                            OnNextChange="GoToNextChangeAsync"
-                           IsChangeNavDisabled="@(!_mode.IsHistorical && !CanWalkChanges)"
+                           IsNextDisabled="@(IsActivityShown ? !_activityFileSteps.CanNext : !_mode.IsHistorical && !CanWalkChanges)"
+                           IsPreviousDisabled="@(IsActivityShown ? !_activityFileSteps.CanPrevious : !_mode.IsHistorical && !CanWalkChanges)"
                            IsScanRunning="@IsScanRunning"
                            IsScanStatusShown="@(IsScanRunning && !IsEmptyBodyShown)"
                            ScanStatusText="@ScanStatus"
@@ -60,12 +61,12 @@
             @if (_hasActivityFailed)
             {
                 <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." Strip="true">
-                    <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
+                    <Actions><button type="button" id="@RetryActivityId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
                 </Callout>
             }
         </div>
     }
-    @if (IsMapKept && _modeContext is { } activityContext)
+    @if (IsMapKept && !_hasActivityFailed && _modeContext is { } activityContext)
     {
         <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
             @if (_historyCheckFailed)
@@ -82,8 +83,8 @@
                                 IsShown="IsActivityShown"
                                 SearchText="@_activitySearch"
                                 OnSearchChanged="OnActivityMatchesChanged"
+                                OnFileStepsChanged="OnActivityFileStepsChanged"
                                 OnSearchRequested="FocusSearchAsync"
-                                OnUsed="UseMap"
                                 OnReviewRequested="ReviewMomentAsync" />
         </div>
     }
@@ -96,7 +97,14 @@
                                SummaryChanged="OnMomentSummaryChanged"
                                FilterQuery="@_historicalFilter"
                                InitialFile="_momentFile"
+                               SelectedFileChanged="OnMomentFileChanged"
+                               InitialFileSha="@_momentFileSha"
+                               FileShaChanged="OnMomentFileShaChanged"
+                               InitialClosed="_momentClosed"
+                               ClosedChanged="OnMomentClosedChanged"
                                IsNoLongerOnBranch="_isMomentGone"
+                               Newest="@NewestOf(moment)"
+                               OnReviewCommit="ReviewCommitAsync"
                                OnBackToActivity="BackToActivityAsync" />
     }
     else if (_view == null || !IsWorkingShown)

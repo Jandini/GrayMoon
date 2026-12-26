@@ -33,8 +33,8 @@ public sealed class ActivityRendererScriptTests
         Assert.True(scripts.Is("theme.pulses.length === S.PULSE_STYLES.length && theme.heat.colors.length === M.NETS && R.LETTERS.length === M.NETS + S.SIGNS.length - 1 && theme.letters.looks.length === R.LETTERS.length && R.FIRST_SIGN === M.NETS - 1"));
         // Curves have an arrow head, straight lines have none. Rings can be told apart, and so can the states of an area.
         Assert.True(scripts.Is("theme.edges.every(function (e, i) { return e.width > 0 && !!e.arrow === (i >= 2) && (i < 2 || e.back === [0, 14][i - 2]); })"));
-        Assert.True(scripts.Is("theme.rings.every(function (r) { return r.width > 0; }) && new Set(theme.rings.map(function (r) { return r.color.join(); })).size === 3"));
-        Assert.Equal(6, scripts.Number("new Set(theme.nodes.slice(24).map(function (n) { return n.stroke.join(); })).size"));
+        Assert.True(scripts.Is("theme.rings.every(function (r) { return r.width > 0; }) && new Set(theme.rings.map(function (r) { return r.color.join(); })).size === 2"));
+        Assert.Equal(6, scripts.Number("new Set(theme.nodes.slice(24, 30).map(function (n) { return n.stroke.join(); })).size"));
         // Without colors: files have a letter for each net state, and a small dot of what is gone is hollow.
         Assert.True(scripts.Is("theme.nodes.every(function (n, i) { return n.letter === (i >= 12 && i < 18 ? i - 12 : 0); })"));
         Assert.Equal([15], scripts.Get<int[]>("[12, 13, 14, 15, 16, 17].filter(function (i) { return theme.nodes[i].fill.join() !== theme.nodes[i].stroke.join(); })"));
@@ -54,8 +54,8 @@ public sealed class ActivityRendererScriptTests
         Assert.True(scripts.Is("own.pulses.slice(0, M.NETS).every(function (p, net) { return tokenOf(p.color) !== '--info' && (net === 2 || tokenOf(p.color) !== tokenOf(own.pulses[2].color)); })"));
         Assert.Equal("--info", scripts.Text("tokenOf(own.labels[2].color)")); // what is active
         // What is found has that blue too, because gold is lost among the modified files; what is selected is light, and edits that are not committed are changes.
-        Assert.Equal(["--info", "--text-primary", "--warning"], scripts.Get<string[]>("own.rings.map(function (r) { return tokenOf(r.color); })"));
-        Assert.Equal(["match", "selected", "pending"], scripts.Get<string[]>("S.RING_STYLES"));
+        Assert.Equal(["--info", "--text-primary"], scripts.Get<string[]>("own.rings.map(function (r) { return tokenOf(r.color); })"));
+        Assert.Equal(["match", "selected"], scripts.Get<string[]>("S.RING_STYLES"));
         Assert.Equal(["--text-secondary", "--text-secondary"], scripts.Get<string[]>("[4, 5].map(function (net) { return tokenOf(own.pulses[net].color); })"));
         // A renamed file has a color of its own there, and a copied one or one of another type is as one that is modified.
         Assert.Equal([TokenOf("renamed"), TokenOf("renamed")], scripts.Get<string[]>("[own.renamed.fill, own.pulses[S.PULSE_STYLES.indexOf('renamed')].color].map(tokenOf)"));
@@ -76,7 +76,11 @@ public sealed class ActivityRendererScriptTests
 
         // By number: the net states, then renamed, copied and type changed, which a file has that is there and not the same.
         var letters = Enumerable.Range(1, 5).Select(net => BranchActivityText.LetterOfNet(net, 0)).Concat(Enumerable.Range(1, 3).Select(sign => BranchActivityText.LetterOfNet(2, sign))).Select(l => l.Letter);
-        Assert.Equal(letters.Prepend(""), scripts.Get<string[]>("R.LETTERS"));
+        // One exception: a file that came and went is a cross, because what the panel says has no room in a dot. The legend has both.
+        Assert.Equal("A+D", BranchActivityText.AddedAndRemoved);
+        Assert.Equal(letters.Select(l => l == BranchActivityText.AddedAndRemoved ? "\u00d7" : l).Prepend(""), scripts.Get<string[]>("R.LETTERS"));
+        var legend = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityInspector.razor"));
+        Assert.Contains("""@BranchActivityText.Nets[net]@(net == 5 ? ", \u00D7 on the map" : "")</li>""", legend, StringComparison.Ordinal);
 
         // The panel has the same rule: a deleted file says that it is deleted.
         Assert.Equal(BranchActivityText.LetterOfNet(3, 0), BranchActivityText.LetterOfNet(3, 1));
@@ -92,11 +96,11 @@ public sealed class ActivityRendererScriptTests
         var scripts = Open();
         var shader = scripts.Text("gl.sources.join('\\n')");
 
-        Assert.Contains("if (origin == 1 && isOther) vStyle = 30; else if (isOther) vStyle += 2 - net;", shader, StringComparison.Ordinal);
-        Assert.Contains("vKind = vStyle == 30 ? 6 : vStyle % 6;", shader, StringComparison.Ordinal);
-        Assert.Equal(30, scripts.Number("S.NODE_STYLES.length"));
+        Assert.Contains("if (origin == 1 && isOther) vStyle = 31; else if (isOther) vStyle += 2 - net;", shader, StringComparison.Ordinal);
+        Assert.Contains("vKind = vStyle == 31 ? 6 : vStyle % 6;", shader, StringComparison.Ordinal);
+        Assert.Equal(31, scripts.Number("S.NODE_STYLES.length"));
         // The looks and the glows of the card have it at that place.
-        Assert.True(scripts.Is("(function () { function sent(name) { return Array.from(gl.uniforms[name]); } var f = sent('uFill'), h = sent('uHeat'), c = theme.renamed.fill; return f.length === 31 * 4 && h.length === 7 * 4 && [0, 1, 2].every(function (i) { return Math.abs(f[120 + i] - c[i]) < 0.001 && Math.abs(h[24 + i] - c[i]) < 0.001; }); })()"));
+        Assert.True(scripts.Is("(function () { function sent(name) { return Array.from(gl.uniforms[name]); } var f = sent('uFill'), h = sent('uHeat'), c = theme.renamed.fill; return f.length === 32 * 4 && h.length === 7 * 4 && [0, 1, 2].every(function (i) { return Math.abs(f[124 + i] - c[i]) < 0.001 && Math.abs(h[24 + i] - c[i]) < 0.001; }); })()"));
     }
 
     [Fact]
@@ -122,7 +126,7 @@ public sealed class ActivityRendererScriptTests
     {
         var scripts = Open();
 
-        Assert.Equal(["A", "M", "D", "=", "\u00d7", "R", "C", "T"], scripts.Get<string[]>("letters.map(function (l) { return l.text; })"));
+        Assert.Equal(["A", "M", "D", "=", "\u00d7", "R", "C", "T", "!"], scripts.Get<string[]>("letters.map(function (l) { return l.text; })"));
         Assert.True(scripts.Is("letters.every(function (l) { return l.font.indexOf('600 ') === 0 && l.font.indexOf(theme.font) > 0; })"));
         // Clearly smaller than the dot.
         Assert.True(scripts.Is("theme.letters.height > 0.38 && theme.letters.height < 0.46"));
@@ -147,7 +151,7 @@ public sealed class ActivityRendererScriptTests
             """);
 
         Assert.Empty(scripts.Get<string[]>("wrong"));
-        Assert.True(scripts.Is("gl.letters.width === 8 * cell && gl.letters.height === cell"));
+        Assert.True(scripts.Is("gl.letters.width === 9 * cell && gl.letters.height === cell"));
         // By eye only a little: a letter that hangs to one side is moved by less than a twentieth of its height.
         Assert.True(scripts.Is("Object.keys(theme.letters.eye).every(function (l) { return R.LETTERS.indexOf(l) > 0 && theme.letters.eye[l].every(function (v) { return Math.abs(v) <= 0.05; }); })"));
     }
@@ -213,7 +217,7 @@ public sealed class ActivityRendererScriptTests
         scripts.Run("var canvas = stage.children[0]; canvas.fire('webglcontextlost', { preventDefault: function () {} }); r.draw(list, at); gl.letters = null; canvas.fire('webglcontextrestored'); r.draw(list, at);");
         Assert.True(scripts.Is("gl.letterUploads === 3 && gl.letters.data.some(function (v) { return v > 200; })"));
         // What is in the texture is found out once for the page: that is the slow part.
-        Assert.Equal(8, scripts.Number("letters.length"));
+        Assert.Equal(9, scripts.Number("letters.length"));
     }
 
     [Fact]
@@ -228,12 +232,73 @@ public sealed class ActivityRendererScriptTests
     {
         var scripts = Open().Run("gl.uploads.length = 0; r.draw(list, at);");
 
-        // Areas first, below the edges; then the others: x, y, r, alpha and (style * 5 + heat) * 4 + sign.
-        Assert.Equal([1, 2, 30, 1, 29 * 20], scripts.Get<double[]>("gl.uploads[0]"));
-        Assert.Equal([10, 20, 4, 1, (13 * 5 + 3) * 4 + 1, 30, 20, 4, 0.5, (15 * 5) * 4], scripts.Get<double[]>("gl.uploads[1]"));
+        // Areas first, below the edges; then the others: x, y, r, alpha, ((style * 5 + heat) * 2 + new) * 4 + sign, and how far it steps back, now and before.
+        Assert.Equal([1, 2, 30, 1, 29 * 40, 1, 1], scripts.Get<double[]>("gl.uploads[0]"));
+        Assert.Equal([10, 20, 4, 1, ((13 * 5 + 3) * 2 + 0) * 4 + 1, 0, 0, 30, 20, 4, 0.5, ((15 * 5) * 2 + 1) * 4, 2, 0.5], scripts.Get<double[]>("gl.uploads[1]"));
         // The pulses use the styles behind those of the rings.
-        Assert.Equal([10, 20, 9, 0.5, 8 + 2], scripts.Get<double[]>("gl.uploads[gl.uploads.length - 1]"));
+        Assert.Equal([10, 20, 9, 0.5, 8 + 2, 3.5], scripts.Get<double[]>("gl.uploads[gl.uploads.length - 1]"));
         Assert.True(scripts.Is("gl.draws.length === 8 && gl.draws.every(function (d) { return d[1] > 0; })"));
+    }
+
+    /// <summary>The one more draw call is there only with something uncommitted, after the rings: the dot is cut out of the ring of a selection too.</summary>
+    /// <summary>From the size of the letters on, together with the ring: a smaller dot has no ring that could be dashed.</summary>
+    [Fact]
+    public void The_ring_of_a_new_file_is_dashed()
+    {
+        var scripts = Open().Run("r.draw(list, at);");
+        var shader = scripts.Text("gl.sources.join('\\n')");
+        Assert.Contains("vNew = code / 4 % 2; vHeat = code / 8 % 5; vStyle = code / 40;", shader, StringComparison.Ordinal);
+        Assert.Contains("if (vNew > 0) ring *= mix(1.0, dash(d), vShow);", shader, StringComparison.Ordinal);
+        Assert.Equal([6, 0.62], scripts.Get<double[]>("theme.letters.dashes"));
+    }
+
+    [Fact]
+    public void The_dots_of_uncommitted_files_are_one_draw_call_and_none_without_them()
+    {
+        var scripts = Open().Run("r.draw(list, at); var none = gl.draws.length; gl.draws.length = gl.uploads.length = 0; list.edits = { count: 3, node: [3, 4, 5], x: [10, 30, 1], y: [20, 21, 2], r: [4, 5, 6], kind: [S.EDIT_KINDS.indexOf('M'), S.EDIT_KINDS.indexOf('!'), 0], isUnknown: [0, 1, 0] }; list.version++; r.draw(list, at);");
+        Assert.Equal(8, scripts.Number("none"));
+        Assert.Equal(9, scripts.Number("gl.draws.length"));
+        Assert.Equal(3, scripts.Number("gl.draws[7][1]"));
+        // x, y, r, 1 when it is not known, and the number of the letter in the texture: that of M is 2, and a conflict is the last one.
+        Assert.True(scripts.Is("gl.uploads.some(function (u) { return u.join() === '10,20,4,0,2,30,21,5,1,9,1,2,6,0,0'; })"), scripts.Text("JSON.stringify(gl.uploads)"));
+
+        // At rest nothing is written again but the pulses.
+        scripts.Run("gl.uploads.length = 0; r.draw(list, at);");
+        Assert.Equal(1, scripts.Number("gl.uploads.length"));
+    }
+
+    [Fact]
+    public void The_dot_of_uncommitted_files_is_light_and_its_letter_can_be_read()
+    {
+        var scripts = Open().Run("""
+            function light(c) { return c.slice(0, 3).map(function (v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }).reduce(function (s, v, i) { return s + v * [0.2126, 0.7152, 0.0722][i]; }, 0); }
+            function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+            function weak(c, share) { return c.map(function (v, i) { return theme.background[i] + (v - theme.background[i]) * share; }); }
+            var e = theme.edits, d = S.dotOf(20), repositories = [0, 1, 2, 3, 4, 5].map(function (i) { return theme.nodes[i]; }), active = theme.nodes[S.NODE_STYLES.indexOf('repository-active')];
+            """);
+        // The light of the text and of a selection, which is a ring: no color of a kind.
+        Assert.True(scripts.Is("e.color.join() === theme.rings[1].color.join() && e.letter.join() === theme.background.join()"));
+        Assert.True(scripts.Is("contrast(e.color, e.letter) >= 7 && e.unknown > 0.4 && e.unknown < 0.7 && contrast(weak(e.color, e.unknown), theme.background) >= 3 && contrast(e.color, weak(e.color, e.unknown)) > 1.8"));
+        // The dot of a repository is of one neutral color, and brighter while its commit is shown.
+        Assert.True(scripts.Is("new Set(repositories.map(function (n) { return n.fill.join() + n.stroke.join(); })).size === 1 && light(active.fill) > light(repositories[0].fill) * 1.3"));
+        Assert.True(scripts.Is("[repositories[0], active].every(function (n) { return Math.max.apply(null, n.fill.slice(0, 3)) - Math.min.apply(null, n.fill.slice(0, 3)) < 0.05; }) && contrast(repositories[0].fill, e.color) > 1.8"));
+
+        // The card uses the sizes of the scene, which keeps names away from the dots.
+        Assert.Equal("[0.42,0.45,0.25,14,1.5,5]", scripts.Text("JSON.stringify([S.DOT.share, S.DOT.nearShare, S.DOT.out, S.DOT.near, S.DOT.least, S.DOT.most])"));
+        Assert.True(scripts.Is("gl.uniforms.uDotShape.join() === [S.DOT.share, S.DOT.nearShare, S.DOT.out, S.DOT.near].map(Math.fround).join() && gl.uniforms.uDotSize.join() === [S.DOT.least, S.DOT.most, e.gap].map(Math.fround).join()"));
+        Assert.True(scripts.Is("Math.abs(d.r - 5) < 1e-9 && Math.abs(d.away - (20 * Math.SQRT1_2 + 1.25)) < 1e-9 && S.dotOf(2).r === 1.5"));
+    }
+
+    [Fact]
+    public void A_change_of_the_strength_writes_no_mark_again()
+    {
+        var scripts = Open().Run("list.fade = 0.25; r.draw(list, at); gl.uploads.length = 0; list.fade = 0.5; r.draw(list, at);");
+        Assert.Equal(1, scripts.Number("gl.uploads.length")); // the pulses, as in every frame
+        Assert.Equal(0.5, scripts.Number("gl.uniforms.uFade"));
+        Assert.Equal(8, scripts.Number("gl.draws.length / 2")); // two frames
+        // A little: what steps back can still be read.
+        Assert.True(scripts.Is("theme.strengths.length === 3 && theme.strengths[0] === 1 && theme.strengths[1] < 1 && theme.strengths[2] < theme.strengths[1] && theme.strengths[2] >= 0.4"));
+        Assert.Equal(3, scripts.Number("gl.uniforms.uStrengths.length"));
     }
 
     [Theory]
@@ -327,7 +392,7 @@ public sealed class ActivityRendererScriptTests
         // The text a person reads: what the texture has at the places of the pieces. The pulses are written after the text.
         function read() {
             var d = gl.uploads[gl.uploads.length - 2], text = '';
-            for (var i = 0; i < d.length; i += 11) if (d[i + 10] !== 3) { var x = Math.round(d[i + 6] * 4096), y = Math.round(d[i + 7] * gl.heights[gl.heights.length - 1]); text += gl.bound.cells.filter(function (c) { return c.y === y && c.x >= x && c.x < x + d[i + 4]; }).map(function (c) { return c.text; }).join('') || '?'; }
+            for (var i = 0; i < d.length; i += 13) if (d[i + 10] !== 3) { var x = Math.round(d[i + 6] * 4096), y = Math.round(d[i + 7] * gl.heights[gl.heights.length - 1]); text += gl.bound.cells.filter(function (c) { return c.y === y && c.x >= x && c.x < x + d[i + 4]; }).map(function (c) { return c.text; }).join('') || '?'; }
             return text;
         }
         """;
@@ -452,6 +517,16 @@ public sealed class ActivityRendererScriptTests
     }
 
     [Fact]
+    public void The_dots_of_uncommitted_files_come_back_after_a_lost_context()
+    {
+        var scripts = Open().Run("""
+            list.edits = { count: 1, node: [3], x: [10], y: [20], r: [4], kind: [S.EDIT_KINDS.indexOf('M')], isUnknown: [0] }; list.version++; r.draw(list, at); var before = gl.draws.length;
+            var canvas = stage.children[0]; canvas.fire('webglcontextlost', { preventDefault: function () { } }); gl.draws.length = gl.uploads.length = 0; canvas.fire('webglcontextrestored', {}); r.draw(list, at);
+            """);
+        Assert.True(scripts.Is("before === 9 && gl.draws.length === 9 && gl.draws[7][1] === 1 && gl.uploads.some(function (u) { return u.join() === '10,20,4,0,2'; })"), scripts.Text("JSON.stringify([before, gl.draws, gl.uploads])"));
+    }
+
+    [Fact]
     public void A_lost_context_is_built_again_with_the_last_picture()
     {
         var scripts = Open().Run("r.draw(list, at); var canvas = stage.children[0], prevented = false; canvas.fire('webglcontextlost', { preventDefault: function () { prevented = true; } }); gl.draws.length = 0; at = { x: 1, y: 1, k: 1 }; r.draw(list, at); r.resize(310, 200, 2); r.draw(list, at);");
@@ -461,7 +536,7 @@ public sealed class ActivityRendererScriptTests
         scripts.Run("gl.uploads.length = 0; canvas.fire('webglcontextrestored', {});");
         Assert.Equal([1, 0], scripts.Get<int[]>("[asked, timers.size]"));
         scripts.Run("r.draw(list, at);");
-        Assert.True(scripts.Is("gl.draws.length === 8 && gl.uploads.length === 8 && gl.made.program === 10"));
+        Assert.True(scripts.Is("gl.draws.length === 8 && gl.uploads.length === 8 && gl.made.program === 12"));
         Assert.Equal([2, 2, 2], scripts.Get<double[]>("gl.views[gl.views.length - 1]"));
     }
 
@@ -576,7 +651,7 @@ public sealed class ActivityRendererScriptTests
             shaderSource: function (s, text) { gl.sources.push(text); }, getShaderParameter: function () { return gl.compiles; }, getProgramParameter: function () { return true; },
             getShaderInfoLog: function () { return 'log'; }, getUniformLocation: function (p, name) { return name; }, getParameter: function () { return gl.largest; },
             getExtension: function (name) { return name === 'WEBGL_lose_context' ? { loseContext: function () { gl.released++; } } : null; },
-            uniform4fv: function (at, values) { gl.uniforms[at] = Array.from(values); },
+            uniform3fv: function (at, values) { gl.uniforms[at] = Array.from(values); }, uniform4fv: function (at, values) { gl.uniforms[at] = Array.from(values); },
             uniform4f: function (at, x, y, z, w) { gl.uniforms[at] = [x, y, z, w]; }, uniform1f: function (at, x) { gl.uniforms[at] = x; },
             uniform3f: function (at, x, y, z) { if (at === 'uView') gl.views.push([x, y, z]); },
             bufferData: function (t, data, usage) { if (usage === 'DYNAMIC_DRAW') gl.uploads.push(Array.from(data)); else gl.shapes.push(Array.from(data)); },
@@ -615,13 +690,14 @@ public sealed class ActivityRendererScriptTests
         function gmList() {
             var zeros = Array(40).fill(0), ones = Array(40).fill(1);
             return {
-                version: 1, buildScale: 1,
-                nodes: { count: 3, under: 1, x: [1, 10, 30], y: [2, 20, 20], r: [30, 4, 4], style: [29, 13, 15], heat: [0, 3, 0], alpha: [1, 1, 0.5], sign: [0, 1, 0] },
-                edges: { count: 1, x1: [0], y1: [0], x2: [10], y2: [10], style: [1], alpha: [1] },
-                curves: { count: 2, x1: [0, 0], y1: [0, 0], cx: [5, 5], cy: [0, 0], x2: [10, 10], y2: [10, 10], style: [2, 3], alpha: [1, 1] },
+                version: 1, buildScale: 1, fade: 1,
+                nodes: { count: 3, under: 1, x: [1, 10, 30], y: [2, 20, 20], r: [30, 4, 4], style: [29, 13, 15], heat: [0, 3, 0], alpha: [1, 1, 0.5], sign: [0, 1, 0], isNew: [0, 0, 1], level: [1, 0, 2], was: [1, 0, 0.5] },
+                edges: { count: 1, x1: [0], y1: [0], x2: [10], y2: [10], style: [1], alpha: [1], level: [1], was: [0] },
+                curves: { count: 2, x1: [0, 0], y1: [0, 0], cx: [5, 5], cy: [0, 0], x2: [10, 10], y2: [10, 10], style: [2, 3], alpha: [1, 1], level: [0, 0], was: [0, 0] },
                 rings: { count: 1, x: [10], y: [20], r: [6], style: [1], alpha: [1] },
-                labels: { count: 1, x: zeros, y: zeros, offset: ones, style: zeros, align: zeros, text: ['name'] },
-                pulses: { count: 1, x: [10], y: [20], r: [9], style: [2], alpha: [0.5] }
+                labels: { count: 1, x: zeros, y: zeros, offset: ones, style: zeros, align: zeros, level: ones, was: zeros, text: ['name'] },
+                pulses: { count: 1, x: [10], y: [20], r: [9], style: [2], alpha: [0.5], width: [3.5] },
+                edits: { count: 0, node: [], x: [], y: [], r: [], kind: [], isUnknown: [] }
             };
         }
         """;

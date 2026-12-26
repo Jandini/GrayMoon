@@ -31,6 +31,25 @@ public enum BranchActivityMonitoring
 /// <param name="PendingCount">Paths with uncommitted changes; null when it is not known now: never scanned, or nobody can scan.</param>
 public sealed record BranchActivityRepositoryStatus(int Id, string State, string? Coverage, string? Reason, string? Error, int? PendingCount)
 {
+    /// <summary>Whether <c>.../pending/{repositoryId}</c> has the list of them. Unknown or NoCheckout exactly when <see cref="PendingCount"/> is null.</summary>
+    public BranchActivityPendingState PendingState { get; init; }
+
+    /// <summary>
+    /// <see cref="GrayMoon.Application.BranchActivity.ActivityPendingFiles.Version"/>, the same text of digits: load the list again when it is higher than
+    /// the one of the list that is shown. Null when the repository was never scanned or has no checkout. It stays while nobody can scan.
+    /// </summary>
+    public string? PendingVersion { get; init; }
+
+    /// <summary>
+    /// A text to compare for equality only. Another one than before: nobody listened for a time since then (the Worker was away or replaced, or the monitoring paused), and
+    /// what is new in the list can be from that time. Null when the repository was not scanned after it: the list of that time is still to come.
+    /// It is told on its own because these updates are states: an absence that was over before one was read is in none of them.
+    /// </summary>
+    public string? Gap { get; init; }
+
+    /// <summary>The last commit of the stored history; null when there is none.</summary>
+    public string? TipSha { get; init; }
+
     /// <summary>Another value means other commits, or another description of them in the manifest.</summary>
     internal (int HistoryId, long Generation) Source { get; init; }
 }
@@ -49,11 +68,10 @@ public sealed record BranchActivityStatus
     public bool IsReadFailed { get; init; }
 
     /// <summary>
-    /// For <see cref="ChangesPageMode"/>: from what is stored, also while nobody can scan. Changed as soon as one repository
-    /// has changes; Clean only when every repository has a stored scan without an error; Unknown otherwise. A repository without a
-    /// checkout in this context has no working tree and is not asked; when that is all of them, it is Unknown.
+    /// The sum of <see cref="BranchActivityRepositoryStatus.PendingCount"/>, also of those that are too many to draw. A repository without a
+    /// checkout in this context has no working tree and is left out. Null when one of the others is not known now, and when there are no others.
     /// </summary>
-    public required WorkingChangesState Changes { get; init; }
+    public int? UncommittedFiles { get; init; }
 
     /// <summary>
     /// Commits on the main lines after the last seen ones (<see cref="BranchActivityBridge.SetLastSeen"/>); 0 until those are
@@ -119,6 +137,7 @@ public sealed class BranchActivityBridge(
     IWorkspaceGitChangesNotifier gitChanges,
     IWorkspaceGitChangesMonitoringPause pause,
     WorkerConnectionTracker workerConnection,
+    WorkspaceGitChangesListening listening,
     IWorkerBridge worker,
     IOptions<BranchHistoryOptions> options,
     TimeProvider timeProvider,
@@ -331,6 +350,7 @@ public sealed class BranchActivityBridge(
         gitChanges.Changed += OnGitChanges;
         pause.Changed += OnPauseChanged;
         workerConnection.OnStateChanged(OnWorkerStateChanged);
+        workerConnection.ConnectionReplaced += OnWorkerReplaced;
     }
 
     private void StopListening()
@@ -339,6 +359,7 @@ public sealed class BranchActivityBridge(
         gitChanges.Changed -= OnGitChanges;
         pause.Changed -= OnPauseChanged;
         workerConnection.RemoveStateChanged(OnWorkerStateChanged);
+        workerConnection.ConnectionReplaced -= OnWorkerReplaced;
     }
 
     private void OnHistoryChanged(BranchHistoryChange change) => SignalWhen(s => s.WorkspaceId == change.WorkspaceId && s.ContextId.Value == change.ContextId);
@@ -349,6 +370,8 @@ public sealed class BranchActivityBridge(
     private void OnPauseChanged(int contextId) => SignalWhen(s => s.ContextId.Value == contextId);
 
     private void OnWorkerStateChanged(WorkerConnectionState state) => SignalWhen(_ => true);
+
+    private void OnWorkerReplaced() => SignalWhen(_ => true);
 
     private void SignalWhen(Predicate<Session> isAffected)
     {
@@ -523,37 +546,37 @@ public sealed class BranchActivityBridge(
             select new
             {
                 link.RepositoryId,
+                link.WorkspaceRepositoryId,
                 // Written from the answer of the Worker to a sync, for each context on its own.
                 IsNotCloned = db.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == contextId
                     && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId
                     && s.SyncStatus == RepoSyncStatus.NotCloned),
-                Scan = scan == null ? null : new { scan.LastErrorCode, scan.PathCount, HasChanges = scan.StagedCount > 0 || scan.ChangedCount > 0 || scan.ConflictCount > 0 },
+                Scan = scan == null ? null : new { scan.ContentVersion, scan.LastErrorCode, scan.PathCount, scan.SnapshotVersion },
                 History = history == null ? null : new { history.Id, history.Generation, history.State, history.Coverage, history.Reason, history.LastError, history.TipSha, history.SpineCount },
             })
             .ToListAsync(cancellationToken);
 
-        var monitoring = pause.IsPaused(contextId) ? BranchActivityMonitoring.Paused
-            : worker.GetUnavailableReason() is not null ? BranchActivityMonitoring.WorkerAway
-            : BranchActivityMonitoring.Active;
-        // The same three counts as the dot in the navigation. What a failed scan left behind says nothing about now.
+        var monitoring = PendingFiles.MonitoringOf(contextId, pause, worker);
+        var pendingCounts = rows.ToDictionary(
+            r => r.RepositoryId, r => monitoring == BranchActivityMonitoring.Active && r.Scan is { LastErrorCode: null } ? r.Scan.PathCount : null);
+        var pendingStates = PendingFiles.StatesOf(pendingCounts.Select(c => (c.Key, c.Value)));
         // A good scan counts also when the last sync found no checkout: a person can have cloned it since.
-        var hasChanges = rows.Where(r => r.Scan is { LastErrorCode: null } || !r.IsNotCloned)
-            .Select(r => r.Scan is { LastErrorCode: null } ? r.Scan.HasChanges : (bool?)null)
-            .ToList();
+        var withCheckout = rows.Where(r => r.Scan is { LastErrorCode: null } || !r.IsNotCloned).ToList();
         return new BranchActivityStatus
         {
             WorkspaceId = session.WorkspaceId,
             ContextId = contextId,
             Opening = session.Opening,
             Monitoring = monitoring,
-            Changes = hasChanges.Contains(true) ? WorkingChangesState.Changed
-                : hasChanges.Count == 0 || hasChanges.Contains(null) ? WorkingChangesState.Unknown
-                : WorkingChangesState.Clean,
+            UncommittedFiles = withCheckout.Count == 0 || withCheckout.Exists(r => pendingCounts[r.RepositoryId] is null)
+                ? null
+                : withCheckout.Sum(r => pendingCounts[r.RepositoryId]),
             UnseenCommits = await CountUnseenAsync(
                 db, rows.Where(r => r.History is { SpineCount: > 0 }).Select(r => new StoredTip(r.RepositoryId, r.History!.Id, r.History.TipSha, r.History.SpineCount)),
                 lastSeen, cancellationToken),
             Repositories = rows.ConvertAll(r =>
             {
+                var hasCheckout = withCheckout.Contains(r);
                 var history = r.History;
                 // As in the manifest: before the first answer the default of the coverage would say "complete".
                 var isAnswered = history is not null && (history.Generation > 0 || history.Coverage != GitHistoryCoverage.Complete);
@@ -563,8 +586,12 @@ public sealed class BranchActivityBridge(
                     isAnswered ? history!.Coverage.ToString() : null,
                     history?.Reason,
                     history is { State: BranchHistoryState.Failed } ? history.LastError : null,
-                    monitoring == BranchActivityMonitoring.Active && r.Scan is { LastErrorCode: null } ? r.Scan.PathCount : null)
+                    pendingCounts[r.RepositoryId])
                 {
+                    PendingState = hasCheckout ? pendingStates[r.RepositoryId] : BranchActivityPendingState.NoCheckout,
+                    PendingVersion = hasCheckout ? PendingFiles.ToBrowserVersion(r.Scan?.ContentVersion) : null,
+                    Gap = hasCheckout ? listening.GapOf(contextId, r.RepositoryId, r.Scan?.SnapshotVersion) : null,
+                    TipSha = history?.TipSha,
                     Source = history is null ? default : (history.Id, history.Generation),
                 };
             }),
@@ -577,7 +604,6 @@ public sealed class BranchActivityBridge(
         ContextId = session.ContextId.Value,
         Opening = session.Opening,
         Monitoring = monitoring,
-        Changes = WorkingChangesState.Unknown,
         UnseenCommits = 0,
         Repositories = [],
     };

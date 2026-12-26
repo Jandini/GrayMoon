@@ -58,4 +58,11 @@ public interface IWorkspaceBranchActivityQueries
     /// <param name="folder">Null or empty for the root.</param>
     Task<ActivityAnswer<ActivityTreePage>> GetTreePageAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, string? folder, int offset, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The uncommitted files of one repository, as the last status scan stored them. They belong to no generation. NotFound also
+    /// for a repository without a checkout in the context.
+    /// </summary>
+    Task<ActivityAnswer<ActivityPendingFiles>> GetPendingFilesAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default);
 }

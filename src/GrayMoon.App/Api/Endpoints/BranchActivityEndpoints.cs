@@ -23,6 +23,7 @@ public static class BranchActivityEndpoints
         group.MapGet("/chunks/{generation}/{chunk:int}", GetChunk);
         group.MapGet("/side/{generation}/{repositoryId:int}/{mergeSha}", GetSideCommits);
         group.MapGet("/tree/{repositoryId:int}/{sha}", GetTree);
+        group.MapGet("/pending/{repositoryId:int}", GetPending);
         return routes;
     }
 
@@ -49,6 +50,10 @@ public static class BranchActivityEndpoints
         HttpResponse response, IWorkspaceBranchActivityQueries activity, CancellationToken cancellationToken) =>
         Respond(response, await activity.GetTreePageAsync(
             workspaceId, new WorkspaceFeatureContextId(contextId), repositoryId, sha, folder, offset ?? 0, cancellationToken));
+
+    private static async Task<IResult> GetPending(
+        int workspaceId, int contextId, int repositoryId, HttpResponse response, IWorkspaceBranchActivityQueries activity, CancellationToken cancellationToken) =>
+        Respond(response, await activity.GetPendingFilesAsync(workspaceId, new WorkspaceFeatureContextId(contextId), repositoryId, cancellationToken));
 
     private static IResult Respond<T>(HttpResponse response, ActivityAnswer<T> answer) where T : class
     {

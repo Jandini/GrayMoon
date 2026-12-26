@@ -91,6 +91,7 @@ internal sealed class Rig : IAsyncDisposable
         var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
         {
             services.AddBranchActivity(new ConfigurationBuilder().Build());
+            services.AddScoped<GrayMoon.App.Services.GitChanges.IGitChangesWorkerClient, GrayMoon.App.Services.GitChanges.GitChangesWorkerClient>();
             services.AddSingleton<TimeProvider>(_ => rig!.Clock);
             services.AddSingleton<ILogger<BranchHistoryHydrator>>(_ => rig!.Log);
         }, configureDb: configureDb);
@@ -157,6 +158,8 @@ internal sealed class Rig : IAsyncDisposable
     /// <summary>Stores what a status scan of the checkout saw and reports it, as the snapshot handler does.</summary>
     public async Task ScanAsync(WorkspaceFeatureContextId contextId, string? head, string? branch, bool isDetached = false, int changedFiles = 0)
     {
+        var listening = Ctx.Resolve<WorkspaceGitChangesListening>();
+        var heardAt = listening.Now(contextId.Value);
         await using (var db = await OpenDbAsync())
         {
             var status = await db.WorkspaceGitContextRepositoryStatuses.SingleOrDefaultAsync(
@@ -167,17 +170,48 @@ internal sealed class Rig : IAsyncDisposable
                 db.WorkspaceGitContextRepositoryStatuses.Add(status);
             }
 
+            var isSame = status.SnapshotVersion > 0 && (status.HeadCommit, status.ChangedCount) == (head, changedFiles);
             status.HeadCommit = head;
             status.BranchName = branch;
             status.IsDetachedHead = isDetached;
             status.IsUnbornBranch = head is null;
             status.ChangedCount = changedFiles;
             status.SnapshotVersion++;
+            if (!isSame)
+                status.ContentVersion = status.SnapshotVersion;
             status.WorkerScannedAt = Clock.GetUtcNow() + WorkerClockOffset;
             await db.SaveChangesAsync();
+            listening.Note(contextId.Value, Ctx.RepositoryId, status.SnapshotVersion, heardAt);
         }
 
         Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(Ctx.WorkspaceId, contextId.Value);
+    }
+
+    /// <summary>A snapshot of the Worker through the real handler. Only the paths are given for modified files.</summary>
+    public Task StoreAsync(WorkspaceFeatureContextId contextId, long version, string? head, params string[] modified) =>
+        StoreAsync(contextId, version, head, [.. modified.Select(p => new GitChangeEntry { Path = p, WorktreeChange = GitChangeKind.Modified })]);
+
+    public async Task StoreAsync(WorkspaceFeatureContextId contextId, long version, string? head, IReadOnlyList<GitChangeEntry> changes, int? repositoryId = null, int? insertions = null)
+    {
+        await using var scope = Ctx.CreateScope();
+        var handler = ActivatorUtilities.CreateInstance<GitChangesSnapshotPushHandler>(
+            scope.ServiceProvider, new Attributor(contextId), new NoopGitChangesLineStatsRefresh());
+        await handler.HandleAsync(new GitChangesSnapshotNotification
+        {
+            WorkspaceId = Ctx.WorkspaceId,
+            RepositoryId = repositoryId ?? Ctx.RepositoryId,
+            Snapshot = new GitChangeSnapshot
+            {
+                Version = version, BranchName = "feature/x", HeadCommit = head, IsUnbornBranch = head is null, Changes = changes, Insertions = insertions, ScannedAt = Clock.GetUtcNow(),
+            },
+        }, CancellationToken.None, Ctx.Resolve<WorkspaceGitChangesListening>().Now(contextId.Value));
+    }
+
+    private sealed class Attributor(WorkspaceFeatureContextId contextId) : IWorkspaceHookContextAttributor
+    {
+        public Task<WorkspaceFeatureContextId?> ResolveAsync(
+            int workspaceId, int repositoryId, string? repositoryPath, int? claimedContextId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult<WorkspaceFeatureContextId?>(contextId);
     }
 
     public async Task<WorkspaceFeatureContextId> AddFeatureAsync(

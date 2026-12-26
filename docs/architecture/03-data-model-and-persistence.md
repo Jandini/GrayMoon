@@ -149,6 +149,12 @@ Current strict steps:
                                                            setting when present; development builds only)
 37  Work authorizations                                    (WorkAuthorizations, McpGrants.MaxCapabilities and OperationReceipts.AuthorizationId;
                                                            every existing grant keeps no ceiling: nothing more than its capabilities)
+38  Branch history                                         (WorkspaceGitContextBranchHistories, WorkspaceGitContextCommits,
+                                                           WorkspaceGitContextCommitFiles, section 13A; no existing row is read or written)
+39  Git Changes file stamps and content version            (FileWriteTicks, FileLength on WorkspaceGitContextChangeEntries;
+                                                           ContentVersion on WorkspaceGitContextRepositoryStatuses, filled from SnapshotVersion
+                                                           where it is above zero; section 13. The runner adds them before older steps
+                                                           too: step 16 copies rows through EF)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -844,11 +850,14 @@ HeadCommit
 detached/unborn flags
 merge/rebase/cherry-pick state
 staged/changed/conflict counts
+ContentVersion (context table only; migration 39)
 insertions/deletions (working tree and staged)
 scan/persist timestamps
 ContentDigest, PathCount (nullable; migration 14)
 last error
 ```
+
+`SnapshotVersion` orders the Worker's snapshots. `ContentVersion` is the version of the snapshot that last changed what the uncommitted files are: it takes the new snapshot's version when the entry rows differ, when `HeadCommit` changed, or when it was null. Line counts and a repeated identical scan do not move it. Branch Activity uses it to tell whether its list of uncommitted files is current.
 
 Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceFeatureContextId + WorkspaceRepositoryId`) and `WorkspaceGitContextChangeEntries` with the same shape. `ContentDigest` (SHA-256 over every entry plus the status fields the page shows) and `PathCount` are computed in `GitChangesSnapshotPushHandler` so the page can skip a repaint for identical content. Legacy writes are off by default (`GitChangesOptions.WriteLegacyGitChangesTables`), so the special Workspace context writes only the context tables. The legacy `WorkspaceGitRepositoryStatus` and entry tables are used only by the one-time upgrade copy and by row cleanup. The Merge pull request dialog and bulk merge read the uncommitted count (staged + changed) from the special Workspace context status row; no row means 0.
 
@@ -870,9 +879,54 @@ IsConflicted
 IsSubmodule
 ```
 
+The context table also has `FileWriteTicks` and `FileLength` (nullable; migration 39): the last write time and length of the file on disk when the Worker scanned it (`04-runtime-communication-and-concurrency.md`, section 9). The stamp is part of the row comparison, so a file that was saved again keeps its row and gets the new stamp, and it is not part of `ContentDigest`. The legacy tables carry no stamp.
+
 The page reads these rows instead of invoking Git during rendering. `WorkspaceGitChangesReadService` loads **all** context entries for the selected Feature context into `WorkspaceGitChangesView` in one query (grouped by repository). Status rows (`StagedCount` / `ChangedCount` / `ConflictCount`, optional line stats) are the only aggregated fields; folder summaries are not persisted.
 
 See `07-git-changes-projection-and-tree.md` for the full projection and tree pipeline.
+
+---
+
+## 13A. Branch history
+
+The App keeps the history of every checkout that Branch Activity has shown: the commits of its branch and the paths each commit changed. It holds no file content. The tables are a cache of what Git says and can be deleted; the next opening reads them again. How they are filled is in `04-runtime-communication-and-concurrency.md` (section 9C).
+
+### WorkspaceGitContextBranchHistories
+
+One row per `(WorkspaceFeatureContextId, WorkspaceRepositoryId)` (unique), with `ON DELETE CASCADE` from the context and from the `WorkspaceRepositoryLink`.
+
+```text
+BranchName, TipSha                      the branch and HEAD the stored commits were read for
+RangePolicy, Coverage, Reason           which commits belong to the range and how complete they are
+ParentRef, ParentSource, ExcludedShas   what the range was measured against
+AnchorSha                               the commit playback starts from; null = the empty tree
+StickyAnchorSha, RecordedBaseSha        the anchor kept for a default branch, and the recorded origin of the branch
+RangeKey                                SHA-256 over the range; an unchanged key lets the Worker answer "not modified"
+Generation                              raised by every published change
+State                                   Missing, Loading, Ready, Stale, Deferred or Failed
+LastError
+SpineCount, CommitCount
+RefreshedAtUtc                          when the stored answer was written, not when it was last checked
+LastViewedAtUtc                         when Branch Activity last showed it
+```
+
+A read that fails, is deferred or cannot reach the repository changes only `State`, `LastError`, `Coverage` and `Reason`. The commits and the columns that describe them always come from one read.
+
+### WorkspaceGitContextCommits and WorkspaceGitContextCommitFiles
+
+```text
+commit   HistoryId (cascade), Sha (unique in the history), Ordinal (1 = oldest), ParentShas (space separated),
+         AuthorName, AuthoredAtUtc, CommittedAtUtc, Subject, SpineIndex, MergedBySha,
+         Flags (IsMerge = 1, IsIntegration = 2, IsShallowBoundary = 4), FileCount
+file     CommitId (cascade), Seq, Kind, Path, OriginalPath, Similarity, OldMode, NewMode, OldBlob, NewBlob
+```
+
+`SpineIndex` is the place on the first-parent chain from HEAD; a commit that came in through a merge has `MergedBySha` instead.
+
+### Cleanup
+
+- Remove Feature deletes a repository's history in the transaction that marks its Feature row `Removed`, and the Feature's histories with its other projections. `WorkspaceRepositoryLinkCleanup` deletes them when a repository is unlinked.
+- When the App starts it deletes histories whose context or link is gone or whose Feature row is `Removed`, and histories that were last viewed more than `BranchHistory:RetentionDays` (90) days ago. Commits are deleted 200 per transaction; the history row is first marked `Missing`. This runs at start only.
 
 ---
 
@@ -981,6 +1035,17 @@ AgentEnvironmentVariables          one row per variable: Scope ("all" or an AI p
 AI provider and model choices shared with the team are in the `ai` section of `graymoon.json` (section 4A), not in the database. Process-level options (for example `AiGeneration:TimeoutSeconds`, `Sync:MaxConcurrency`, `TokenKey`) come from ASP.NET Core configuration, not the Settings table.
 
 A Workspace-specific persisted value should take precedence over a global default where the domain supports per-Workspace configuration.
+
+### State kept in the browser
+
+The Git Changes page keeps view state in the localStorage of the browser, not in the database:
+
+```text
+graymoon.gitChanges.tree.{workspaceId}.{contextId}        closed and decided folders of the tree
+graymoon.gitChanges.selection.{workspaceId}.{contextId}   selected file
+graymoon.git-changes.md-view                              view of a markdown file
+graymoon.activity.v1.{workspaceId}.{contextId}            Branch Activity (09-branch-activity.md), with an index in graymoon.activity.v1.index
+```
 
 ---
 
@@ -1172,6 +1237,7 @@ WorkspaceRepositoryContextPullRequests
 WorkspaceRepositoryContextActions
 WorkspaceGitContextRepositoryStatuses
 WorkspaceGitContextChangeEntries       (non-unique indexes on (context, repo, Path) and (context, Path); migration 13)
+WorkspaceGitContextBranchHistories     (commits and changed paths below it, section 13A)
 WorkspaceFileContextStates
 ```
 

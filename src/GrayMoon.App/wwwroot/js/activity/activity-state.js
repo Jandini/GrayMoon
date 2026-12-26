@@ -11,6 +11,8 @@
 //   isPlaying       the story was playing when the person left, on its way from an earlier moment: the next visit goes on with it. Only what somebody stopped is
 //                   a moment to come back to
 //   followCamera, speed, comparison ('commit' or 'branch'), camera ({ cx, cy, k } or null: the whole map), inspectorOpen, showAllEdges
+//   showsOutline, listsCommits   the tab of the panel, and what the outline lists
+//   outlineOpen     the folders and repositories that a person opened in the outline, as in expanded
 //   layout          the `snapshot` of activity.layout, unchanged, or null: arrange everything anew
 //   expanded        opened folders and repositories, { repositoryId, path }, the one opened last at the end
 //   selected        { repositoryId, path } or null
@@ -39,15 +41,15 @@
     const VERSION = 1, LAYOUT_VERSION = 1;
     const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
     const MOST_CHARACTERS = 256 * 1024, MOST_CONTEXTS = 30;
-    const MOST = { expanded: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
-    const MOST_PATH = 4096, MOST_SHA = 64, MOST_EARLIER = 200, FARTHEST = 1e9, FARTHEST_ON_MAP = 1e6; // the last three as in the modules that use them
+    const MOST = { expanded: 2000, outlineOpen: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
+    const MOST_PATH = 4096, MOST_SHA = 64, MOST_EARLIER = 200, MOST_KEPT = 400, FARTHEST = 1e9, FARTHEST_ON_MAP = 1e6; // the last four as in the modules that use them
     const INTENTS = ['Auto', 'ExplicitWorking', 'ExplicitActivity'], COMPARISONS = ['commit', 'branch'];
     const START = Object.freeze({ repositoryId: 0, sha: '', time: null });
 
     function empty() {
         return {
             owner: null, intent: 'Auto', cursor: null, followLive: true, isPlaying: false, followCamera: true, speed: 1, comparison: 'commit', camera: null, layout: null, expanded: [], selected: null,
-            lastSeen: [], inspectorOpen: true, showAllEdges: false
+            lastSeen: [], inspectorOpen: true, showAllEdges: false, showsOutline: false, listsCommits: false, outlineOpen: []
         };
     }
 
@@ -61,13 +63,22 @@
             layoutVersion: LAYOUT_VERSION,
             places: layout.repositories.map(function (r) {
                 const row = [r.id, r.x, r.y, r.commits, r.sha];
-                if (r.earlier && r.earlier.length > 0) row.push(r.earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
+                const kept = r.kept || [], earlier = r.earlier || [];
+                if (earlier.length + kept.length > 0) row.push(earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
+                if (kept.length > 0) row.push(kept.map(keptRow));
                 return row;
             }),
             pins: layout.pins.map(function (p) { return [p.repositoryId, p.path, p.x, p.y, p.since]; }),
             expanded: state.expanded.map(pathRow), selected: state.selected && pathRow(state.selected), lastSeen: state.lastSeen.map(commitRow),
-            inspectorOpen: state.inspectorOpen, showAllEdges: state.showAllEdges
+            inspectorOpen: state.inspectorOpen, showAllEdges: state.showAllEdges,
+            showsOutline: state.showsOutline, listsCommits: state.listsCommits, outlineOpen: state.outlineOpen.map(pathRow)
         };
+    }
+
+    /** Its length says what it is: a file in its bubble (6), a bubble that grew (7), or a bubble of its own (8). The last one is null while it is held. */
+    function keptRow(k) {
+        return (k.path !== undefined ? [k.path, k.folder, k.bubble, k.slot] : k.was !== undefined ? [null, k.folder, k.bubble, k.capacity, k.was] : [null, k.folder, k.bubble, k.x, k.y, k.capacity])
+            .concat([k.since, k.until === undefined ? null : k.until]);
     }
 
     function commitRow(c) { return [c.repositoryId, c.sha, c.time]; }
@@ -92,21 +103,40 @@
         if (v.length !== 5 || !isCount(v[4])) noteDamage();
         return { repositoryId: v[0], path: v[1], x: v[2], y: v[3], since: isCount(v[4]) ? v[4] : null };
     }
-    /** The basis (commits, sha, earlier pins) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
+    /** The basis (commits, sha, earlier pins, kept places) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
     function readPlace(v, noteDamage) {
         if (!Array.isArray(v) || !isId(v[0]) || !isOnMap(v[1]) || !isOnMap(v[2])) return undefined;
-        const place = { id: v[0], x: v[1], y: v[2], commits: null, sha: null }, earlier = v.length > 5 ? readEarlier(v[5]) : [];
+        const place = { id: v[0], x: v[1], y: v[2], commits: null, sha: null }, earlier = v.length > 5 ? readEarlier(v[5]) : [], kept = v.length > 6 ? readKept(v[6]) : [];
         if (v[3] === null && v[4] === null && v.length === 5) return place; // it had none
-        if (v.length > 6 || !earlier || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
+        if (v.length > 7 || !earlier || !kept || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
         place.commits = v[3];
         place.sha = v[4];
         if (earlier.length > 0) place.earlier = earlier;
+        if (kept.length > 0) place.kept = kept;
         return place;
     }
     function readEarlier(v) {
         const isWhole = Array.isArray(v) && v.length <= MOST_EARLIER &&
             v.every(function (p) { return isRow(p, 5) && isPath(p[0]) && isOnMap(p[1]) && isOnMap(p[2]) && isCount(p[3]) && isCount(p[4]); });
         return isWhole ? v.map(function (p) { return { path: p[0], x: p[1], y: p[2], since: p[3], until: p[4] }; }) : null;
+    }
+
+    /** What the numbers mean and whether they fit the history, the layout decides. */
+    function readKept(v) {
+        if (!Array.isArray(v) || v.length > MOST_KEPT) return null;
+        const kept = v.map(function (k) {
+            if (!Array.isArray(k) || k.length < 6 || k.length > 8 || !isPath(k[1]) || !isCount(k[2]) || !isCount(k[k.length - 2]) || !(k[k.length - 1] === null || isCount(k[k.length - 1]))) return null;
+            const own = { folder: k[1], bubble: k[2] };
+            let entry = null;
+            if (k.length === 6) { if (isPath(k[0]) && isCount(k[3])) entry = Object.assign({ path: k[0] }, own, { slot: k[3] }); }
+            else if (k.length === 7) { if (k[0] === null && isCount(k[3]) && isCount(k[4])) entry = Object.assign(own, { capacity: k[3], was: k[4] }); }
+            else if (k[0] === null && isOnMap(k[3]) && isOnMap(k[4]) && isCount(k[5])) entry = Object.assign(own, { x: k[3], y: k[4], capacity: k[5] });
+            if (!entry) return null;
+            entry.since = k[k.length - 2];
+            if (k[k.length - 1] !== null) entry.until = k[k.length - 1];
+            return entry;
+        });
+        return kept.indexOf(null) < 0 ? kept : null;
     }
 
     function idOf(entry) { return String(entry.repositoryId); }
@@ -148,6 +178,9 @@
         take('selected', function (v) { return v === null ? null : readPath(v); });
         take('inspectorOpen', flag);
         take('showAllEdges', flag);
+        take('showsOutline', flag);
+        take('listsCommits', flag);
+        state.outlineOpen = list('outlineOpen', readPath, pathKeyOf);
         state.expanded = list('expanded', readPath, pathKeyOf);
         state.lastSeen = list('lastSeen', readCommit, idOf);
         // Places and pins of another version of the layout mean something else.
@@ -197,7 +230,7 @@
      * Remembers a state. `now`: milliseconds since 1970. Call it a moment after a change, and when the page is hidden or left. Returns:
      *   saved     false when it is not remembered; `store.problem` says why. The next call tries again
      *   refused   true when the state belongs to another Workspace or context: nothing was written
-     *   dropped   how many entries did not fit: { expanded, earlier, pins, places, lastSeen }, and how many other contexts had to go because the storage of
+     *   dropped   how many entries did not fit: { expanded, outlineOpen, earlier (with the kept places), pins, places, lastSeen }, and how many other contexts had to go because the storage of
      *             the browser is full: contexts
      */
     function save(store, state, now) {
@@ -209,6 +242,7 @@
             const stored = read(store), all = encode(stored.state ? merge(store.base, mine, stored) : mine);
             dropped = fit(all);
             dropped.expanded += state.expanded.length - mine.expanded.length;
+            dropped.outlineOpen += state.outlineOpen.length - mine.outlineOpen.length;
             dropped.pins += count(state.layout, 'pins') - count(mine.layout, 'pins');
             const text = JSON.stringify(all);
             if (stored.text === null || stored.text.replace(/,"savedAt":[^,}]*\}$/, '}') !== text) {
@@ -224,7 +258,7 @@
         return { saved: true, refused: false, dropped: dropped };
     }
 
-    function nothing() { return { expanded: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, contexts: 0 }; }
+    function nothing() { return { expanded: 0, outlineOpen: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, contexts: 0 }; }
 
     /**
      * Writes the state. When the browser has no room, other contexts of GrayMoon make some, the one saved longest ago first; never this one, and nothing that
@@ -259,8 +293,8 @@
     function isFull(e) { return !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'); }
 
     /**
-     * Takes entries out until the text fits, and says how many. First the expansions; then the earlier pins, which only keep some folders where they are,
-     * all of one repository after the other; then the pins of folders and files, then those of repositories, then the places, then the last seen commits; in
+     * Takes entries out until the text fits, and says how many. First the expansions, those of the outline before those of the map; then the earlier pins, which only keep some folders where they are,
+     * all of one repository after the other. Without its kept places what was committed after them would land elsewhere, so there the whole basis goes. Then the pins of folders and files, then those of repositories, then the places, then the last seen commits; in
      * each list from its start, where the oldest are. The settings and the cursor always fit.
      */
     function fit(all) {
@@ -276,12 +310,14 @@
             });
         }
         function any() { return true; }
+        drop('outlineOpen', any);
         drop('expanded', any);
         all.places = all.places.map(function (row) {
             if (over <= 0 || row.length < 6) return row;
-            over -= JSON.stringify(row[5]).length + 1;
-            dropped.earlier += row[5].length;
-            return row.slice(0, 5);
+            const less = row.length > 6 ? row.slice(0, 3).concat(null, null) : row.slice(0, 5);
+            over -= JSON.stringify(row).length - JSON.stringify(less).length;
+            dropped.earlier += row[5].length + (row.length > 6 ? row[6].length : 0);
+            return less;
         });
         drop('pins', function (row) { return row[1] !== ''; });
         drop('pins', any);
@@ -313,8 +349,9 @@
         setting(['intent']);
         setting(['cursor', 'followLive', 'isPlaying']);
         setting(['camera', 'followCamera']);
-        ['speed', 'comparison', 'selected', 'inspectorOpen', 'showAllEdges'].forEach(function (name) { setting([name]); });
+        ['speed', 'comparison', 'selected', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits'].forEach(function (name) { setting([name]); });
         result.expanded = entries('expanded', pathKeyOf, function (s) { return s.expanded; });
+        result.outlineOpen = entries('outlineOpen', pathKeyOf, function (s) { return s.outlineOpen; });
         result.lastSeen = entries('lastSeen', idOf, function (s) { return s.lastSeen; });
         result.layout = layoutOf(
             entries('places', placeKeyOf, function (s) { return s.layout ? s.layout.repositories : []; }), entries('pins', pathKeyOf, function (s) { return s.layout ? s.layout.pins : []; }));
@@ -420,7 +457,8 @@
     /**
      * The state with what is on the screen now; the same state when the model is one of another Workspace or context. `parts`, each of them optional; one that
      * is left out stays as it was:
-     *   intent, comparison, inspectorOpen, showAllEdges
+     *   intent, comparison, inspectorOpen, showAllEdges, showsOutline, listsCommits
+     *   outlineOpen  { repositoryId, path } of each, the one opened last at the end
      *   model        complete. Needed for everything below
      *   layout, playback, camera   the objects of the modules. A layout or playback that still has another model is left out: while the layout for newer data is
      *                made in parts, the old one says nothing about this model
@@ -432,7 +470,7 @@
         if (model && !isOf(state, model)) return state;
         const next = Object.assign({}, state);
         if (model) next.owner = ownerOf(model);
-        ['intent', 'comparison', 'inspectorOpen', 'showAllEdges'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
+        ['intent', 'comparison', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'outlineOpen'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
         if (!model || model.repoCount === 0 || !activity.model.isComplete(model)) return next;
         const byId = new Map(model.manifest.repositories.map(function (r) { return [r.id, r]; }));
         function isHere(entry) { return byId.has(entry.repositoryId); }
@@ -444,6 +482,7 @@
                 .concat(Array.from(parts.expanded, function (node) { return entryOf(model, node); }));
         }
         next.expanded = next.expanded.filter(isHere);
+        next.outlineOpen = next.outlineOpen.filter(isHere);
         if (parts.selected !== undefined) next.selected = parts.selected >= 0 ? entryOf(model, parts.selected) : null;
         if (next.selected && !isHere(next.selected)) next.selected = null;
         if (parts.camera) {
@@ -498,7 +537,111 @@
     /** Pins, expansions and the camera are gone, and with the pins the places: a moved repository would stay where it is. The timeline does not notice. */
     function resetLayout(state) { return Object.assign({}, state, { layout: null, expanded: [], camera: null }); }
 
+    // Uncommitted files. Not stored: they are about now. For each repository id: count, state and wanted (the version) are what the status said last; version,
+    // headSha and files (entries by path, null without a list) are the newest list that arrived; asked is the version that was asked for last; isFailed: that
+    // one did not come; isGap: nobody listened for a time, so the next list sums up what happened and is no news. A version is a text of digits: the Worker counts in ticks, and a number of JavaScript cannot hold those. A list is never older than the status that made us ask: both are read from the same column. A list is read after the status that names it, so what a status says and what is in `files` can be a moment apart.
+
+    const NO_VERSION = BigInt(-1);
+    function versionOf(value) { return typeof value === 'string' && /^\d{1,19}$/.test(value) ? BigInt(value) : null; }
+
+    const NO_LIST = { version: NO_VERSION, headSha: null, files: null, wanted: NO_VERSION, asked: NO_VERSION };
+
+    function noPending() { return new Map(); }
+
+    /**
+     * The status of all repositories: [{ repositoryId, count, state, version, gap }]. What is known about one that is not in it is forgotten. `gap` names the last time in
+     * which the App could not listen, a text that is only compared, and is null until the repository was scanned after the last one: until then the version is an old one.
+     */
+    function pendingStatus(pending, statuses) {
+        const next = new Map();
+        statuses.forEach(function (s) {
+            const was = pending.get(s.repositoryId) || NO_LIST;
+            const version = s.state === 'Known' ? versionOf(s.version) : null, state = s.state === 'Known' && version === null ? 'Unknown' : s.state || null;
+            const entry = Object.assign({}, was, { count: isCount(s.count) ? s.count : null, state: state, isFailed: false, isLate: false, isUnscanned: s.gap === null });
+            if (was.isFailed || was.isLate) entry.asked = NO_VERSION;
+            if (typeof s.gap === 'string') entry.gap = s.gap;
+            if (was.isFailed || state !== 'Known' || entry.isUnscanned || isOtherGap(was, s)) entry.isGap = true;
+            if (version !== null) entry.wanted = version;
+            if (state === 'TooMany' || state === 'NoCheckout') Object.assign(entry, NO_LIST);
+            // No changes: that is the whole list, and the first file after it is news. One that came has a commit and is asked for again, because that says when what was
+            // committed is in the history.
+            if (state === 'Known' && entry.count === 0 && entry.headSha === null) Object.assign(entry, { files: new Map(), version: version });
+            if (state === 'Known' && entry.wanted === entry.version && !entry.isUnscanned) entry.isGap = false; // nothing happened
+            next.set(s.repositoryId, entry);
+        });
+        return next;
+    }
+
+    function isOtherGap(before, after) { return typeof before.gap === 'string' && typeof after.gap === 'string' && before.gap !== after.gap; }
+
+    /** The page was away: the lists that are outdated now sum up that time. */
+    function pendingMissed(pending) {
+        const next = new Map();
+        pending.forEach(function (e, id) { next.set(id, e.wanted > e.version ? Object.assign({}, e, { isGap: true }) : e); });
+        return next;
+    }
+
+    /** The lists to ask for now: [{ repositoryId, version }]. Without changes there is none, but one that is there has to learn that they are gone. */
+    function wantedPending(pending) {
+        const wanted = [];
+        pending.forEach(function (e, id) {
+            if (e.state === 'Known' && !e.isFailed && e.wanted > e.version && e.wanted > e.asked && (e.count > 0 || e.files !== null)) wanted.push({ repositoryId: id, version: e.wanted });
+        });
+        return wanted;
+    }
+
+    function askPending(pending, repositoryId, version) { return withPending(pending, repositoryId, { asked: version }); }
+
+    /** The list of this version did not come. The status can have gone on since then: that version is not what failed. */
+    function pendingFailed(pending, repositoryId, version) {
+        const entry = pending.get(repositoryId);
+        return entry && entry.wanted === version ? withPending(pending, repositoryId, { isFailed: true }) : pending;
+    }
+
+    /**
+     * A list that arrived. One of another context, of a repository that has none now, or older than the one that is there, changes nothing. An answer without a
+     * list says what is known now, unless the status has gone on since the question: then the next answer counts. The status can name a version that the
+     * database does not have yet: a list before it is `isLate`, and the next status asks again, also when it names the same version. A list has the `gap` of its time:
+     * it can come before the status that has it.
+     */
+    function takePending(pending, contextId, list) {
+        const entry = pending.get(list.repositoryId), version = versionOf(list.version);
+        if (list.state !== 'Known') {
+            if (list.contextId !== contextId || !entry || entry.state !== 'Known' || entry.wanted !== entry.asked) return pending;
+            return withPending(pending, list.repositoryId, list.state === 'TooMany' ? Object.assign({ state: 'TooMany', count: list.count }, NO_LIST) : { state: 'Unknown', count: null, asked: NO_VERSION, isGap: true });
+        }
+        if (version === null) throw new Error('The list of uncommitted files has no version.');
+        if (list.contextId !== contextId || !entry || entry.state === 'TooMany' || entry.state === 'NoCheckout') return pending;
+        const isLate = version < entry.wanted, own = list.gap === undefined ? {} : { isUnscanned: list.gap === null, gap: list.gap === null ? entry.gap : list.gap };
+        if (version < entry.version) return entry.version < entry.wanted ? withPending(pending, list.repositoryId, { isLate: true }) : pending;
+        const isUnscanned = Object.assign({}, entry, own).isUnscanned === true;
+        return withPending(pending, list.repositoryId, Object.assign(own, { isLate: isLate, isGap: isUnscanned || isLate && entry.isGap === true, version: version, headSha: list.headSha || null, files: new Map(list.entries.map(function (f) { return [f.path, f]; })) }));
+    }
+
+    function withPending(pending, repositoryId, changes) {
+        if (!pending.has(repositoryId)) return pending;
+        const next = new Map(pending);
+        return next.set(repositoryId, Object.assign({}, pending.get(repositoryId), changes));
+    }
+
+    /**
+     * The paths that were saved between two states of the list of a repository: new in it, or with another kind, another staging or a newer stamp. A stamp
+     * counts only when both are known. The first list of a session says nothing, and neither does the first one after a time when nobody listened.
+     */
+    function changedFiles(before, after) {
+        const own = before && before.files, next = after && after.files;
+        if (!own || !next || own === next || before.isGap || after.isUnscanned || isOtherGap(before, after)) return [];
+        return Array.from(next.keys()).filter(function (path) {
+            const a = own.get(path), b = next.get(path);
+            return !a || a.kind !== b.kind || a.isStaged !== b.isStaged || a.isConflicted !== b.isConflicted || (!!a.stamp && !!b.stamp && a.stamp !== b.stamp);
+        });
+    }
+
+    /** Known, TooMany, NoCheckout (nothing can be uncommitted there) or Unknown. A list that could not be renewed is not known to be right any more. */
+    function pendingState(entry) { return !entry || !entry.state || entry.isFailed ? 'Unknown' : entry.state; }
+
     activity.state = {
+        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, pendingState: pendingState,
         empty: empty, open: open, save: save, begin: begin, unseenSteps: unseenSteps, capture: capture, resolve: resolve, resetLayout: resetLayout,
         encode: encode, decode: decode, START: START, PREFIX: PREFIX, INDEX: INDEX, MOST: MOST, MOST_CHARACTERS: MOST_CHARACTERS, MOST_CONTEXTS: MOST_CONTEXTS
     };

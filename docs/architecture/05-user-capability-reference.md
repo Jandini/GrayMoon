@@ -1186,6 +1186,7 @@ navigate previous/next diff
 stage
 unstage
 discard
+show the Activity map of the commits and uncommitted files, and review a commit (09-branch-activity.md)
 commit with the adaptive Commit button (Commit Staged / Commit All)
 generate a commit message with an AI provider (section 34)
 optionally Push committed / Generate commit message on commit (Commit menu, "On Commit")
@@ -1193,6 +1194,10 @@ copy path
 resize splitter
 use Ctrl/Cmd+Enter commit shortcut
 ```
+
+### Views and what is kept
+
+The page shows the Activity map, Working Changes (the tree and diff described here) or the read-only review of a commit; a context opens on the map (`09-branch-activity.md`). The commit box and the Stage and Undo actions belong to Working Changes. The selected file, the search text and an open review are there again after going to another page or context and back.
 
 ### Commit control
 
@@ -1230,6 +1235,7 @@ Preview images are embedded by the App as data URIs (`MarkdownImageEmbedder`), b
 WorkspaceGitChanges.razor + partials (WorkspaceGitChanges.Ai.cs for generation)
 GitChangesTree / GitChangesTreeBuilder
 WorkspaceCommitModeHelper
+ChangesPageMode, Components/BranchActivity, Components/GitChanges/HistoricalChangesView
 IWorkspaceGitChangesOperations
 GitChangesWorkerClient
 WorkspaceGitChangesWriteQueue
@@ -1574,7 +1580,7 @@ Limits: a query is at most 1000 characters (`FilterSearchExpression.MaxQueryLeng
 
 ### The filter box
 
-`FilterSearchInput` is the one search box of every grid. The browser owns it while the user types: `wwwroot/js/filterSearchInput.js` colors `and`, `or`, parentheses and `field:value`, turns the text red when the syntax is invalid, shows the clear button and follows the horizontal scroll, all in the same task as the keystroke. No keystroke is sent to the server. The typed text reaches the server (`ValueChanged`) after 150 ms without a keystroke, and at once for Escape, Enter (`OnCommandKeyDown`, raised for these two keys only, after the text on screen was committed) and the clear button.
+`FilterSearchInput` is the one search box of every grid. The browser owns it while the user types: `wwwroot/js/filterSearchInput.js` colors `and`, `or`, parentheses and `field:value`, turns the text red when the syntax is invalid, shows the clear button and follows the horizontal scroll, all in the same task as the keystroke. No keystroke is sent to the server. The typed text reaches the server (`ValueChanged`) after 150 ms without a keystroke, and at once for Escape, Enter (`OnCommandKeyDown`, raised for these two keys only, after the text on screen was committed), the clear button and when the box loses the focus.
 
 The component's markup is constant: it renders the input's `value` once and never renders the colored copy or `data-filter-state` (`empty`, `valid`, `invalid`, set by the script on the wrapper and read by the stylesheet). A value changed by the page (Escape clears the filter) is handed to the script, not rendered. A render that arrives late can therefore never overwrite what was typed since.
 
@@ -1707,15 +1713,17 @@ Uncommitted Workspace changes are not copied. If any repository fails, or the cr
 `FeatureStatusPanel` ("Feature Status" dialog) shows each repository's state and error and offers:
 
 ```text
-Retry              RepairFeatureAsync (structural repair-feature): re-creates only Pending / NeedsRepair
-                   worktrees (idempotent), keeps Ready ones, then re-seeds idempotently
-Roll back          RollbackFeatureAsync (structural rollback-feature): refuses dirty repositories, removes
-                   created worktrees and branches non-force, Sources first and root last
+Repair             RepairFeatureAsync (structural repair-feature): re-creates Pending / NeedsRepair
+                   worktrees and Ready ones that are no longer finished (idempotent), skips finished
+                   ones, then re-seeds idempotently
+Roll back          RollbackFeatureAsync (structural rollback-feature): refuses a folder with uncommitted
+                   changes or one that was not finished, removes created worktrees and branches
+                   non-force, Sources first and root last
 Remove             opens Remove Feature
-Continue removal   when a removal stopped part-way (IsRemoveIncomplete); replaces Retry / Roll back
+Continue removal   when a removal stopped part-way (IsRemoveIncomplete); replaces Repair / Roll back
 ```
 
-`WorkspaceFeatureReconciler` (on every Worker connect, throttled) marks Features stuck in Creating or Removing as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks a Ready Feature whose worktree is confirmed missing as NeedsRepair ("Worktree is missing"), and returns a repaired row to Ready when its worktree is registered. It never deletes worktrees.
+`WorkspaceFeatureReconciler` (on every Worker connect, throttled) marks Features stuck in Creating or Removing as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks a Ready Feature whose worktree is not ready (missing folder, unknown to git, unfinished, unreadable) as NeedsRepair with that reason, and returns a row to Ready when its worktree is finished. It never deletes worktrees.
 
 ### Remove Feature
 
@@ -1737,20 +1745,22 @@ after Review details (live: one InspectWorktree per repository and one pull requ
   Remove Feature is enabled when every shown confirmation is ticked; green only when the live details are safe
 ```
 
-`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details (`RemoveFeatureOptions.AnalyzedPlan`) showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
+`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). The details list the uncommitted files of each repository whose changes a discard would delete (at most 20 entries for each, 5 shown before "Show more"), and say which of them exist nowhere else. Ignored files, and files git was told not to check, go with the folder and are not listed; the dialog says so. Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details (`RemoveFeatureOptions.AnalyzedPlan`) showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit with the reviewed changes), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
 
 An AI agent can remove a Feature only through `gm_merge`, and only after a person authorized it on the Agents page: at the end of a complete merge or wrap, or, when no pull request is open and pushed, as a run that only removes the Feature (the card says Remove Feature and whether pushed branches are deleted on the remote). It never discards, unlocks or forces anything: a Feature whose removal could lose work is kept, the agent gets each repository with its risks, and a person removes it here.
 
 A repository the Feature holds without a branch (a read only snapshot, or one on a tag) is often on a commit that is not on the default branch, such as a release tag. That history is not work of the Feature: while the live HEAD is still the commit the repository was created at (`RemoveFeatureRepositoryPlan.IsUnchangedDetachedCheckout`), it is no risk, in the dialog and in the removal that ends an agent's merge run (`gm_merge`, `FeatureRemoval.Risks`). A commit made there moves HEAD, so its commits not on the default branch count again, a HEAD the Worker did not report never counts as unchanged, and a count that is missing for a changed one keeps the Feature in a merge run. A tag-pinned repository checked out on another tag inside the Feature still counts its commits, so a merge run keeps the Feature and a person removes it. Commits made on a detached checkout and then abandoned by checking the original commit out again are not seen (git warned when they were left). Uncommitted changes, conflicts, a lock, unpushed commits and an unknown status count as in every other repository, and the Worker still keeps a folder whose commit no branch or tag holds.
 
-Confirming (`FeatureRemovalDeparture`) queues the removal in `FeatureRemovalQueue` (up to 4 removals at once, the rest in order), selects the special Workspace and navigates to the same page without `?context=`. Before the removal the queue fetches the Workspace's repositories (`IWorkspaceRemoteRefresh`, no Sync). Removal takes no Workspace lock, so Sync and other operations keep running. The outcome is a toast on whatever page is open, with a per-repository report.
+Confirming (`FeatureRemovalDeparture`) queues the removal in `FeatureRemovalQueue` (up to 4 removals at once, the rest in order), selects the special Workspace and navigates to the same page without `?context=`. Before the removal the queue fetches the Workspace's repositories (`IWorkspaceRemoteRefresh`, no Sync). Removal takes no Workspace lock, so Sync and other operations keep running. A removal waits until the work already running in the Feature has ended; the message corner shows a card that names what it waits for. The outcome is shown on whatever page is open, with a per-repository report; a Feature folder that was kept is a warning card in the corner.
 
 Per repository, Sources side by side and the root last, each with its own outcome:
 
 ```text
 Worktree       git worktree remove without --force. Kept and reported, with the reason, when it has uncommitted
                changes, is locked, is in the middle of a merge / rebase / cherry-pick, is on a commit no branch or
-               tag holds, or contains another Git repository. --force only with the reviewed discard consent for
+               tag holds, contains another Git repository, lost its
+               connection to the repository, was moved, is on a drive that is not connected, or cannot
+               be read by git. --force only with the reviewed discard consent for
                that repository. Files in use: the folder is unregistered and marked for later deletion
 Local branch   only when requested, and only after the worktree is gone. Deleted when git calls it merged, or when
                a merged pull request merged exactly its tip (looked up only for repositories whose branch git
@@ -1767,7 +1777,7 @@ The Feature is finished when every worktree is removed and no branch delete is l
 
 When the Feature is gone, everything an AI agent asked for or was allowed in it ends too, for example an approved commit and push: it leaves the Agents page at once. While the removal is incomplete it stays. A hold on AI work in the Feature stays on the Agents page until a person resumes it. Roll back and removing a Workspace do the same.
 
-GrayMoon never looks for or ends the programs using a Feature (other than CodeGraph's own index processes). When files are still in use, the Feature is removed anyway and its folder is left with a `GRAYMOON-PENDING-DELETE.md` marker (readable by a person or an AI agent working there); the dialog result shows this as information, not a warning. The folder is deleted silently later: when the Worker connects (every GrayMoon start), when the Workspace is opened (at most every 15 minutes, skipped while the Workspace is structurally busy), or before a new Feature reuses the name. While a folder is still in use, GrayMoon also retries it every 30 minutes; this timer only runs after a removal left a folder behind and stops once nothing is left. Only marked folders under the Workspace's managed Feature storage root are deleted, never one that holds a Git repository, a still-registered worktree, or a Feature that exists.
+GrayMoon never looks for or ends the programs using a Feature (other than CodeGraph's own index processes). When files are still in use, the Feature is removed anyway and its folder is left with a `GRAYMOON-PENDING-DELETE.md` marker (readable by a person or an AI agent working there); the dialog result shows this as information, not a warning. The folder is deleted silently later: when the Worker connects (every GrayMoon start), when the Workspace is opened (at most every 15 minutes, skipped while the Workspace is structurally busy), or before a new Feature reuses the name. While a folder is still in use, GrayMoon also retries it every 30 minutes; this timer only runs after a removal left a folder behind and stops once nothing is left. Only marked folders under the Workspace's managed Feature storage root are deleted, never one that holds a Git repository, a still-registered worktree, content GrayMoon cannot account for, or a Feature that exists.
 
 ### Versions from default
 

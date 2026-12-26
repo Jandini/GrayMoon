@@ -567,8 +567,9 @@ runs on the thread pool while the dispatcher may be rendering the page.
    saw. If the repository changed between analysis and execution, skip it with
    a message; never carry `force` forward blindly. [18] In Remove Feature a
    consent reaches only the repositories the reviewed details listed with that
-   risk, bound to the commit they showed (`expectedHeadSha`, `expectedSha`); a
-   consent without reviewed details authorizes nothing, and nothing is retried
+   risk, bound to the commit they showed (`expectedHeadSha`, `expectedSha`)
+   and, for a discard, to the uncommitted changes
+   (`expectedWorkingTreeFingerprint`); a consent without reviewed details authorizes nothing, and nothing is retried
    with force. The kinds of refusal that say work is at stake come from the
    Worker's evidence (`WorktreeRemovalErrorCodes`, `BranchDeleteFailureKinds`),
    never from the text of git's message.
@@ -603,7 +604,9 @@ runs on the thread pool while the dispatcher may be rendering the page.
    its content. Restore from repository clones everything.
 10. **`FeatureFolderCleaner` deletes only under a managed `...\features` root**,
     and never a folder that holds a `.git` directory, a worktree that is still
-    registered, or a Feature that exists.
+    registered, or a Feature that exists. Without a record (a worktree the
+    removal unregistered, a pending-delete marker) it deletes only GrayMoon's
+    own entries.
 
 ### Failures, cancellation and waiting
 
@@ -906,7 +909,7 @@ No AI attribution: no `Co-Authored-By` line and no "Generated with" line in comm
 
 ## Scrollbars are gray
 
-Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself: the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`, used by the AI suggestion text and the merge text on Agents. The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
+Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself: the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`, used by the AI suggestion text, the texts of the agent request tiles, the file trees (Changes, the review of a commit, Documents), the panel and the Outline of Branch Activity, and the folder and tool menus of the Feature selector. The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
 
 ## Unchecked checkboxes and radios are gray
 
@@ -1052,7 +1055,7 @@ Allowed leftovers until a later pass:
 - `IWorkspacePageService` bag properties already injected on the page
 - `WorkspaceBranchHandler` bulk helpers (`FetchBranchesForWorkspaceAsync`, checkout/create helpers)
 - Interactive Return-to-default dialogs on the Repositories page
-- `IGitChangesWorkerClient` for discard and diff only (commit, stage, and unstage go through `IWorkspaceGitChangesOperations`)
+- `IGitChangesWorkerClient` on the Changes page for the diff and the text of a linked file only (commit, stage, unstage and discard go through `IWorkspaceGitChangesOperations`)
 
 New user-initiated mutations belong on the matching facade (`IWorkspaceUpdateOperations`, `IWorkspaceSyncOperations`, `IWorkspaceFileOperations`, `IWorkspaceGitChangesOperations`, `IWorkspaceBranchOperations`, and so on). Do not add a page or endpoint call to `WorkspaceGitService` or `IGitChangesWorkerClient` to bypass that.
 

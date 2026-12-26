@@ -83,6 +83,8 @@ public sealed class WorkspaceDetachOperationsTests
 
             await db.SaveChangesAsync();
             Assert.Equal(4, await db.WorkspaceGitContextBranchHistories.CountAsync());
+            foreach (var context in await db.WorkspaceFeatureContexts.ToListAsync())
+                fixture.MonitoringPause.Pause(context.WorkspaceId, context.WorkspaceFeatureContextId).Dispose();
         }
 
         fixture.Bridge.Handler = (command, args) => DetachScript.Answer(command, args);
@@ -93,6 +95,7 @@ public sealed class WorkspaceDetachOperationsTests
         Assert.Equal([$"{elsewhere.WorkspaceId}"], await read.WorkspaceGitContextCommitFiles.Select(f => f.Path).ToListAsync());
         Assert.Equal(1, await read.WorkspaceGitContextCommits.CountAsync());
         Assert.Equal([elsewhere.WorkspaceId], await read.WorkspaceGitContextBranchHistories.Select(h => h.WorkspaceFeatureContext!.WorkspaceId).ToListAsync());
+        Assert.Equal(1, fixture.MonitoringPause.KeptContexts);
     }
 
     [Theory]

@@ -5,11 +5,12 @@ import { extname, join, normalize, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2' };
 
-/** roots: { '/page/': folder, ... } */
-export function startServer(roots) {
+/** roots: { '/page/': folder, ... }. `answer`, when given, is asked first: what it returns for an address is sent as JSON, undefined is left to the files. */
+export function startServer(roots, answer = () => undefined) {
     const server = createServer(async (request, response) => {
         const headers = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store' };
-        const path = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+        const url = new URL(request.url, 'http://127.0.0.1'), path = decodeURIComponent(url.pathname), made = answer(url);
+        if (made !== undefined) { const body = JSON.stringify(made); response.writeHead(200, { ...headers, 'Content-Type': TYPES['.json'], 'Content-Length': Buffer.byteLength(body) }); response.end(body); return; }
         const prefix = Object.keys(roots).find(p => path.startsWith(p));
         const file = prefix && normalize(join(roots[prefix], path.slice(prefix.length)));
         if (!file || !file.startsWith(normalize(roots[prefix]) + sep)) { response.writeHead(404, headers); response.end(); return; }

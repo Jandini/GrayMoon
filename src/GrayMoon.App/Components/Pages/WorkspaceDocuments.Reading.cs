@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GrayMoon.App.Components.GitChanges;
+using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Services.Documents;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Documents;
@@ -1028,7 +1029,7 @@ public sealed partial class WorkspaceDocuments
     private void ScrollTreeTo(int index, bool toTop)
     {
         if (index >= 0)
-            _ = InvokeModuleAsync("revealTreeRow", _pageElement, index, _treeRows.Count, GrayMoon.App.Components.Documents.DocumentsTree.RowHeightPx, toTop);
+            _ = InvokeModuleAsync("revealTreeRow", _pageElement, index, _treeRows.Count, FileTree.RowHeightPx, toTop);
     }
 
     /// <summary>The breadcrumb of the open document: each folder of its path, then its name.</summary>

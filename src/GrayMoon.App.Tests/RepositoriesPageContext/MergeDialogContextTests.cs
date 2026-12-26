@@ -35,6 +35,22 @@ public sealed class MergeDialogContextTests
         }
     }
 
+    /// <summary>"3 uncommitted changes" leads to these files. Without the filter the page opens with its map.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_link_to_the_uncommitted_changes_opens_the_list_of_this_repository(bool isFeature)
+    {
+        await using var page = await OpenAsync(isFeature);
+        var link = page.Field<Dictionary<int, WorkspaceRepositoryLink>>("_linkByRepoId")[page.Ctx.RepositoryId];
+
+        await page.CallAsync("OpenMergeDialogAsync", link);
+
+        var url = page.Given<string>(typeof(GrayMoon.App.Components.Modals.MergePullRequestModal), "ChangesUrl");
+        Assert.Contains($"/changes?q=repo%3A{link.Repository!.RepositoryName}", url);
+        Assert.Equal(isFeature, url.Contains($"context={page.Feature.Value}", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

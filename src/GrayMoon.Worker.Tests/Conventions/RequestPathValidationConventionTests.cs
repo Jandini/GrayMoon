@@ -23,6 +23,7 @@ public sealed class RequestPathValidationConventionTests
         ["StageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["UnstageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["GetGitFileDiffRequest.Path"] = "Validated in GitCliRepositoryGitChangesService before any git or file call.",
+        ["GetGitFileDiffRequest.OriginalPath"] = "Validated in WorkingTreeDiffReader before any git or file call; the other comparisons do not use it.",
         ["GetGitRevisionFileDiffRequest.Path"] = "Validated in GitRevisionReader before any object is read.",
         ["GetGitRevisionFileDiffRequest.OriginalPath"] = "Validated in GitRevisionReader before any object is read.",
         ["GetGitRevisionTreeRequest.FolderPath"] = "Validated in GitRevisionReader before any object is read.",

@@ -47,6 +47,31 @@ public sealed class GitChangesAuditSchedulerTests
         Assert.Equal(2, rig.Scanner.Calls);
     }
 
+    /// <summary>An audit that asked over the connection before has lost its answers, and what it still gets is from before the new one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_request_over_another_connection_is_not_answered_by_the_audit_that_just_started(bool isRunning)
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(1, 10));
+        var first = new TaskCompletionSource();
+        if (!isRunning)
+            first.SetResult();
+        rig.Scanner.Handler = (_, _, _) => first.Task;
+        rig.Scheduler.Request(1, new WorkspaceFeatureContextId(10), GitChangesAuditReason.WorkerOnline);
+        await Wait.UntilAsync(() => rig.Scanner.Calls == 1);
+        if (!isRunning)
+            await rig.Scheduler.WhenIdleAsync();
+
+        rig.Tracker.OnWorkerConnected("new");
+        rig.Scheduler.Request(1, new WorkspaceFeatureContextId(10), GitChangesAuditReason.WorkerOnline);
+        rig.Scheduler.Request(1, new WorkspaceFeatureContextId(10), GitChangesAuditReason.WorkerOnline);
+        first.TrySetResult();
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(2, rig.Scanner.Calls);
+    }
+
     [Fact]
     public async Task Parallelism_is_bounded_across_contexts()
     {
@@ -148,6 +173,42 @@ public sealed class GitChangesAuditSchedulerTests
         await rig.Scheduler.WhenIdleAsync();
 
         Assert.Equal(1, rig.Scanner.Calls);
+    }
+
+    /// <summary>A pause ended while no page was open. Who opens one right after it needs the scan that was skipped.</summary>
+    [Fact]
+    public async Task Opening_a_workspace_right_after_an_audit_that_nobody_looked_at_scans_it()
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(2, 20));
+        var context = new WorkspaceFeatureContextId(20);
+        rig.Scheduler.Request(2, context, GitChangesAuditReason.PauseEnded);
+        await rig.Scheduler.WhenIdleAsync();
+        Assert.Equal(0, rig.Scanner.Calls);
+
+        using var page = rig.Activity.Subscribe(2);
+        rig.Scheduler.Request(2, context, GitChangesAuditReason.Activation);
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(1, rig.Scanner.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_audit_that_could_not_scan_answers_nobody(bool isThrown)
+    {
+        var rig = new AuditRig(new FakeContextCatalog().With(1, 10));
+        var context = new WorkspaceFeatureContextId(10);
+        rig.Scanner.Outcome = GitChangesScanOutcome.WorkerUnavailable;
+        if (isThrown)
+            rig.Scanner.Handler = (_, _, _) => throw new InvalidOperationException("scan failed");
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.Periodic);
+        await rig.Scheduler.WhenIdleAsync();
+
+        rig.Scheduler.Request(1, context, GitChangesAuditReason.WorkerOnline);
+        await rig.Scheduler.WhenIdleAsync();
+
+        Assert.Equal(2, rig.Scanner.Calls);
     }
 
     /// <summary>A request that collapsed into an audit the pause stopped runs after it.</summary>

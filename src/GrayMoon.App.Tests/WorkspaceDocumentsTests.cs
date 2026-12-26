@@ -443,6 +443,21 @@ public sealed class DocumentTreeTests
         Assert.Empty(DocumentTree.AncestorsOf("top.md"));
     }
 
+    [Fact]
+    public void The_line_of_a_repository_is_known_also_when_it_is_joined_with_another_folder()
+    {
+        DocumentRepositoryRoot At(int id, string prefix) => new(id, id, prefix, prefix, HasStoredStatus: true);
+        var rows = DocumentCatalogMerger.Merge(
+            new[] { "api/docs/a.md", "api/b.md", "group/web/docs/c.md", "notes/d.md", "e.md" }.Select(p => new DocumentCatalogEntry(p, 1)).ToList(),
+            new DocumentGitOverlay([At(1, ""), At(2, "API"), At(3, "group/web")], []));
+
+        var lines = DocumentTree.Build(rows).Flatten(new HashSet<string>(["api"], StringComparer.OrdinalIgnoreCase));
+
+        // The repository at the root of the Workspace is no folder in the tree.
+        Assert.Equal(["api", "group/web/docs"], lines.Where(l => l.IsRepository).Select(l => l.Label));
+        Assert.Equal(["docs", "b.md", "notes", "e.md"], lines.Where(l => !l.IsRepository).Select(l => l.Label));
+    }
+
     /// <summary>Issue 600: a breadcrumb names a folder by its path, and the tree is scrolled to the line that shows it.</summary>
     [Fact]
     public void A_breadcrumb_is_every_folder_of_the_path_and_then_the_document()

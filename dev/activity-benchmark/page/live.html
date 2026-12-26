@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Branch Activity benchmark: uncommitted changes</title>
+    <base href="/">
+    <link rel="stylesheet" href="/app/app.css">
+    <link rel="stylesheet" href="/app/css/branch-activity.css">
+    <style>
+        html, body { margin: 0; height: 100%; overflow: hidden; }
+        #view { position: fixed; inset: 0; display: flex; }
+        /* Its text is what .NET draws in the App. Here the rows are only asked for. */
+        #outline { position: absolute; width: 1px; height: 400px; overflow: auto; opacity: 0; pointer-events: none; }
+        #timeline { display: none; }
+    </style>
+</head>
+<body>
+    <div id="view">
+        <div id="outline" data-activity-outline="files"><div style="height: 24px"></div></div>
+        <div class="branch-activity__stage" data-activity="stage" tabindex="0">
+            <div class="branch-activity__canvas" data-activity="canvas"></div>
+            <bdi class="branch-activity__author" data-activity="author"></bdi>
+            <svg class="branch-activity__minimap" data-activity="minimap" hidden>
+                <g class="branch-activity__minimap-map" data-activity="map"></g>
+                <rect class="branch-activity__minimap-window" data-activity="window"></rect>
+            </svg>
+            <div hidden><p data-activity="progressText"></p><div><div data-activity="progress"></div></div></div>
+        </div>
+    </div>
+    <div id="timeline">
+        <input type="range" min="0" max="0" data-activity-timeline="range">
+        <svg viewBox="0 0 1000 100"><path data-activity-timeline="density"></path><path data-activity-timeline="borders"></path></svg>
+        <span data-activity-timeline="unseen"></span><span data-activity-timeline="unseenText"></span><span data-activity-timeline="count"></span><span data-activity-timeline="time"></span>
+        <bdi data-activity-timeline="repository"></bdi><bdi data-activity-timeline="subject"></bdi><span data-activity-timeline="announcement"></span>
+    </div>
+    <script src="/page/probe.js"></script>
+    <script src="/app/js/activity/activity-model.js"></script>
+    <script src="/app/js/activity/activity-layout.js"></script>
+    <script src="/app/js/activity/activity-scene.js"></script>
+    <script src="/app/js/activity/activity-camera.js"></script>
+    <script src="/app/js/activity/activity-playback.js"></script>
+    <script src="/app/js/activity/activity-state.js"></script>
+    <script src="/app/js/activity/activity-renderer.js"></script>
+    <script src="/app/js/activity/activity-host.js"></script>
+    <script type="module" src="/page/live.js"></script>
+</body>
+</html>

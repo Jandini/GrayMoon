@@ -25,6 +25,9 @@ internal static class BranchActivityText
             ? (GitChangeStatusPresentation.Letter(Kinds[kind], false), "git-changes-tree__status--" + GitChangeStatusPresentation.CssClass(Kinds[kind], false))
             : ("", "");
 
+    /// <summary>The sign of a file that came and went. The map has no room for it and draws a cross.</summary>
+    public const string AddedAndRemoved = "A+D";
+
     /// <summary>
     /// The letter of a net state. A file that is there and another one says how it came there; one that is gone says only that. What Git has
     /// no letter for has a plain sign and no color.
@@ -34,9 +37,20 @@ internal static class BranchActivityText
         1 or 2 when sign is >= 1 and <= 3 => LetterOfKind(3 + sign),
         >= 1 and <= 3 => LetterOfKind(net),
         4 => ("=", "branch-activity-letter--quiet"),
-        5 => ("\u00D7", "branch-activity-letter--quiet"), // a multiplication sign: not the letter X
+        5 => (AddedAndRemoved, "branch-activity-letter--quiet branch-activity-letter--both"),
         _ => ("", ""),
     };
+
+    /// <summary>The letter of a change that is not committed (<see cref="BranchActivityUncommittedFile.Kind"/>), and the class of its color. A conflict has the sign of the map.</summary>
+    public static (string Letter, string CssClass) LetterOfUncommitted(string kind) =>
+        kind == Conflict ? (Conflict, "git-changes-tree__status--" + GitChangeStatusPresentation.CssClass(GitChangeKind.Unmerged, true)) : LetterOfKind(KindOf(kind));
+
+    public static string Uncommitted(string kind) => kind == Conflict ? GitChangeStatusPresentation.Label(GitChangeKind.Unmerged, true) : Kind(KindOf(kind));
+
+    public const string Conflict = "!";
+
+    /// <summary>The <c>ActivityEventKind</c> of a letter of Git.</summary>
+    private static int KindOf(string kind) => kind.Length == 1 ? "AMDRCT".IndexOf(kind[0]) + 1 : 0;
 
     /// <summary>The net state, and how the file came to be what it is.</summary>
     public static string Change(int net, int sign) => sign > 0 && sign < Signs.Length ? $"{Net(net)}, {Signs[sign].ToLowerInvariant()}" : Net(net);

@@ -60,7 +60,7 @@
     [Parameter] public string Value { get; set; } = string.Empty;
 
     /// <summary>Raised with the typed text after <see cref="DebounceMilliseconds"/> without a keystroke, and
-    /// at once for Escape, Enter and the clear button.</summary>
+    /// at once for Escape, Enter, the clear button and when the focus leaves the box.</summary>
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
 
     [Parameter] public string Placeholder { get; set; } = "Search…";

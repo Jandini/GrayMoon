@@ -47,7 +47,8 @@ public sealed partial class WorkspaceRepositoryOperations(
     RepositoryStateFreshness? stateFreshness = null,
     IRepositoryStateDriftMonitor? stateDriftMonitor = null,
     SyncRecomputeCoalescer? recomputeCoalescer = null,
-    WorkspaceLocalSettings? localSettings = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
+    WorkspaceLocalSettings? localSettings = null,
+    WorkspaceGitChangesListening? gitChangesListening = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
 {
     internal const string NonEmptyFolderMessage =
         "This folder already contains files. Choose another Workspace name or move the existing files.";

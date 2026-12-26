@@ -1,6 +1,7 @@
 .branch-activity-timeline__row {
     padding-inline: 0.125rem; /* the frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it */
     display: flex;
+    flex-wrap: wrap; /* where the scrubber has not its min-width beside the buttons, it has a line of its own, as wide as the row */
     align-items: center;
     gap: 0.5rem;
 }
@@ -9,7 +10,14 @@
     position: relative;
     flex: 1 1 0; /* the buttons keep their line, and this gives way */
     min-width: 4rem;
-    height: 1.75rem;
+    height: calc(1.3125rem + 0.5rem + 2px); /* as high as a .btn-sm */
+}
+
+/* Where the buttons need two lines themselves, the scrubber does not share the second one. */
+@container branch-activity (max-width: 27rem) {
+    .branch-activity-timeline__scrubber {
+        flex-basis: 100%;
+    }
 }
 
 /* The middle of the thumb (1rem wide, Bootstrap's .form-range) goes from half its width to the same distance from the end; so does the density. */
@@ -77,7 +85,12 @@
     opacity: 0.4;
 }
 
+/* On the corner of the button, as wide as its number is: the scrubber gives it no room. */
 .branch-activity-timeline__unseen {
+    position: absolute;
+    top: -0.5rem;
+    right: -0.4rem;
+    z-index: 1;
     background-color: var(--accent-blue);
     color: var(--text-primary);
 }

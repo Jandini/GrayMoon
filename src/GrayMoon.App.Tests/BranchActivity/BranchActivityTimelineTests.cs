@@ -37,15 +37,24 @@ public sealed class BranchActivityTimelineTests
     private static readonly string[] Labels = ["First commit", "Previous commit", "Play", "Stop", "Next commit", "Last commit", "Replay"];
 
     [Fact]
-    public async Task All_buttons_are_at_the_right_of_the_timeline_in_the_order_of_a_player()
+    public async Task All_controls_are_before_the_timeline_in_the_order_of_a_player()
     {
         var (html, _) = await RenderAsync(Paused);
-        var buttons = Regex.Matches(html[html.IndexOf("type=\"range\"", StringComparison.Ordinal)..], "aria-label=\"(?<label>[^\"]+)\"[^>]*>\\s*<i class=\"bi (?<icon>[a-z-]+)\"[^>]*></i>\\s*</button>");
+        var buttons = Regex.Matches(html[..html.IndexOf("type=\"range\"", StringComparison.Ordinal)], "aria-label=\"(?<label>[^\"]+)\"[^>]*>\\s*<i class=\"bi (?<icon>[a-z-]+)\"[^>]*></i>\\s*</button>");
         Assert.Equal(
-            ["First commit bi-chevron-bar-left", "Previous commit bi-chevron-left", "Play bi-play-fill", "Stop bi-stop-fill", "Next commit bi-chevron-right", "Last commit bi-chevron-bar-right", "Replay bi-arrow-counterclockwise"],
+            ["First commit bi-skip-backward", "Previous commit bi-skip-start", "Play bi-play", "Stop bi-stop", "Next commit bi-skip-end", "Last commit bi-skip-forward", "Replay bi-arrow-counterclockwise"],
             buttons.Select(b => b.Groups["label"].Value + " " + b.Groups["icon"].Value));
-        Assert.DoesNotContain("<button", html[..html.IndexOf("type=\"range\"", StringComparison.Ordinal)]);
+        Assert.DoesNotMatch("<(button|select)", html[html.IndexOf("type=\"range\"", StringComparison.Ordinal)..]);
         Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<select[^>]*aria-label=\"Speed\"[\\s\\S]*bi-broadcast", html);
+    }
+
+    /// <summary>The timeline takes what the controls leave, so none of them may change its width: not with "Live", and not with the number of new commits.</summary>
+    [Fact]
+    public void The_number_of_new_commits_takes_no_room_from_the_timeline()
+    {
+        Assert.Matches("__unseen \\{[^}]*position: absolute;", Component(".css"));
+        Assert.Matches("__live::after \\{[^}]*content: \"Go live\";", Component(".css"));
+        Assert.Contains("class=\"btn btn-sm text-nowrap flex-shrink-0 position-relative ", Component(""), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -65,11 +74,12 @@ public sealed class BranchActivityTimelineTests
         Assert.Contains("aria-disabled=\"false\"", Of((await RenderAsync(AtNow)).Html, "Stop"));
     }
 
+    /// <summary>What is wider than the page is cut off, and the timeline stands last: without the line it was out of sight.</summary>
     [Fact]
-    public void On_a_narrow_window_the_buttons_stay_in_one_line_and_the_timeline_gives_way()
+    public void On_a_narrow_window_the_timeline_gives_way_and_then_has_a_line_of_its_own()
     {
         var css = Component(".css");
-        Assert.DoesNotContain("wrap: wrap", css, StringComparison.Ordinal);
+        Assert.Matches("__row \\{[^}]*flex-wrap: wrap;", css);
         Assert.Matches("__scrubber \\{[^}]*flex: 1 1 0;[^}]*min-width: 4rem;", css);
     }
 
@@ -193,7 +203,7 @@ public sealed class BranchActivityTimelineTests
     {
         var elements = Regex.Matches(Component(""), "<[^>]*data-activity-timeline=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToList();
 
-        Assert.Equal(["density", "borders", "range", "unseen", "unseenText", "count", "time", "repository", "subject", "announcement"], elements.Select(m => m.Groups["name"].Value));
+        Assert.Equal(["unseen", "unseenText", "density", "borders", "range", "count", "time", "repository", "subject", "announcement"], elements.Select(m => m.Groups["name"].Value));
         Assert.All(elements, m => Assert.Empty(m.Groups["content"].Value.Trim()));
         Assert.All(elements, m => Assert.DoesNotContain("@", m.Value.Replace("disabled=\"@IsEmpty\"", "", StringComparison.Ordinal)));
     }

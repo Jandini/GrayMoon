@@ -519,7 +519,7 @@
                        IsSyncingLocalState="@_mergePrModal.IsSyncingLocalState"
                        ErrorMessage="@_mergePrModal.ErrorMessage"
                        MergeBlockedReason="@_mergePrModal.MergeBlockedReason"
-                       ChangesUrl="@BuildContextScopedUrl($"/workspaces/{WorkspaceId}/changes")"
+                       ChangesUrl="@BuildContextScopedUrl($"/workspaces/{WorkspaceId}/changes?q={Uri.EscapeDataString($"repo:{_mergePrModal.RepositoryName}")}")"
                        ActionsUrl="@(_presentation.ShowCiLinks ? BuildContextScopedUrl($"/workspaces/{WorkspaceId}/actions") : null)"
                        RepositoryName="@_mergePrModal.RepositoryName"
                        ShowReturnToDefault="@(!_isFeatureContext)"

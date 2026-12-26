@@ -117,6 +117,7 @@ public sealed class BranchHistoryHydrator(
         gitChanges.Changed += OnGitChanges;
         pause.Changed += OnPauseChanged;
         workerConnection.OnStateChanged(OnWorkerStateChanged);
+        workerConnection.ConnectionReplaced += OnWorkerReplaced;
         try
         {
             await CleanUpAsync(async () =>
@@ -142,6 +143,7 @@ public sealed class BranchHistoryHydrator(
             gitChanges.Changed -= OnGitChanges;
             pause.Changed -= OnPauseChanged;
             workerConnection.RemoveStateChanged(OnWorkerStateChanged);
+            workerConnection.ConnectionReplaced -= OnWorkerReplaced;
         }
     }
 
@@ -155,6 +157,8 @@ public sealed class BranchHistoryHydrator(
         if (!pause.IsPaused(contextId))
             Collect(e => e.Resumed.Add(contextId));
     }
+
+    private void OnWorkerReplaced() => OnWorkerStateChanged(workerConnection.State);
 
     private void OnWorkerStateChanged(WorkerConnectionState state)
     {

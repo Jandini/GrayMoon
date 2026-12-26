@@ -23,7 +23,7 @@ public sealed class GetGitFileDiffCommand(IRepositoryGitChangesService gitChange
         }
 
         var comparison = (GitDiffComparison)request.Comparison;
-        var diff = await gitChangesService.GetDiffAsync(repoPath, new GitDiffRequest(request.Path, comparison), cancellationToken);
+        var diff = await gitChangesService.GetDiffAsync(repoPath, new GitDiffRequest(request.Path, comparison, request.OriginalPath), cancellationToken);
 
         return new GetGitFileDiffResponse
         {

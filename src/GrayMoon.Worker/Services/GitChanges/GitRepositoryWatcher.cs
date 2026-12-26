@@ -15,12 +15,27 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     private static readonly string[] RelevantGitMetadataNames =
     [
         "index", "HEAD", "packed-refs", "MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply",
+        // A repository in the reftable format keeps HEAD, the branches and their logs in tables that this file lists.
+        "tables.list",
     ];
 
     private readonly string _repoPath;
     private readonly ILogger _logger;
     private FileSystemWatcher? _workTreeWatcher;
     private FileSystemWatcher? _gitDirWatcher;
+
+    // Only while the watched folder is gone: waits in the parent folder for it to come back.
+    private FileSystemWatcher? _returnWatcher;
+
+    // Under the lifecycle lock. An error that a watcher reports from inside its own start is kept for that start.
+    private readonly WatcherRestartLimit _restarts;
+    private bool _isStarting;
+    private Exception? _startError;
+
+    // A linked worktree keeps its branch in the git folder it shares with the other worktrees of its repository.
+    private readonly GitCommonFolderWatchers _commonFolders;
+    private GitCommonFolderWatchers.Subscription? _commonFolder;
+    private volatile GitFolders _folders = new(null, null);
     private bool _disposed;
 
     // Removals in progress strictly beneath this repository (it is an ancestor of a folder being deleted). While any is
@@ -33,11 +48,17 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     // The set is treated as immutable and replaced wholesale on refresh, so event threads never see a half-built set.
     private volatile HashSet<string> _nestedRepoRoots = new(StringComparer.OrdinalIgnoreCase);
 
-    public GitRepositoryWatcher(string repoPath, ILogger logger)
+    /// <param name="commonFolders">Shared by all watchers of a process, so that the worktrees of a repository need one handle together.</param>
+    public GitRepositoryWatcher(string repoPath, ILogger logger, GitCommonFolderWatchers? commonFolders = null)
     {
+        _commonFolders = commonFolders ?? new GitCommonFolderWatchers(logger);
+        _restarts = new WatcherRestartLimit(_commonFolders.Time);
         _repoPath = repoPath;
         _logger = logger;
-        Start();
+        lock (_lifecycleLock)
+        {
+            Start_NoLock();
+        }
     }
 
     /// <summary>Invalidation hint - a relevant path changed. Never carries enough information to update
@@ -52,6 +73,10 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     /// snapshot as potentially stale and trigger a full refresh.</summary>
     public event Action? Overflowed;
 
+    /// <summary>What kept this repository from being watched or read is gone: its folder is back, it has another git
+    /// folder, or a renewal repaired the watcher. The snapshot is stale, and scans that failed before say nothing about the next one.</summary>
+    public event Action? Recovered;
+
     /// <summary>True while the work-tree OS watcher exists and is raising events. Diagnostic only.</summary>
     public bool IsWorkTreeWatching => _workTreeWatcher is { EnableRaisingEvents: true };
 
@@ -61,17 +86,19 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     /// <summary>Why no metadata watcher is running (null when it is). A linked worktree has a <c>.git</c> file, not a directory.</summary>
     public string? MetadataWatcherSkipReason { get; private set; }
 
+    /// <summary>True while the folder is gone and its parent is watched for its return, which raises <see cref="Recovered"/>.</summary>
+    internal bool IsWaitingForReturn => _returnWatcher is not null;
+
     /// <summary>
     /// True when every OS watcher this repository needs is running: the work tree and, when the repository has a
-    /// readable git metadata directory, that directory too. This is what an entry's health means; an entry whose
-    /// watcher failed to start or restart is degraded and must not be reported as watched.
+    /// readable git metadata directory, that directory and the one it shares with other worktrees too. This is
+    /// what an entry's health means; an entry whose watcher failed to start or restart is degraded and must not be reported as watched.
     /// </summary>
-    public bool IsHealthy => !_disposed && IsWorkTreeWatching && (_metadataDirectoryResolved ? IsMetadataWatching : true);
+    public bool IsHealthy =>
+        !_disposed && IsWorkTreeWatching && (_folders.Git is null || IsMetadataWatching) && _commonFolder is null or { IsWatching: true };
 
     // Larger than the 8 KB default so a burst (checkout, build output) is less likely to overflow the buffer.
-    private const int WatcherBufferBytes = 64 * 1024;
-
-    private bool _metadataDirectoryResolved;
+    internal const int WatcherBufferBytes = 64 * 1024;
 
     /// <summary>
     /// Finds the directory holding this repository's index, HEAD and ref markers. A normal checkout has a
@@ -95,7 +122,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
 
         try
         {
-            foreach (var line in File.ReadLines(dotGit))
+            foreach (var line in ReadShared(dotGit).Split('\n'))
             {
                 const string prefix = "gitdir:";
                 if (!line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -124,8 +151,43 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         return null;
     }
 
-    private void Start()
+    /// <summary>
+    /// The git directory that <paramref name="gitDir"/> shares its branches with (its <c>commondir</c> file); null for a
+    /// normal checkout, which has them in its own.
+    /// </summary>
+    private static string? ResolveCommonDirectory(string gitDir)
     {
+        try
+        {
+            var pointer = Path.Combine(gitDir, "commondir");
+            if (!File.Exists(pointer) || ReadShared(pointer).Trim() is not { Length: > 0 } target)
+            {
+                return null;
+            }
+
+            var resolved = Path.GetFullPath(Path.Combine(gitDir, target));
+            return Directory.Exists(resolved) ? resolved : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Being written: its next event, or the next renewal, looks again.
+            return null;
+        }
+    }
+
+    /// <summary>Reads a small file of git without keeping git from replacing it meanwhile.</summary>
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>Caller holds <see cref="_lifecycleLock"/> and has disposed the watchers before.</summary>
+    private void Start_NoLock()
+    {
+        _isStarting = true;
+        _startError = null;
         try
         {
             RefreshNestedRepoRoots();
@@ -140,11 +202,11 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             _workTreeWatcher.Deleted += OnWorkTreeDeleted;
             _workTreeWatcher.Renamed += OnWorkTreeRenamed;
             _workTreeWatcher.Error += OnError;
-            _workTreeWatcher.EnableRaisingEvents = true;
+            Enable_NoLock(_workTreeWatcher);
 
+            // Each watcher runs before what it reports is read, so a worktree that is just being created is not missed.
             var gitDir = ResolveGitMetadataDirectory(_repoPath, out var skipReason);
             MetadataWatcherSkipReason = skipReason;
-            _metadataDirectoryResolved = gitDir is not null;
             if (gitDir is not null)
             {
                 _gitDirWatcher = new FileSystemWatcher(gitDir)
@@ -158,12 +220,19 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
                 _gitDirWatcher.Deleted += OnGitMetadataEvent;
                 _gitDirWatcher.Renamed += OnGitMetadataEvent;
                 _gitDirWatcher.Error += OnError;
-                _gitDirWatcher.EnableRaisingEvents = true;
+                Enable_NoLock(_gitDirWatcher);
+            }
+
+            var commonDir = gitDir is null ? null : ResolveCommonDirectory(gitDir);
+            _folders = new GitFolders(gitDir, commonDir);
+            if (commonDir is not null)
+            {
+                _commonFolder = _commonFolders.Subscribe(commonDir, OnSharedRefsEvent, OnSharedRefsMissed);
             }
 
             _logger.LogInformation(
-                "[GCDiag] git watcher started for {RepoPath}: workTree={WorkTree} metadata={Metadata} metadataSkipReason={SkipReason}",
-                _repoPath, IsWorkTreeWatching, IsMetadataWatching, MetadataWatcherSkipReason);
+                "[GCDiag] git watcher started for {RepoPath}: workTree={WorkTree} metadata={Metadata} metadataSkipReason={SkipReason} commonFolder={CommonFolder}",
+                _repoPath, IsWorkTreeWatching, IsMetadataWatching, MetadataWatcherSkipReason, _commonFolder?.IsWatching);
         }
         catch (Exception ex)
         {
@@ -171,12 +240,25 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             // Leave nothing half-started: health is derived from the OS watchers, and a partial set would look watched.
             DisposeWatchers();
         }
+        finally
+        {
+            _isStarting = false;
+        }
+    }
+
+    private void Enable_NoLock(FileSystemWatcher watcher)
+    {
+        _commonFolders.Enable(watcher);
+        if (_startError is { } error)
+        {
+            throw new IOException($"The watcher of {watcher.Path} failed while it was started.", error);
+        }
     }
 
     /// <summary>
     /// Restarts the OS watchers when they are not healthy (a failed start or a failed restart after an error).
     /// Returns whether the watcher is healthy afterwards. A restart can miss changes, so a successful recovery
-    /// raises <see cref="Overflowed"/> and the caller treats the current snapshot as stale.
+    /// raises <see cref="Recovered"/> and the caller treats the current snapshot as stale.
     /// </summary>
     public bool TryRecover()
     {
@@ -192,8 +274,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
                 return true;
             }
 
-            DisposeWatchers();
-            Start();
+            Restart_NoLock();
         }
 
         var healthy = IsHealthy;
@@ -203,13 +284,62 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             _repoPath, healthy);
         if (healthy)
         {
-            Overflowed?.Invoke();
+            Recovered?.Invoke();
         }
 
         return healthy;
     }
 
+    /// <summary>
+    /// Restarts the watchers when the git folder of this repository is not the one they were started for: the folder became
+    /// a worktree after it was watched, or its <c>.git</c> file points somewhere else now. Returns whether it did.
+    /// What happened before is unseen, so <see cref="Recovered"/> is raised, or <see cref="Overflowed"/> when there is no git folder any more.
+    /// </summary>
+    public bool FollowGitFolder()
+    {
+        bool hasGitFolder;
+        lock (_lifecycleLock)
+        {
+            if (_disposed || !IsWorkTreeWatching)
+            {
+                return false;
+            }
+
+            var gitDir = ResolveGitMetadataDirectory(_repoPath, out _);
+            var folders = new GitFolders(gitDir, gitDir is null ? null : ResolveCommonDirectory(gitDir));
+            // A pointer that is there but cannot be read now is being written. Its next event comes here again.
+            var isBeingWritten = gitDir is null
+                ? Path.Exists(Path.Combine(_repoPath, ".git"))
+                : folders.Common is null && File.Exists(Path.Combine(gitDir, "commondir")) && gitDir == _folders.Git;
+            if (folders == _folders || isBeingWritten)
+            {
+                return false;
+            }
+
+            Restart_NoLock();
+            // The .git file can be the first thing that goes when the whole folder is removed.
+            hasGitFolder = WaitForReturn_NoLock() || gitDir is not null;
+        }
+
+        (hasGitFolder ? Recovered : Overflowed)?.Invoke();
+        return true;
+    }
+
+    /// <summary>Caller holds <see cref="_lifecycleLock"/>.</summary>
+    private void Restart_NoLock()
+    {
+        DisposeWatchers();
+        Start_NoLock();
+        if (IsWorkTreeWatching)
+        {
+            StopWaitingForReturn_NoLock();
+        }
+    }
+
     private readonly object _lifecycleLock = new();
+
+    /// <summary>The git directory of the work tree, and the one it shares with other worktrees when that is another one.</summary>
+    private sealed record GitFolders(string? Git, string? Common);
 
     private void OnWorkTreeChanged(object sender, FileSystemEventArgs e) =>
         HandleWorkTreeEvent(e, GitRepositoryObservedChangeKind.Changed, oldPath: null);
@@ -273,6 +403,14 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         if (kind != GitRepositoryObservedChangeKind.Changed && AffectsNestedRepoSet(e.FullPath))
         {
             RefreshNestedRepoRoots();
+        }
+
+        if (string.Equals(Path.GetFileName(e.FullPath), ".git", StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(e.FullPath) is { } parent
+            && IsSamePath(parent, _repoPath))
+        {
+            FollowGitFolder();
+            return;
         }
 
         var observation = TryCreateWorkTreeObservation(e.FullPath, kind, DateTimeOffset.UtcNow, oldPath, _nestedRepoRoots, _repoPath);
@@ -371,14 +509,39 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             return;
         }
 
+        if (e.Name is { } relative)
+        {
+            // The worktrees of this repository keep their own index and HEAD in here. They have watchers of their own.
+            // The log of a ref is written with the ref.
+            if (IsBelow(relative, "worktrees") || IsBelow(relative, Path.Combine("logs", "refs")))
+            {
+                return;
+            }
+
+            // Of the branches only the own one matters to the status: the others belong to worktrees, a fetch or a push.
+            if (IsBelow(relative, "refs"))
+            {
+                if (BranchOf(relative) is { } branch && IsCheckedOut(branch))
+                {
+                    Changed?.Invoke();
+                }
+
+                return;
+            }
+        }
+
         var name = Path.GetFileName(e.FullPath);
+        if (string.Equals(name, "commondir", StringComparison.OrdinalIgnoreCase))
+        {
+            FollowGitFolder();
+            return;
+        }
+
         var parentDirectoryName = Path.GetFileName(Path.GetDirectoryName(e.FullPath) ?? string.Empty);
 
         var isRelevant =
             RelevantGitMetadataNames.Contains(name, StringComparer.OrdinalIgnoreCase) ||
-            RelevantGitMetadataNames.Contains(parentDirectoryName, StringComparer.OrdinalIgnoreCase) ||
-            string.Equals(parentDirectoryName, "refs", StringComparison.OrdinalIgnoreCase) ||
-            e.FullPath.Contains($"{Path.DirectorySeparatorChar}refs{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+            RelevantGitMetadataNames.Contains(parentDirectoryName, StringComparer.OrdinalIgnoreCase);
 
         if (isRelevant)
         {
@@ -387,7 +550,21 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         }
     }
 
-    private void OnError(object sender, ErrorEventArgs e)
+    private static bool IsBelow(string relative, string folder) =>
+        relative.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The full name of the branch whose file this is, relative to the git folder; null when it is not a branch.</summary>
+    internal static string? BranchOf(string relative)
+    {
+        var name = relative.Replace('\\', '/');
+        return name.StartsWith("refs/heads/", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase)
+            ? name
+            : null;
+    }
+
+    /// <summary>Something changed in the folder that holds the branches of all worktrees of this repository.</summary>
+    /// <param name="branch">The full name of the ref; null when it can be any of them.</param>
+    private void OnSharedRefsEvent(string? branch)
     {
         if (_disposed)
         {
@@ -396,35 +573,206 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
 
         if (Volatile.Read(ref _pausedBy) > 0)
         {
-            // A delete beneath this folder overflows the buffer by design. Keep the watcher; resume reports it.
             _missedWhilePaused = true;
             return;
         }
 
-        _logger.LogWarning(e.GetException(), "[GCDiag] Git repository watcher overflow/failure for {RepoPath}; recreating watcher", _repoPath);
-        lock (_lifecycleLock)
+        if (branch is null || IsCheckedOut(branch))
         {
-            DisposeWatchers();
+            Changed?.Invoke();
         }
+    }
 
-        // The discontinuity is recorded (and a refresh queued) before the restart, so it is never lost if the restart fails.
-        Overflowed?.Invoke();
-
+    private void OnSharedRefsMissed()
+    {
         if (!_disposed)
         {
-            lock (_lifecycleLock)
+            Overflowed?.Invoke();
+        }
+    }
+
+    // Read for every event: which branch counts changes with every checkout.
+    private bool IsCheckedOut(string branch)
+    {
+        if (_folders.Git is not { } gitDir)
+        {
+            return false;
+        }
+
+        try
+        {
+            const string prefix = "ref:";
+            var head = ReadShared(Path.Combine(gitDir, "HEAD")).Trim();
+            return head.StartsWith(prefix, StringComparison.Ordinal)
+                && string.Equals(head[prefix.Length..].Trim(), branch, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // The worktree is being removed.
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not known, and the status scan finds out.
+            _logger.LogDebug(ex, "Could not read HEAD of {RepoPath}; a change of {Branch} counts as its own", _repoPath, branch);
+            return true;
+        }
+    }
+
+    private void OnError(object sender, ErrorEventArgs e)
+    {
+        var error = e.GetException();
+        var isBack = false;
+        lock (_lifecycleLock)
+        {
+            // An error of a watcher that was replaced meanwhile says nothing about the ones that run now.
+            if (_disposed || (!ReferenceEquals(sender, _workTreeWatcher) && !ReferenceEquals(sender, _gitDirWatcher)))
             {
-                if (!_disposed)
-                {
-                    Start();
-                }
+                return;
             }
 
-            _logger.Log(
-                IsWorkTreeWatching ? LogLevel.Information : LogLevel.Warning,
-                "[GCDiag] git watcher restart after error finished for {RepoPath}: workTreeWatching={WorkTree}",
-                _repoPath, IsWorkTreeWatching);
+            if (_isStarting)
+            {
+                // Raised inside the start, on Linux when the limit of watches is reached: the start fails.
+                _startError = error;
+                return;
+            }
+
+            if (Volatile.Read(ref _pausedBy) > 0)
+            {
+                // A delete beneath this folder overflows the buffer by design. Keep the watcher; resume reports it.
+                _missedWhilePaused = true;
+                return;
+            }
+
+            var action = _restarts.Decide(error);
+            if (action == WatcherErrorAction.KeepRunning)
+            {
+                // The one thing that is kept from events; one that was lost can have been a nested repository.
+                RefreshNestedRepoRoots();
+            }
+            else
+            {
+                _logger.LogWarning(error, "[GCDiag] Git repository watcher overflow/failure for {RepoPath}", _repoPath);
+                if (action == WatcherErrorAction.Restart)
+                {
+                    Restart_NoLock();
+                    isBack = WaitForReturn_NoLock();
+                }
+                else
+                {
+                    DisposeWatchers();
+                    if (!Directory.Exists(_repoPath))
+                    {
+                        isBack = WaitForReturn_NoLock();
+                    }
+                }
+
+                _logger.Log(
+                    IsWorkTreeWatching ? LogLevel.Information : LogLevel.Warning,
+                    "[GCDiag] git watcher after error for {RepoPath}: workTreeWatching={WorkTree}",
+                    _repoPath, IsWorkTreeWatching);
+            }
         }
+
+        // Reported after the restart, whatever its outcome: a scan that began before it could miss what nobody watched.
+        (isBack ? Recovered : Overflowed)?.Invoke();
+    }
+
+    /// <summary>
+    /// The watched folder was removed by somebody else, and it often comes back (a worktree that is removed and added
+    /// again). Waits for that in its parent folder. Returns true when it was gone and is back already. Caller holds
+    /// <see cref="_lifecycleLock"/>.
+    /// </summary>
+    private bool WaitForReturn_NoLock()
+    {
+        if (IsWorkTreeWatching || _returnWatcher is not null || Path.GetDirectoryName(Path.GetFullPath(_repoPath)) is not { } parent)
+        {
+            return false;
+        }
+
+        var wasGone = !Directory.Exists(_repoPath);
+        try
+        {
+            _returnWatcher = new FileSystemWatcher(parent) { NotifyFilter = NotifyFilters.DirectoryName };
+            _returnWatcher.Created += OnParentEvent;
+            _returnWatcher.Renamed += OnParentEvent;
+            _returnWatcher.Error += OnReturnError;
+            _commonFolders.Enable(_returnWatcher);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _logger.LogInformation(ex, "[GCDiag] cannot wait for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
+            StopWaitingForReturn_NoLock();
+            return false;
+        }
+
+        // It can have come back before the wait began.
+        if (!Directory.Exists(_repoPath))
+        {
+            return false;
+        }
+
+        if (wasGone)
+        {
+            _restarts.Reset();
+        }
+
+        Restart_NoLock();
+        return wasGone;
+    }
+
+    /// <summary>The parent folder went too, or cannot be watched: the next renewal looks for the folder.</summary>
+    private void OnReturnError(object sender, ErrorEventArgs e)
+    {
+        lock (_lifecycleLock)
+        {
+            if (!ReferenceEquals(sender, _returnWatcher))
+            {
+                return;
+            }
+
+            StopWaitingForReturn_NoLock();
+        }
+
+        _logger.LogInformation(e.GetException(), "[GCDiag] stopped waiting for {RepoPath} to come back; a renewal recovers its watcher", _repoPath);
+    }
+
+    private void OnParentEvent(object sender, FileSystemEventArgs e)
+    {
+        if (!IsSamePath(e.FullPath, _repoPath))
+        {
+            return;
+        }
+
+        lock (_lifecycleLock)
+        {
+            if (_disposed || IsWorkTreeWatching)
+            {
+                return;
+            }
+
+            _restarts.Reset();
+            Restart_NoLock();
+        }
+
+        _logger.LogInformation("[GCDiag] {RepoPath} is back: workTreeWatching={WorkTree}", _repoPath, IsWorkTreeWatching);
+        Recovered?.Invoke();
+    }
+
+    /// <summary>Caller holds <see cref="_lifecycleLock"/>.</summary>
+    private void StopWaitingForReturn_NoLock()
+    {
+        if (_returnWatcher is null)
+        {
+            return;
+        }
+
+        _returnWatcher.Created -= OnParentEvent;
+        _returnWatcher.Renamed -= OnParentEvent;
+        _returnWatcher.Error -= OnReturnError;
+        _returnWatcher.Dispose();
+        _returnWatcher = null;
     }
 
     /// <inheritdoc />
@@ -459,11 +807,14 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         {
             _disposed = true;
             DisposeWatchers();
+            StopWaitingForReturn_NoLock();
         }
     }
 
     private void DisposeWatchers()
     {
+        _commonFolder?.Dispose();
+        _commonFolder = null;
         if (_workTreeWatcher != null)
         {
             _workTreeWatcher.EnableRaisingEvents = false;

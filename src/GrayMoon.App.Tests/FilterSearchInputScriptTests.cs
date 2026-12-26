@@ -241,6 +241,31 @@ public sealed class FilterSearchInputScriptTests
         }
     }
 
+    /// <summary>The page can be left with the next click, and then nobody would ever know what was typed last.</summary>
+    [Fact]
+    public void Text_that_was_just_typed_is_told_when_the_box_loses_the_focus()
+    {
+        var engine = new Engine();
+        engine.Execute("""
+            var window = globalThis, told = [], timers = {}, next = 1, on = {};
+            function setTimeout(call) { timers[next] = call; return next++; }
+            function clearTimeout(id) { delete timers[id]; }
+            var document = { createElement: function () { return { appendChild: function () {}, remove: function () {} }; }, createTextNode: function (t) { return { data: t }; } };
+            var input = { value: '', isConnected: true, scrollLeft: 0, parentElement: { setAttribute: function () {} },
+                addEventListener: function (t, h) { on[t] = h; }, removeEventListener: function (t) { delete on[t]; } };
+            var page = { invokeMethodAsync: function (name, value) { told.push(name + ' ' + value); return { catch: function () {} }; } };
+            """);
+        engine.Execute(File.ReadAllText(Path.Combine(Conventions.ConventionSource.AppDirectory, "wwwroot", "js", "filterSearchInput.js")));
+        engine.Execute("""
+            var box = grayMoonFilterSearch.attach(input, { querySelector: function () { return { appendChild: function () {}, style: {} }; } }, { addEventListener: function () {}, removeEventListener: function () {} }, page, '', 150);
+            input.value = 'api'; on.input(); on.blur(); on.blur();
+            """);
+        Assert.Equal("CommitFromClient api|0", engine.Evaluate("told.join() + '|' + Object.keys(timers).length").AsString());
+        // Without a text that waits, the focus says nothing.
+        Assert.Equal(1, engine.Evaluate("input.value = 'set by the page', on.blur(), told.length").AsNumber());
+        Assert.True(engine.Evaluate("box.dispose(), on.blur === undefined").AsBoolean());
+    }
+
     private static IEnumerable<string> GenerateQueries(int seed, int count)
     {
         string[] pieces =

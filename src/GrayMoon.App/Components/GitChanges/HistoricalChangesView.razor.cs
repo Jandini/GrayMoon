@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.GitChanges;
@@ -13,12 +14,16 @@ namespace GrayMoon.App.Components.GitChanges;
 /// <param name="Path">The path after the change, or the old one of a deleted file.</param>
 public sealed record HistoricalFileKey(int RepositoryId, string Path);
 
+/// <summary>A commit to review instead of the uncommitted file that it took.</summary>
+public sealed record ReviewedCommit(int RepositoryId, string Sha, string Path);
+
 /// <summary>What a comparison changed in all repositories, for the header of the page.</summary>
 public sealed record HistoricalSummary(int ChangedRepositoryCount, GitChangesSummaryStats Stats);
 
 /// <summary>
-/// Reviews the commits of one <see cref="HistoricalMoment"/> with the tree, diff and preview of Changes. It has its own
-/// state and shares none with the page of working changes; what it can reach is limited to what it injects here.
+/// Reviews the commits of one <see cref="HistoricalMoment"/>, or the uncommitted files it stands for, with the tree, diff and preview of
+/// Changes. It has its own state and shares none with the page of working changes; what it can reach is limited to what it injects here.
+/// What is shown never changes by itself: about uncommitted files that changed since it says so, and the person renews them.
 /// </summary>
 public sealed partial class HistoricalChangesView
 {
@@ -30,6 +35,7 @@ public sealed partial class HistoricalChangesView
         [MarkdownProsePreviewMode.Changes, MarkdownProsePreviewMode.After, MarkdownProsePreviewMode.Before];
 
     [Inject] private IHistoricalChangesReadService Reader { get; set; } = default!;
+    [Inject] private IUncommittedChangesReadService Uncommitted { get; set; } = default!;
     [Inject] private HistoricalMarkdownRenderer Renderer { get; set; } = default!;
     [Inject] private WorkerNoticeService WorkerNotice { get; set; } = default!;
     [Inject] private IToastService Toasts { get; set; } = default!;
@@ -49,11 +55,28 @@ public sealed partial class HistoricalChangesView
     /// <summary>Selected as soon as its repository is read, when it is one of the changed files. Read when the moment changes.</summary>
     [Parameter] public HistoricalFileKey? InitialFile { get; set; }
 
+    /// <summary>For uncommitted files: the last commit that the text of <see cref="InitialFile"/> was of when the person read it. Without it, it cannot be said what became of a file that is gone.</summary>
+    [Parameter] public string? InitialFileSha { get; set; }
+
+    /// <summary>A file that is gone and that the view speaks of stays the selected one for the page.</summary>
     [Parameter] public EventCallback<HistoricalFileKey?> SelectedFileChanged { get; set; }
+
+    /// <summary>The same as <see cref="InitialFileSha"/>, of the file that is selected.</summary>
+    [Parameter] public EventCallback<string?> FileShaChanged { get; set; }
+
+    /// <summary>The keys of the folders that are closed when the moment opens. Null: nobody chose, and only a repository with many files is closed.</summary>
+    [Parameter] public IReadOnlyCollection<string>? InitialClosed { get; set; }
+
+    /// <summary>All closed folders, when the person closed or opened one.</summary>
+    [Parameter] public EventCallback<IReadOnlyCollection<string>> ClosedChanged { get; set; }
 
     /// <summary>The branch was rewritten since; the commit stays on screen for as long as Git has it.</summary>
     [Parameter] public bool IsNoLongerOnBranch { get; set; }
     [Parameter] public EventCallback OnBackToActivity { get; set; }
+
+    /// <summary>For uncommitted files: another text when the stored list or the last commit of the repository can be another one.</summary>
+    [Parameter] public string? Newest { get; set; }
+    [Parameter] public EventCallback<ReviewedCommit> OnReviewCommit { get; set; }
 
     /// <summary>Every answer so far, in the order they came in.</summary>
     private readonly List<HistoricalRepositoryChanges> _loaded = [];
@@ -66,11 +89,16 @@ public sealed partial class HistoricalChangesView
     private HistoricalMoment? _shownMoment;
     private HistoricalComparison _shownComparison;
     private string? _shownFilter;
+    private bool _areFoldersChosen;
     private bool _isLoading;
     private string? _loadError;
     private HistoricalFileKey? _wanted;
 
     private Selection? _selected;
+
+    /// <summary>The uncommitted file that was asked for and is not in the list. Nothing is selected then, and the line above the text says what became of it.</summary>
+    private HistoricalFileKey? _missed;
+    private HistoricalFileKey? FileOfTheNews => KeyOf(_selected?.File) ?? _missed;
 
     /// <summary>The tree still has to scroll to <see cref="_selected"/>.</summary>
     private bool _isRevealing;
@@ -90,6 +118,17 @@ public sealed partial class HistoricalChangesView
     private bool _isPreferenceLoaded;
     private bool _expanded;
 
+    /// <summary>What happened to the uncommitted files since they were read; null when nothing did.</summary>
+    private News? _news;
+    private string? _shownNewest;
+
+    /// <summary>The last commit and the mark of the selected file that the shown text is known to be of; of a missed file the commit only.</summary>
+    private (string? Sha, string? Mark) _seen;
+    private bool _isCheckingNews;
+    private bool _isNewsOwed;
+    private bool _isRefreshing;
+    private HistoricalMarkdownRenderer? _uncommittedRenderer;
+
     private GitDiffViewer? _diffViewer;
     private MarkdownDiffViewer? _markdownViewer;
 
@@ -106,6 +145,19 @@ public sealed partial class HistoricalChangesView
 
     /// <summary>A document that a link opened and that the comparison does not change.</summary>
     private sealed record Linked(HistoricalSide Side, string Text);
+
+    /// <param name="Refresh">What the button that renews says; null when there is nothing newer.</param>
+    /// <param name="Sha">The commit that took the changes.</param>
+    /// <param name="Path">The path of the file in that commit.</param>
+    private sealed record News(string Text, string? Refresh = null, string? Sha = null, string? Path = null);
+
+    private static readonly News FileChanged = new("This file changed.", "Refresh");
+    private static readonly News FileUnknown = new("It is not known now whether this file changed.", "Refresh");
+    private static readonly News ListChanged = new("The list of files changed.", "Refresh");
+    private static readonly News Unknown = new("The status of the files is not known now. What is shown can be out of date.");
+
+    private IReviewSource Source => Moment.IsUncommitted ? Uncommitted : Reader;
+    private HistoricalMarkdownRenderer Documents => Moment.IsUncommitted ? _uncommittedRenderer ??= Renderer.ReadingFrom(Uncommitted) : Renderer;
 
     private HistoricalComparison Shown => Moment.IsWorkspaceMoment ? Comparison : HistoricalComparison.ThisCommit;
 
@@ -128,7 +180,7 @@ public sealed partial class HistoricalChangesView
         || Unreadable.Count > 0
         || (Shown == HistoricalComparison.BranchToHere && (Incomplete.Count > 0 || Merged.Count > 0));
 
-    private string LoadingText => Shown == HistoricalComparison.ThisCommit
+    private string LoadingText => Moment.IsUncommitted ? "Reading the files..." : Shown == HistoricalComparison.ThisCommit
         ? "Reading the commit..."
         : $"Reading {_loaded.Count} of {Moment.RangesOf(Shown).Count} repositories...";
 
@@ -157,6 +209,10 @@ public sealed partial class HistoricalChangesView
         ? "The branch was rewritten, and Git no longer has the commit."
         : "The branch was rewritten. The commit can be reviewed until Git removes it.";
 
+    /// <summary>What to know about the comparison, from the list and from the content.</summary>
+    private string? Note =>
+        string.Join(" ", new[] { _selected is { } selected ? UncommittedOf(selected.File)?.Note : null, _diff?.Note }.OfType<string>()) is { Length: > 0 } note ? note : null;
+
     private bool HasText => _linked is not null || _diff?.Document.State is GitDiffContentState.Normal or GitDiffContentState.NewFile or GitDiffContentState.DeletedFile;
     private bool IsMarkdown => _linked is not null || (_selected is not null && MarkdownLinkResolver.IsMarkdownPath(_selected.File.Change.Path));
     private bool IsReady => _selected is not null && !_isDiffLoading && !_isDiffNotRead && _diffError is null && HasText;
@@ -181,11 +237,12 @@ public sealed partial class HistoricalChangesView
 
     private string BeforeLabel => _selected?.File.Range is not { } range ? string.Empty
         : range.FromSha is not { } from ? "(nothing before)"
+        : Moment.IsUncommitted ? $"({Short(from)}, last commit)"
         : Shown == HistoricalComparison.ThisCommit ? $"({Short(from)}, parent)" : $"({Short(from)}, start of the branch)";
 
-    private string AfterLabel => _selected is { } selected ? $"({Short(selected.File.Range.ToSha)})" : string.Empty;
+    private string AfterLabel => _selected is not { } selected ? string.Empty : Moment.IsUncommitted ? "(not committed)" : $"({Short(selected.File.Range.ToSha)})";
 
-    private string PreviewLabel => _linked is { } linked ? $"(at {Short(linked.Side.Sha)}, not changed here)"
+    private string PreviewLabel => _linked is { } linked ? $"({(linked.Side.Sha == HistoricalRange.Folder ? "in the folder" : $"at {Short(linked.Side.Sha)}")}, not changed here)"
         : Mode == MarkdownProsePreviewMode.Before ? BeforeLabel : AfterLabel;
 
     private string ExpandLabel => _expanded ? "Show file tree" : "Hide file tree for wider review";
@@ -199,6 +256,8 @@ public sealed partial class HistoricalChangesView
             if (Moment != _shownMoment)
             {
                 _collapsed.Clear();
+                _collapsed.UnionWith(InitialClosed ?? []);
+                _areFoldersChosen = InitialClosed is not null;
                 _wanted = InitialFile;
             }
 
@@ -206,13 +265,22 @@ public sealed partial class HistoricalChangesView
             _shownMoment = Moment;
             _shownComparison = Shown;
             _shownFilter = FilterQuery;
+            _shownNewest = Newest;
             await LoadAsync();
+            return;
         }
-        else if (FilterQuery != _shownFilter)
+
+        if (FilterQuery != _shownFilter)
         {
             _shownFilter = FilterQuery;
             _rowsOf.Clear();
             BuildRows();
+        }
+
+        if (Newest != _shownNewest)
+        {
+            _shownNewest = Newest;
+            await CheckNewsAsync();
         }
     }
 
@@ -230,6 +298,8 @@ public sealed partial class HistoricalChangesView
     {
         var selecting = await ReadTreeAsync();
         await selecting;
+        // The list can be another one since it was read, and a check that came meanwhile had nothing to compare it with.
+        await CheckNewsAsync();
     }
 
     /// <returns>The selection of the file that was asked for. It goes on beside the reads, and its errors are those of the load.</returns>
@@ -246,12 +316,12 @@ public sealed partial class HistoricalChangesView
         await SummaryChanged.InvokeAsync(null);
         try
         {
-            await foreach (var answer in Reader.GetChangeTreeAsync(Moment, Shown, cancellation))
+            await foreach (var answer in Source.GetChangeTreeAsync(Moment, Shown, cancellation))
             {
                 if (cancellation.IsCancellationRequested)
                     return selecting;
                 _loaded.Add(answer);
-                if (answer.Files.Count > CollapsedAbove)
+                if (answer.Files.Count > CollapsedAbove && !_areFoldersChosen)
                     _collapsed.Add(RepositoryKey(answer.Range.RepositoryId));
                 BuildRows();
                 if (_wanted is { } wanted && wanted.RepositoryId == answer.Range.RepositoryId)
@@ -273,7 +343,7 @@ public sealed partial class HistoricalChangesView
         catch (Exception ex)
         {
             Logger.LogError(ex, "Historical changes could not be read. Workspace={WorkspaceId}, ContextId={ContextId}", Moment.WorkspaceId, Moment.ContextId.Value);
-            _loadError = "The commit could not be read. See the log for details.";
+            _loadError = $"The {(Moment.IsUncommitted ? "files" : "commit")} could not be read. See the log for details.";
         }
 
         if (cancellation.IsCancellationRequested)
@@ -291,7 +361,15 @@ public sealed partial class HistoricalChangesView
         // A repository that could not be read can still have the file: it is selected after "Try again".
         if (_wanted is null || Failed.Count > 0 || _loadError is not null)
             return selecting;
+        var missed = _wanted;
         _wanted = null;
+        if (Moment.IsUncommitted)
+        {
+            _missed = missed;
+            _seen = (InitialFileSha, null);
+            return selecting;
+        }
+
         await SelectedFileChanged.InvokeAsync(null);
         return selecting;
     }
@@ -310,7 +388,7 @@ public sealed partial class HistoricalChangesView
         _rows = _loaded
             .Where(l => l.Files.Count > 0)
             .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(l => _rowsOf.TryGetValue(l.Range.RepositoryId, out var rows) ? rows : _rowsOf[l.Range.RepositoryId] = RowsOf(l, _collapsed))
+            .SelectMany(l => _rowsOf.TryGetValue(l.Range.RepositoryId, out var rows) ? rows : _rowsOf[l.Range.RepositoryId] = RowsOf(l, _collapsed, FilterQuery))
             .ToList();
         _shownFileCount = string.IsNullOrWhiteSpace(FilterQuery) ? FileCount : _loaded.SelectMany(AllRowsOf).Count(r => r.Kind == GitChangesTreeRowKind.File);
     }
@@ -320,7 +398,7 @@ public sealed partial class HistoricalChangesView
     /// tree has it for a file that is not staged, and <see cref="GitChangesTreeRow.WorkspaceRepositoryId"/> holds the id of
     /// the repository: here it only tells the rows of two repositories apart.
     /// </summary>
-    private List<GitChangesTreeRow> RowsOf(HistoricalRepositoryChanges changes, IReadOnlySet<string> collapsed) =>
+    private List<GitChangesTreeRow> RowsOf(HistoricalRepositoryChanges changes, IReadOnlySet<string> collapsed, string? search) =>
         GitChangesTreeBuilder.Build(
                 new WorkspaceGitChangesView
                 {
@@ -339,7 +417,7 @@ public sealed partial class HistoricalChangesView
                         },
                     ],
                 },
-                FilterQuery,
+                search,
                 collapsed)
             .Where(r => r.Kind != GitChangesTreeRowKind.Section)
             .Select(r => r with { Depth = r.Depth - 1 })
@@ -347,12 +425,13 @@ public sealed partial class HistoricalChangesView
 
     private static string RepositoryKey(int repositoryId) => $"changed/{repositoryId}";
 
-    private void ToggleExpanded(GitChangesTreeRow row)
+    private Task ToggleExpanded(GitChangesTreeRow row)
     {
         if (!_collapsed.Remove(row.Key))
             _collapsed.Add(row.Key);
         _rowsOf.Remove(row.WorkspaceRepositoryId);
         BuildRows();
+        return ClosedChanged.InvokeAsync([.. _collapsed]);
     }
 
     /// <summary>
@@ -370,7 +449,7 @@ public sealed partial class HistoricalChangesView
         try
         {
             if (index >= 0)
-                isInView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, GitChangesTree.RowHeightPx);
+                isInView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, FileTree.RowHeightPx);
         }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
         {
@@ -384,14 +463,15 @@ public sealed partial class HistoricalChangesView
             _isRevealing = false;
     }
 
+    /// <summary>The row of a changed file. Also of one that the search hides: it is there, and only the tree does not show it.</summary>
     private GitChangesTreeRow? FindRow(HistoricalRepositoryChanges changes, string path) =>
         changes.Files.Any(f => f.Path == path)
-            ? AllRowsOf(changes).FirstOrDefault(r => r.Kind == GitChangesTreeRowKind.File && r.FilePath == path)
+            ? RowsOf(changes, NothingCollapsed, search: null).FirstOrDefault(r => r.Kind == GitChangesTreeRowKind.File && r.FilePath == path)
             : null;
 
     private static readonly IReadOnlySet<string> NothingCollapsed = new HashSet<string>();
 
-    private List<GitChangesTreeRow> AllRowsOf(HistoricalRepositoryChanges changes) => RowsOf(changes, NothingCollapsed);
+    private List<GitChangesTreeRow> AllRowsOf(HistoricalRepositoryChanges changes) => RowsOf(changes, NothingCollapsed, FilterQuery);
 
     /// <summary>Paths in the repository: what a commit has is at no place on this computer.</summary>
     private async Task CopyPathAsync(GitChangesTreeRow row)
@@ -423,6 +503,7 @@ public sealed partial class HistoricalChangesView
         _ = Restart(ref _content);
         _back.Clear();
         _selected = null;
+        _missed = null;
         _linked = null;
         _diff = null;
         _diffError = null;
@@ -430,6 +511,7 @@ public sealed partial class HistoricalChangesView
         _isDiffLoading = false;
         _isDiffNotRead = false;
         _isPreviewLoading = false;
+        _news = null;
     }
 
     private Task SelectRowAsync(GitChangesTreeRow row, bool reveal)
@@ -451,6 +533,9 @@ public sealed partial class HistoricalChangesView
         var moment = Moment;
         var file = new HistoricalFile(changes.Range, change);
         _selected = new Selection(row, file);
+        _missed = null;
+        _news = null;
+        _seen = (changes.Range.FromSha, UncommittedOf(file)?.Mark);
         _isRevealing = reveal;
         _revealAttempts = 0;
         if (reveal)
@@ -469,12 +554,13 @@ public sealed partial class HistoricalChangesView
         _isDiffLoading = true;
         StateHasChanged();
         await SelectedFileChanged.InvokeAsync(KeyOf(file));
+        await TellFileShaAsync();
         await LoadPreferenceAsync();
 
         HistoricalAnswer<GitRevisionFileDiff> answer;
         try
         {
-            answer = await Reader.GetFileDiffAsync(moment, file, cancellation);
+            answer = await Source.GetFileDiffAsync(moment, file, cancellation);
         }
         catch (Exception ex)
         {
@@ -494,13 +580,15 @@ public sealed partial class HistoricalChangesView
             WorkerNotice.RefuseIfUnavailable();
         StateHasChanged();
         await ShowContentAsync(heading, revealLast);
+        await CheckNewsAsync();
     }
 
     private Task RetryDiffAsync() =>
         WorkerNotice.RefuseIfUnavailable() || _selected is not { } selected ? Task.CompletedTask : SelectAsync(selected.Row, heading: null, reveal: false);
 
     /// <summary>Gives what is selected to the viewer that is shown.</summary>
-    private async Task ShowContentAsync(string? heading = null, bool revealLast = false)
+    /// <param name="keepPlace">It is a newer text of what the viewer has: the person goes on reading where they are.</param>
+    private async Task ShowContentAsync(string? heading = null, bool revealLast = false, bool keepPlace = false)
     {
         var cancellation = Restart(ref _content);
         if (!IsReady || _selected is not { } selected)
@@ -508,19 +596,19 @@ public sealed partial class HistoricalChangesView
 
         if (!ShowPreview)
         {
-            await PushAsync(() => _diffViewer?.SetDiffAsync(_diff!.Document, revealLast), cancellation);
+            await PushAsync(() => _diffViewer?.SetDiffAsync(_diff!.Document, revealLast, keepPlace), cancellation);
             return;
         }
 
-        _isPreviewLoading = true;
+        _isPreviewLoading = !keepPlace;
         _previewError = null;
         StateHasChanged();
         MarkdownProseDiffResult result;
         try
         {
             result = _linked is { } linked
-                ? await Renderer.RenderAsync(Moment, linked.Side, linked.Text, cancellation)
-                : await Renderer.RenderAsync(Moment, selected.File, _diff!.Document, Mode, cancellation);
+                ? await Documents.RenderAsync(Moment, linked.Side, linked.Text, cancellation)
+                : await Documents.RenderAsync(Moment, selected.File, _diff!.Document, Mode, cancellation);
         }
         catch (Exception ex)
         {
@@ -532,12 +620,25 @@ public sealed partial class HistoricalChangesView
 
         if (cancellation.IsCancellationRequested)
             return;
-        await PushAsync(() => result.Success ? _markdownViewer?.SetHtmlAsync(result.Html ?? string.Empty, heading) : _markdownViewer?.ClearAsync(), cancellation);
+        // A name for the text on screen is what lets the viewer keep the place. A commit has one text, and needs none.
+        var name = Moment.IsUncommitted && _linked is null ? $"{selected.File.Range.RepositoryId}/{Mode}/{selected.File.Change.Path}" : null;
+        await PushAsync(
+            () => !result.Success ? _markdownViewer?.ClearAsync()
+                : keepPlace && name is not null ? RenewDocumentAsync(result.Html ?? string.Empty, name)
+                : _markdownViewer?.SetHtmlAsync(result.Html ?? string.Empty, heading, name),
+            cancellation);
         if (cancellation.IsCancellationRequested)
             return;
         _previewError = result.Success ? null : result.ErrorMessage;
         _isPreviewLoading = false;
         StateHasChanged();
+    }
+
+    /// <summary>The person asked for it, so a selection that is in the way of an update is lost. The document keeps its place then too.</summary>
+    private async Task RenewDocumentAsync(string html, string name)
+    {
+        if (_markdownViewer is { } viewer && !await viewer.UpdateHtmlAsync(html, name))
+            await viewer.SetHtmlAsync(html, headingId: null, name);
     }
 
     private async Task PushAsync(Func<Task?> push, CancellationToken cancellation)
@@ -561,6 +662,193 @@ public sealed partial class HistoricalChangesView
             if (!_disposed)
                 _viewers.Release();
         }
+    }
+
+    // ---- uncommitted files that change while they are reviewed
+
+    private UncommittedFile? UncommittedOf(HistoricalFile file) =>
+        _loaded.Find(l => l.Range.RepositoryId == file.Range.RepositoryId)?.Uncommitted.GetValueOrDefault(file.Change.Path);
+
+    private async Task<HistoricalRepositoryChanges?> ReadUncommittedAsync(HistoricalMoment moment, CancellationToken cancellationToken)
+    {
+        await foreach (var answer in Uncommitted.GetChangeTreeAsync(moment, HistoricalComparison.ThisCommit, cancellationToken))
+            return answer;
+        return null;
+    }
+
+    /// <summary>Says what happened since. Nothing that is shown changes. A call while it runs is one more look at the end.</summary>
+    private async Task CheckNewsAsync()
+    {
+        _isNewsOwed = true;
+        if (_isCheckingNews)
+            return;
+
+        _isCheckingNews = true;
+        try
+        {
+            // What is being read now is looked at when it is there.
+            while (_isNewsOwed && !_disposed && Moment.IsUncommitted && _loaded.Count > 0 && !_isLoading && !_isDiffLoading)
+            {
+                _isNewsOwed = false;
+                var (moment, selected, diff, list, cancellation) = (Moment, _selected, _diff, _loaded[0], _file.Token);
+                News? news;
+                try
+                {
+                    news = await FindNewsAsync(moment, list, selected, diff, cancellation);
+                }
+                catch (Exception ex)
+                {
+                    if (cancellation.IsCancellationRequested)
+                        continue;
+                    Logger.LogError(ex, "It could not be checked whether uncommitted files changed. ContextId={ContextId}", moment.ContextId.Value);
+                    news = Unknown;
+                }
+
+                // Something else is shown by now, and that is looked at on its own.
+                if (_disposed || cancellation.IsCancellationRequested || Moment != moment || !ReferenceEquals(_loaded.FirstOrDefault(), list) || _selected != selected || _news == news)
+                    continue;
+                _news = news;
+                StateHasChanged();
+            }
+        }
+        finally
+        {
+            _isCheckingNews = false;
+        }
+    }
+
+    private Task TellFileShaAsync() => Moment.IsUncommitted ? FileShaChanged.InvokeAsync(_seen.Sha) : Task.CompletedTask;
+
+    private async Task<News?> FindNewsAsync(
+        HistoricalMoment moment, HistoricalRepositoryChanges shown, Selection? selected, GitRevisionFileDiff? diff, CancellationToken cancellationToken)
+    {
+        var asked = FileOfTheNews;
+        if (await ReadUncommittedAsync(moment, cancellationToken) is not { } now)
+            return Unknown;
+        if (now.Outcome != HistoricalOutcome.Ok)
+            return shown.Outcome == HistoricalOutcome.Ok ? new($"{now.Range.RepositoryName}: {now.Error} What is shown can be out of date.") : null;
+        var list = shown.Outcome == now.Outcome && shown.Files.ToHashSet().SetEquals(now.Files) ? null : ListChanged;
+        if (asked is null)
+            return list;
+
+        var path = asked.Path;
+        var file = now.Uncommitted.GetValueOrDefault(path);
+        var sha = now.Range.FromSha;
+        // Nobody read a missed file without a commit, so any old commit of it could be meant.
+        var end = selected is null && _seen.Sha is null ? null : await Uncommitted.FindEndAsync(moment, path, _seen.Sha, sha, cancellationToken);
+        if (end is not null)
+            return file is null ? new("This file was committed.", Sha: end.Sha, Path: end.Path) : new("This file was committed, and it has new changes.", "Show the new changes", end.Sha, end.Path);
+        if (file is null)
+        {
+            return FindRenamed(now, selected?.File.Change.OriginalPath ?? path) is { } renamed ? new($"This file was renamed to {renamed.Path}.", "Refresh")
+                // Discarded, stashed, or a new file that was moved: Git does not say which.
+                : new("This file has no uncommitted changes any more.", "Refresh");
+        }
+
+        if (_seen == (sha, file.Mark))
+            return list;
+        if (_news == FileChanged || selected is null)
+            return FileChanged;
+
+        // A save that a scan saw only now can be in the text already, and another commit or a touched file need not change it.
+        var newest = await Uncommitted.GetFileDiffAsync(moment, new HistoricalFile(now.Range, now.Files.First(f => f.Path == path)), cancellationToken);
+        if (newest.Value is null)
+            return diff is null ? list : FileUnknown;
+        if (newest.Value.Document != diff?.Document)
+            return FileChanged;
+        if (_selected == selected && ReferenceEquals(_diff, diff))
+        {
+            _seen = (sha, file.Mark);
+            await TellFileShaAsync();
+        }
+
+        return list;
+    }
+
+    private static GitRevisionFileChange? FindRenamed(HistoricalRepositoryChanges now, string path) =>
+        now.Files.FirstOrDefault(f => f.Kind == GitChangeKind.Renamed && f.OriginalPath == path);
+
+    /// <summary>The person asked for the newest list and text. What is shown stays until both are there, and when one cannot be read.</summary>
+    private async Task RefreshAsync()
+    {
+        if (_isRefreshing || WorkerNotice.RefuseIfUnavailable())
+            return;
+
+        _isRefreshing = true;
+        var (moment, selected, asked, cancellation) = (Moment, _selected, FileOfTheNews, _file.Token);
+        try
+        {
+            var now = await ReadUncommittedAsync(moment, cancellation);
+            if (cancellation.IsCancellationRequested)
+                return;
+            if (now is not { Outcome: HistoricalOutcome.Ok })
+            {
+                Toasts.ShowError(now?.Error ?? "The files could not be read.");
+                return;
+            }
+
+            var change = asked is null ? null : now.Files.FirstOrDefault(f => f.Path == asked.Path) ?? FindRenamed(now, selected?.File.Change.OriginalPath ?? asked.Path);
+            HistoricalAnswer<GitRevisionFileDiff>? answer = null;
+            if (change is not null)
+            {
+                answer = await Uncommitted.GetFileDiffAsync(moment, new HistoricalFile(now.Range, change), cancellation);
+                if (cancellation.IsCancellationRequested)
+                    return;
+                if (answer.Value is null)
+                {
+                    Toasts.ShowError(Said(answer.Error) ?? "The file could not be read.");
+                    return;
+                }
+            }
+
+            _loaded.Clear();
+            _loaded.Add(now);
+            _rowsOf.Clear();
+            BuildRows();
+            var row = change is null ? null : FindRow(now, change.Path);
+            if (row is null)
+                ClearSelection();
+            else
+                ShowNewest(new Selection(row, new HistoricalFile(now.Range, change!)), answer!.Value!);
+            // To close the file ended its reads, this one with them. From here on it is about what is shown now.
+            cancellation = _file.Token;
+            StateHasChanged();
+            await SummaryChanged.InvokeAsync(Summary);
+            if (cancellation.IsCancellationRequested)
+                return;
+            if (asked is not null && KeyOf(_selected?.File) != asked)
+                await SelectedFileChanged.InvokeAsync(KeyOf(_selected?.File));
+            if (_selected is not null)
+                await TellFileShaAsync();
+            if (cancellation.IsCancellationRequested)
+                return;
+            await ShowContentAsync(keepPlace: true);
+            await CheckNewsAsync();
+        }
+        catch (Exception ex)
+        {
+            if (cancellation.IsCancellationRequested)
+                return;
+            Logger.LogError(ex, "Uncommitted files could not be read again. ContextId={ContextId}", moment.ContextId.Value);
+            Toasts.ShowError("The files could not be read. See the log for details.");
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+    }
+
+    private void ShowNewest(Selection selected, GitRevisionFileDiff diff)
+    {
+        _back.Clear();
+        _linked = null;
+        _selected = selected;
+        _missed = null;
+        _diff = diff;
+        _diffError = _previewError = null;
+        _isDiffNotRead = false;
+        _news = null;
+        _seen = (selected.File.Range.FromSha, UncommittedOf(selected.File)?.Mark);
     }
 
     private Task SetPreviewAsync(bool preview)
@@ -618,6 +906,16 @@ public sealed partial class HistoricalChangesView
 
     private void ToggleExpandedReview() => _expanded = !_expanded;
 
+    /// <summary>The tree comes back from a wider review. False when it was there.</summary>
+    public bool ShowTree()
+    {
+        if (!_expanded)
+            return false;
+        _expanded = false;
+        StateHasChanged();
+        return true;
+    }
+
     // ---- links of a document
 
     /// <summary>
@@ -628,7 +926,7 @@ public sealed partial class HistoricalChangesView
     {
         if (_selected is not { } selected || PreviewSide is not { } shown)
             return;
-        var isBefore = _linked is null && Mode == MarkdownProsePreviewMode.Changes && Renderer.IsBeforeLink(href);
+        var isBefore = _linked is null && Mode == MarkdownProsePreviewMode.Changes && Documents.IsBeforeLink(href);
         var current = isBefore ? selected.File.Before ?? shown : shown;
         var target = MarkdownLinkResolver.Resolve(current.Path, href);
         switch (target.Kind)
@@ -668,7 +966,7 @@ public sealed partial class HistoricalChangesView
         HistoricalAnswer<HistoricalFileContent> answer;
         try
         {
-            answer = await Reader.GetFileAsync(Moment, side, cancellation);
+            answer = await Source.GetFileAsync(Moment, side, cancellation);
         }
         catch (Exception ex)
         {
@@ -689,7 +987,7 @@ public sealed partial class HistoricalChangesView
 
         if (RevisionAssetSource.IsLfsPointer(file.Bytes))
         {
-            Toasts.Show($"{side.Path} is kept in Git LFS, and the commit has only a pointer to it.");
+            Toasts.Show($"{side.Path} is kept in Git LFS, and only a pointer to it is here.");
             return;
         }
 
@@ -722,7 +1020,7 @@ public sealed partial class HistoricalChangesView
 
     public Task GoToPreviousChangeAsync() => StepAsync(-1);
 
-    /// <summary>To the next change of the file, and from the last one to the next file under the filter.</summary>
+    /// <summary>To the next change of the file, and from the last one to the next file under the filter. The filter can hide the file itself.</summary>
     private async Task StepAsync(int direction)
     {
         if (_linked is null && IsReady && (!ShowPreview || Mode == MarkdownProsePreviewMode.Changes))
@@ -741,12 +1039,15 @@ public sealed partial class HistoricalChangesView
 
         var files = _loaded.Where(l => l.Files.Count > 0)
             .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(AllRowsOf)
+            .SelectMany(l => RowsOf(l, NothingCollapsed, search: null))
             .Where(r => r.Kind == GitChangesTreeRowKind.File)
             .ToList();
+        var shown = _loaded.SelectMany(AllRowsOf).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
         var next = _selected is { } selected
             ? files.FindIndex(r => r.Key == selected.Row.Key) is var at and >= 0 ? at + direction : -1
             : direction > 0 ? 0 : files.Count - 1;
+        while (next >= 0 && next < files.Count && !shown.Contains(files[next].Key))
+            next += direction;
         if (next < 0 || next >= files.Count)
             return;
         _back.Clear();

@@ -44,7 +44,14 @@ public sealed class WorkspaceGitContextRepositoryStatus
     [MaxLength(64)]
     public string? ContentDigest { get; set; }
 
-    /// <summary>Distinct path rows persisted for this snapshot. Null for rows written before the digest existed.</summary>
+    /// <summary>
+    /// The <see cref="SnapshotVersion"/> of the scan that first found what is stored now: these changed files with these stamps, on this
+    /// <see cref="HeadCommit"/>. Every scan raises <see cref="SnapshotVersion"/>; a reader that loads the list only when it is another
+    /// one goes by this. Written with the rows in one transaction and never lowered. Null only when no scan was stored.
+    /// </summary>
+    public long? ContentVersion { get; set; }
+
+    /// <summary>Distinct paths persisted for this snapshot; a path can have two rows. Null for rows written before the digest existed.</summary>
     public int? PathCount { get; set; }
 
     public string? LastErrorCode { get; set; }

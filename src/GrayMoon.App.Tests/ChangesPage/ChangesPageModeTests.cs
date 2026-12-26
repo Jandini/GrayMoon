@@ -29,31 +29,36 @@ public sealed class ChangesPageModeTests
         await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count > 0, "the histories are watched");
     }
 
+    /// <summary>The map is the first line of the review. What waits to be committed is a number at the way to it.</summary>
     [Fact]
-    public async Task A_changed_context_opens_with_its_changes()
+    public async Task A_changed_context_opens_with_its_activity_too_and_says_how_many_files_wait()
     {
-        await using var page = await OpenAsync(Changed(FileName));
+        await using var page = await OpenAsync(Changed(FileName), Changed("src/b.cs"));
 
-        var html = await page.WhenAsync(ShowsWorking);
+        var html = await page.WhenAsync(h => ShowsActivity(h) && Waiting(h).Length > 0);
 
-        Assert.Contains("git-changes-commit-message", html);
-        Assert.Contains("aria-pressed=\"false\"", Button(html, "Branch Activity"));
-        Assert.Empty(page.Histories.Named("EnsureWatchedAsync"));
-        Assert.Equal(0, page.Maps);
+        Assert.Equal("2", Waiting(html));
+        Assert.Matches("title=\"Show the working changes - 2 uncommitted files\"[^>]*aria-pressed=\"true\"", Button(html, "Branch Activity"));
+        Assert.Empty(Remembered(page));
+        await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count > 0, "the histories are watched");
     }
 
     [Theory]
-    [InlineData("ExplicitWorking")]
-    [InlineData("ExplicitActivity")]
-    public async Task What_the_person_chose_before_wins(string intent)
+    [InlineData("ExplicitWorking", true, true)]
+    [InlineData("ExplicitWorking", false, true)]
+    [InlineData("Auto", false, false)]
+    [InlineData("ExplicitActivity", false, false)] // stored by an earlier version
+    public async Task What_the_person_chose_before_wins(string intent, bool isClean, bool isList)
     {
         await using var page = await CreateAsync();
-        var isWorking = intent == "ExplicitWorking";
-        await page.ScanAsync(files: isWorking ? [] : [Changed(FileName)]);
-        Remember(page, _ => intent);
+        await page.ScanAsync(files: isClean ? [] : [Changed(FileName)]);
+        page.Remember(_ => intent);
         await page.OpenAsync();
+        Func<string, bool> chosen = isList ? ShowsWorking : ShowsActivity;
 
-        await page.WhenAsync(isWorking ? ShowsWorking : ShowsActivity);
+        await page.WhenAsync(chosen);
+        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus") is not null, "the state");
+        Assert.True(chosen(await page.Renderer.HtmlAsync()));
     }
 
     [Fact]
@@ -89,10 +94,10 @@ public sealed class ChangesPageModeTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_toggle_and_refresh_are_in_the_group_with_the_filter_box(bool isClean)
+    public async Task The_toggle_and_refresh_are_in_the_group_with_the_filter_box(bool isActivity)
     {
-        await using var page = await OpenAsync(isClean ? [] : [Changed(FileName)]);
-        var html = await page.WhenAsync(isClean ? ShowsActivity : ShowsWorking);
+        await using var page = await (isActivity ? OpenAsync(Changed(FileName)) : OpenListAsync(Changed(FileName)));
+        var html = await page.WhenAsync(isActivity ? ShowsActivity : ShowsWorking);
 
         var group = html[html.IndexOf("workspace-context-search__field", StringComparison.Ordinal)..];
         group = group[..group.IndexOf("</div>", group.IndexOf("aria-label=\"Refresh\"", StringComparison.Ordinal), StringComparison.Ordinal)];
@@ -104,8 +109,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task Away_and_back_loses_nothing_of_the_working_changes()
     {
-        await using var page = await OpenAsync(Changed(FileName), Changed("src/b.cs"));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName), Changed("src/b.cs"));
         var row = page.Tree.Rows.Single(r => r.FilePath == FileName);
         await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(row, false, false)));
         await page.CallAsync("OnWorkspaceCommitMessageInput", new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "half a mess" });
@@ -140,8 +144,8 @@ public sealed class ChangesPageModeTests
     {
         await using var page = await CreateAsync();
         await page.ScanAsync(files: Changed(FileName));
-        page.Get<WorkspaceGitChangesSelectionMemory>().Set(page.Ctx.WorkspaceId, new(page.Ctx.WorkspaceRepositoryId, FileName, false));
-        Remember(page, _ => "ExplicitActivity");
+        page.Get<WorkspaceGitChangesSelectionMemory>().Set(page.Ctx.WorkspaceId, page.Workspace, new(page.Ctx.WorkspaceRepositoryId, FileName, false));
+        page.Remember(_ => "ExplicitActivity");
         await page.OpenAsync();
         await page.WhenAsync(ShowsActivity);
         if (from == "review")
@@ -161,22 +165,23 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task The_choice_is_stored_and_the_histories_are_left_alone_in_working_changes()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
-        await page.UntilAsync(() => page.Field<ChangesPageMode>("_mode").Changes == WorkingChangesState.Changed, "the changes are known");
+        await using var page = await OpenListAsync(Changed(FileName));
+        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus") is not null, "the state");
+        Assert.Empty(page.Histories.Named("EnsureWatchedAsync"));
+        Assert.Equal(0, page.Maps);
 
         await page.ToggleAsync();
         await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count == 1, "watched");
         await page.ToggleAsync();
 
-        Assert.Equal(["ExplicitActivity", "Auto"], Remembered(page));
+        Assert.Equal(["Auto", "ExplicitWorking"], Remembered(page));
+        Assert.Single(page.Histories.Named("EnsureWatchedAsync"));
     }
 
     [Fact]
     public async Task Each_view_searches_with_its_own_text()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.TypeInSearchAsync("working");
 
         await page.ToggleAsync();
@@ -197,6 +202,32 @@ public sealed class ChangesPageModeTests
         Assert.Equal("working", page.Header.FilterQuery);
     }
 
+    /// <summary>The two buttons of the list walk the files of the map, each with its own end.</summary>
+    [Fact]
+    public async Task The_map_has_next_and_previous_file_in_the_header()
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        static string Button(string html, string label) => System.Text.RegularExpressions.Regex.Match(html, $"<button[^>]*aria-label=\"{label}\"[^>]*>").Value;
+        var html = await page.Renderer.HtmlAsync();
+        Assert.Matches("title=\"Next file \\(Alt\\+Down\\)\".*disabled", Button(html, "Next file"));
+        Assert.Matches("title=\"Previous file \\(Alt\\+Up\\)\".*disabled", Button(html, "Previous file"));
+        Assert.Equal("", Button(html, "Next change"));
+
+        await page.OnPageAsync(() => page.Map.OnFileStepsChanged.InvokeAsync(new BranchActivityFileSteps(CanNext: true, CanPrevious: false)));
+        html = await page.Renderer.HtmlAsync();
+        Assert.DoesNotContain("disabled", Button(html, "Next file"));
+        // Not disabled: it would lose the focus at the end of the way.
+        Assert.Contains("aria-disabled=\"true\"", Button(html, "Previous file"));
+        Assert.DoesNotContain(" disabled=", Button(html, "Previous file"));
+        Assert.DoesNotMatch(" disabled[ >]", Button(html, "Previous file").Replace("disabled\"", "", StringComparison.Ordinal));
+
+        // The list has its own.
+        await page.ToggleAsync();
+        html = await page.WhenAsync(h => !ShowsActivity(h));
+        Assert.DoesNotContain("disabled", Button(html, "Next change"));
+        Assert.Equal("", Button(html, "Next file"));
+    }
+
     [Fact]
     public async Task Escape_clears_the_search_of_the_map()
     {
@@ -207,6 +238,27 @@ public sealed class ChangesPageModeTests
         await page.OnPageAsync(() => page.Header.OnFilterKeyDown.InvokeAsync(new KeyboardEventArgs { Key = "Escape" }));
 
         Assert.Equal("", page.Map.SearchText);
+    }
+
+    /// <summary>As in the filter box of every page. The page stays where it is, and what is remembered is cleared too.</summary>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("review")]
+    public async Task Escape_clears_the_search_of_the_list_and_of_a_review(string view)
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        Func<string, bool> shown = view == "list" ? ShowsWorking : ShowsReview;
+        await (view == "list" ? page.ToggleAsync() : page.ReviewAsync());
+        await page.WhenAsync(shown);
+        await page.TypeInSearchAsync("cs");
+
+        await page.OnPageAsync(() => page.Header.OnFilterKeyDown.InvokeAsync(new KeyboardEventArgs { Key = "Escape" }));
+
+        Assert.Equal("", page.Header.FilterQuery);
+        Assert.True(shown(await page.Renderer.HtmlAsync()));
+        var visit = page.Get<GrayMoon.App.Services.GitChanges.WorkspaceGitChangesSelectionMemory>().Of(page.Ctx.WorkspaceId, page.Workspace);
+        Assert.Equal("", view == "list" ? visit.ListSearch : visit.Review!.Search);
     }
 
     [Fact]
@@ -234,13 +286,53 @@ public sealed class ChangesPageModeTests
         Assert.Equal(1, page.Maps);
     }
 
+    /// <summary>A double click on a file of the map. The comparison comes with it and is for this review only.</summary>
+    [Theory]
+    [InlineData("commit", "src/deep/f350.cs")]
+    [InlineData("branch", "src/deep/f350.cs")]
+    [InlineData("branch", "gone.cs")]
+    public async Task A_review_of_a_file_opens_at_the_file_with_its_comparison_and_stores_nothing(string comparison, string path)
+    {
+        await using var page = await OpenAsync();
+        await page.WhenAsync(ShowsActivity);
+        var history = new FakeHistory().Changed(FakeHistory.ApiRange, [.. Enumerable.Range(0, 400).Select(i => FakeHistory.Change($"src/deep/f{i}.cs"))]);
+        page.Reviews.Answers["GetChangeTreeAsync"] = args => history.GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (CancellationToken)args[2]!);
+        page.Reviews.Answers["GetFileDiffAsync"] = _ => Task.FromResult(new HistoricalAnswer<GrayMoon.Common.Git.GitRevisionFileDiff>(HistoricalOutcome.Failed, Error: "not here"));
+        page.Browser.Forget();
+
+        await page.ReviewAsync(new BranchActivityReview { Generation = "g", StepIndex = 3, RepositoryId = FakeHistory.ApiId, Sha = FakeHistory.Commit, Path = path, Comparison = comparison });
+
+        await page.WhenAsync(h => ShowsReview(h) && h.Contains("400 files"));
+        Assert.Equal(comparison == "branch" ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit, page.Review.Comparison);
+        if (path == "gone.cs")
+        {
+            Assert.Null(page.Tree.SelectedRow);
+            Assert.Empty(page.Reviews.Named("GetFileDiffAsync"));
+        }
+        else
+        {
+            await page.UntilAsync(() => page.Browser.Count("scrollSelectedGitChangesRowIntoView") > 0, "it comes into view");
+            Assert.Equal(path, page.Tree.SelectedRow?.FilePath);
+            Assert.Contains(page.Tree.Rows, r => r.FilePath == path); // a repository with so many files is closed otherwise
+            Assert.Equal(path, ((HistoricalFile)Assert.Single(page.Reviews.Named("GetFileDiffAsync"))[1]!).Change.Path);
+        }
+
+        await page.Renderer.ClickLabelledAsync("Back to Branch Activity");
+        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
+        Assert.Equal(1, page.Maps); // it was never gone, so the file is selected as before
+        Assert.Empty(Remembered(page).Where(intent => intent is null)); // that is how a comparison is stored
+        await page.ReviewAsync(new BranchActivityReview { Generation = "g", StepIndex = 3, RepositoryId = FakeHistory.ApiId, Sha = FakeHistory.Commit, Comparison = "commit" });
+        Assert.Equal(HistoricalComparison.ThisCommit, page.Review.Comparison);
+        Assert.Null(page.Review.InitialFile);
+    }
+
     /// <summary>The line beside "Changes" is the one of Working Changes, from the same markup.</summary>
     [Fact]
     public async Task The_header_of_a_review_is_the_one_of_working_changes_with_the_commit()
     {
         static string Summary(string html) => Regex.Match(html, "<div class=\"text-muted mb-0 workspace-repos-subtitle git-changes-header__summary\">(.*?)</div>", RegexOptions.Singleline).Groups[1].Value;
         static string Letters(string html) => string.Join('|', Regex.Matches(Summary(html), "<span class=\"[^\"]*--active\" title=\"[^\"]*\">\\s*<span class=\"git-changes-tree__status[^>]*>.*?</span>.*?</span>", RegexOptions.Singleline).Select(m => Regex.Replace(m.Value, "\\s+", " ")));
-        await using var page = await OpenAsync(Changed("a.cs"), Changed("b.cs"));
+        await using var page = await OpenListAsync(Changed("a.cs"), Changed("b.cs"));
         var working = await page.WhenAsync(h => ShowsWorking(h) && h.Contains("title=\"Modified\""));
         await page.ToggleAsync();
         await page.WhenAsync(ShowsActivity);
@@ -260,6 +352,109 @@ public sealed class ChangesPageModeTests
         await page.Renderer.ClickLabelledAsync("Back to Branch Activity");
         await page.ToggleAsync();
         Assert.Equal(Summary(working), Summary(await page.WhenAsync(ShowsWorking)));
+    }
+
+    /// <summary>From the map to the file, a save, the text of it, the commit and back. Nothing of it changes a repository.</summary>
+    [Fact]
+    public async Task An_uncommitted_file_is_reviewed_until_it_is_committed()
+    {
+        await using var page = await OpenAsync(Changed(FileName), Changed("src/b.cs"));
+        await page.WhenAsync(ShowsActivity);
+        var text = "one";
+        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
+        {
+            Success = true, Diff = new() { Path = (string)args[4]!, Comparison = (GrayMoon.Common.Git.GitDiffComparison)args[5]!, State = GrayMoon.Common.Git.GitDiffContentState.Normal, OriginalContent = "before", ModifiedContent = text },
+        });
+
+        await page.ReviewAsync(new BranchActivityReview { RepositoryId = page.Ctx.RepositoryId, IsUncommitted = true, Path = FileName });
+        var html = await page.WhenAsync(h => ShowsReview(h) && h.Contains("Not committed yet."));
+        await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the file");
+        Assert.Contains("Uncommitted in graymoon-api", html);
+        Assert.Equal(FileName, page.Tree.SelectedRow?.FilePath);
+        Assert.Equal(GrayMoon.Common.Git.GitDiffComparison.WorkingTree, page.Worker.Named("GetDiffAsync")[0][5]);
+        Assert.Empty(page.Reviews.Named("OpenSideCommitAsync"));
+
+        text = "two";
+        await page.ScanAsync(files: [Changed(FileName) with { Stamp = new(2, 2) }, Changed("src/b.cs")]);
+        await page.WhenAsync(h => h.Contains("This file changed."));
+        Assert.Equal(1, page.Browser.Count("setDiff"));
+        await page.Renderer.ClickAsync("Refresh");
+        Assert.Equal(2, page.Browser.Count("setDiff"));
+
+        // The history is another one now. Whether the moment is still on the branch is a question about commits.
+        await page.RewriteHistoryAsync();
+        await page.UntilAsync(() => page.Field<BranchActivityStatus>("_activityStatus").Repositories[0].TipSha is not null, "the history");
+        Assert.Empty(page.Reviews.Named("IsOnBranchAsync"));
+        page.Reviews.Answers["OpenCommitAsync"] = _ => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        await page.OnPageAsync(() => page.Review.OnReviewCommit.InvokeAsync(new(page.Ctx.RepositoryId, FakeHistory.Commit, FileName)));
+        html = await page.WhenAsync(h => h.Contains(FakeHistory.Commit[..7] + "</code>"));
+        Assert.DoesNotContain("git-changes-uncommitted", html);
+        Assert.Equal(new HistoricalFileKey(page.Ctx.RepositoryId, FileName), page.Review.InitialFile);
+
+        await page.Renderer.ClickLabelledAsync("Back to Branch Activity");
+        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
+        Assert.Empty(page.Mutations);
+    }
+
+    [Fact]
+    public async Task Too_many_files_while_one_is_reviewed_take_nothing_away()
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        await page.ReviewAsync(new BranchActivityReview { RepositoryId = page.Ctx.RepositoryId, IsUncommitted = true, Path = FileName });
+        await page.WhenAsync(h => h.Contains("Not committed yet."));
+
+        await page.ScanAsync(files: [Changed(FileName), .. Enumerable.Range(0, PendingFiles.MostPerRepository).Select(i => Changed($"{i}.cs"))]);
+
+        await page.WhenAsync(h => h.Contains("graymoon-api: It has too many uncommitted files to list them here. What is shown can be out of date."));
+        Assert.Equal(FileName, page.Tree.SelectedRow?.FilePath);
+        await page.ScanAsync(files: [Changed(FileName)]);
+        await page.WhenAsync(h => h.Contains("Not committed yet."));
+    }
+
+    /// <summary>The person went to another Feature while a moment was opened. It is not shown there, and nothing is said of it.</summary>
+    [Theory]
+    [InlineData("OpenStepAsync")]
+    [InlineData("OpenCommitAsync")]
+    public async Task A_moment_that_comes_after_another_Feature_was_chosen_opens_nothing(string way)
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
+        var feature = await page.AddFeatureAsync("other");
+        var held = page.Hold<HistoricalAnswer<HistoricalMoment>>();
+        page.Reviews.Answers[way] = _ => held.Task;
+        Task opening;
+        if (way == "OpenStepAsync")
+        {
+            opening = page.ReviewAsync();
+        }
+        else
+        {
+            await page.ReviewAsync(new BranchActivityReview { RepositoryId = page.Ctx.RepositoryId, IsUncommitted = true, Path = FileName });
+            opening = page.OnPageAsync(() => page.Review.OnReviewCommit.InvokeAsync(new(page.Ctx.RepositoryId, FakeHistory.Commit, FileName)));
+        }
+
+        await page.UntilAsync(() => page.Reviews.Named(way).Count == 1, "the question");
+        await page.ChooseAsync(feature);
+        await page.WhenAsync(ShowsActivity);
+        held.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
+        await opening;
+
+        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
+        Assert.Null(page.Field<HistoricalMoment?>("_moment"));
+        Assert.Empty(page.Toasts.Toasts);
+    }
+
+    [Fact]
+    public async Task Uncommitted_files_of_a_repository_that_left_are_not_opened()
+    {
+        await using var page = await OpenAsync();
+        await page.WhenAsync(ShowsActivity);
+
+        await page.ReviewAsync(new BranchActivityReview { RepositoryId = 9999, IsUncommitted = true, Path = FileName });
+
+        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
+        Assert.Contains("no such repository", page.Toasts.Message);
     }
 
     [Fact]
@@ -307,8 +502,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task An_answer_about_a_moment_that_comes_after_the_person_left_opens_nothing()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.ToggleAsync();
         var held = page.Hold<HistoricalAnswer<HistoricalMoment>>();
         page.Reviews.Answers["OpenStepAsync"] = _ => held.Task;
@@ -324,8 +518,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task Working_changes_leaves_the_review_for_the_changes()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.ToggleAsync();
         await page.ReviewAsync();
 
@@ -336,116 +529,63 @@ public sealed class ChangesPageModeTests
         Assert.DoesNotContain("git-changes-activity", html);
     }
 
-    private static Task KnowsAsync(ChangesPageFixture page, WorkingChangesState changes) =>
-        page.UntilAsync(() => page.Field<ChangesPageMode>("_mode").Changes == changes, "the changes are " + changes);
+    /// <summary>The map is shown, with this number of uncommitted files at the switch.</summary>
+    private static Task<string> KnowsAsync(ChangesPageFixture page, int files) => page.WhenAsync(html => Waiting(html) == (files == 0 ? "" : files.ToString()));
+
+    /// <summary>The number at the switch, as it is seen.</summary>
+    private static string Waiting(string html) => Regex.Match(html, "<span class=\"git-changes-header__count\" aria-hidden=\"true\">([^<]*)</span>").Groups[1].Value;
 
     /// <summary>The words that a screen reader is told when they appear.</summary>
     private static string Said(string html) => Regex.Match(html, "<span class=\"visually-hidden\" role=\"status\">([^<]*)</span>\\s*<button[^>]*aria-label=\"Branch Activity\"").Groups[1].Value.Trim();
 
-    [Theory]
-    [InlineData("map")]
-    [InlineData("search")]
-    [InlineData("review and back")]
-    public async Task A_map_in_use_stays_while_files_change_and_are_committed(string use)
+    /// <summary>An agent works: it edits and commits again and again. The person watches it.</summary>
+    [Fact]
+    public async Task The_map_stays_while_files_change_and_are_committed_and_the_number_follows()
     {
         await using var page = await OpenAsync();
         Assert.Equal("", Said(await page.WhenAsync(ShowsActivity)));
-        if (use == "map")
-            await page.UseMapAsync();
-        else if (use == "search")
-            await page.TypeInSearchAsync("a");
-        else
-        {
-            await page.ReviewAsync();
-            await page.Renderer.ClickLabelledAsync("Back to Branch Activity");
-        }
 
         for (var i = 0; i < 2; i++)
         {
             await page.ScanAsync(files: Changed(FileName));
-            await KnowsAsync(page, WorkingChangesState.Changed);
-            var html = await page.Renderer.HtmlAsync();
+            var html = await KnowsAsync(page, 1);
             Assert.True(ShowsActivity(html));
-            // The dot is all that says it, with its words in the tooltip and once for a screen reader.
-            var button = Button(html, "Branch Activity");
-            Assert.Contains("title=\"Show the working changes - There are uncommitted changes\"", button);
-            Assert.Contains("git-changes-header__dot", html);
+            Assert.Contains("title=\"Show the working changes - 1 uncommitted file\"", Button(html, "Branch Activity"));
+            Assert.DoesNotContain("git-changes-header__dot", html);
             Assert.Equal("There are uncommitted changes", Said(html));
 
+            // The words are the same for every number, so they are read once.
             await page.ScanAsync(files: [Changed(FileName), Changed("src/b.cs")]);
-            await page.CallAsync("LoadAsync"); // the message for it comes through the browser
-            await page.UntilAsync(() => page.Header.View?.Repositories.Sum(r => r.ChangedCount) == 2, "the second file");
-            Assert.Equal("There are uncommitted changes", Said(await page.Renderer.HtmlAsync()));
+            html = await KnowsAsync(page, 2);
+            Assert.Contains("title=\"Show the working changes - 2 uncommitted files\"", Button(html, "Branch Activity"));
+            Assert.Equal("There are uncommitted changes", Said(html));
 
             await page.ScanAsync();
-            await KnowsAsync(page, WorkingChangesState.Clean);
-            html = await page.Renderer.HtmlAsync();
+            html = await KnowsAsync(page, 0);
             Assert.True(ShowsActivity(html));
-            Assert.DoesNotContain("git-changes-header__dot", html);
+            Assert.Contains("title=\"Show the working changes\"", Button(html, "Branch Activity"));
             Assert.Equal("", Said(html));
         }
 
         Assert.Equal(1, page.Maps);
-        Assert.DoesNotContain("ExplicitActivity", Remembered(page));
+        Assert.Empty(Remembered(page));
+    }
 
-        // The person closes it: the changes, and Auto as before.
-        await page.ScanAsync(files: Changed(FileName));
-        await KnowsAsync(page, WorkingChangesState.Changed);
+    /// <summary>To commit by hand is one click to the list, and it is still there for the next commit.</summary>
+    [Fact]
+    public async Task The_list_that_the_person_chose_stays_when_everything_is_committed()
+    {
+        await using var page = await OpenAsync(Changed(FileName));
+        await page.WhenAsync(ShowsActivity);
         await page.ToggleAsync();
-        await page.WhenAsync(ShowsWorking);
-        Assert.Equal("Auto", Remembered(page)[^1]);
+        Assert.Equal("", Waiting(await page.WhenAsync(ShowsWorking)));
+
         await page.ScanAsync();
-        await page.WhenAsync(ShowsActivity);
-        await page.ScanAsync(files: Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
-    }
+        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.UncommittedFiles == 0, "the page knows");
+        await page.CallAsync("LoadAsync");
 
-    [Fact]
-    public async Task A_map_that_the_button_opened_stays()
-    {
-        await using var page = await OpenAsync();
-        await page.WhenAsync(ShowsActivity);
-        await page.ToggleAsync();
-        await page.WhenAsync(ShowsWorking);
-        await page.ToggleAsync();
-        await page.WhenAsync(ShowsActivity);
-
-        await page.ScanAsync(files: Changed(FileName));
-        await KnowsAsync(page, WorkingChangesState.Changed);
-
-        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
-        Assert.Equal("Auto", Remembered(page)[^1]);
-    }
-
-    [Fact]
-    public async Task A_map_that_nobody_used_gives_way_to_new_changes()
-    {
-        await using var page = await OpenAsync();
-        await page.WhenAsync(ShowsActivity);
-        await page.TypeInSearchAsync("");
-
-        await page.ScanAsync(files: Changed(FileName));
-
-        Assert.Equal("", Said(await page.WhenAsync(ShowsWorking)));
-    }
-
-    [Fact]
-    public async Task Another_context_starts_without_the_use_of_the_map_before()
-    {
-        await using var page = await CreateAsync();
-        await page.ScanAsync();
-        var feature = await page.AddFeatureAsync("other");
-        await page.ScanAsync(feature);
-        await page.OpenAsync();
-        await page.WhenAsync(ShowsActivity);
-        await page.UseMapAsync();
-
-        await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(feature));
-        await page.UntilAsync(() => page.Maps > 0 && page.Field<BranchActivityView?>("_activityView")?.ContextId == feature, "the map of the other context");
-        await page.WhenAsync(ShowsActivity);
-        await page.ScanAsync(feature, files: Changed(FileName));
-
-        await page.WhenAsync(ShowsWorking);
+        Assert.Contains(">No changes<", await page.Renderer.HtmlAsync());
+        Assert.Equal(["ExplicitWorking"], Remembered(page));
     }
 
     [Fact]
@@ -457,7 +597,7 @@ public sealed class ChangesPageModeTests
         page.Reviews.Answers["IsOnBranchAsync"] = _ => Task.FromResult(false);
 
         await page.ScanAsync(files: Changed(FileName));
-        await page.UntilAsync(() => page.Field<ChangesPageMode>("_mode").Changes == WorkingChangesState.Changed, "the changes are known");
+        await KnowsAsync(page, 1); // a review belongs to Activity
         await page.RewriteHistoryAsync();
 
         var html = await page.WhenAsync(h => h.Contains("Return to current branch"));
@@ -498,12 +638,13 @@ public sealed class ChangesPageModeTests
     [InlineData("working")]
     [InlineData("activity")]
     [InlineData("review")]
-    public async Task Another_context_starts_from_what_is_known_about_it(string from)
+    public async Task Another_context_starts_with_what_was_chosen_there(string from)
     {
         await using var page = await CreateAsync();
-        await page.ScanAsync(files: from == "working" ? [Changed(FileName)] : []);
+        await page.ScanAsync(files: Changed(FileName));
         var feature = await page.AddFeatureAsync("other");
-        await page.ScanAsync(feature, files: from == "working" ? [] : [Changed("src/feature.cs")]);
+        await page.ScanAsync(feature, files: Changed("src/feature.cs"));
+        page.Remember(context => context == feature.Value == (from == "working") ? "Auto" : "ExplicitWorking");
         await page.OpenAsync();
         await page.WhenAsync(from == "working" ? ShowsWorking : ShowsActivity);
         if (from == "review")
@@ -559,7 +700,7 @@ public sealed class ChangesPageModeTests
         await page.WhenAsync(ShowsActivity);
         await page.ScanAsync(files: Changed(FileName));
 
-        await page.WhenAsync(ShowsWorking);
+        await KnowsAsync(page, 1);
     }
 
     [Fact]
@@ -597,8 +738,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task Refresh_scans_and_checks_the_histories_in_activity_only()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.Renderer.ClickLabelledAsync("Refresh");
         await page.UntilAsync(() => page.Scanner.Named("ScanWorkspaceAsync").Count == 1, "the scan");
         Assert.Empty(page.Histories.Named("RequestRefreshAsync"));
@@ -622,8 +762,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task A_running_scan_does_not_hold_refresh_in_activity()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         var scan = page.Hold<GitChangesScanOutcome>();
         page.Scanner.Answers["ScanWorkspaceAsync"] = _ => scan.Task;
         await page.Renderer.ClickLabelledAsync("Refresh");
@@ -645,8 +784,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task Refresh_in_activity_is_not_lost_when_the_scan_before_it_is_ending()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.ToggleAsync();
         await page.WhenAsync(ShowsActivity);
         await page.UntilAsync(() => !page.IsScanRunning, "no scan runs");
@@ -669,8 +807,7 @@ public sealed class ChangesPageModeTests
     [Fact]
     public async Task Abort_ends_the_refresh_that_waits_too()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         var scan = page.Hold<GitChangesScanOutcome>();
         page.Scanner.Answers["ScanWorkspaceAsync"] = args => scan.Task.WaitAsync((CancellationToken)args[2]!);
         await page.ToggleAsync();
@@ -700,97 +837,47 @@ public sealed class ChangesPageModeTests
         Assert.Contains("was removed", page.Toasts.Message);
     }
 
-    // ---- Auto goes on during the visit
+    // ---- nothing takes the list away
 
     [Fact]
-    public async Task A_commit_that_leaves_nothing_goes_on_to_the_activity_when_it_has_ended()
+    public async Task A_commit_that_leaves_nothing_stays_in_the_list_with_its_result()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.CallAsync("OnWorkspaceCommitMessageInput", new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "Message" });
         page.Operations.Answers["CommitAsync"] = _ => Task.FromResult(new GitChangesCommitResult { Success = true, Snapshot = page.Snapshot() });
-        var rest = page.Hold();
-        page.Stored.Held = rest.Task;
 
         await page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, false);
-        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.Changes == WorkingChangesState.Clean, "the page knows");
-        Assert.True(page.IsJobRunning);
-        Assert.False(ShowsActivity(await page.Renderer.HtmlAsync()));
 
-        rest.SetResult();
-        await page.WhenAsync(ShowsActivity);
-        await page.UntilAsync(() => page.Toasts.Toasts.Any(t => t.Message.Contains("Committed")), "the result");
-    }
-
-    /// <summary>Auto waits for the end of the work, however it ends.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Auto_goes_on_after_a_job_that_failed_or_was_cancelled(bool isCancelled)
-    {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
-        var ends = page.Hold<GitChangesMutationResult>();
-        page.Operations.Answers["StageAsync"] = args => ends.Task.WaitAsync((CancellationToken)args[5]!);
-        await ChangesPageMutationTests.StartAsync(page, "stage repository");
-        await page.UntilAsync(() => page.Mutations.Count == 1, "the Worker has it");
-
-        await page.ScanAsync();
-        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.Changes == WorkingChangesState.Clean, "the page knows");
-        Assert.True(page.IsJobRunning);
-        Assert.False(ShowsActivity(await page.Renderer.HtmlAsync()));
-
-        var job = page.Get<IBackgroundJobService>().GetJob($"/workspaces/{page.Ctx.WorkspaceId}/changes")!;
-        if (isCancelled)
-            job.Abort();
-        else
-            ends.SetException(new InvalidOperationException("no"));
-
-        await page.WhenAsync(ShowsActivity);
-        Assert.False(page.IsJobRunning);
+        await page.UntilAsync(() => page.Toasts.Toasts.Any(t => t.Message.Contains("Committed")) && !page.IsJobRunning, "the result");
+        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.UncommittedFiles == 0, "the page knows");
+        await page.WhenAsync(h => h.Contains(">No changes<"));
+        Assert.Equal(0, page.Maps);
     }
 
     [Fact]
-    public async Task A_question_is_not_taken_away_when_the_changes_are_gone()
+    public async Task A_question_is_not_taken_away_when_the_changes_are_gone_and_its_answer_counts()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.OnPageAsync(() => page.Tree.OnDiscard.InvokeAsync(new(page.Ctx.WorkspaceRepositoryId, GrayMoon.Common.Git.GitChangeOperationScope.ExplicitPaths, [FileName], "f")));
 
         await page.ScanAsync();
-        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.Changes == WorkingChangesState.Clean, "the page knows");
-        var html = await page.Renderer.HtmlAsync();
-        Assert.Contains("modal-dialog", html);
-        Assert.False(ShowsActivity(html));
-
-        await page.CallAsync("CloseConfirmModal");
-        await page.WhenAsync(ShowsActivity);
-    }
-
-    [Fact]
-    public async Task The_answer_to_that_question_still_counts()
-    {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
-        await page.OnPageAsync(() => page.Tree.OnDiscard.InvokeAsync(new(page.Ctx.WorkspaceRepositoryId, GrayMoon.Common.Git.GitChangeOperationScope.ExplicitPaths, [FileName], "f")));
-        await page.ScanAsync();
-        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.Changes == WorkingChangesState.Clean, "the page knows");
+        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus")?.UncommittedFiles == 0, "the page knows");
+        Assert.Contains("modal-dialog", await page.Renderer.HtmlAsync());
 
         await page.CallAsync("OnConfirmModalYesAsync");
-
         await page.UntilAsync(() => page.Mutations.Count == 1, "it is done");
-        await page.WhenAsync(ShowsActivity);
+        Assert.Equal(0, page.Maps);
     }
 
     [Fact]
     public async Task What_was_typed_is_there_again_when_there_are_changes_again()
     {
-        await using var page = await OpenAsync(Changed(FileName));
-        await page.WhenAsync(ShowsWorking);
+        await using var page = await OpenListAsync(Changed(FileName));
         await page.CallAsync("OnWorkspaceCommitMessageInput", new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "half a mess" });
 
         await page.ScanAsync();
-        await page.WhenAsync(ShowsActivity);
+        await page.CallAsync("LoadAsync");
+        await page.WhenAsync(h => h.Contains(">No changes<"));
         await page.ScanAsync(files: Changed(FileName));
         await page.CallAsync("LoadAsync");
 
@@ -801,13 +888,15 @@ public sealed class ChangesPageModeTests
     // ---- a link with a filter
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_link_with_a_filter_shows_the_files_and_changes_no_choice(bool isPageOpen)
+    [InlineData(true, "ExplicitActivity")]
+    [InlineData(false, "ExplicitActivity")]
+    [InlineData(true, "Auto")]
+    [InlineData(false, "Auto")]
+    public async Task A_link_with_a_filter_shows_the_files_and_changes_no_choice(bool isPageOpen, string intent)
     {
         await using var page = await CreateAsync();
         await page.ScanAsync(files: [Changed(FileName), Changed("src/b.cs")]);
-        Remember(page, _ => "ExplicitActivity");
+        page.Remember(_ => intent);
         await page.OpenAsync(isPageOpen ? null : "a.cs");
         if (isPageOpen)
         {
@@ -846,25 +935,49 @@ public sealed class ChangesPageModeTests
         Assert.DoesNotContain(text, await page.Renderer.HtmlAsync());
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_activity_that_cannot_be_opened_is_said_and_can_be_tried_again(bool isClean)
+    /// <summary>The page does not go over to the list by itself: it says what is wrong, once, over the empty place of the map.</summary>
+    [Fact]
+    public async Task An_activity_that_cannot_be_opened_is_said_and_can_be_tried_again()
     {
         await using var page = await CreateAsync();
-        await page.ScanAsync(files: isClean ? [] : [Changed(FileName)]);
+        await page.ScanAsync(files: Changed(FileName));
         page.HistoryNews.Answers["add_Changed"] = _ => throw new InvalidOperationException("no");
         await page.OpenAsync();
 
         var html = await page.WhenAsync(h => h.Contains("could not be opened"));
-        Assert.True(ShowsWorking(html));
+        // Once for a screen reader: the strip is the alert, and nothing else says it.
+        Assert.Single(Regex.Matches(html, ">Branch Activity could not be opened"));
+        Assert.Matches("role=\"alert\" title=\"Branch Activity could not be opened", html);
+        Assert.False(ShowsWorking(html));
+        Assert.Equal(0, page.Maps);
+        // The way to the files is there, and no number that nobody knows.
+        Assert.Equal("", Waiting(html));
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsWorking);
+        await page.ToggleAsync();
+        await page.WhenAsync(h => !ShowsWorking(h) && h.Contains("could not be opened"));
+        Assert.Equal(0, page.Maps);
+
+        // The button that was pressed is gone after it: the focus is not lost with it.
+        page.Browser.Forget();
+        await page.Renderer.ClickAsync("Try again");
+        html = await page.WhenAsync(h => h.Contains("could not be opened"));
+        Assert.Matches($"<button[^>]* id=\"{Focused(page)}\"[^>]*>Try again", html);
 
         page.HistoryNews.Answers.Remove("add_Changed");
+        page.Browser.Forget();
         await page.Renderer.ClickAsync("Try again");
-        html = await page.WhenAsync(isClean ? ShowsActivity : ShowsWorking);
+        html = await page.WhenAsync(ShowsActivity);
         Assert.DoesNotContain("could not be opened", html);
-        await page.UntilAsync(() => page.Field<BranchActivityStatus?>("_activityStatus") is not null, "the state");
-        Assert.Equal(2, page.HistoryNews.Named("add_Changed").Count); // It listens now, and does not only look as if it did.
+        Assert.Equal("git-changes-filter", Focused(page));
+        await KnowsAsync(page, 1);
+        Assert.Equal(3, page.HistoryNews.Named("add_Changed").Count); // It listens now, and does not only look as if it did.
+
+        static string Focused(ChangesPageFixture page)
+        {
+            lock (page.Browser.Calls)
+                return (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
+        }
     }
 
     [Theory]
@@ -949,6 +1062,14 @@ public sealed class ChangesPageModeTests
         return page;
     }
 
+    private static async Task<ChangesPageFixture> OpenListAsync(params GrayMoon.Common.Git.GitChangeEntry[] files)
+    {
+        var page = await CreateAsync();
+        await page.ScanAsync(files: files);
+        await page.OpenListAsync();
+        return page;
+    }
+
     private static async Task<ChangesPageFixture> OpenFeatureAsync()
     {
         var page = await CreateAsync();
@@ -956,16 +1077,13 @@ public sealed class ChangesPageModeTests
         var feature = await page.AddFeatureAsync("other");
         await page.ScanAsync(feature);
         await page.OpenAsync();
-        await page.WhenAsync(ShowsWorking);
+        await page.WhenAsync(ShowsActivity);
         page.Url.NavigateTo($"/workspaces/{page.Ctx.WorkspaceId}/changes?context={feature.Value}");
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(feature));
+        await page.UntilAsync(() => page.Field<BranchActivityView?>("_activityView")?.ContextId == feature, "the map of the Feature");
         await page.WhenAsync(ShowsActivity);
         return page;
     }
-
-    /// <summary>The browser has this intent for a context. The answer is what the script returns, read into the type the page asks for.</summary>
-    private static void Remember(ChangesPageFixture page, Func<int, string> intent) =>
-        page.Browser.Answer("grayMoonActivity.host.remembered", args => new { intent = intent((int)args[1]!), comparison = "commit", lastSeen = Array.Empty<object>() });
 
     private static List<string?> Remembered(ChangesPageFixture page)
     {

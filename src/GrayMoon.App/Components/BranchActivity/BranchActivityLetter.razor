@@ -1,12 +1,18 @@
+@using System.Globalization
 @* What a file is since the start of the branch; with a kind, what one commit did. The letter and its color are those of the tree of Changes, and tell the kinds apart without the color.
    The word is read once: from the letter where it stands alone (the lists), and from the text beside it in the legend, which explains the letter. *@
-@if (HasWord)
+@if (Count is { } count)
 {
-    <span class="git-changes-tree__status @Sign.CssClass" aria-hidden="true" title="@Title">@Sign.Letter</span>
+    var words = $"{count.ToString("N0", CultureInfo.InvariantCulture)} {Title.ToLowerInvariant()}";
+    <span class="branch-activity-panel__total" role="img" aria-label="@words" title="@words"><span class="git-changes-tree__status @Sign.CssClass">@Text</span> @count.ToString("N0", CultureInfo.InvariantCulture)</span>
+}
+else if (HasWord)
+{
+    <span class="git-changes-tree__status @Sign.CssClass" aria-hidden="true" title="@Title">@Text</span>
 }
 else
 {
-    <span class="git-changes-tree__status @Sign.CssClass" role="img" aria-label="@Title" title="@Title">@Sign.Letter</span>
+    <span class="git-changes-tree__status @Sign.CssClass" role="img" aria-label="@Title" title="@Title">@Text</span>
 }
 
 @code {
@@ -19,10 +25,21 @@ else
     /// <summary><c>ActivityEventKind</c>, in place of the net state.</summary>
     [Parameter] public int? Kind { get; set; }
 
+    /// <summary><see cref="BranchActivityUncommittedFile.Kind"/>, in place of the net state.</summary>
+    [Parameter] public string? Uncommitted { get; set; }
+
     /// <summary>The word is beside the letter as text, in the legend.</summary>
     [Parameter] public bool HasWord { get; set; }
 
-    private string Title => Kind is { } kind ? BranchActivityText.Kind(kind) : BranchActivityText.Change(Net, Origin);
+    /// <summary>So many files are that: the letter and the number are one thing, with one text.</summary>
+    [Parameter] public int? Count { get; set; }
 
-    private (string Letter, string CssClass) Sign => Kind is { } kind ? BranchActivityText.LetterOfKind(kind) : BranchActivityText.LetterOfNet(Net, Origin);
+    /// <summary>"Added and removed again" has two letters, each in its color.</summary>
+    private RenderFragment Text => Sign.Letter == BranchActivityText.AddedAndRemoved
+        ? @<text><span class="@BranchActivityText.LetterOfNet(1, 0).CssClass">A</span><span class="branch-activity-letter__plus">+</span><span class="@BranchActivityText.LetterOfNet(3, 0).CssClass">D</span></text>
+        : @<text>@Sign.Letter</text>;
+
+    private string Title => Uncommitted is { } open ? BranchActivityText.Uncommitted(open) : Kind is { } kind ? BranchActivityText.Kind(kind) : BranchActivityText.Change(Net, Origin);
+
+    private (string Letter, string CssClass) Sign => Uncommitted is { } open ? BranchActivityText.LetterOfUncommitted(open) : Kind is { } kind ? BranchActivityText.LetterOfKind(kind) : BranchActivityText.LetterOfNet(Net, Origin);
 }

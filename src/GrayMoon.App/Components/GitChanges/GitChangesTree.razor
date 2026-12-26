@@ -3,7 +3,7 @@
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
 
-<div class="git-changes-tree">
+<div class="git-changes-tree gm-thin-scrollbar">
     @if (!string.IsNullOrEmpty(SearchSummary))
     {
         <div class="git-changes-tree__search-summary text-muted small px-2 py-1">@SearchSummary</div>
@@ -15,11 +15,11 @@
     }
     else
     {
-        <Virtualize Items="Rows" ItemSize="RowHeightPx" OverscanCount="12" Context="row">
+        <Virtualize Items="Rows" ItemSize="FileTree.RowHeightPx" OverscanCount="12" Context="row">
           @if (row.Kind == GitChangesTreeRowKind.More)
           {
             <div class="git-changes-tree__row git-changes-tree__row--more text-muted"
-                 style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
+                 style="@FileTree.Indent(row.Depth)"
                  @key="row.Key">
                 <GitChangesLoadMoreSentinel Label="@row.Label" OnVisible="() => OnLoadMore.InvokeAsync(row)" />
             </div>
@@ -27,7 +27,7 @@
           else
           {
             <div class="git-changes-tree__row git-changes-tree__row--@(row.Kind.ToString().ToLowerInvariant()) @(IsSelected(row) ? "git-changes-tree__row--selected" : "") @(!IsReadOnly && row.Kind == GitChangesTreeRowKind.File && IsMultiSelected(row) ? "git-changes-tree__row--multi-selected" : "")"
-                 style="padding-left: @(row.Depth * 1.1)rem; height: @(RowHeightPx)px"
+                 style="@FileTree.Indent(row.Depth)"
                  @key="@(row.IsLoadingChildren ? row.Key + ":loading" : row.Key)">
 
                 <span class="git-changes-tree__toggle" @onclick="() => OnToggleExpand.InvokeAsync(row)">
@@ -37,7 +37,7 @@
                     }
                 </span>
 
-                <span class="git-changes-tree__icon"
+                <span class="git-changes-tree__icon git-changes-tree__icon--action"
                       title="@(row.IsLoadingChildren ? "Loading…" : row.Kind == GitChangesTreeRowKind.File ? "Copy path" : "Copy all paths")"
                       @onclick="() => row.IsLoadingChildren ? Task.CompletedTask : OnCopyPath.InvokeAsync(row)"
                       @onclick:stopPropagation>
@@ -158,8 +158,6 @@
         _searchingDelayCts?.Cancel();
         _searchingDelayCts?.Dispose();
     }
-    /// <summary>Fixed row height for <see cref="Virtualize{TItem}"/> (must match CSS).</summary>
-    internal const float RowHeightPx = 28f;
 
     [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
     /// <summary>

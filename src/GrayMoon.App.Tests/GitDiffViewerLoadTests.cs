@@ -182,7 +182,7 @@ public sealed class GitDiffViewerLoadTests
         await page.ScanAsync(files: ChangesPageFixture.Changed("src/a.cs"));
         var held = new TaskCompletionSource();
         page.Browser.Wait = name => name == "init" ? held.Task : Task.CompletedTask;
-        await page.OpenAsync();
+        await page.OpenListAsync();
         await page.WhenAsync(ChangesPageFixture.ShowsWorking);
         var row = page.Tree.Rows.Single(r => r.FilePath == "src/a.cs");
 
@@ -203,7 +203,7 @@ public sealed class GitDiffViewerLoadTests
         var script = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "GitDiffViewer.razor.js"));
         var engine = new Engine();
         engine.Execute("""
-            var created = 0, window = {}, element = { isConnected: true };
+            var created = 0, window = {}, element = { isConnected: true, addEventListener() {} };
             var document = { getElementById: () => element };
             class ResizeObserver { observe() {} disconnect() {} }
             """);
@@ -248,12 +248,129 @@ public sealed class GitDiffViewerLoadTests
         Assert.Equal(0, engine.Evaluate("models").AsNumber());
     }
 
+    [Theory]
+    [InlineData("a b c d", "a b c d", 3, 3)]
+    [InlineData("a b c d", "x y a b c d", 3, 5)] // lines before it
+    [InlineData("a b c d", "a b c d e", 3, 3)]
+    [InlineData("a b c d", "a d", 4, 2)]
+    [InlineData("a b c d", "a X c d", 2, 2)]
+    [InlineData("a b c d", "a d", 3, 1)] // it is gone
+    [InlineData("a a", "a a a", 2, 2)]
+    [InlineData("a b", "", 2, 1)]
+    public void A_line_is_found_again_in_the_newer_text(string before, string after, int line, int expected)
+    {
+        var engine = Script();
+        Assert.Equal(expected, engine.Invoke("lineAfter", before.Replace(' ', '\n'), after.Replace(" ", "\r\n"), line).AsNumber());
+    }
+
+    /// <summary>A newer text of the open file: the same line stays at the same height, and no change is gone to.</summary>
+    [Fact]
+    public void The_script_keeps_the_place_only_when_it_is_asked_to()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var updated, scrolls = [], revealed = [], position = { lineNumber: 3, column: 2 }, shown;
+            const text = (value) => ({ getValue: () => value, dispose() {} });
+            monaco.editor.createModel = text;
+            // Lines are ten high, and the first one in view is cut by four.
+            const pane = {
+                getVisibleRanges: () => [{ startLineNumber: 3 }], getScrollTop: () => 24, getTopForLineNumber: (n) => (n - 1) * 10, getScrollLeft: () => 7,
+                getPosition: () => position, setPosition(p) { position = p; }, setScrollLeft() {}, setScrollTop: (y) => scrolls.push(y),
+                getModel: () => shown.modified, revealLineInCenter: (n) => revealed.push(n), getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null,
+            };
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => [{ modifiedStartLineNumber: 1 }, { modifiedStartLineNumber: 9 }], onDidUpdateDiff(handler) { updated = handler; return null; },
+                setModel(m) { shown = m; }, getModifiedEditor: () => pane, getOriginalEditor: () => pane, dispose() {},
+            });
+            """);
+        engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
+        engine.Evaluate("setDiff('viewer', '', 'a\\nb\\nc\\nd', null, false, true)").UnwrapIfPromise(); // nothing was there
+        engine.Execute("updated();");
+        Assert.Equal("[1]", engine.Evaluate("JSON.stringify(revealed)").AsString());
+        engine.Execute("position = { lineNumber: 3, column: 2 };");
+
+        engine.Evaluate("setDiff('viewer', '', 'x\\ny\\na\\nb\\nc\\nd', null, false, true)").UnwrapIfPromise();
+        Assert.Equal("[44]", engine.Evaluate("JSON.stringify(scrolls)").AsString());
+        engine.Execute("updated();");
+
+        // Once more when the lines have their final places, and not after that.
+        engine.Execute("updated();");
+        Assert.Equal("[44,44]", engine.Evaluate("JSON.stringify(scrolls)").AsString());
+        Assert.Equal("[1]", engine.Evaluate("JSON.stringify(revealed)").AsString());
+        Assert.Equal("{\"lineNumber\":5,\"column\":2}", engine.Evaluate("JSON.stringify(position)").AsString());
+        // Another file goes to its first change as ever.
+        engine.Evaluate("setDiff('viewer', '', 'other', null, false, false)").UnwrapIfPromise();
+        engine.Execute("updated();");
+        Assert.Equal("[1,1]", engine.Evaluate("JSON.stringify(revealed)").AsString());
+        Assert.Equal(2, engine.Evaluate("scrolls.length").AsNumber());
+    }
+
+    /// <summary>Monaco keeps the sides together when one scrolls. The gaps of the comparison can come when the read side is at its place already, and then nothing scrolls.</summary>
+    [Fact]
+    public void Both_sides_are_at_the_place_after_a_newer_text()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var updated, shown, zones = false;
+            monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() {} });
+            const pane = (side) => ({
+                top: 0, getVisibleRanges: () => [{ startLineNumber: 3 }], getScrollTop() { return this.top; }, getTopForLineNumber: (n) => (n - 1) * 10, getScrollLeft: () => 0,
+                getPosition: () => null, setScrollLeft() {}, getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null, getModel: () => shown[side], revealLineInCenter() {}, setPosition() {},
+                setScrollTop(y) {
+                    const top = side === 'original' && !zones ? 0 : y;
+                    if (top !== this.top) { this.top = top; (side === 'original' ? modified : original).setScrollTop(top); }
+                },
+            });
+            const original = pane('original'), modified = pane('modified');
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => [], onDidUpdateDiff(handler) { updated = handler; return null; }, setModel(m) { shown = m; original.top = 0; },
+                getModifiedEditor: () => modified, getOriginalEditor: () => original, dispose() {},
+            });
+            """);
+        engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
+        engine.Evaluate("setDiff('viewer', '', 'a\\nb\\nc\\nd', null, false, false)").UnwrapIfPromise();
+        engine.Execute("zones = true; updated(); modified.setScrollTop(24);");
+        Assert.Equal("24 24", engine.Evaluate("original.top + ' ' + modified.top").AsString());
+
+        engine.Execute("zones = false;");
+        engine.Evaluate("setDiff('viewer', '', 'a\\nb\\nc\\nd\\ne', null, false, true)").UnwrapIfPromise();
+        engine.Execute("zones = true; updated();");
+
+        Assert.Equal("24 24", engine.Evaluate("original.top + ' ' + modified.top").AsString());
+
+        // An editor that was emptied has no place to go back to.
+        engine.Evaluate("setDiff('viewer', '', 'a', null, false, true)").UnwrapIfPromise();
+        engine.Execute("clear('viewer'); shown = null; updated();");
+    }
+
+    /// <summary>The hover of the editor closes at any key and does not stop it, so the viewer does: one Escape, one thing.</summary>
+    [Theory]
+    [InlineData("Escape", true, 1)]
+    [InlineData("Escape", false, 0)]
+    [InlineData("a", true, 0)]
+    public void An_open_hover_has_the_Escape_that_closes_it(string key, bool isOpen, int stopped)
+    {
+        var engine = Script();
+        engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
+        engine.SetValue("key", key);
+        engine.SetValue("isOpen", isOpen);
+        engine.Execute("""
+            var stopped = 0, key1 = { key: key, stopPropagation() { stopped++; } };
+            hovers = [{ getClientRects: () => [] }, { getClientRects: () => isOpen ? [1] : [] }];
+            heard['keydown first'](key1); hovers = []; heard.keydown(key1); heard['keydown first'](key1); heard.keydown(key1);
+            """);
+
+        Assert.Equal(stopped, engine.Evaluate("stopped").AsNumber());
+    }
+
     private static Engine Script()
     {
         var script = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "GitDiffViewer.razor.js"));
         var engine = new Engine();
         engine.Execute("""
-            var created = 0, models = 0, window = {}, element = { isConnected: true };
+            var created = 0, models = 0, window = {}, heard = {}, hovers = [], element = {
+                isConnected: true, addEventListener(type, handler, isCapture) { heard[type + (isCapture === true ? ' first' : '')] = handler; }, querySelectorAll: () => hovers,
+            };
             var document = { getElementById: () => element };
             class ResizeObserver { observe() {} disconnect() {} }
             var monaco = { editor: {

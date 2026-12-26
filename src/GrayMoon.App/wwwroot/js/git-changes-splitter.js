@@ -160,7 +160,10 @@
     observer.observe(document.body, { childList: true, subtree: true });
 })();
 
-/* Esc restores the Git Changes file tree when review-expand has hidden it. */
+/*
+ * Esc on the Changes page, one listener at a time: it restores the file tree of the working changes when review-expand has hidden it, and it goes back from
+ * the review of a commit.
+ */
 (function () {
     let handler = null;
 
@@ -193,9 +196,58 @@
         document.addEventListener('keydown', handler, true);
     };
 
+    // What the App lays over the page: dialogs, menus, the overlay of a job. A closed one can stay in the page, hidden by its style.
+    const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"], .markdown-find-widget:not([hidden])';
+
+    function firstVisible(selector) {
+        return Array.from(document.querySelectorAll(selector)).find(function (one) {
+            return one.getClientRects().length > 0 && window.getComputedStyle(one).visibility === 'visible';
+        });
+    }
+
+    function within(e, selector) {
+        return e.target && typeof e.target.closest === 'function' ? e.target.closest(selector) : null;
+    }
+
+    function editorOf(widget) {
+        return widget && window.monaco ? window.monaco.editor.getEditors().find(function (one) {
+            const node = one.getDomNode();
+            return node && node.contains(widget);
+        }) : undefined;
+    }
+
+    /**
+     * Heard last, from anywhere in the page: a widget of the editor, the find box of a document, a diagram in full size and an open menu take the key for
+     * themselves and stop it or mark it as used. The dialogs do not, so the page is asked for them. The text area of the editor marks
+     * every Escape, used or not; what a command of the editor used is stopped, so one that comes from there was not used. The other parts of the editor mark
+     * only what they used. A field in which a text is being composed uses the key, and the search box while it has a text to clear.
+     */
+    window.graymoonGitChangesBindReviewEscape = function (dotNetRef) {
+        window.graymoonGitChangesUnbindDiffReviewEscape();
+        handler = function (e) {
+            if (e.key !== 'Escape' || e.repeat || (e.defaultPrevented && !within(e, '.git-diff-viewer textarea')) || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
+                return;
+            }
+            const search = within(e, '.filter-search-input');
+            if (firstVisible(OVER_THE_PAGE) || within(e, 'select') || (search && search.value !== '')) {
+                return;
+            }
+            e.preventDefault();
+            // The find box of the editor hears the key only while the focus is in its own side of the diff.
+            const editor = editorOf(firstVisible('.monaco-editor .find-widget.visible'));
+            if (editor) {
+                editor.trigger('graymoon', 'closeFindWidget', null);
+                return;
+            }
+            dotNetRef.invokeMethodAsync('BackFromEscapeAsync');
+        };
+        document.addEventListener('keydown', handler);
+    };
+
     window.graymoonGitChangesUnbindDiffReviewEscape = function () {
         if (handler) {
             document.removeEventListener('keydown', handler, true);
+            document.removeEventListener('keydown', handler);
             handler = null;
         }
     };

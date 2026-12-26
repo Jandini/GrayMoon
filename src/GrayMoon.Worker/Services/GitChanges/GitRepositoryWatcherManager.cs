@@ -70,6 +70,7 @@ public sealed class GitRepositoryWatcherManager(
     private readonly GitChangesOptions _options = options.Value;
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, WatcherEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GitCommonFolderWatchers _commonFolders = new(loggerFactory.CreateLogger<GitCommonFolderWatchers>(), access);
     private readonly object _gate = new();
     private ITimer? _sweeper;
     private bool _disposed;
@@ -79,6 +80,9 @@ public sealed class GitRepositoryWatcherManager(
 
     /// <summary>Number of entries whose OS watchers are actually running.</summary>
     public int HealthyWatcherCount => _entries.Values.Count(entry => entry.IsHealthy);
+
+    /// <summary>Number of git folders shared by watched worktrees that are themselves watched. Used by tests.</summary>
+    internal int CommonFolderCount => _commonFolders.Count;
 
     public TimeSpan IdleGrace => TimeSpan.FromMinutes(Math.Max(1, _options.WatcherIdleGraceMinutes));
 
@@ -173,7 +177,7 @@ public sealed class GitRepositoryWatcherManager(
 
         if (result is WatcherTouchResult.Created or WatcherTouchResult.Recovered)
         {
-            refreshCoordinator.MarkDirty(repoPath);
+            refreshCoordinator.MarkRecovered(repoPath);
         }
 
         return result;
@@ -263,13 +267,16 @@ public sealed class GitRepositoryWatcherManager(
             }
 
             _entries[key] = entry;
+            refreshCoordinator.FollowFolder(repoPath, entry.IsWaitingForReturn);
             _sweeper ??= _time.CreateTimer(_ => SweepExpired(_time.GetUtcNow()), null, SweepInterval, SweepInterval);
             return (entry, entry.IsHealthy ? WatcherTouchResult.Created : WatcherTouchResult.Degraded);
         }
 
         if (entry.IsHealthy)
         {
-            return (entry, WatcherTouchResult.Renewed);
+            return (entry, !entry.FollowGitFolder() ? WatcherTouchResult.Renewed
+                : entry.IsHealthy ? WatcherTouchResult.Recovered
+                : WatcherTouchResult.Degraded);
         }
 
         if (now - entry.LastRecoveryAttempt >= RecoveryCooldown)
@@ -289,12 +296,17 @@ public sealed class GitRepositoryWatcherManager(
     {
         var coverage = new GitRepositoryWatcherCoverage { StartedAt = DateTimeOffset.UtcNow };
         var observations = new GitRepositoryWatcherObservationBuffer();
-        var watcher = new GitRepositoryWatcher(repoPath, loggerFactory.CreateLogger<GitRepositoryWatcher>());
+        var watcher = new GitRepositoryWatcher(repoPath, loggerFactory.CreateLogger<GitRepositoryWatcher>(), _commonFolders);
         watcher.Changed += () => refreshCoordinator.MarkDirty(repoPath);
         watcher.Overflowed += () =>
         {
             coverage.RecordDiscontinuity(DateTimeOffset.UtcNow);
             refreshCoordinator.MarkDirty(repoPath);
+        };
+        watcher.Recovered += () =>
+        {
+            coverage.RecordDiscontinuity(DateTimeOffset.UtcNow);
+            refreshCoordinator.MarkRecovered(repoPath);
         };
         watcher.Observed += observation =>
         {
@@ -416,7 +428,13 @@ public sealed class GitRepositoryWatcherManager(
         /// <summary>True while every OS watcher this entry needs is running.</summary>
         public bool IsHealthy => watcher.IsHealthy;
 
+        /// <summary>True while the folder is gone and the watcher reports its return.</summary>
+        public bool IsWaitingForReturn() => watcher.IsWaitingForReturn;
+
         public bool TryRecover() => watcher.TryRecover();
+
+        /// <summary>True when the git folder was another one than the watcher was started for, and it was restarted.</summary>
+        public bool FollowGitFolder() => watcher.FollowGitFolder();
 
         public void Track(IDisposable registration)
         {

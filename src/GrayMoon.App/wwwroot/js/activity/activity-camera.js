@@ -41,6 +41,7 @@
     const READABLE = 1.5; // MAX_FRAME_K divided by this is still a zoom at which the scene writes the names of files
     const JOIN_MS = 3500, RECENT = 8;
     const RETURN_MS = 12500; // two targets of the playback at its lowest speed, each with the longest time a step can have
+    const CLOSE = 0.8; // the zoom at which a file is near enough, as a share of the one it is framed with
     const CONTEXT_R = 90; // world units around a file that count as its context
 
     function create(options) {
@@ -116,6 +117,17 @@
             bounds.top * view.k + y >= safe.top + m.y / 2 && bounds.bottom * view.k + y <= safe.bottom - m.y / 2;
     }
 
+    /**
+     * The camera has nothing to do for `target` (a file), whose frame is `bounds`: it is at rest, all of the target is where nothing covers it, and it is
+     * at least nearly as large as `focus` and `look` show it. Those bring every target there, so after one of them this is always true.
+     */
+    function isClose(c, bounds, target) {
+        if (!c.world || c.travel || !areBounds(bounds) || !areBounds(target)) return false;
+        const safe = safeArea(c), t = transformOf(c), room = 1e-6 * c.width;
+        return c.view.k >= CLOSE * viewFor(c, near(bounds)).k &&
+            target.left * t.k + t.x >= safe.left - room && target.right * t.k + t.x <= safe.right + room && target.top * t.k + t.y >= safe.top - room && target.bottom * t.k + t.y <= safe.bottom + room;
+    }
+
     function join(a, b) { return { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }; }
     function meet(a, b) { return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom; }
 
@@ -133,6 +145,14 @@
             bounds = join(bounds, { left: c.x - c.r, top: c.y - c.r, right: c.x + c.r, bottom: c.y + c.r });
         });
         return bounds;
+    }
+
+    /** The same for files that are saved again and again: never so near that the folder fills more than two fifths of the view. */
+    function boundsForSaves(layout, nodes) {
+        return nodes.reduce(function (bounds, node) {
+            const at = activity.layout.placeOf(layout, node), b = at && at.bubble >= 0 ? layout.bubbles[at.bubble] : null, r = b ? 2.5 * b.r : 0;
+            return b ? join(bounds, { left: b.x - r, top: b.y - r, right: b.x + r, bottom: b.y + r }) : bounds;
+        }, boundsFor(layout, nodes));
     }
 
     // Movement.
@@ -362,6 +382,12 @@
         return true;
     }
 
+    /** The target of the playback while the person looks at files one after the other: the camera stays, and following goes there when it goes on. */
+    function expect(c, bounds) { if (bounds === 'overview' || areBounds(bounds)) c.wanted = bounds; }
+
+    /** Goes to the last target again, away from what the person looked at. */
+    function resume(c, now) { if (!c.following || c.wanted === null) return; if (c.wanted === 'overview') overview(c, now); else target(c, c.wanted, now, Infinity); }
+
     /** Something the person looks at while the camera follows. Following goes on, and the next target of the playback takes the camera on from there. It arrives also when following ends meanwhile. */
     function look(c, bounds, now) {
         if (!areBounds(bounds)) return false;
@@ -432,7 +458,7 @@
 
     activity.camera = {
         create: create, setWorld: setWorld, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
-        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, boundsFor: boundsFor, limits: limits,
+        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, boundsFor: boundsFor, boundsForSaves: boundsForSaves, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };
 })();

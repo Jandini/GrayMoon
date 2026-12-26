@@ -52,6 +52,7 @@ internal sealed class ActivityServer : IAsyncDisposable
         builder.Services.AddScoped<IWorkspaceBranchActivityQueries>(sp => new WorkspaceBranchActivityQueries(
             store,
             sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<RevisionTreeWorkerClient>(),
+            sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<PendingFilesReader>(),
             rig.Ctx.Resolve<IServiceScopeFactory>()));
         var app = builder.Build();
         // In front of every request, as in Program.cs.

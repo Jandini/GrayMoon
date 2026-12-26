@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Branch Activity: the dot becomes a letter</title>
+    <link rel="stylesheet" href="/www/app.css">
+    <script src="/www/js/activity/activity-model.js"></script>
+    <script src="/www/js/activity/activity-layout.js"></script>
+    <script src="/www/js/activity/activity-scene.js"></script>
+    <script src="/www/js/activity/activity-renderer.js"></script>
+</head>
+<body>
+    <div id="stage" style="position: absolute; left: 0; top: 0; width: 900px; height: 120px"></div>
+    <canvas id="out" style="position: absolute; left: 0; top: 140px"></canvas>
+    <script>
+        // The marks of files at radii around the one where the letter begins, drawn by the renderer of the App and read back from its canvas. All lengths are in device pixels.
+        const A = window.grayMoonActivity, S = A.scene, R = A.renderer, STEP = 52, SIZE = 56, WIDTH = 9 * STEP;
+        const FILES = [['A', 'file-added', 0, 0], ['M', 'file-modified', 0, 0], ['D', 'file-deleted', 0, 0], ['R', 'file-added', 1, 0], ['C', 'file-added', 2, 0], ['T', 'file-modified', 3, 0], ['new A', 'file-added', 0, 1], ['new R', 'file-added', 1, 1], ['new C', 'file-added', 2, 1]];
+
+        function run() {
+            const css = getComputedStyle(document.documentElement), theme = R.theme(name => css.getPropertyValue(name).trim()), from = theme.letters.from, dpr = devicePixelRatio;
+            const stage = document.getElementById('stage'), r = R.create(), model = A.model.create({ schemaVersion: 1, workspaceId: 1, contextId: 1, projectionGeneration: 'none', stepCount: 0, eventCount: 0, chunkCount: 0, pathPageCount: 0, repositories: [] });
+            // The list of the scene itself, so that it has every column the renderer reads.
+            const list = S.create(model, A.layout.create(model)).list, nodes = list.nodes;
+            r.init(stage, theme, () => { });
+            r.resize(900, 120, dpr);
+            const gl = stage.querySelector('canvas').getContext('webgl2');
+            nodes.count = FILES.length;
+            nodes.under = 0;
+            list.fade = 1;
+            FILES.forEach(([, style, sign, isNew], i) => { Object.entries({ id: i, node: i, style: S.NODE_STYLES.indexOf(style), sign, isNew, heat: 0, alpha: 1, level: 0, was: 0 }).forEach(([column, value]) => { nodes[column][i] = value; }); });
+
+            const out = document.getElementById('out'), picture = out.getContext('2d'), rows = [];
+            const radii = [from - 3, from - 1, from - 0.5, from, from + 3];
+            out.width = WIDTH * 3;
+            out.height = radii.length * SIZE * 3;
+            picture.imageSmoothingEnabled = false;
+            radii.forEach((radius, row) => {
+                FILES.forEach((_, i) => { nodes.x[i] = (STEP / 2 + i * STEP) / dpr; nodes.y[i] = SIZE / 2 / dpr; nodes.r[i] = radius / dpr; });
+                list.version++;
+                r.draw(list, { k: 1, x: 0, y: 0 });
+                const bytes = new Uint8Array(WIDTH * SIZE * 4), image = new ImageData(WIDTH, SIZE), small = document.createElement('canvas');
+                gl.readPixels(0, gl.drawingBufferHeight - SIZE, WIDTH, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+                for (let y = 0; y < SIZE; y++) image.data.set(bytes.subarray((SIZE - 1 - y) * WIDTH * 4, (SIZE - y) * WIDTH * 4), y * WIDTH * 4);
+                small.width = WIDTH;
+                small.height = SIZE;
+                small.getContext('2d').putImageData(image, 0, 0);
+                picture.drawImage(small, 0, row * SIZE * 3, WIDTH * 3, SIZE * 3);
+                const far = (x, y, color) => { const at = (Math.floor(y) * WIDTH + Math.floor(x)) * 4; return Math.hypot(...[0, 1, 2].map(c => image.data[at + c] - color[c] * 255)); };
+                FILES.forEach(([name], i) => {
+                    const look = theme.letters.looks[R.LETTERS.indexOf(name.slice(-1))], cx = STEP / 2 + i * STEP, cy = SIZE / 2;
+                    // Between the letter and the ring, and on the ring: how far from the color of the change, on the way around.
+                    // A pixel on the thin ring can lie beside its middle, so the nearest of three counts there.
+                    const around = (...ats) => Array.from({ length: 72 }, (_, q) => Math.min(...ats.map(at => far(cx + Math.cos(q * Math.PI / 36) * at, cy + Math.sin(q * Math.PI / 36) * at, look.color))));
+                    let ink = 0;
+                    for (let y = -3; y < 3; y++) for (let x = -4; x < 4; x++) if (far(cx + x, cy + y, look.color) < 60) ink++;
+                    rows.push({ name, radius, inside: around(radius * 0.72).reduce((a, b) => a + b) / 72, gaps: around(radius - 0.4, radius - 0.8, radius - 1.2).filter(d => d > 120).length / 72, ink: ink / 48 });
+                });
+            });
+            const error = gl.getError();
+            r.dispose();
+            return { from, rows, error, picture: out.toDataURL() };
+        }
+    </script>
+</body>
+</html>

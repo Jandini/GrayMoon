@@ -9,7 +9,7 @@ using GrayMoon.Common.Git;
 namespace GrayMoon.App.Services.Application;
 
 public sealed class WorkspaceBranchActivityQueries(
-    BranchActivityProjectionStore store, RevisionTreeWorkerClient trees, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
+    BranchActivityProjectionStore store, RevisionTreeWorkerClient trees, PendingFilesReader pending, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
 {
     private const int SideCommitPage = 500;
 
@@ -98,6 +98,10 @@ public sealed class WorkspaceBranchActivityQueries(
             ? await trees.ReadAsync(contextId, repositoryId, name, sha, folder ?? "", offset, cancellationToken)
             : NoRepository<ActivityTreePage>();
     }
+
+    public async Task<ActivityAnswer<ActivityPendingFiles>> GetPendingFilesAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) =>
+        await pending.ReadAsync(workspaceId, contextId.Value, repositoryId, cancellationToken) is { } files ? Ok(files) : NoRepository<ActivityPendingFiles>();
 
     private async Task<ActivityAnswer<T>> GetPieceAsync<T>(
         int workspaceId, WorkspaceFeatureContextId contextId, string generation, Func<BranchActivityProjection, T?> piece, string what, CancellationToken cancellationToken)

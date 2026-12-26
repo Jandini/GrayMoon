@@ -90,6 +90,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddSingleton<IWorkspaceGitChangesNotifier, WorkspaceGitChangesNotifier>();
         services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
             sp.GetRequiredService<IGitChangesAuditScheduler>, sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
+        services.AddSingleton<WorkspaceGitChangesListening>();
         services.AddSingleton<RecordingAuditScheduler>();
         services.AddSingleton<IGitChangesAuditScheduler>(sp => sp.GetRequiredService<RecordingAuditScheduler>());
         services.AddScoped<AppSettingRepository>();

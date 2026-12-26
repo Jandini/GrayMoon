@@ -174,7 +174,9 @@ class SimpleDiffNavigator {
 
             const pending = this._pendingAutoReveal;
             this._pendingAutoReveal = null;
-            if (pending === 'last') {
+            if (typeof pending === 'function') {
+                pending();
+            } else if (pending === 'last') {
                 this.previous();
             } else if (pending === 'first') {
                 this.next();
@@ -186,7 +188,7 @@ class SimpleDiffNavigator {
     // aren't available yet - this arms a one-shot flag that the onDidUpdateDiff handler above consumes
     // the moment Monaco finishes computing the new diff, landing on the first change without the caller
     // needing to poll or click "next change" itself. 'last' lands on the final change instead, for
-    // walking backwards into the previous file.
+    // walking backwards into the previous file. A function is called instead of going to a change.
     revealOnNextUpdate(which) {
         this._pendingAutoReveal = which;
     }
@@ -220,6 +222,11 @@ class SimpleDiffNavigator {
         return true;
     }
 
+    // The next step goes on from this line of the modified side.
+    startAt(lineNumber) {
+        this._index = this._changes.filter((change) => change.modifiedStartLineNumber <= lineNumber).length - 1;
+    }
+
     dispose() {
         this._subscription?.dispose();
     }
@@ -245,6 +252,20 @@ function updatePaneHeadersVisibility(headersRowEl, sideBySide) {
     }
 
     headersRowEl.style.display = sideBySide ? 'flex' : 'none';
+}
+
+// Monaco stops a key that one of its commands used, and the page takes an Escape that comes out of the text of the editor for its
+// own. An open hover closes at any key and does not stop it, so that is done here.
+function keepEscapeOfHover(container) {
+    let isHoverOpen = false;
+    container.addEventListener('keydown', () => {
+        isHoverOpen = Array.from(container.querySelectorAll('.monaco-hover')).some((hover) => hover.getClientRects().length > 0);
+    }, true);
+    container.addEventListener('keydown', (e) => {
+        if (isHoverOpen && e.key === 'Escape') {
+            e.stopPropagation();
+        }
+    });
 }
 
 export async function init(elementId, options) {
@@ -301,6 +322,7 @@ export async function init(elementId, options) {
         renderOverviewRuler: true,
     });
 
+    keepEscapeOfHover(container);
     const navigator = new SimpleDiffNavigator(editor);
     const layoutSub = bindPaneHeaderResize(editor, originalHeaderEl, headersRowEl);
     updatePaneHeadersVisibility(headersRowEl, renderSideBySide);
@@ -332,7 +354,52 @@ export async function init(elementId, options) {
     return true;
 }
 
-export async function setDiff(elementId, originalContent, modifiedContent, languageId, revealLast) {
+// Where a line is after the text changed. Between the first and the last line that differ nothing says which line became which.
+export function lineAfter(before, after, line) {
+    const old = before.split(/\r\n|\r|\n/);
+    const now = after.split(/\r\n|\r|\n/);
+    const most = Math.min(old.length, now.length);
+    let start = 0;
+    while (start < most && old[start] === now[start]) {
+        start++;
+    }
+    let end = 0;
+    while (end < most - start && old[old.length - 1 - end] === now[now.length - 1 - end]) {
+        end++;
+    }
+    if (line <= start) {
+        return line;
+    }
+    return line > old.length - end ? line + now.length - old.length : Math.min(line, Math.max(now.length - end, 1));
+}
+
+// The place the person reads at, to go to in a newer text of the same file. A deleted file has text only on the original side.
+function readPlace(entry) {
+    const isOriginal = !entry.modifiedModel?.getValue();
+    const sides = () => [entry.editor.getOriginalEditor(), entry.editor.getModifiedEditor()];
+    const pane = () => sides()[isOriginal ? 0 : 1];
+    const other = () => sides()[isOriginal ? 1 : 0];
+    const text = (isOriginal ? entry.originalModel : entry.modifiedModel)?.getValue() ?? '';
+    const top = pane().getVisibleRanges()[0]?.startLineNumber ?? 1;
+    const offset = pane().getScrollTop() - pane().getTopForLineNumber(top);
+    const left = pane().getScrollLeft();
+    const cursor = pane().getPosition();
+    return (areGapsThere) => {
+        const newest = pane().getModel().getValue();
+        if (cursor) {
+            pane().setPosition({ lineNumber: lineAfter(text, newest, cursor.lineNumber), column: cursor.column });
+        }
+        pane().setScrollLeft(left);
+        pane().setScrollTop(pane().getTopForLineNumber(lineAfter(text, newest, top)) + offset);
+        // Monaco moves the other side only when this one scrolls, and it was at its place before the gaps came.
+        if (areGapsThere && other().getScrollTop() !== pane().getScrollTop()) {
+            other().setScrollTop(pane().getScrollTop());
+        }
+        return cursor ? lineAfter(text, newest, cursor.lineNumber) : 0;
+    };
+}
+
+export async function setDiff(elementId, originalContent, modifiedContent, languageId, revealLast, keepPlace) {
     const entry = editors.get(elementId);
     if (!entry) {
         return;
@@ -349,6 +416,7 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
     const newModifiedModel = monaco.editor.createModel(modifiedContent ?? '', resolvedLanguage);
     const oldOriginalModel = entry.originalModel;
     const oldModifiedModel = entry.modifiedModel;
+    const goBack = keepPlace && oldModifiedModel ? readPlace(entry) : null;
 
     // The diff editor must be pointed at the new models before the old ones are disposed - disposing a
     // model while it's still assigned to the widget throws "TextModel got disposed before
@@ -356,7 +424,13 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
     entry.editor.setModel({ original: newOriginalModel, modified: newModifiedModel });
     entry.originalModel = newOriginalModel;
     entry.modifiedModel = newModifiedModel;
-    entry.navigator.revealOnNextUpdate(revealLast ? 'last' : 'first');
+    if (goBack) {
+        // Now, so that nothing is seen to jump, and again when the comparison put its gaps between the lines.
+        goBack(false);
+        entry.navigator.revealOnNextUpdate(() => entry.navigator.startAt(goBack(true)));
+    } else {
+        entry.navigator.revealOnNextUpdate(revealLast ? 'last' : 'first');
+    }
 
     oldOriginalModel?.dispose();
     oldModifiedModel?.dispose();
@@ -408,6 +482,7 @@ export function clear(elementId) {
         return;
     }
 
+    entry.navigator.revealOnNextUpdate(null);
     entry.editor.setModel(null);
     disposeModels(entry);
 }

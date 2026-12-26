@@ -41,11 +41,103 @@ public sealed class BranchActivityBridgeTests
         await fixture.ScanAsync(changed: 0);
         await fixture.SettleAsync();
 
-        Assert.True(first is { IsFirst: true, HistoryChanged: true, Status: { Changes: WorkingChangesState.Unknown, Monitoring: BranchActivityMonitoring.Active } });
+        Assert.True(first is { IsFirst: true, HistoryChanged: true, Status: { UncommittedFiles: null, Monitoring: BranchActivityMonitoring.Active } });
         Assert.Equal((fixture.Rig.Ctx.RepositoryId, "Missing", null, null), Facts(Assert.Single(first.Changed)));
-        Assert.True(clean is { IsFirst: false, HistoryChanged: false, Status.Changes: WorkingChangesState.Clean });
+        Assert.True(clean is { IsFirst: false, HistoryChanged: false, Status.UncommittedFiles: 0 });
         Assert.Equal(0, Assert.Single(clean.Changed).PendingCount);
         page.AssertNothingMore();
+    }
+
+    [Fact]
+    public async Task Another_list_of_the_same_length_is_news_and_the_same_list_again_is_not()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"), "a.cs");
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var first = Assert.Single((await page.NextAsync()).Changed);
+        async Task<BranchActivityUpdate?> StoreAsync(long version, string head, string path, int? insertions = null, GitFileStamp? stamp = null)
+        {
+            await rig.StoreAsync(
+                rig.Workspace, version, Rig.Sha(head), [new GitChangeEntry { Path = path, WorktreeChange = GitChangeKind.Modified, Stamp = stamp }], insertions: insertions);
+            await fixture.SettleAsync();
+            return page.TakeAll() is [var update] ? update : null;
+        }
+
+        var reads = fixture.Database.Reads;
+        // Agents build all the time: each scan is one read and nothing else, also when only the lines were counted.
+        Assert.Null(await StoreAsync(20, "one", "a.cs"));
+        Assert.Null(await StoreAsync(30, "one", "a.cs", insertions: 7));
+        Assert.Equal(2, fixture.Database.Reads - reads);
+        var other = await StoreAsync(40, "one", "b.cs");
+        var back = await StoreAsync(50, "one", "a.cs");
+        var committed = await StoreAsync(60, "two", "a.cs");
+        var stamped = await StoreAsync(70, "two", "a.cs", stamp: new GitFileStamp(100, 5));
+        Assert.Null(await StoreAsync(80, "two", "a.cs", stamp: new GitFileStamp(100, 5)));
+        var savedAgain = await StoreAsync(90, "two", "a.cs", stamp: new GitFileStamp(200, 5));
+
+        Assert.Equal((BranchActivityPendingState.Known, 1, "10"), (first.PendingState, first.PendingCount, first.PendingVersion));
+        foreach (var (update, version) in new[] { (other, "40"), (back, "50"), (committed, "60"), (stamped, "70"), (savedAgain, "90") })
+        {
+            Assert.True(update is { IsFirst: false, HistoryChanged: false });
+            var status = Assert.Single(update.Changed);
+            Assert.Equal((1, version), (status.PendingCount, status.PendingVersion));
+        }
+    }
+
+    [Fact]
+    public async Task The_status_and_the_list_have_the_same_version()
+    {
+        await using var server = await ActivityServer.StartAsync();
+        var rig = server.Rig;
+        using var bridge = ActivatorUtilities.CreateInstance<BranchActivityBridge>(rig.Ctx.Resolve<IServiceProvider>());
+        var update = new TaskCompletionSource<BranchActivityUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.WorkspaceCheckout.Commits = [Rig.Commit("one")];
+        await rig.OpenAsync(rig.Workspace);
+        // One path that Git names twice.
+        GitChangeEntry[] files = [new() { Path = "a.cs", IndexChange = GitChangeKind.Deleted }, new() { Path = "a.cs", WorktreeChange = GitChangeKind.Untracked, IsTracked = false }];
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"), files);
+        await rig.StoreAsync(rig.Workspace, 20, Rig.Sha("one"), files);
+
+        using var subscription = bridge.Subscribe(work => work(), u =>
+        {
+            update.TrySetResult(u);
+            return Task.CompletedTask;
+        });
+        bridge.Open(rig.Ctx.WorkspaceId, rig.Workspace);
+        var status = Assert.Single((await update.Task.WaitAsync(Patience)).Changed);
+        var list = await server.GetAsync<ActivityPendingFiles>($"pending/{rig.Ctx.RepositoryId}");
+
+        Assert.Equal(("10", Rig.Sha("one")), (status.PendingVersion, status.TipSha));
+        Assert.Equal((status.PendingVersion, status.Gap, status.TipSha, status.PendingState.ToString()), (list.Version, list.Gap, list.HeadSha, list.State));
+        Assert.NotNull(list.Gap);
+        Assert.Equal((1, 1, 1), (status.PendingCount, list.Count, list.Entries!.Count));
+    }
+
+    [Fact]
+    public async Task Too_many_files_and_an_unknown_status_are_said_with_the_version_kept()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var never = Assert.Single((await page.NextAsync()).Changed);
+
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"), [.. Enumerable.Range(0, PendingFiles.MostPerRepository + 1).Select(i => $"{i}.cs")]);
+        var many = Assert.Single((await page.NextAsync()).Changed);
+        await rig.StoreAsync(rig.Workspace, 20, Rig.Sha("one"), "a.cs");
+        var few = Assert.Single((await page.NextAsync()).Changed);
+        using (rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, rig.Workspace.Value))
+        {
+            var paused = Assert.Single((await page.NextAsync()).Changed);
+            Assert.Equal((BranchActivityPendingState.Unknown, null, few.PendingVersion), (paused.PendingState, paused.PendingCount, paused.PendingVersion));
+        }
+
+        Assert.Equal((BranchActivityPendingState.Unknown, null, null), (never.PendingState, never.PendingCount, never.PendingVersion));
+        Assert.Equal((BranchActivityPendingState.TooMany, 1501), (many.PendingState, many.PendingCount));
+        Assert.Equal((BranchActivityPendingState.Known, 1), (few.PendingState, few.PendingCount));
+        Assert.Equal(few with { Gap = null }, Assert.Single((await page.NextAsync()).Changed));
     }
 
     [Fact]
@@ -67,7 +159,7 @@ public sealed class BranchActivityBridgeTests
         await fixture.SettleAsync();
         var commit = page.TakeAll();
 
-        Assert.True(edit is { HistoryChanged: false, Status.Changes: WorkingChangesState.Changed });
+        Assert.True(edit is { HistoryChanged: false, Status.UncommittedFiles: 3 });
         Assert.Equal((fixture.Rig.Ctx.RepositoryId, "Ready", "Complete", 3), Facts(Assert.Single(edit.Changed)));
         Assert.Contains(commit, u => u.HistoryChanged);
         Assert.Equal("Ready", Assert.Single(commit[^1].Status.Repositories).State);
@@ -143,9 +235,130 @@ public sealed class BranchActivityBridgeTests
             [BranchActivityMonitoring.Paused, BranchActivityMonitoring.Active, BranchActivityMonitoring.WorkerAway, BranchActivityMonitoring.Active],
             new[] { paused, resumed, away, back }.Select(u => u.Status.Monitoring));
         Assert.Equal([null, 2, null, 2], new[] { paused, resumed, away, back }.Select(u => u.Status.Repositories[0].PendingCount));
-        // The view does not move because nobody can scan.
-        Assert.All([paused, resumed, away, back], u => Assert.Equal(WorkingChangesState.Changed, u.Status.Changes));
+        Assert.Equal([null, 2, null, 2], new[] { paused, resumed, away, back }.Select(u => u.Status.UncommittedFiles));
         Assert.All([paused, resumed, away, back], u => Assert.False(u.HistoryChanged));
+    }
+
+    /// <summary>The map takes the first list after such a time for a beginning, and not for what somebody saved just now.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task While_the_Worker_is_away_no_repository_is_known_in_every_context(bool isFeature)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var context = isFeature ? await fixture.Rig.AddFeatureAsync("own") : fixture.Rig.Workspace;
+        await fixture.ScanAsync(changed: 2, context);
+        fixture.Worker.OnWorkerConnected("c");
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, context);
+        var before = await page.NextAsync();
+        await fixture.SettleAsync();
+        page.TakeAll();
+
+        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
+        fixture.Worker.OnWorkerDisconnected("c");
+        var away = await page.NextAsync();
+        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
+        fixture.Worker.OnWorkerConnected("d");
+        var back = await page.NextAsync();
+
+        Assert.Equal(
+            [BranchActivityPendingState.Known, BranchActivityPendingState.Unknown, BranchActivityPendingState.Known],
+            new[] { before, away, back }.Select(u => Assert.Single(u.Status.Repositories).PendingState));
+        Assert.Single(away.Changed);
+        Assert.Single(back.Changed);
+    }
+
+    /// <summary>
+    /// The updates are states and no log: an absence that was over before it was read, or a connection that came before the old one
+    /// ended, is no state of its own. The gap tells it. It is open until a scan was stored, also one that found nothing new:
+    /// what comes after that is from now.
+    /// </summary>
+    [Theory]
+    [InlineData("short", false)]
+    [InlineData("overlapping", false)]
+    [InlineData("the newer one ends", false)]
+    [InlineData("pause", false)]
+    [InlineData("short", true)]
+    [InlineData("overlapping", true)]
+    [InlineData("pause", true)]
+    public async Task A_time_when_nobody_listened_is_told_also_when_it_was_over_before_it_was_read(string what, bool isFeature)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var context = isFeature ? await fixture.Rig.AddFeatureAsync("own") : fixture.Rig.Workspace;
+        fixture.Worker.OnWorkerConnected("old");
+        await fixture.ScanAsync(changed: 2, context);
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, context);
+        var first = Assert.Single((await page.NextAsync()).Status.Repositories);
+        await fixture.SettleAsync();
+        page.TakeAll();
+        Assert.StartsWith(context.Value + ":", first.Gap);
+
+        if (what == "pause")
+            fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, context.Value).Dispose();
+        if (what is "overlapping" or "the newer one ends")
+            fixture.Worker.OnWorkerConnected("new");
+        if (what != "pause")
+            fixture.Worker.OnWorkerDisconnected(what == "the newer one ends" ? "new" : "old");
+        if (what == "short")
+            fixture.Worker.OnWorkerConnected("new");
+        var after = Assert.Single((await page.NextAsync()).Changed);
+        Assert.Equal(first with { Gap = null }, after);
+        await fixture.SettleAsync();
+        page.AssertNothingMore();
+
+        await fixture.ScanAsync(changed: 2, context);
+        var scanned = Assert.Single((await page.NextAsync()).Changed);
+        Assert.Equal(first with { Gap = scanned.Gap }, scanned);
+        Assert.NotNull(scanned.Gap);
+        Assert.NotEqual(first.Gap, scanned.Gap);
+
+        await fixture.ScanAsync(changed: 5, context);
+        var saved = Assert.Single((await page.NextAsync()).Changed);
+        Assert.Equal((5, scanned.Gap), (saved.PendingCount, saved.Gap));
+    }
+
+    /// <summary>The same through the real handler of the snapshots: only the version of the scan is another one.</summary>
+    [Fact]
+    public async Task A_scan_that_found_nothing_new_ends_the_gap()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Worker.OnWorkerConnected("old");
+        await fixture.Rig.StoreAsync(fixture.Rig.Workspace, 5, Rig.Sha("head"), "a.txt");
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var first = Assert.Single((await page.NextAsync()).Status.Repositories);
+        await fixture.SettleAsync();
+        page.TakeAll();
+        fixture.Worker.OnWorkerConnected("new");
+        Assert.Null(Assert.Single((await page.NextAsync()).Changed).Gap);
+
+        await fixture.Rig.StoreAsync(fixture.Rig.Workspace, 6, Rig.Sha("head"), "a.txt");
+
+        var scanned = Assert.Single((await page.NextAsync()).Changed);
+        Assert.Equal(first with { Gap = scanned.Gap }, scanned);
+        Assert.True(scanned.Gap is not null && scanned.Gap != first.Gap);
+        await fixture.SettleAsync();
+        page.AssertNothingMore();
+    }
+
+    [Fact]
+    public async Task A_pause_of_another_context_is_no_gap_here()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var feature = await fixture.Rig.AddFeatureAsync("own");
+        await fixture.ScanAsync(changed: 2);
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var before = Assert.Single((await page.NextAsync()).Status.Repositories).Gap;
+
+        fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, feature.Value).Dispose();
+        await fixture.ScanAsync(changed: 3);
+
+        var saved = Assert.Single((await page.NextAsync()).Changed);
+        Assert.Equal((3, before), (saved.PendingCount, saved.Gap));
+        Assert.NotNull(before);
     }
 
     [Fact]
@@ -161,7 +374,7 @@ public sealed class BranchActivityBridgeTests
         fixture.Bridge.Open(fixture.WorkspaceId, feature);
         var update = await page.NextAsync();
 
-        Assert.Equal((feature.Value, WorkingChangesState.Unknown), (update.Status.ContextId, update.Status.Changes));
+        Assert.Equal((feature.Value, (int?)null), (update.Status.ContextId, update.Status.UncommittedFiles));
         Assert.Equal((fixture.Rig.Ctx.RepositoryId, "Missing", null, null), Facts(Assert.Single(update.Status.Repositories)));
     }
 
@@ -206,14 +419,14 @@ public sealed class BranchActivityBridgeTests
     }
 
     [Fact]
-    public async Task A_context_is_clean_only_when_every_repository_was_scanned_without_an_error()
+    public async Task The_number_of_files_is_known_only_when_every_repository_was_scanned_without_an_error()
     {
         await using var fixture = await Fixture.CreateAsync();
         var second = await fixture.Rig.AddRepositoryAsync("second");
         await fixture.ScanAsync(changed: 0);
         var page = fixture.Subscribe();
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        var changes = new List<WorkingChangesState> { (await page.NextAsync()).Status.Changes };
+        var counts = new List<int?> { (await page.NextAsync()).Status.UncommittedFiles };
 
         async Task SetSecondAsync(int changed, string? error)
         {
@@ -227,7 +440,7 @@ public sealed class BranchActivityBridgeTests
             }
 
             fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(fixture.WorkspaceId, fixture.Rig.Workspace.Value);
-            changes.Add((await page.NextAsync()).Status.Changes);
+            counts.Add((await page.NextAsync()).Status.UncommittedFiles);
         }
 
         await SetSecondAsync(0, null);
@@ -235,7 +448,7 @@ public sealed class BranchActivityBridgeTests
         await SetSecondAsync(2, null);
         await SetSecondAsync(2, "failed"); // what it found once says nothing about now
 
-        Assert.Equal([WorkingChangesState.Unknown, WorkingChangesState.Clean, WorkingChangesState.Unknown, WorkingChangesState.Changed, WorkingChangesState.Unknown], changes);
+        Assert.Equal([null, 0, null, 2, null], counts);
     }
 
     /// <summary>Without a checkout there is no working tree. That is known of one context, and only when the Worker said so.</summary>
@@ -248,7 +461,7 @@ public sealed class BranchActivityBridgeTests
         await fixture.ScanAsync(changed: 0);
         var page = fixture.Subscribe();
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        var changes = new List<WorkingChangesState> { (await page.NextAsync()).Status.Changes };
+        var counts = new List<int?> { (await page.NextAsync()).Status.UncommittedFiles };
 
         async Task SetAsync(WorkspaceFeatureContextId context, int workspaceRepositoryId, RepoSyncStatus status)
         {
@@ -263,13 +476,13 @@ public sealed class BranchActivityBridgeTests
 
             await fixture.Bridge.RefreshAsync();
             await fixture.SettleAsync();
-            changes.Add((await fixture.Subscribe().NextAsync()).Status.Changes);
+            counts.Add((await fixture.Subscribe().NextAsync()).Status.UncommittedFiles);
         }
 
         await SetAsync(feature, second.WorkspaceRepositoryId, RepoSyncStatus.NotCloned); // not this context
         await SetAsync(fixture.Rig.Workspace, second.WorkspaceRepositoryId, RepoSyncStatus.Error); // there can be a checkout
         await SetAsync(fixture.Rig.Workspace, second.WorkspaceRepositoryId, RepoSyncStatus.NotCloned);
-        Assert.Equal([WorkingChangesState.Unknown, WorkingChangesState.Unknown, WorkingChangesState.Unknown, WorkingChangesState.Clean], changes);
+        Assert.Equal([null, null, null, 0], counts);
 
         // A person cloned it, and the scan knows of it before the next sync does.
         await using (var db = await fixture.Rig.OpenDbAsync())
@@ -279,7 +492,69 @@ public sealed class BranchActivityBridgeTests
         }
 
         await SetAsync(fixture.Rig.Workspace, second.WorkspaceRepositoryId, RepoSyncStatus.NotCloned);
-        Assert.Equal(WorkingChangesState.Changed, changes[^1]);
+        Assert.Equal(1, counts[^1]);
+    }
+
+    [Fact]
+    public async Task The_uncommitted_files_are_those_of_every_repository_with_a_checkout()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        var second = await rig.AddRepositoryAsync("second");
+        var third = await rig.AddRepositoryAsync("third");
+        static GitChangeEntry[] Files(int count) => [.. Enumerable.Range(0, count).Select(i => new GitChangeEntry { Path = $"{i}.cs", WorktreeChange = GitChangeKind.Modified })];
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        await page.NextAsync();
+        async Task<BranchActivityUpdate> StoreAsync(long version, int repositoryId, GitChangeEntry[] files)
+        {
+            await rig.StoreAsync(rig.Workspace, version, Rig.Sha("one"), files, repositoryId);
+            await fixture.SettleAsync();
+            return Assert.Single(page.TakeAll());
+        }
+
+        // A path that Git names twice is one file.
+        Assert.Null((await StoreAsync(10, rig.Ctx.RepositoryId, [.. Files(2), new() { Path = "0.cs", IndexChange = GitChangeKind.Deleted }])).Status.UncommittedFiles);
+        // The third one was never scanned, so the number is not known.
+        Assert.Null((await StoreAsync(10, second.RepositoryId, Files(3))).Status.UncommittedFiles);
+
+        await using (var db = await rig.OpenDbAsync())
+        {
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = rig.Workspace.Value, WorkspaceRepositoryId = third.WorkspaceRepositoryId, SyncStatus = RepoSyncStatus.NotCloned,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        rig.Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(fixture.WorkspaceId, rig.Workspace.Value);
+        await fixture.SettleAsync();
+        var without = Assert.Single(page.TakeAll());
+        Assert.Equal((third.RepositoryId, BranchActivityPendingState.NoCheckout, null, null), Pending(without));
+        Assert.Equal(5, without.Status.UncommittedFiles);
+
+        // Cloned by a person: the scan knows of it before the next sync does. Then the folder is gone again.
+        var cloned = await StoreAsync(10, third.RepositoryId, Files(4));
+        Assert.Equal((third.RepositoryId, BranchActivityPendingState.Known, 4, "10"), Pending(cloned));
+        Assert.Equal(9, cloned.Status.UncommittedFiles);
+        await using (var db = await rig.OpenDbAsync())
+            await db.WorkspaceGitContextRepositoryStatuses.Where(s => s.WorkspaceRepositoryId == third.WorkspaceRepositoryId).ExecuteUpdateAsync(s => s.SetProperty(r => r.LastErrorCode, "RepositoryNotFound"));
+        rig.Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(fixture.WorkspaceId, rig.Workspace.Value);
+        await fixture.SettleAsync();
+        var gone = Assert.Single(page.TakeAll());
+        Assert.Equal((third.RepositoryId, BranchActivityPendingState.NoCheckout, null, null), Pending(gone));
+        Assert.Equal(5, gone.Status.UncommittedFiles);
+        static (int, BranchActivityPendingState, int?, string?) Pending(BranchActivityUpdate update) =>
+            Assert.Single(update.Changed) is var r ? (r.Id, r.PendingState, r.PendingCount, r.PendingVersion) : default;
+
+        var tooMany = await StoreAsync(20, second.RepositoryId, Files(PendingFiles.MostPerRepository + 1));
+        Assert.Equal((BranchActivityPendingState.TooMany, 2 + PendingFiles.MostPerRepository + 1), (Assert.Single(tooMany.Changed).PendingState, tooMany.Status.UncommittedFiles));
+
+        using (rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, rig.Workspace.Value))
+        {
+            await fixture.SettleAsync();
+            Assert.Null(page.TakeAll()[^1].Status.UncommittedFiles);
+        }
     }
 
     [Fact]
@@ -302,19 +577,7 @@ public sealed class BranchActivityBridgeTests
         var page = fixture.Subscribe();
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
 
-        Assert.Equal(WorkingChangesState.Unknown, (await page.NextAsync()).Status.Changes);
-    }
-
-    [Fact]
-    public async Task One_repository_with_changes_is_enough_to_know()
-    {
-        await using var fixture = await Fixture.CreateAsync();
-        await fixture.Rig.AddRepositoryAsync("second");
-        await fixture.ScanAsync(changed: 1);
-        var page = fixture.Subscribe();
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-
-        Assert.Equal(WorkingChangesState.Changed, (await page.NextAsync()).Status.Changes);
+        Assert.Null((await page.NextAsync()).Status.UncommittedFiles);
     }
 
     // Races.
@@ -400,7 +663,7 @@ public sealed class BranchActivityBridgeTests
             last = await page.NextAsync();
         Assert.True(last.IsFirst);
         Assert.Equal(fixture.Rig.Workspace.Value, last.Status.ContextId);
-        Assert.Equal(4, SubscriptionsIn(fixture.Rig));
+        Assert.Equal(5, SubscriptionsIn(fixture.Rig));
     }
 
     [Fact]
@@ -460,7 +723,7 @@ public sealed class BranchActivityBridgeTests
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
         await page.NextAsync();
-        Assert.Equal(4, SubscriptionsIn(fixture.Rig));
+        Assert.Equal(5, SubscriptionsIn(fixture.Rig));
         fixture.Bridge.Close();
         Assert.Equal(0, SubscriptionsIn(fixture.Rig));
 
@@ -479,7 +742,7 @@ public sealed class BranchActivityBridgeTests
         using (var other = rig.Ctx.CreateScope())
             Assert.NotSame(bridge, other.ServiceProvider.GetRequiredService<BranchActivityBridge>());
         bridge.Open(rig.Ctx.WorkspaceId, rig.Workspace);
-        Assert.Equal(4, SubscriptionsIn(rig));
+        Assert.Equal(5, SubscriptionsIn(rig));
 
         scope.Dispose();
 
@@ -708,7 +971,7 @@ public sealed class BranchActivityBridgeTests
 
         cancel.Cancel();
         await Task.WhenAny(refresh);
-        Assert.True(failed is { IsFirst: true, HistoryChanged: false, Status: { IsReadFailed: true, Repositories.Count: 0, Changes: WorkingChangesState.Unknown } });
+        Assert.True(failed is { IsFirst: true, HistoryChanged: false, Status: { IsReadFailed: true, Repositories.Count: 0, UncommittedFiles: null } });
         Assert.True(update is { IsFirst: true, HistoryChanged: true, Status: { IsReadFailed: false, Repositories.Count: 1 } });
     }
 

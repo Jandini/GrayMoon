@@ -6,6 +6,11 @@ using System.Text;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common.Git;
+using GrayMoon.Worker.Commands;
+using GrayMoon.Worker.Hosted;
+using GrayMoon.Worker.Jobs.Requests;
+using GrayMoon.Worker.Services;
+using GrayMoon.Worker.Services.GitChanges;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -13,6 +18,8 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace GrayMoon.Worker.Tests;
 
@@ -121,6 +128,8 @@ public sealed class AotWorkerSmokeTests
             Assert.False(gone.GetProperty("success").GetBoolean(), gone.GetRawText());
             Assert.Equal(GitRevisionErrorCodes.CommitMissing, gone.GetProperty("data").GetProperty("errorCode").GetString());
 
+            await CheckUncommittedFilesAsync(Send, root);
+
             // No index in this Workspace: the answer says so whether CodeGraph is installed here or not.
             var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", kind = (int)CodeSymbolQueryKind.Search, text = "Main" });
             Assert.True(symbols.GetProperty("success").GetBoolean(), symbols.GetRawText());
@@ -186,6 +195,113 @@ public sealed class AotWorkerSmokeTests
             try { worker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             worker.WaitForExit(10_000);
             TestDirectory.Delete(root);
+        }
+    }
+
+    /// <summary>
+    /// The checks of <see cref="CheckUncommittedFilesAsync"/> on the normal runtime, so that they are known to be right before the exe
+    /// is asked: the request is read, answered and written as in the Worker, without a hub and without a process of its own.
+    /// </summary>
+    [Fact]
+    public async Task The_commands_for_uncommitted_files_answer_on_the_normal_runtime()
+    {
+        var root = TestDirectory.Create("uncommitted-commands");
+        var services = new WorktreeTestServices();
+        var git = new GitCliRepositoryGitChangesService(
+            services.Runner, new LibGit2SharpGitIgnoreService(), NullLogger<GitCliRepositoryGitChangesService>.Instance, access: services.Access);
+        var cache = new GitChangesSnapshotCache();
+        var registry = new GitChangesRepositoryRegistry();
+        var options = Options.Create(new GitChangesOptions());
+        var coordinator = new GitStatusRefreshCoordinator(git, cache, options, NullLogger<GitStatusRefreshCoordinator>.Instance);
+        var watchers = new GitRepositoryWatcherManager(
+            coordinator, cache, registry, options, NullLoggerFactory.Instance, NullLogger<GitRepositoryWatcherManager>.Instance, services.Access);
+        try
+        {
+            await CheckUncommittedFilesAsync(Send, root);
+        }
+        finally
+        {
+            watchers.Dispose();
+            coordinator.Dispose();
+            TestDirectory.Delete(root);
+        }
+
+        async Task<JsonElement> Send(string command, object? args)
+        {
+            var request = new CommandJobFactory().CreateCommandJob("r", command, JsonSerializer.SerializeToElement(args)).CommandJob!.Request;
+            object answer = request switch
+            {
+                GetGitChangeStatusRequest r => await new GetGitChangeStatusCommand(coordinator, registry, watchers, NullLogger<GetGitChangeStatusCommand>.Instance).ExecuteAsync(r),
+                GetGitFileDiffRequest r => await new GetGitFileDiffCommand(git).ExecuteAsync(r),
+                GetFileContentsRequest r => await new GetFileContentsCommand(services.Access).ExecuteAsync(r),
+                _ => throw new ArgumentException($"No command for {command} here.")
+            };
+            var (success, error) = JobBackgroundService.GetCommandSuccessAndError(answer);
+            using var json = JsonDocument.Parse(WorkerJsonOptions.SerializeResponse(new WorkerCommandResponse(success, answer, error)));
+            return json.RootElement.Clone();
+        }
+    }
+
+    /// <summary>
+    /// What the map and the review ask about files that are not committed: the list with the stamp of each file, the last commit against
+    /// the folder for a renamed file, and the content of a file, which a link must not lead out of the repository.
+    /// </summary>
+    private static async Task CheckUncommittedFilesAsync(Func<string, object?, Task<JsonElement>> send, string root)
+    {
+        const string name = "uncommitted";
+        var repo = Path.Combine(root, "ws", name);
+        GitScenarios.CommittedRepository(repo);
+        GitConfigTestSupport.Git(repo, "mv README.md GUIDE.md");
+        var guide = Path.Combine(repo, "GUIDE.md");
+        File.WriteAllText(guide, "x\nmore\n");
+        File.WriteAllText(Path.Combine(repo, "new.txt"), "new\n");
+
+        var status = await send("GetGitChangeStatus", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, workspaceId = 1, repositoryId = 2 });
+        Assert.True(status.GetProperty("success").GetBoolean(), status.GetRawText());
+        var changes = status.GetProperty("data").GetProperty("snapshot").GetProperty("changes").EnumerateArray().ToDictionary(c => c.GetProperty("path").GetString()!);
+        Assert.Equal(["GUIDE.md", "new.txt"], changes.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("README.md", changes["GUIDE.md"].GetProperty("originalPath").GetString());
+        var stamp = changes["GUIDE.md"].GetProperty("stamp");
+        Assert.Equal(7, stamp.GetProperty("length").GetInt64());
+        Assert.Equal(File.GetLastWriteTimeUtc(guide).Ticks, stamp.GetProperty("writeTicks").GetInt64());
+        Assert.Equal(4, changes["new.txt"].GetProperty("stamp").GetProperty("length").GetInt64());
+
+        var renamed = await send("GetGitFileDiff", new
+        {
+            workspaceRoot = root, workspaceName = "ws", repositoryName = name,
+            path = "GUIDE.md", originalPath = "README.md", comparison = (int)GitDiffComparison.WorkingTree,
+        });
+        Assert.True(renamed.GetProperty("success").GetBoolean(), renamed.GetRawText());
+        var document = renamed.GetProperty("data").GetProperty("diff");
+        Assert.Equal((int)GitDiffContentState.Normal, document.GetProperty("state").GetInt32());
+        Assert.Equal((int)GitDiffComparison.WorkingTree, document.GetProperty("comparison").GetInt32());
+        Assert.Equal("README.md", document.GetProperty("originalPath").GetString());
+        Assert.Equal("x\n", document.GetProperty("originalContent").GetString());
+        Assert.Equal("x\nmore\n", document.GetProperty("modifiedContent").GetString());
+
+        var text = await Contents("new.txt", asBase64: false);
+        Assert.Equal("new\n", text.GetProperty("content").GetString());
+        var bytes = await Contents("new.txt", asBase64: true);
+        Assert.Equal("bmV3Cg==", bytes.GetProperty("contentBase64").GetString());
+
+        var outside = Path.Combine(root, "outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret");
+        var link = Path.Combine(repo, "out");
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(0, (await WorktreeTestServices.NewCommandLine().RunAsync("cmd", ["/c", "mklink", "/J", link, outside])).ExitCode);
+        else
+            Directory.CreateSymbolicLink(link, outside);
+        var refused = await Contents("out/secret.txt", asBase64: false);
+        Directory.Delete(link);
+        Assert.Contains("leaves the repository through a link", refused.GetProperty("errorMessage").GetString());
+        Assert.Equal(JsonValueKind.Null, refused.GetProperty("content").ValueKind);
+
+        async Task<JsonElement> Contents(string filePath, bool asBase64)
+        {
+            var file = await send("GetFileContents", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, filePath, asBase64, insideRepositoryOnly = true });
+            Assert.True(file.GetProperty("success").GetBoolean(), file.GetRawText());
+            return file.GetProperty("data");
         }
     }
 

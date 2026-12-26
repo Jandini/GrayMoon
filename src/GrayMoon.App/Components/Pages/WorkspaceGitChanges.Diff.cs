@@ -165,6 +165,11 @@ public sealed partial class WorkspaceGitChanges
                 _diffReviewEscDotNetRef ??= DotNetObjectReference.Create(this);
                 await Js.InvokeVoidAsync("graymoonGitChangesBindDiffReviewEscape", _diffReviewEscDotNetRef);
             }
+            else if (_mode.IsHistorical)
+            {
+                _diffReviewEscDotNetRef ??= DotNetObjectReference.Create(this);
+                await Js.InvokeVoidAsync("graymoonGitChangesBindReviewEscape", _diffReviewEscDotNetRef);
+            }
             else
             {
                 await Js.InvokeVoidAsync("graymoonGitChangesUnbindDiffReviewEscape");
@@ -194,6 +199,20 @@ public sealed partial class WorkspaceGitChanges
             StateHasChanged();
         });
     }
+
+    /// <summary>
+    /// Invoked from JS when Escape is pressed in the review of a commit and nothing over it took the key. While the file tree is hidden the button is not
+    /// there: then the tree comes back first, as in the working changes.
+    /// </summary>
+    [JSInvokable]
+    public Task BackFromEscapeAsync() => InvokeAsync(async () =>
+    {
+        if (_disposed || !_mode.IsHistorical || _historicalView?.ShowTree() == true)
+            return;
+        await BackToActivityAsync();
+        if (!_disposed)
+            StateHasChanged();
+    });
 
     internal async Task UnbindDiffReviewEscListenerAsync()
     {

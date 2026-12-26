@@ -107,6 +107,158 @@ public sealed class BranchActivityPanelTests
         Assert.DoesNotContain("Not committed", await InspectAsync(earlier, Report(Info with { PendingCount = 3 }, Earlier)));
     }
 
+    // Files that are not committed.
+
+    private static readonly BranchActivityUncommittedFile NewFile = new(1, "api", "src/new.cs", "src/new.cs", "A", null, false, true, false, true);
+
+    [Fact]
+    public async Task The_overview_lists_what_is_not_committed_in_all_repositories()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(3,
+        [
+            NewFile,
+            new(1, "api", "src/b.cs", "src/b.cs", "R", "src/old.cs", true, true, false, true),
+            new(2, "web", "c.ts", "c.ts", "M", null, false, true, true, false),
+        ]));
+        BranchActivityReport About(BranchActivityUncommittedOverview? uncommitted) => new() { RepositoryCount = 4, OutlineVersion = "1", Overview = new() { Uncommitted = uncommitted } };
+        var html = await InspectAsync(fixture, About(new(2003, [new(3, "lib", 2000)], [new(4, "tools", null)])));
+
+        Assert.Equal("uncommitted(0, 0, 50, \"\")", Assert.Single(fixture.Browser.Commands));
+        Assert.Matches("</i>\\s*2,003 uncommitted files\\s*</summary>", html);
+        // The file, its repository, the letter with its word; what is staged is said, and a rename says from where.
+        Assert.Matches("new\\.cs</bdi></span>\\s*</span>\\s*<span class=\"branch-activity-panel__detail\"><bdi>api</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--added\" role=\"img\" aria-label=\"Added\"", html);
+        Assert.Matches("from <span class=\"file-path\"[^>]*>.*?old\\.cs</bdi></span>", html);
+        Assert.Contains("Staged in part", html);
+        Assert.Matches("git-changes-tree__status--conflict\" role=\"img\" aria-label=\"Conflict\"[^>]*>!</span>", html);
+        // What the map does not hold cannot be pressed.
+        Assert.Matches("<div class=\"branch-activity-panel__entry\"[^>]*>(?:(?!</div>).)*c\\.ts", Regex.Replace(html, "\\s+", " "));
+        Assert.Contains("1 repository has too many to list", html);
+        Assert.Contains("1 repository with an unknown status", html);
+        Assert.Contains("<bdi>tools</bdi>", html);
+
+        fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(1, [NewFile]));
+        await ShowAsync(fixture, About(new(1, [], [])) with { OutlineVersion = "2" });
+        await fixture.Page.ClickWhereAsync(attributes => attributes.GetValueOrDefault("class") as string == "branch-activity-panel__item");
+        Assert.Equal("select(1, \"src/new.cs\")", fixture.Browser.Commands[^1]);
+
+        // At an earlier moment, and when there is nothing: no word about it.
+        await ShowAsync(fixture, About(null));
+        Assert.DoesNotMatch("uncommitted|unknown status", await fixture.Page.HtmlAsync());
+        await ShowAsync(fixture, About(new(0, [], [])));
+        Assert.DoesNotMatch("uncommitted|unknown status", await fixture.Page.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task A_folder_lists_its_uncommitted_files_and_another_version_reads_them_again()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(1, [NewFile]));
+        BranchActivityReport About(string version, BranchActivityUncommitted? uncommitted) => new()
+        {
+            StepCount = 3, OutlineVersion = version, Playback = Live, IsAtNow = true,
+            Selection = new() { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Repository = "api", RepositoryName = "api", Path = "src", Title = "src", Uncommitted = uncommitted },
+        };
+        var html = await InspectAsync(fixture, About("1", new(1, "Known")));
+        Assert.Contains("uncommitted(1, 0, 50, \"src\")", fixture.Browser.Commands);
+        Assert.Matches("</i>\\s*1 uncommitted file\\s*</summary>", html);
+        Assert.DoesNotContain("status is unknown", html);
+
+        await ShowAsync(fixture, About("2", new(1, "Unknown")));
+        Assert.Equal(2, fixture.Browser.Count("uncommitted"));
+        Assert.Contains("The status is unknown at the moment. This was the last one.", await fixture.Page.HtmlAsync());
+        await ShowAsync(fixture, About("3", new(2000, "TooMany")));
+        Assert.Contains("2,000 uncommitted files, too many to list them here.", await fixture.Page.HtmlAsync());
+        await ShowAsync(fixture, About("4", null));
+        Assert.DoesNotContain("uncommitted file", await fixture.Page.HtmlAsync());
+        // Nothing here changes the work of the person.
+        Assert.DoesNotMatch("(?i)\\b(un)?stage\\b|discard", html);
+    }
+
+    [Fact]
+    public async Task Without_a_list_of_the_files_it_does_not_say_that_they_are_being_read()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(0, []));
+        BranchActivityReport About(string version, BranchActivityUncommittedOverview uncommitted) => new() { StepCount = 3, OutlineVersion = version, Playback = Live, IsAtNow = true, RepositoryCount = 2, Overview = new() { Uncommitted = uncommitted } };
+        var html = await InspectAsync(fixture, About("1", new(2003, [new(1, "api", 2000)], [new(2, "web", 3)])));
+        Assert.Contains("There is no list of these files: too many, or an unknown status.", html);
+        Assert.DoesNotContain("being read", html);
+        await ShowAsync(fixture, About("2", new(2005, [new(1, "api", 2000)], [new(2, "web", 3)])));
+        Assert.Contains("The files are being read.", await fixture.Page.HtmlAsync());
+
+        await using var unknown = await MapFixture.CreateAsync();
+        unknown.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(0, []));
+        html = await InspectAsync(unknown, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = "api", RepositoryName = "api", Title = "api", Uncommitted = new(3, "Unknown") } });
+        Assert.Contains("There is no list of these files.", html);
+        Assert.DoesNotContain("being read", html);
+    }
+
+    [Fact]
+    public async Task A_file_that_is_not_on_the_map_says_why_also_to_a_screen_reader()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(1, [NewFile with { IsOnMap = false }]));
+        var html = await InspectAsync(fixture, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, RepositoryCount = 1, Overview = new() { Uncommitted = new(1, [], []) } });
+        Assert.Matches("<span class=\"visually-hidden\"[^>]*>There are more new files in this folder than the map shows</span>", html);
+    }
+
+    [Fact]
+    public async Task A_file_that_was_not_there_says_only_that()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var html = await InspectAsync(fixture, new() { StepCount = 3, Playback = Live with { AtEnd = false }, Selection = File with { IsThere = false } });
+        Assert.Contains("This file was not there at this moment.", html);
+        Assert.DoesNotContain("Commits up to this moment", html);
+        Assert.Contains("Clear the selection", html);
+        Assert.DoesNotMatch("role=\"status\"[^>]*>This file", html); // it would be read aloud again and again
+
+        await using var paused = await MapFixture.CreateAsync();
+        html = await InspectAsync(paused, new() { StepCount = 3, Playback = Live with { State = BranchActivityPlaybackState.Paused, IsPlaying = false, AtEnd = true }, Selection = File with { IsThere = false, IsShownInLive = true } });
+        Assert.Contains("Uncommitted. Shown in Live.", html);
+        Assert.DoesNotContain("was not there", html);
+    }
+
+    [Fact]
+    public async Task A_file_says_what_is_not_committed_in_it()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var html = await InspectAsync(fixture, new() { StepCount = 3, Playback = Live, IsAtNow = true, Selection = File with { Net = 0, Sign = 0, UncommittedFile = NewFile } });
+        Assert.Matches("<dt>Not committed</dt>\\s*<dd><span class=\"git-changes-tree__status--added\"[^>]*>A</span>dded</dd>", html);
+
+        await using var renamed = await MapFixture.CreateAsync();
+        html = await InspectAsync(renamed, new() { StepCount = 3, Playback = Live, IsAtNow = true, Selection = File with { UncommittedFile = NewFile with { Kind = "R", From = "src/old.cs", IsStaged = true, IsChanged = false } } });
+        Assert.Matches("<dt>Not committed</dt>\\s*<dd><span class=\"git-changes-tree__status--renamed\"[^>]*>R</span>enamed, staged", html);
+        Assert.Matches("from <span class=\"file-path\"[^>]*>.*?old\\.cs", html);
+    }
+
+    [Fact]
+    public async Task The_outline_shows_what_is_not_committed_as_the_map_does()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        List<BranchActivityOutlineRow> rows =
+        [
+            Rows[0] with { Uncommitted = new(52, "Known") },
+            Rows[1] with { Uncommitted = new(51, "Known", null, 50) },
+            Rows[2] with { Uncommitted = new(1, "Unknown", "M") },
+            new() { RepositoryId = 1, Path = "n.cs", Name = "n.cs", Kind = BranchActivityNodeKind.File, Depth = 1, Uncommitted = new(1, "Known", "A") },
+            new() { RepositoryId = 2, Name = "web", Kind = BranchActivityNodeKind.Repository, State = "Ready", Uncommitted = new(0, "Unknown") },
+            new() { RepositoryId = 3, Name = "lib", Kind = BranchActivityNodeKind.Repository, State = "Ready", Uncommitted = new(2000, "TooMany") },
+        ];
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
+        var html = await fixture.Page.HtmlAsync();
+
+        Assert.Matches("branch-activity-outline__detail\">2 files</span>\\s*<span class=\"branch-activity-uncommitted\" role=\"img\" aria-label=\"52 uncommitted files\" title=\"52 uncommitted files\"[^>]*>52</span>", html);
+        Assert.Matches("branch-activity-outline__detail\">50 not listed</span>\\s*<span class=\"branch-activity-uncommitted\"", html);
+        // The committed letter and the uncommitted one are both there, and both say what they are.
+        Assert.Matches("aria-label=\"Modified, renamed\"[^>]*>R</span>\\s*<span class=\"branch-activity-uncommitted branch-activity-uncommitted--unknown\" role=\"img\" aria-label=\"Not committed: modified, the status is unknown at the moment\"[^>]*>M</span>", html);
+        // A file without a commit has no empty letter.
+        Assert.Matches("<bdi>n\\.cs</bdi></span>\\s*<span class=\"branch-activity-uncommitted\" role=\"img\" aria-label=\"Not committed: added\"[^>]*>A</span>", html);
+        Assert.Matches("<bdi>web</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">Status unknown</span>\\s*</div>", html);
+        Assert.Matches("aria-label=\"2,000 uncommitted files, too many to list\"[^>]*>2,000</span>", html);
+    }
+
     [Fact]
     public async Task A_failed_repository_offers_refresh_and_untouched_files_need_the_worker()
     {
@@ -132,18 +284,22 @@ public sealed class BranchActivityPanelTests
         var html = await InspectAsync(fixture, new()
         {
             StepCount = 3, RepositoryCount = 4, Moment = Moment,
-            Overview = new() { Totals = [0, 1, 0, 1200, 0, 0], Notes = [Info with { Coverage = "Shallow" }], Unnamed = [new(3, "tiny")], Overlaps = [["left", "right"]] },
+            Overview = new() { Totals = [0, 1, 0, 1200, 0, 3], Notes = [Info with { Coverage = "Shallow" }], Unnamed = [new(3, "tiny")], Overlaps = [["left", "right"]] },
         });
 
-        Assert.Contains("1,200 Deleted", Regex.Replace(html, "<[^>]*>", ""));
         Assert.Contains("Shallow clone", html);
         Assert.Contains("<bdi>tiny</bdi>", html);
         Assert.Contains("<bdi>left</bdi> and <bdi>right</bdi> cover each other", html);
         // The legend and the numbers have a shape and a word for every state, not only a color.
         for (var net = 1; net < BranchActivityText.Nets.Count; net++)
             Assert.Matches($"aria-hidden=\"true\" title=\"{BranchActivityText.Nets[net]}\"", html); // the legend
-        // The totals: the number, then the word, and its first letter has the color of the kind. No letter besides.
-        Assert.Matches("<span class=\"branch-activity-panel__total\"[^>]*>1 <span class=\"git-changes-tree__status--added\"[^>]*>A</span>dded</span>\\s*<span class=\"branch-activity-panel__total\"[^>]*>1,200 <span class=\"git-changes-tree__status--deleted\"[^>]*>D</span>eleted</span>", html);
+        // The totals: the letter of the lists, then the number. The words are read once, and a pointer sees them. A state without files is left out.
+        var totals = Regex.Matches(html, "<span class=\"branch-activity-panel__total\" role=\"img\" aria-label=\"([^\"]+)\" title=\"([^\"]+)\"[^>]*>(.*?\\d)</span>", RegexOptions.Singleline);
+        Assert.Equal(["1 added", "1,200 deleted", "3 added and removed again"], totals.Select(m => m.Groups[1].Value));
+        Assert.All(totals, m => Assert.Equal(m.Groups[1].Value, m.Groups[2].Value));
+        Assert.Equal(["A 1", "D 1,200", "A+D 3"], totals.Select(m => Regex.Replace(Regex.Replace(m.Groups[3].Value, "<[^>]*>", ""), "\\s+", " ").Trim()));
+        Assert.Matches("git-changes-tree__status git-changes-tree__status--deleted\"[^>]*>D</span> 1,200", html);
+        Assert.Matches("git-changes-tree__status branch-activity-letter--quiet branch-activity-letter--both\"[^>]*><span class=\"git-changes-tree__status--added\"[^>]*>A</span><span class=\"branch-activity-letter__plus\"[^>]*>\\+</span><span class=\"git-changes-tree__status--deleted\"[^>]*>D</span></span> 3", html);
     }
 
     [Fact]
@@ -212,7 +368,27 @@ public sealed class BranchActivityPanelTests
     }
 
     /// <summary>The letters before each text, in order, with the class of their color.</summary>
-    private static List<string> Letters(string html, string after) => Regex.Matches(html[html.IndexOf(after, StringComparison.Ordinal)..], "<span class=\"git-changes-tree__status ([^\"]+)\" [^>]*>([^<]+)</span>").Select(m => m.Groups[2].Value + " " + m.Groups[1].Value).ToList();
+    private static List<string> Letters(string html, string after) => Regex.Matches(html[html.IndexOf(after, StringComparison.Ordinal)..], "<span class=\"git-changes-tree__status ([^\"]+)\" [^>]*>((?:[^<]|<span[^>]*>[AD+]</span>)+)</span>").Select(m => Regex.Replace(m.Groups[2].Value, "<[^>]*>", "") + " " + m.Groups[1].Value).ToList();
+
+    /// <summary>In the details the state is a word, and its first letter has the color that the letter alone has in the lists.</summary>
+    [Theory]
+    [InlineData(1, 0, "[added:A]dded")]
+    [InlineData(2, 0, "[modified:M]odified")]
+    [InlineData(3, 0, "[deleted:D]eleted")]
+    [InlineData(2, 1, "[modified:M]odified, [renamed:r]enamed")]
+    [InlineData(1, 2, "[added:A]dded, [modified:c]opied")]
+    [InlineData(2, 3, "[modified:M]odified, [modified:t]ype changed")]
+    [InlineData(4, 0, "[none:S]ame as at the start again")]
+    [InlineData(5, 0, "[none:A]dded and removed again")]
+    public async Task The_word_of_a_state_begins_with_the_color_of_its_letter(int net, int origin, string expected)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        await fixture.Page.RenderAsync<BranchActivityWord>(new() { ["Net"] = net, ["Origin"] = origin });
+        var html = Regex.Replace(await fixture.Page.HtmlAsync(), "<!--.*?-->", "");
+        var word = Regex.Replace(html, "<span(?: class=\"(?:git-changes-tree__status--)?([^\"]*)\")?[^>]*>([^<]*)</span>", m => $"[{(m.Groups[1].Length > 0 ? m.Groups[1].Value : "none")}:{m.Groups[2].Value}]");
+
+        Assert.Equal(expected, Regex.Replace(word, "\\s+", " ").Trim());
+    }
 
     [Fact]
     public async Task Every_kind_of_change_has_the_letter_and_color_of_the_Changes_tree_in_the_legend_and_in_the_lists()
@@ -226,7 +402,9 @@ public sealed class BranchActivityPanelTests
         // The tree of Changes has the first six. No letter of Git is used for what only a story has.
         GitChangeKind[] kinds = [GitChangeKind.Added, GitChangeKind.Modified, GitChangeKind.Deleted, GitChangeKind.Renamed, GitChangeKind.Copied, GitChangeKind.TypeChanged];
         var legend = Letters(html, "Letters of files");
-        Assert.Equal(kinds.Select(k => $"{GitChangeStatusPresentation.Letter(k, false)} git-changes-tree__status--{GitChangeStatusPresentation.CssClass(k, false)}").Append("= branch-activity-letter--quiet").Append("\u00D7 branch-activity-letter--quiet"), legend);
+        Assert.Equal(kinds.Select(k => $"{GitChangeStatusPresentation.Letter(k, false)} git-changes-tree__status--{GitChangeStatusPresentation.CssClass(k, false)}").Append("= branch-activity-letter--quiet").Append("A+D branch-activity-letter--quiet branch-activity-letter--both"), legend);
+        // The map has another sign for it, and the legend says that the two are the same.
+        Assert.Contains("Added and removed again, \u00D7 on the map</li>", Regex.Replace(html, "<!--.*?-->", ""));
         Assert.Equal("M git-changes-tree__status--modified", legend[1]);
         foreach (var word in (string[])["Renamed", "Copied", "Type changed"]) Assert.Matches($"aria-hidden=\"true\" title=\"{word}\"[\\s\\S]*{word}</li>", html);
         Assert.Equal(legend.Take(6), Letters(html, "in this commit").Take(6));
@@ -846,11 +1024,11 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("aria-level=\"2\"[^>]*aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"1\"[^>]*aria-expanded=\"true\"", html);
         Assert.Contains("1 - 100 of 200", html);
-        Assert.Matches("<i class=\"bi bi-folder\" aria-hidden=\"true\"></i>\\s*<span class=\"branch-activity-outline__name\"[^>]*><bdi>api<", html);
+        Assert.Matches("<i class=\"bi bi-git\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>api<", html);
         Assert.DoesNotContain("bi-box", html);
         Assert.Contains("Could not be read", html);
         // A file: the icon, the name, and the letter at the right edge, with its word for a screen reader. A repository has the number of its files there.
-        Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i>\\s*<span class=\"branch-activity-outline__name\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
+        Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
         Assert.Matches("<bdi>api</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">2 files</span>", html);
 
         await fixture.Page.ClickLabelledAsync("Rows after these");
@@ -867,7 +1045,7 @@ public sealed class BranchActivityPanelTests
         fixture.Browser.Answer("commits", _ => new BranchActivityPart<BranchActivityCommit>(1, [Moment with { IsAhead = true }]));
         await ShowAsync("2");
         html = await fixture.Page.HtmlAsync();
-        Assert.Matches("branch-activity-outline__row--ahead\"[^>]*>\\s*<span class=\"visually-hidden\">Later,</span>", html);
+        Assert.Matches("branch-activity-outline__commit--ahead\"[^>]*>\\s*<span class=\"visually-hidden\">Later,</span>", html);
         Assert.Single(Regex.Matches(html, "Later"));
     }
 
@@ -952,6 +1130,146 @@ public sealed class BranchActivityPanelTests
         Assert.Equal("49", Active(await fixture.Page.HtmlAsync()));
     }
 
+    /// <summary>Enter in the search selects a file on another page of the list: the keys go on from there, not from where they were.</summary>
+    [Fact]
+    public async Task The_keyboard_starts_at_what_was_selected_elsewhere()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var outline = await ListAsync(fixture);
+        Task FollowAsync(string version, BranchActivityFollow? follow) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["Follow"] = follow })));
+        Task PressAsync(string key) => fixture.OnPageAsync(async () => { await outline.OnKeyAsync(new KeyboardEventArgs { Key = key }); await outline.SetParametersAsync(ParameterView.Empty); });
+        static string Active(string html) => Regex.Match(html, "aria-activedescendant=\"[^\"]*-(\\d+)\"").Groups[1].Value;
+        await PressAsync("ArrowDown");
+
+        await FollowAsync("2", new(1, 150, false, IsSelection: true));
+        Assert.Equal("50", Active(await fixture.Page.HtmlAsync()));
+        await PressAsync("ArrowDown");
+        Assert.Equal("51", Active(await fixture.Page.HtmlAsync()));
+
+        // Also on the page where the row of the keyboard is.
+        await FollowAsync("3", new(2, 110, false, IsSelection: true));
+        Assert.Equal("10", Active(await fixture.Page.HtmlAsync()));
+        fixture.Browser.Forget();
+        await PressAsync("Enter");
+        Assert.Contains("visit(109, \"\")", fixture.Browser.Commands);
+    }
+
+    /// <summary>A selection on another page that is still being read, and then the work goes on: the keyboard is not taken to a row that nobody chose.</summary>
+    [Fact]
+    public async Task Following_that_overtakes_a_selection_does_not_move_the_keyboard()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var outline = await ListAsync(fixture);
+        Task FollowAsync(string version, BranchActivityFollow? follow) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["Follow"] = follow })));
+        await fixture.OnPageAsync(() => outline.OnKeyAsync(new KeyboardEventArgs { Key = "ArrowDown" }));
+
+        var held = new TaskCompletionSource();
+        fixture.Browser.Wait = name => name == "outline" ? held.Task : Task.CompletedTask;
+        var first = FollowAsync("2", new(1, 150, false, IsSelection: true));
+        var second = FollowAsync("3", new(2, 160, false));
+        held.SetResult();
+        await Task.WhenAll(first, second);
+        await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.Empty));
+
+        // The row of the keyboard is on the page before, so none is marked here.
+        Assert.DoesNotMatch("aria-activedescendant=\"[^\"]+\"", await fixture.Page.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task The_outline_says_that_it_shows_only_what_was_searched_for()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var outline = await ListAsync(fixture);
+        Assert.DoesNotContain("role=\"status\"", await fixture.Page.HtmlAsync());
+        async Task<string> SearchAsync(string version, bool commits, BranchActivitySearch? search)
+        {
+            await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = commits, ["Search"] = search })));
+            return await fixture.Page.HtmlAsync();
+        }
+
+        Assert.Matches("role=\"status\"[^>]*>Only what matches: 1,250 files</p>", await SearchAsync("2", false, new("view", 9, -1, [], 1250, 1)));
+        Assert.Matches("role=\"status\"[^>]*>Only what matches: 1 commit</p>", await SearchAsync("2", true, new("view", 9, -1, [], 1250, 1)));
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(0, []));
+        var html = await SearchAsync("3", false, new("x", 0, -1, []));
+        Assert.Matches("role=\"status\"[^>]*>Nothing matches\\.</p>", html);
+        Assert.DoesNotContain("Nothing to list yet", html);
+        Assert.DoesNotContain("role=\"status\"", await SearchAsync("4", false, null));
+    }
+
+    [Fact]
+    public async Task Nothing_matches_is_said_only_after_the_list_was_read()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var outline = await ListAsync(fixture);
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(0, []));
+        Task ShowAsync(string version, bool commits, string text = "x") => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = commits, ["Search"] = new BranchActivitySearch(text, 1, -1, [], 0, 1) })));
+        await ShowAsync("2", false);
+        Assert.Contains("Nothing matches.", await fixture.Page.HtmlAsync());
+
+        var answer = new TaskCompletionSource();
+        fixture.Browser.Wait = name => name == "commits" ? answer.Task : Task.CompletedTask;
+        var shown = ShowAsync("3", true);
+        Assert.DoesNotContain("Nothing matches.", await fixture.Page.HtmlAsync());
+        answer.SetResult();
+        await shown;
+        Assert.Contains("Only what matches: 1 commit", await fixture.Page.HtmlAsync());
+
+        // The rows of another text say nothing about this one.
+        fixture.Browser.Wait = null;
+        await ShowAsync("4", false);
+        Assert.Contains("Nothing matches.", await fixture.Page.HtmlAsync());
+        answer = new TaskCompletionSource();
+        fixture.Browser.Wait = name => name == "outline" ? answer.Task : Task.CompletedTask;
+        shown = ShowAsync("5", false, "y");
+        Assert.DoesNotContain("Nothing matches.", await fixture.Page.HtmlAsync());
+        answer.SetResult();
+        await shown;
+        Assert.Contains("Nothing matches.", await fixture.Page.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task Another_text_begins_at_the_first_row_and_without_one_the_list_is_where_it_was()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var many = Enumerable.Range(0, 250).Select(i => new BranchActivityOutlineRow { RepositoryId = 1, Path = "f" + i, Name = "f" + i, Kind = BranchActivityNodeKind.File, Depth = 1 }).ToList();
+        fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(many.Count, many.Skip((int)args[0]!).Take((int)args[1]!).ToList()));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
+        var outline = Assert.Single(fixture.Components.Created.OfType<BranchActivityOutline>());
+        await fixture.OnPageAsync(() => outline.OnKeyAsync(new() { Key = "End" }));
+        Task ShowAsync(string version, string? text, BranchActivityFollow? follow = null) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { ["Script"] = fixture.Script, ["Version"] = version, ["Search"] = text is null ? null : new BranchActivitySearch(text, 250, -1, [], 250), ["Follow"] = follow })));
+        string LastRead() => fixture.Browser.Commands.Last(c => c.StartsWith("outline(", StringComparison.Ordinal));
+        Assert.Equal("outline(200, 100)", LastRead());
+
+        await ShowAsync("2", "f");
+        Assert.Equal("outline(0, 100)", LastRead());
+        await fixture.OnPageAsync(() => outline.OnKeyAsync(new() { Key = "End" }));
+        await ShowAsync("3", "f1");
+        Assert.Equal("outline(0, 100)", LastRead());
+        await ShowAsync("4", null);
+        Assert.Equal("outline(200, 100)", LastRead());
+        Assert.Matches("branch-activity-outline__active[^>]*>(?:(?!role=\"treeitem\").)*<bdi>f249</bdi>", (await fixture.Page.HtmlAsync()).ReplaceLineEndings(" "));
+
+        // A goal that comes with the text wins.
+        await ShowAsync("5", "f", new(7, 120, false, true));
+        Assert.Equal("outline(100, 100)", LastRead());
+    }
+
+    /// <summary>The empty place of an arrow belongs to the row: a click on it selects the file.</summary>
+    [Fact]
+    public async Task Only_an_arrow_keeps_the_click_from_the_row()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        await ListAsync(fixture);
+
+        var arrows = Regex.Matches((await fixture.Page.HtmlAsync()).ReplaceLineEndings(" "), "<span class=\"git-changes-tree__toggle\"([^>]*)>\\s*(<i )?");
+
+        Assert.Contains(arrows, a => a.Groups[2].Success);
+        Assert.Contains(arrows, a => !a.Groups[2].Success);
+        Assert.All(arrows, a => Assert.Equal(a.Groups[2].Success, a.Groups[1].Value.Contains("stopPropagation", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task What_the_shown_commit_changed_is_marked_in_the_outline()
     {
@@ -961,8 +1279,8 @@ public sealed class BranchActivityPanelTests
 
         var html = await fixture.Page.HtmlAsync();
 
-        Assert.Single(Regex.Matches(html, "branch-activity-outline__row--current"));
-        Assert.Matches("branch-activity-outline__row--current[^>]*>(?:(?!role=\"treeitem\").)*a\\.cs", html.ReplaceLineEndings(" "));
+        Assert.Single(Regex.Matches(html, "git-changes-tree__row--current"));
+        Assert.Matches("git-changes-tree__row--current[^>]*>(?:(?!role=\"treeitem\").)*a\\.cs", html.ReplaceLineEndings(" "));
         // What was followed before this list came is not a movement now; the script says where to go.
         Assert.DoesNotContain(fixture.Browser.Commands, c => c.StartsWith("revealFollowed", StringComparison.Ordinal));
     }

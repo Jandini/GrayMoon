@@ -361,12 +361,16 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     background: var(--bg-hover);
 }
 
+/* As in the file trees (.git-changes-tree__icon). */
+.branch-activity-panel__item > .bi {
+    color: var(--text-secondary);
+}
+
 .branch-activity-panel__item--current {
     background: var(--bg-active);
 }
 
-.branch-activity-panel__name,
-.branch-activity-outline__name {
+.branch-activity-panel__name {
     flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
@@ -411,7 +415,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     flex: 0 0 auto;
 }
 
-:where(.branch-activity-outline__row, .branch-activity-panel__item):not(:hover) > .branch-activity-panel__sha {
+:where(.branch-activity-outline__commit, .branch-activity-panel__item):not(:hover) > .branch-activity-panel__sha {
     color: var(--text-secondary);
 }
 
@@ -446,6 +450,11 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     white-space: nowrap;
 }
 
+.branch-activity-panel__total > .git-changes-tree__status {
+    width: auto;
+    margin-inline: 0;
+}
+
 .branch-activity-panel__note {
     padding: 0.25rem 0;
 }
@@ -471,43 +480,45 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    user-select: none; /* as in the other trees (.git-changes-tree) */
 }
 
-.branch-activity-outline__row {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.125rem 0.375rem;
-    border-radius: 0.25rem;
-    cursor: pointer;
-}
-
-.branch-activity-outline__row:hover {
-    background: var(--bg-hover);
-}
-
-.branch-activity-outline__rows:focus-visible .branch-activity-outline__row--active,
-.branch-activity-outline__row[aria-selected="true"] {
+/* The rows are those of every file tree: .git-changes-tree__row in git-changes.css. Here is only what they do not have. */
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__active {
     background: var(--bg-active);
 }
 
-/* Changed by the shown commit. */
-.branch-activity-outline__row--current {
-    box-shadow: inset 2px 0 0 var(--info);
+/* No arrow and no icon stand before the text. */
+.branch-activity-outline__commit {
+    padding-left: 0.375rem;
 }
 
-.branch-activity-outline__row--ahead {
-    color: var(--text-secondary);
-}
-
-.branch-activity-outline__toggle {
-    flex: 0 0 1rem;
+.branch-activity-outline__commit--ahead {
     color: var(--text-secondary);
 }
 
 .branch-activity-outline__new {
     background: var(--accent-blue);
     color: var(--text-primary);
+}
+
+/* The light sign of the map for what is not committed: a letter at a file, a number at a folder. */
+.branch-activity-uncommitted {
+    flex: 0 0 auto;
+    display: inline-block;
+    min-width: 1.1rem;
+    padding-inline: 0.25rem;
+    border-radius: 0.5rem;
+    background: var(--text-primary);
+    color: var(--bg-primary);
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 0.95rem;
+    text-align: center;
+}
+
+.branch-activity-uncommitted--unknown {
+    opacity: 0.5;
 }
 
 .branch-activity-outline__pages {
@@ -518,9 +529,20 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     color: var(--text-secondary);
 }
 
-/* "The same again" and "added and removed again" have no letter in Git and no color of a change. */
+/* "The same again" and "added and removed again" have no letter in Git and no color of a change; the A and the D of the second have theirs. */
 .branch-activity-letter--quiet {
     color: var(--text-secondary);
+}
+
+/* A+D in the column of one letter: 0.1rem wider on both sides than .git-changes-tree__status, and in the row as wide as that. */
+.branch-activity-letter--both {
+    width: 1.3rem;
+    margin-inline: -0.1rem;
+}
+
+.branch-activity-letter__plus {
+    margin-inline: 0.12em;
+    font-size: 0.8em;
 }
 
 /* The panel goes below the map when there is no room beside it. Measured in the view and in rem, as the panel is: a window with large text has less room. */

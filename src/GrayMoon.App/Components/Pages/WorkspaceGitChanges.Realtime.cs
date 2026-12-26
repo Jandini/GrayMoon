@@ -11,7 +11,7 @@ public sealed partial class WorkspaceGitChanges
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        CatchUp();
+        LeaveRemovedContext();
         await FollowShownViewAsync();
         await CompletePendingPaintAsync();
 

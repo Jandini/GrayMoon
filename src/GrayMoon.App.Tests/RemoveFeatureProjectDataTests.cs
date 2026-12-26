@@ -96,6 +96,8 @@ public sealed class RemoveFeatureProjectDataTests
 
         await AssertContextDataGoneAsync(readDb, removeFeatureContextId.Value);
         await AssertContextDataIntactAsync(readDb, keepFeatureContextId.Value, "keep");
+        // The Feature was paused until the end of the removal; the count of its pauses goes too.
+        Assert.Equal(0, ((GrayMoon.App.Services.GitChanges.WorkspaceGitChangesMonitoringPause)ctx.Resolve<GrayMoon.App.Services.GitChanges.IWorkspaceGitChangesMonitoringPause>()).KeptContexts);
 
         var workspaceContext = await readDb.WorkspaceFeatureContexts
             .AsNoTracking()

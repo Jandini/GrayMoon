@@ -148,6 +148,12 @@
         });
     }
 
+    /** Files are saved while the view moves: every two seconds, as often as the App shows it. */
+    function saves() {
+        var last = -Infinity;
+        return function (t, now) { if (t - last >= 2000) { last = t; activity.scene.touch(view.scene, now); } };
+    }
+
     async function settle(ms) { await drawAndWait(); await wait(ms === undefined ? 500 : ms); }
 
     // ---- the steps of the trace
@@ -168,7 +174,8 @@
         var rx = Math.min((b.right - b.left) / 3, innerWidth * 2 / DETAIL), ry = Math.min((b.bottom - b.top) / 3, innerHeight * 2 / DETAIL);
         var at = function (t) { view.camera = { cx: cx + Math.sin(t * 2 * Math.PI) * rx, cy: cy + Math.sin(t * 4 * Math.PI) * ry, k: DETAIL }; };
         at(0); await settle();
-        return { frames: await animate(5000, function (t) { at(t / 5000); }) };
+        var save = saves();
+        return { frames: await animate(5000, function (t, now) { at(t / 5000); save(t, now); }) };
     };
 
     steps.zoom = async function () {
@@ -179,7 +186,8 @@
             view.camera = { cx: target.cx + (wide.cx - target.cx) * s, cy: target.cy + (wide.cy - target.cy) * s, k: Math.exp(Math.log(target.k) + (Math.log(wide.k) - Math.log(target.k)) * s) };
         };
         at(0); await settle();
-        return { frames: await animate(8000, function (t) { at(t / 8000); }) };
+        var save = saves();
+        return { frames: await animate(8000, function (t, now) { at(t / 8000); save(t, now); }) };
     };
 
     steps.travel = async function () {
@@ -190,8 +198,10 @@
         }
         var from = repositoryView(far[0], 1.4), to = repositoryView(far[1], 1.4);
         view.camera = from; await settle();
+        var save = saves();
         return {
-            frames: await animate(5000, function (t) {
+            frames: await animate(5000, function (t, now) {
+                save(t, now);
                 view.camera = t < 2500 ? activity.camera.travel(from, to, t / 2200, innerWidth, innerHeight) : activity.camera.travel(to, from, (t - 2500) / 2200, innerWidth, innerHeight);
             })
         };

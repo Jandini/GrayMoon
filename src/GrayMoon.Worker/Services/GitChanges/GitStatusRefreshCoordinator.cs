@@ -21,8 +21,12 @@ public enum RepositoryRefreshState
 /// Per-repository debounce coordinator, backed by a global bounded semaphore shared across all
 /// repositories (<see cref="GitChangesOptions.MaxParallelRepositoryOperations"/>, default 8). A watcher
 /// event marks a repository dirty; after a debounce window, exactly one authoritative git status scan
-/// runs. A dirty event that arrives while a scan is already in flight is coalesced into a single
-/// follow-up scan - a repository never has more than one active and one pending refresh.
+/// runs. Events that keep coming extend the window only up to
+/// <see cref="GitChangesOptions.WatcherLongestWaitMilliseconds"/> after the first one no scan has seen. Events that
+/// arrive while a scan is in flight get one more scan after it, in a window of their own - a repository never has more
+/// than one active and one pending refresh. Events never start a scan sooner than one debounce window after the end of
+/// the scan before. After scans that failed that distance grows, until one succeeds or <see cref="MarkRecovered"/> says
+/// that the cause is gone.
 /// </summary>
 public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefreshSuppressor
 {
@@ -30,6 +34,7 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     private readonly GitChangesSnapshotCache _snapshotCache;
     private readonly GitChangesOptions _options;
     private readonly ILogger<GitStatusRefreshCoordinator> _logger;
+    private readonly TimeProvider _time;
     private readonly SemaphoreSlim _statusScanGate;
     private readonly ConcurrentDictionary<string, RepositoryRefreshTracker> _trackers = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
@@ -38,8 +43,10 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         IRepositoryGitChangesService gitChangesService,
         GitChangesSnapshotCache snapshotCache,
         IOptions<GitChangesOptions> options,
-        ILogger<GitStatusRefreshCoordinator> logger)
+        ILogger<GitStatusRefreshCoordinator> logger,
+        TimeProvider? timeProvider = null)
     {
+        _time = timeProvider ?? TimeProvider.System;
         _gitChangesService = gitChangesService;
         _snapshotCache = snapshotCache;
         _options = options.Value;
@@ -58,9 +65,24 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             return;
         }
 
-        var tracker = GetOrAddTracker(repoPath);
-        tracker.ScheduleDebouncedRefresh(_options.WatcherDebounceMilliseconds, () => _ = RunWatcherScanAsync(repoPath, tracker));
+        GetOrAddTracker(repoPath).ScheduleDebouncedRefresh();
     }
+
+    /// <summary>What can have made scans fail is gone: the folder is back, has another git folder or is watched again.
+    /// Forgets the failures and schedules a debounced scan.</summary>
+    public void MarkRecovered(string repoPath)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        GetOrAddTracker(repoPath).ScheduleAfterRecovery();
+    }
+
+    /// <summary>Tells how to ask whether somebody waits for the folder of a repository and calls
+    /// <see cref="MarkRecovered"/> when it is back. Until then a scan that did not find it is not tried again.</summary>
+    internal void FollowFolder(string repoPath, Func<bool> isAwaited) => GetOrAddTracker(repoPath).IsFolderAwaited = isAwaited;
 
     /// <summary>Immediate scan for manual refresh / on-demand status requests. Bypasses any pending debounce
     /// timer but still coalesces with a scan that is already in flight for the same repository.</summary>
@@ -85,6 +107,8 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     internal const string TooManyChangesErrorCode = "TooManyChanges";
+
+    private const string RepositoryNotFoundErrorCode = "RepositoryNotFound";
 
     private static GitChangeStatusResult PathUnderRemovalResult() => new()
     {
@@ -145,12 +169,11 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
 
         // One debounced scan, through the same path a watcher event takes, so a watcher event that lands just
         // after the last git process exits is absorbed into it instead of starting another.
-        var scheduled = end.Dirtied && !_disposed;
+        // What the operation did can have removed the cause of scans that failed before.
+        var scheduled = end.NeedsScan && !_disposed;
         if (scheduled)
         {
-            tracker.ScheduleDebouncedRefresh(
-                _options.WatcherDebounceMilliseconds,
-                () => _ = RunWatcherScanAsync(repoPath, tracker));
+            tracker.ScheduleAfterRecovery();
         }
 
         _logger.LogDebug(
@@ -200,7 +223,17 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     private RepositoryRefreshTracker GetOrAddTracker(string repoPath) =>
-        _trackers.GetOrAdd(GitChangesSnapshotCache.NormalizeKey(repoPath), _ => new RepositoryRefreshTracker());
+        _trackers.GetOrAdd(
+            GitChangesSnapshotCache.NormalizeKey(repoPath),
+            key => new RepositoryRefreshTracker(
+                _time,
+                TimeSpan.FromMilliseconds(_options.WatcherDebounceMilliseconds),
+                TimeSpan.FromMilliseconds(Math.Max(_options.WatcherDebounceMilliseconds, _options.WatcherLongestWaitMilliseconds)),
+                owner => _ = RunWatcherScanAsync(repoPath, owner)));
+
+    /// <summary>Success, or an expected outcome that another try cannot change, is no failure.</summary>
+    private static ScanOutcome OutcomeOf(GitChangeStatusResult result) =>
+        result.Success || result.ErrorCode is "PathUnderRemoval" or TooManyChangesErrorCode ? ScanOutcome.Answered : ScanOutcome.Failed;
 
     private async Task RunWatcherScanAsync(string repoPath, RepositoryRefreshTracker tracker)
     {
@@ -208,11 +241,16 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         var failure = default(string);
         try
         {
-            var result = await RunScanAsync(repoPath, tracker, cts.Token);
-            if (result.Success || result.ErrorCode is "PathUnderRemoval" or "RepositoryDisposed" or TooManyChangesErrorCode)
+            // The tracker is in the Refreshing state already: its timer put it there.
+            var result = await ExecuteScanLoopAsync(repoPath, tracker, cts.Token, includeLineStats: false, isCallersScan: false);
+            if (OutcomeOf(result) != ScanOutcome.Failed)
             {
-                // Success, or an expected outcome that a retry cannot change.
-                tracker.ResetScanFailures();
+                return;
+            }
+
+            if (result.ErrorCode == RepositoryNotFoundErrorCode && tracker.IsFolderAwaited?.Invoke() == true)
+            {
+                _logger.LogInformation("[GCDiag] {RepoPath} is gone; it is scanned again when it is back", repoPath);
                 return;
             }
 
@@ -232,27 +270,29 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     // A failed watcher-driven scan would otherwise leave the persisted view stale until the next event or App scan.
-    // The retry goes through the tracker's debounce, so new events, suppression and disposal behave as for any scan.
+    // The retry goes through the tracker's timer, so new events, suppression and disposal behave as for any scan.
     private void ScheduleScanRetry(string repoPath, RepositoryRefreshTracker tracker, string? failure)
     {
         var delays = _options.WatcherScanRetryDelaysSeconds ?? [];
-        var attempt = tracker.RecordScanFailure();
-        if (_disposed || attempt > delays.Length)
+        var (next, retry) = tracker.ScheduleRetry(delays);
+        switch (next)
         {
-            tracker.ResetScanFailures();
-            _logger.LogWarning(
-                "[GCDiag] Watcher-driven git status scan for {RepoPath} failed {Attempts} time(s) ({Failure}); giving up until the next event or App scan",
-                repoPath, attempt, failure);
-            return;
+            case AfterFailure.Retry:
+                _logger.LogWarning(
+                    "[GCDiag] Watcher-driven git status scan for {RepoPath} failed ({Failure}); retry {Attempt}/{Max} in {DelaySeconds}s",
+                    repoPath, failure, retry, delays.Length, Math.Max(1, delays[retry - 1]));
+                break;
+            case AfterFailure.GiveUp:
+                _logger.LogWarning(
+                    "[GCDiag] Watcher-driven git status scan for {RepoPath} failed ({Failure}) after {Attempts} retries; giving up until the next event or App scan",
+                    repoPath, failure, retry);
+                break;
+            default:
+                _logger.LogWarning(
+                    "[GCDiag] Watcher-driven git status scan for {RepoPath} failed ({Failure}); another scan is on its way", repoPath, failure);
+                break;
         }
-
-        var delaySeconds = Math.Max(1, delays[attempt - 1]);
-        _logger.LogWarning(
-            "[GCDiag] Watcher-driven git status scan for {RepoPath} failed ({Failure}); retry {Attempt}/{Max} in {DelaySeconds}s",
-            repoPath, failure, attempt, delays.Length, delaySeconds);
-        tracker.ScheduleDebouncedRefresh(delaySeconds * 1000, () => _ = RunWatcherScanAsync(repoPath, tracker));
     }
-
 
     private async Task<GitChangeStatusResult> RunScanAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats = false)
     {
@@ -267,16 +307,17 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             return new GitChangeStatusResult { Success = false, ErrorCode = "RepositoryDisposed", ErrorMessage = "Repository is no longer being monitored." };
         }
 
-        return await ExecuteScanLoopAsync(repoPath, tracker, cancellationToken, includeLineStats);
+        return await ExecuteScanLoopAsync(repoPath, tracker, cancellationToken, includeLineStats, isCallersScan: true);
     }
 
     /// <summary>
-    /// Runs the scan, then loops for as many immediate follow-ups as <see cref="RepositoryRefreshTracker.EndRefresh"/>
-    /// reports pending. A follow-up must not go back through <see cref="RepositoryRefreshTracker.TryBeginRefresh"/> -
+    /// Runs the scan, then one immediate follow-up for each round of callers <see cref="RepositoryRefreshTracker.EndRefresh"/>
+    /// reports waiting. Events that arrived during the scan get a scheduled one instead: with something writing all the
+    /// time, an immediate one would follow every scan. A follow-up must not go back through <see cref="RepositoryRefreshTracker.TryBeginRefresh"/> -
     /// the tracker is already in the Refreshing state at that point, so a re-check would mistake the
     /// follow-up for a duplicate concurrent caller and coalesce it into a no-op instead of running it.
     /// </summary>
-    private async Task<GitChangeStatusResult> ExecuteScanLoopAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats)
+    private async Task<GitChangeStatusResult> ExecuteScanLoopAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats, bool isCallersScan)
     {
         try
         {
@@ -286,6 +327,7 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
                 await _statusScanGate.WaitAsync(cancellationToken);
                 try
                 {
+                    tracker.NoteScanStarted();
                     var version = _snapshotCache.NextVersion(repoPath);
                     result = await GetStatusGuardedAsync(repoPath, version, cancellationToken, includeLineStats);
                     if (result.ErrorCode == "PathUnderRemoval")
@@ -307,7 +349,7 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
                     _statusScanGate.Release();
                 }
 
-                var runFollowUp = tracker.EndRefresh(result, out var completionToSignal);
+                var runFollowUp = tracker.EndRefresh(OutcomeOf(result), out var completionToSignal);
                 completionToSignal?.TrySetResult(result);
 
                 if (!runFollowUp)
@@ -318,32 +360,72 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
 
             return result;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Cancel/exception before EndRefresh used to leave the tracker stuck in Refreshing forever;
             // coalesced waiters then hung until process restart. Always reset and unblock them.
-            var scheduleFollowUp = tracker.AbortRefresh(out var completionToSignal);
+            // A caller that no longer wants the answer says nothing about the repository; the time limit of an own scan does.
+            var outcome = isCallersScan && ex is OperationCanceledException ? ScanOutcome.Abandoned : ScanOutcome.Failed;
+            tracker.AbortRefresh(outcome, out var completionToSignal);
             completionToSignal?.TrySetCanceled();
-            if (scheduleFollowUp && !_disposed)
-            {
-                tracker.ScheduleDebouncedRefresh(
-                    _options.WatcherDebounceMilliseconds,
-                    () => _ = RunWatcherScanAsync(repoPath, tracker));
-            }
-
             throw;
         }
     }
 }
 
+/// <summary>What the end of a scan says about the next one.</summary>
+internal enum ScanOutcome
+{
+    /// <summary>The repository answered, and failures before it are over.</summary>
+    Answered,
+
+    Failed,
+
+    /// <summary>Nobody waited for the answer; what was known before still holds.</summary>
+    Abandoned,
+}
+
+/// <summary>What follows a scan that failed.</summary>
+internal enum AfterFailure
+{
+    Retry,
+
+    /// <summary>Events or a caller have a scan scheduled or running already.</summary>
+    AnotherScan,
+
+    GiveUp,
+}
+
 /// <summary>Per-repository refresh state machine with a single debounce timer and at-most-one-pending coalescing.</summary>
-internal sealed class RepositoryRefreshTracker : IDisposable
+/// <param name="startScan">Runs the scheduled scan; called on a timer thread, outside the lock, in the Refreshing state.
+/// It must end with <see cref="EndRefresh"/> or <see cref="AbortRefresh"/>.</param>
+internal sealed class RepositoryRefreshTracker(
+    TimeProvider time, TimeSpan debounce, TimeSpan longestWait, Action<RepositoryRefreshTracker> startScan) : IDisposable
 {
     private readonly object _gate = new();
     private RepositoryRefreshState _state = RepositoryRefreshState.Clean;
-    private Timer? _debounceTimer;
-    private Action? _onDebounceElapsed;
-    private int _debounceGeneration;
+    private ITimer? _debounceTimer;
+
+    // Events start no scan before this time: the distance to the end of the last one.
+    private long? _earliestScanAt;
+
+    private static readonly TimeSpan LongestDistanceAfterFailures = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LongestDistanceAfterSlowFailure = TimeSpan.FromSeconds(30);
+
+    // Failures in a row, how long the last of them took, and the retries since the last scan that an event started.
+    private int _failures;
+    private TimeSpan _failedScanTook;
+    private int _retries;
+    private long? _scanStartedAt;
+
+    // The cause of failures went while a scan was running: that scan can still have met it.
+    private bool _hasRecoveredDuringScan;
+
+    // The scan that runs took the place of a scheduled one. Until a scan answers, that change or retry still waits.
+    private bool _hasTakenOver;
+
+    // When the first event came that no scan has seen; null when there is none.
+    private long? _firstUnseenEventAt;
     private TaskCompletionSource<GitChangeStatusResult>? _pendingCompletion;
 
     // Sync suppression: open scopes, whether a watcher event was swallowed while any were open, and per-episode
@@ -354,25 +436,18 @@ internal sealed class RepositoryRefreshTracker : IDisposable
     private int _manualBypasses;
     private long _suppressionStartedAt;
 
+    /// <summary>Whether somebody waits for the folder and reports its return; null when nobody does.</summary>
+    public Func<bool>? IsFolderAwaited { get; set; }
+
     /// <summary>What closing a suppression scope left behind. Counters are meaningful only when <see cref="Released"/>.</summary>
-    public readonly record struct SuppressionEnd(bool Released, bool Dirtied, int Coalesced, int ManualBypasses, long StartedAt);
+    public readonly record struct SuppressionEnd(bool Released, bool NeedsScan, int Coalesced, int ManualBypasses, long StartedAt);
 
-    private int _scanFailures;
-
-    /// <summary>Counts a failed watcher-driven scan and returns the number of consecutive failures so far.</summary>
-    public int RecordScanFailure()
+    /// <summary>The scan has its place among the parallel ones and begins. The wait for it is no slowness of the repository.</summary>
+    public void NoteScanStarted()
     {
         lock (_gate)
         {
-            return ++_scanFailures;
-        }
-    }
-
-    public void ResetScanFailures()
-    {
-        lock (_gate)
-        {
-            _scanFailures = 0;
+            _scanStartedAt = time.GetTimestamp();
         }
     }
 
@@ -399,8 +474,10 @@ internal sealed class RepositoryRefreshTracker : IDisposable
                 return default;
             }
 
-            var end = new SuppressionEnd(true, _dirtiedWhileSuppressed, _coalescedEvents, _manualBypasses, _suppressionStartedAt);
+            var end = new SuppressionEnd(true, _dirtiedWhileSuppressed || _failures > 0, _coalescedEvents, _manualBypasses, _suppressionStartedAt);
             _dirtiedWhileSuppressed = false;
+            // The window starts now: what the scope wrote until its end belongs to one scan.
+            _firstUnseenEventAt = null;
             return end;
         }
     }
@@ -422,62 +499,153 @@ internal sealed class RepositoryRefreshTracker : IDisposable
         get { lock (_gate) { return _state; } }
     }
 
-    public void ScheduleDebouncedRefresh(int debounceMilliseconds, Action onDebounceElapsed)
+    /// <summary>Records an event and schedules the scan for it.</summary>
+    public void ScheduleDebouncedRefresh()
     {
         lock (_gate)
         {
-            // A Sync is rewriting this repository's .git metadata: remember that something changed and let the
-            // end of the scope schedule the one refresh, rather than scanning (or queueing a follow-up) per event.
-            if (_suppressionCount > 0 && _state != RepositoryRefreshState.Disposed)
+            ScheduleDebouncedRefresh_NoLock();
+        }
+    }
+
+    /// <summary>Forgets the failures: their cause is gone. The scan comes one window from now.</summary>
+    public void ScheduleAfterRecovery()
+    {
+        lock (_gate)
+        {
+            _retries = 0;
+            _earliestScanAt = null;
+            // The window starts now, except when nothing had failed: then the events before are due at their longest wait.
+            if (_failures > 0)
+            {
+                _firstUnseenEventAt = null;
+            }
+
+            _failures = 0;
+            _hasRecoveredDuringScan = true;
+            ScheduleDebouncedRefresh_NoLock();
+        }
+    }
+
+    /// <summary>
+    /// Schedules another try of a failed scan when no event has scheduled one. Events that come before it replace it.
+    /// Returns what follows, and which retry it is.
+    /// </summary>
+    public (AfterFailure Next, int Retry) ScheduleRetry(int[] delaysSeconds)
+    {
+        lock (_gate)
+        {
+            if (_state != RepositoryRefreshState.Clean)
+            {
+                return (AfterFailure.AnotherScan, _retries);
+            }
+
+            if (_retries >= delaysSeconds.Length)
+            {
+                return (AfterFailure.GiveUp, _retries);
+            }
+
+            if (_suppressionCount > 0)
             {
                 _dirtiedWhileSuppressed = true;
                 _coalescedEvents++;
-                return;
-            }
-
-            switch (_state)
-            {
-                case RepositoryRefreshState.Disposed:
-                    return;
-                case RepositoryRefreshState.Refreshing:
-                    _state = RepositoryRefreshState.RefreshingAndDirty;
-                    return;
-                case RepositoryRefreshState.RefreshingAndDirty:
-                    // Follow-up scan already pending; nothing new to do.
-                    return;
-                case RepositoryRefreshState.Dirty:
-                    // Reset the same timer so the scan runs after the last event, not the first.
-                    // Disposing and replacing the timer drops the callback on a busy thread pool
-                    // (CI never observes a scan) and can also let a slow burst start a second scan.
-                    ArmDebounce_NoLock(debounceMilliseconds, onDebounceElapsed);
-                    return;
+                return (AfterFailure.AnotherScan, _retries);
             }
 
             _state = RepositoryRefreshState.Dirty;
-            ArmDebounce_NoLock(debounceMilliseconds, onDebounceElapsed);
+            SetTimer_NoLock(TimeSpan.FromSeconds(Math.Max(1, delaysSeconds[_retries])));
+            return (AfterFailure.Retry, ++_retries);
         }
     }
 
     /// <summary>Caller holds <see cref="_gate"/>.</summary>
-    private void ArmDebounce_NoLock(int debounceMilliseconds, Action onDebounceElapsed)
+    private void ScheduleDebouncedRefresh_NoLock()
     {
-        _onDebounceElapsed = onDebounceElapsed;
-        _debounceGeneration++;
+        // A Sync is rewriting this repository's .git metadata: remember that something changed and let the
+        // end of the scope schedule the one refresh, rather than scanning (or queueing a follow-up) per event.
+        if (_suppressionCount > 0 && _state != RepositoryRefreshState.Disposed)
+        {
+            _dirtiedWhileSuppressed = true;
+            _coalescedEvents++;
+            return;
+        }
+
+        if (_state == RepositoryRefreshState.Disposed)
+        {
+            return;
+        }
+
+        _firstUnseenEventAt ??= time.GetTimestamp();
+        if (_state is RepositoryRefreshState.Refreshing or RepositoryRefreshState.RefreshingAndDirty)
+        {
+            // The end of the scan schedules the next one.
+            _state = RepositoryRefreshState.RefreshingAndDirty;
+            return;
+        }
+
+        // Dirty already: reset the same timer so the scan runs after the last event, not the first, but not later than
+        // the longest wait. Disposing and replacing the timer drops the callback on a busy thread pool
+        // (CI never observes a scan) and can also let a slow burst start a second scan.
+        _state = RepositoryRefreshState.Dirty;
+        var left = longestWait - time.GetElapsedTime(_firstUnseenEventAt.Value);
+        Arm_NoLock(left < debounce ? left : debounce);
+    }
+
+    /// <summary>The time that is <paramref name="delay"/> from now, as a timestamp.</summary>
+    private long After_NoLock(TimeSpan delay) => time.GetTimestamp() + (long)(delay.TotalSeconds * time.TimestampFrequency);
+
+    /// <summary>How long events have to wait at least; zero when they need not. Caller holds <see cref="_gate"/>.</summary>
+    private TimeSpan UntilEarliestScan_NoLock()
+    {
+        var wait = _earliestScanAt is { } earliest ? time.GetElapsedTime(time.GetTimestamp(), earliest) : TimeSpan.Zero;
+        return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+    }
+
+    /// <summary>The distance from the end of a scan to the next one that an event starts. Caller holds <see cref="_gate"/>.</summary>
+    private TimeSpan DistanceToNextScan_NoLock()
+    {
+        if (_failures == 0)
+        {
+            return debounce;
+        }
+
+        var growing = TimeSpan.FromSeconds(1 << Math.Min(_failures - 1, 4));
+        growing = growing < LongestDistanceAfterFailures ? growing : LongestDistanceAfterFailures;
+        var took = _failedScanTook < LongestDistanceAfterSlowFailure ? _failedScanTook : LongestDistanceAfterSlowFailure;
+        var distance = growing > took ? growing : took;
+        return distance > debounce ? distance : debounce;
+    }
+
+    /// <summary>Sets the timer for events, not earlier than <see cref="_earliestScanAt"/>. Caller holds <see cref="_gate"/>.</summary>
+    private void Arm_NoLock(TimeSpan delay)
+    {
+        var wait = UntilEarliestScan_NoLock();
+        if (wait > delay)
+        {
+            delay = wait;
+        }
+
+        SetTimer_NoLock(delay);
+    }
+
+    /// <summary>Caller holds <see cref="_gate"/>.</summary>
+    private void SetTimer_NoLock(TimeSpan delay)
+    {
         // Created disarmed so it cannot fire before this field assignment, then armed with Change.
-        _debounceTimer ??= new Timer(
+        _debounceTimer ??= time.CreateTimer(
             static state => ((RepositoryRefreshTracker)state!).OnDebounceTimer(),
             this,
-            Timeout.Infinite,
-            Timeout.Infinite);
-        _debounceTimer.Change(debounceMilliseconds, Timeout.Infinite);
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+        // A timer counts whole milliseconds and drops the rest: rounded up, it does not come too early.
+        _debounceTimer.Change(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
     }
 
     private void OnDebounceTimer()
     {
-        Action? callback;
-        var generation = 0;
         lock (_gate)
         {
+            // Also the second callback of a timer that was set again while its first one was on the way.
             if (_state != RepositoryRefreshState.Dirty)
             {
                 return;
@@ -492,35 +660,37 @@ internal sealed class RepositoryRefreshTracker : IDisposable
                 return;
             }
 
-            generation = _debounceGeneration;
-            callback = _onDebounceElapsed;
-        }
-
-        // A MarkDirty that reset the window can land between the check above and the scan.
-        // Starting that scan would be the burst's first event, and the later events would queue a follow-up.
-        lock (_gate)
-        {
-            if (_suppressionCount > 0 && _state == RepositoryRefreshState.Dirty)
+            // Without an event this is a retry, which has a delay of its own.
+            if (_firstUnseenEventAt is not null)
             {
-                _dirtiedWhileSuppressed = true;
-                _coalescedEvents++;
-                return;
+                // A callback that was on the way when the timer was set again comes too early.
+                if (UntilEarliestScan_NoLock() > TimeSpan.Zero)
+                {
+                    Arm_NoLock(TimeSpan.Zero);
+                    return;
+                }
+
+                // When this scan fails, the change is as unseen as the first one: it gets all retries.
+                _retries = 0;
             }
 
-            if (_state != RepositoryRefreshState.Dirty || generation != _debounceGeneration)
-            {
-                return;
-            }
+            // In the same lock as the check, so nothing gets between the decision and the scan.
+            BeginRefresh_NoLock();
         }
 
-        callback?.Invoke();
+        startScan(this);
     }
 
     /// <summary>Caller holds <see cref="_gate"/>.</summary>
-    private void DisarmDebounce_NoLock()
+    private void BeginRefresh_NoLock()
     {
-        _debounceGeneration++;
-        _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _debounceTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _firstUnseenEventAt = null;
+        _earliestScanAt = null;
+        _scanStartedAt = null;
+        _hasRecoveredDuringScan = false;
+        _hasTakenOver = false;
+        _state = RepositoryRefreshState.Refreshing;
     }
 
     /// <summary>Attempts to move into Refreshing. Returns false when a scan is already in flight; in that case
@@ -543,59 +713,78 @@ internal sealed class RepositoryRefreshTracker : IDisposable
                 return false;
             }
 
-            DisarmDebounce_NoLock();
-            _state = RepositoryRefreshState.Refreshing;
+            var isScheduled = _state == RepositoryRefreshState.Dirty;
+            BeginRefresh_NoLock();
+            _hasTakenOver = isScheduled;
             coalescedTask = null;
             return true;
         }
     }
 
-    /// <summary>Ends the current scan. Returns true when a follow-up scan must run immediately because a dirty
-    /// event arrived while this scan was in flight. A coalesced caller's completion is carried forward to the
+    /// <summary>Ends the current scan. Returns true when a follow-up scan must run immediately because a caller
+    /// arrived while this scan was in flight; events that arrived get their scan scheduled here. A coalesced caller's completion is carried forward to the
     /// follow-up scan rather than resolved with this scan's (pre-follow-up) result, so it always reflects state
     /// at or after the moment it started waiting.</summary>
-    public bool EndRefresh(GitChangeStatusResult result, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
+    public bool EndRefresh(ScanOutcome outcome, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
     {
         lock (_gate)
         {
-            if (_state == RepositoryRefreshState.RefreshingAndDirty)
+            if (_state == RepositoryRefreshState.RefreshingAndDirty && _pendingCompletion is not null)
             {
+                // The follow-up takes over what came during this scan, and what this one did not answer.
+                _hasTakenOver = _firstUnseenEventAt is not null || (_hasTakenOver && outcome != ScanOutcome.Answered);
+                _firstUnseenEventAt = null;
+                _hasRecoveredDuringScan = false;
                 _state = RepositoryRefreshState.Refreshing;
                 completionToSignal = null;
                 return true;
             }
 
-            completionToSignal = _pendingCompletion;
-            _pendingCompletion = null;
-
-            if (_state != RepositoryRefreshState.Disposed)
-            {
-                _state = RepositoryRefreshState.Clean;
-            }
-
+            FinishRefresh_NoLock(outcome, out completionToSignal);
             return false;
         }
     }
 
+    /// <summary>The scan is over. Events that arrived during it get theirs, at the distance that its outcome asks for. Caller holds <see cref="_gate"/>.</summary>
+    private void FinishRefresh_NoLock(ScanOutcome outcome, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
+    {
+        completionToSignal = _pendingCompletion;
+        _pendingCompletion = null;
+        if (_state == RepositoryRefreshState.Disposed)
+        {
+            return;
+        }
+
+        if (outcome == ScanOutcome.Answered)
+        {
+            _failures = 0;
+            _retries = 0;
+        }
+        else if (outcome == ScanOutcome.Failed && !_hasRecoveredDuringScan)
+        {
+            _failures++;
+            _failedScanTook = _scanStartedAt is { } start ? time.GetElapsedTime(start) : TimeSpan.Zero;
+        }
+
+        var isDirty = _state == RepositoryRefreshState.RefreshingAndDirty || (_hasTakenOver && outcome != ScanOutcome.Answered);
+        _hasTakenOver = false;
+        _state = RepositoryRefreshState.Clean;
+        _earliestScanAt = After_NoLock(DistanceToNextScan_NoLock());
+        if (isDirty)
+        {
+            ScheduleDebouncedRefresh_NoLock();
+        }
+    }
+
     /// <summary>
-    /// Resets after cancel/exception mid-scan. Completes any coalesced waiters so they do not hang, and
-    /// returns true when a dirty event arrived during the aborted scan (caller should schedule one
-    /// debounced follow-up rather than leaving changes unseen).
+    /// Resets after cancel/exception mid-scan. The caller completes any coalesced waiters so they do not hang. A dirty
+    /// event that arrived during the aborted scan gets its scan scheduled here, so its change does not stay unseen.
     /// </summary>
-    public bool AbortRefresh(out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
+    public void AbortRefresh(ScanOutcome outcome, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
     {
         lock (_gate)
         {
-            var wasDirty = _state == RepositoryRefreshState.RefreshingAndDirty;
-            completionToSignal = _pendingCompletion;
-            _pendingCompletion = null;
-
-            if (_state != RepositoryRefreshState.Disposed)
-            {
-                _state = RepositoryRefreshState.Clean;
-            }
-
-            return wasDirty;
+            FinishRefresh_NoLock(outcome, out completionToSignal);
         }
     }
 

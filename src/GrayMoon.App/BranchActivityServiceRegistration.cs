@@ -22,6 +22,7 @@ public static class BranchActivityServiceRegistration
         services.AddSingleton<IBranchHistoryCache, BranchHistoryCache>();
         services.AddScoped<ICodeSymbolWorkerClient, CodeSymbolWorkerClient>();
         services.AddSingleton<BranchActivityProjectionStore>();
+        services.AddScoped<PendingFilesReader>();
         services.AddScoped<RevisionTreeWorkerClient>();
         services.AddScoped<IWorkspaceBranchActivityQueries, WorkspaceBranchActivityQueries>();
         services.AddScoped<IWorkspaceBranchActivityOperations, WorkspaceBranchActivityOperations>();
@@ -29,6 +30,7 @@ public static class BranchActivityServiceRegistration
         services.AddSingleton<RevisionComparisonCache>();
         services.AddScoped<GitRevisionWorkerClient>();
         services.AddScoped<IHistoricalChangesReadService, HistoricalChangesReadService>();
+        services.AddScoped<IUncommittedChangesReadService, UncommittedChangesReadService>();
         services.AddScoped<HistoricalMarkdownRenderer>();
         return services;
     }

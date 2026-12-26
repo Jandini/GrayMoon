@@ -35,7 +35,8 @@ public sealed record GitChangeStatusResult
     public GitChangeSnapshot? Snapshot { get; init; }
 }
 
-public sealed record GitDiffRequest(string? Path, GitDiffComparison Comparison);
+/// <param name="OriginalPath">Only for <see cref="GitDiffComparison.WorkingTree"/>: where the last commit has the file, when it was renamed or copied.</param>
+public sealed record GitDiffRequest(string? Path, GitDiffComparison Comparison, string? OriginalPath = null);
 
 public sealed record GitStageOperationRequest(GitChangeOperationScope Scope, IReadOnlyList<string> Paths);
 

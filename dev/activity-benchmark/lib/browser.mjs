@@ -49,8 +49,8 @@ export { processes };
 /** Processor seconds of this browser and of this program. */
 export const ownTime = async browser => (await processes(browser)).reduce((s, p) => s + p.cpuTime, 0) + (process.cpuUsage().user + process.cpuUsage().system) / 1e6;
 
-/** `headless`: without a window, on the same graphics card. startUrl must be a http page: for about:blank Edge ignores --app and opens its news page instead, which works in the background. */
-export async function startBrowser({ executable, profile, startUrl, scale, uncapped, width, height, headless = false }) {
+/** `headless`: without a window, on the same graphics card; `software`: without the graphics card, never for a measurement. startUrl must be a http page: for about:blank Edge ignores --app and opens its news page instead, which works in the background. */
+export async function startBrowser({ executable, profile, startUrl, scale, uncapped, width, height, headless = false, software = false }) {
     if (existsSync(profile)) throw new Error('The profile folder exists already: ' + profile);
     mkdirSync(profile, { recursive: true });
     const flags = [
@@ -63,6 +63,7 @@ export async function startBrowser({ executable, profile, startUrl, scale, uncap
     ];
     if (uncapped) flags.push('--disable-frame-rate-limit', '--disable-gpu-vsync');
     if (headless) flags.push('--headless=new');
+    if (software) flags.push('--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
     const child = spawn(executable, [...flags, '--app=' + startUrl], { stdio: 'ignore', windowsHide: false });
     const exited = new Promise(resolve => child.once('exit', resolve));
     let connection = null;

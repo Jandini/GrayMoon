@@ -63,7 +63,7 @@ public sealed class HistoricalChangesViewTests
         // The letters are in the header of the page.
         Assert.Equal("This commit Branch to here 3 files Back", HeadOf(html));
         Assert.Matches("title=\"What the commit changed\"[^>]*aria-pressed=\"true\"|aria-pressed=\"true\"[^>]*title=\"What the commit changed\"", html);
-        Assert.Matches("<button[^>]*title=\"Back to Branch Activity\" aria-label=\"Back to Branch Activity\"", html);
+        Assert.Matches("<button[^>]*title=\"Back \\(Esc\\)\" aria-label=\"Back to Branch Activity\" aria-keyshortcuts=\"Escape\"", html);
 
         // A search shows some of them, and the line says so.
         await rig.ChangeAsync(moment, filter: "new.cs").WaitAsync(Limit);
@@ -370,6 +370,26 @@ public sealed class HistoricalChangesViewTests
         Assert.Equal($"The file is not in commit {Commit[..7]}: later.md", rig.Toasts.Message);
         Assert.Single(rig.Js.Documents);
         Assert.Equal("x.md", rig.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>The search hides the open file. The steps go on from its place among all files.</summary>
+    [Theory]
+    [InlineData("src/b.cs", "a.cs or index", +1, "index.html")]
+    [InlineData("src/b.cs", "a.cs or index", -1, "src/a.cs")]
+    [InlineData("src/a.cs", "b.cs or index", +1, "src/b.cs")]
+    [InlineData("index.html", "src", -1, "src/b.cs")]
+    [InlineData("src/b.cs", "a.cs", +1, "src/b.cs")] // none is shown after it
+    public async Task Next_and_previous_file_go_on_from_a_file_that_the_search_hides(string open, string search, int direction, string expected)
+    {
+        await using var rig = new ViewRig(TwoFiles());
+        var file = new HistoricalFileKey(open == "index.html" ? WebId : ApiId, open);
+        await rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, file).WaitAsync(Limit);
+        await rig.ChangeAsync(Moment(), HistoricalComparison.BranchToHere, file, search).WaitAsync(Limit);
+        Assert.DoesNotContain(rig.Tree.Rows, r => r.FilePath == open);
+
+        await rig.DoAsync(v => direction > 0 ? v.GoToNextChangeAsync() : v.GoToPreviousChangeAsync()).WaitAsync(Limit);
+
+        Assert.Equal(expected, rig.Tree.SelectedRow?.FilePath);
     }
 
     [Fact]

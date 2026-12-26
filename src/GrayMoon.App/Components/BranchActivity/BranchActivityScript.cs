@@ -65,6 +65,10 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
     public Task<BranchActivityPart<BranchActivityFile>> FilesAsync(int repositoryId, string sha, int offset, int count) =>
         AskAsync(BranchActivityPart<BranchActivityFile>.Empty, "files", repositoryId, sha, offset, count);
 
+    /// <summary>The files that are not committed, by path: of a repository or of all with 0, and only those below <paramref name="folder"/> when it is not empty.</summary>
+    public Task<BranchActivityPart<BranchActivityUncommittedFile>> UncommittedAsync(int repositoryId, string folder, int offset, int count) =>
+        AskAsync(BranchActivityPart<BranchActivityUncommittedFile>.Empty, "uncommitted", repositoryId, offset, count, folder);
+
     public Task<BranchActivitySideCommits> SideCommitsAsync(int repositoryId, string sha, bool more) =>
         AskAsync(new BranchActivitySideCommits(null, false, []), "sideCommits", repositoryId, sha, more);
 

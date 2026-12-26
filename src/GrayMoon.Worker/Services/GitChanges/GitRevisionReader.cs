@@ -15,14 +15,14 @@ public sealed class GitRevisionReader(
     GitProcessRunner runner, BranchRangeResolver ranges, IRepositoryAccess access, TimeProvider? timeProvider = null) : IGitRevisionReader
 {
     /// <summary>The largest file whose text is shown, the same as for a diff of the working tree.</summary>
-    private const int SoftSizeLimitBytes = 5 * 1024 * 1024;
+    internal const int SoftSizeLimitBytes = 5 * 1024 * 1024;
 
     /// <summary>
     /// The most text of both sides together, as JSON. The hub refuses a message over 10 MiB and closes the connection.
     /// </summary>
-    private const int MaxDiffJsonBytes = 8 * 1024 * 1024;
+    internal const int MaxDiffJsonBytes = 8 * 1024 * 1024;
 
-    private const string LfsPointerPrefix = "version https://git-lfs.github.com/spec/";
+    internal const string LfsPointerPrefix = "version https://git-lfs.github.com/spec/";
 
     /// <summary>
     /// A partial clone lacks contents that rename detection wants, and Git would fetch them from the remote. A read stays
@@ -331,11 +331,11 @@ public sealed class GitRevisionReader(
     }
 
     /// <summary>What the commit has at a path, unless that is a folder.</summary>
-    private static TreeEntry? FindFile(Commit commit, string path) =>
+    internal static TreeEntry? FindFile(Commit commit, string path) =>
         commit.Tree[path] is { } entry && entry.TargetType != TreeEntryTargetType.Tree ? entry : null;
 
     /// <summary>The content of a file or of a symbolic link; null for a submodule, which has none in this repository.</summary>
-    private static Blob? BlobOf(Repository repository, TreeEntry? entry) => entry switch
+    internal static Blob? BlobOf(Repository repository, TreeEntry? entry) => entry switch
     {
         null or { TargetType: TreeEntryTargetType.GitLink } => null,
         _ => repository.Lookup<Blob>(entry.Target.Id) ?? throw new GitRevisionReadException("The content of the file is not in this repository."),
@@ -349,14 +349,18 @@ public sealed class GitRevisionReader(
         return buffer.ToArray();
     }
 
-    private static (GitDiffContentState State, string Text) ReadSide(TreeEntry? entry, Blob? blob)
+    internal static (GitDiffContentState State, string Text) ReadSide(TreeEntry? entry, Blob? blob)
     {
         if (entry is null)
             return (GitDiffContentState.Normal, string.Empty);
         if (blob is null)
             return (GitDiffContentState.Normal, $"Subproject commit {entry.Target.Sha}\n");
 
-        var bytes = ReadBytes(blob);
+        return TextOf(ReadBytes(blob));
+    }
+
+    internal static (GitDiffContentState State, string Text) TextOf(byte[] bytes)
+    {
         if (TextFileGuard.LooksBinary(bytes))
             return (GitDiffContentState.Binary, string.Empty);
 
@@ -386,7 +390,7 @@ public sealed class GitRevisionReader(
         return kinds.Contains(GitTreeEntryKind.Symlink) ? "A symbolic link. The text is the path it points to." : null;
     }
 
-    private static GitTreeEntryKind KindOf(TreeEntry entry) => entry.TargetType switch
+    internal static GitTreeEntryKind KindOf(TreeEntry entry) => entry.TargetType switch
     {
         TreeEntryTargetType.Tree => GitTreeEntryKind.Folder,
         TreeEntryTargetType.GitLink => GitTreeEntryKind.Submodule,
@@ -408,7 +412,7 @@ public sealed class GitRevisionReader(
     /// The path is checked, but the text that is looked up is the one from the request: a Git path may start or end with
     /// a space, which the validator's normalized form drops.
     /// </summary>
-    private static void RequirePath(string repoPath, string path)
+    internal static void RequirePath(string repoPath, string path)
     {
         if (path.Contains('\0'))
             throw new GitRevisionReadException("The path is not valid.");
@@ -449,7 +453,7 @@ public sealed class GitRevisionReader(
     private static long JsonSizeOf(GitRevisionFileChange file) => 300 + JsonSizeOf(file.Path) + JsonSizeOf(file.OriginalPath);
 
     /// <summary>The most bytes a text can take as JSON: a character outside plain ASCII may be written as six.</summary>
-    private static long JsonSizeOf(string? text)
+    internal static long JsonSizeOf(string? text)
     {
         if (text is null)
             return 0;

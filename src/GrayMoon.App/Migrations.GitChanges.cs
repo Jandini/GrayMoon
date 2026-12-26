@@ -57,4 +57,28 @@ public static partial class Migrations
 
         logger?.LogDebug("Git Changes content digest columns are present.");
     }
+
+    /// <summary>
+    /// The stamp of a changed file, and since which scan a repository has its list. Strict step 39. Idempotent. The stamps come with
+    /// the next scan. The list of a repository that was scanned before counts as new at its last scan, so no reader meets a null there.
+    /// </summary>
+    public static async Task MigrateGitChangesFileStampsAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextChangeEntries"))
+            return;
+
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceGitContextChangeEntries", "FileWriteTicks");
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceGitContextChangeEntries", "FileLength");
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "ContentVersion");
+        await ExecuteNonQueryAsync(conn, """
+            UPDATE "WorkspaceGitContextRepositoryStatuses" SET "ContentVersion" = "SnapshotVersion"
+            WHERE "ContentVersion" IS NULL AND "SnapshotVersion" > 0;
+            """);
+
+        logger?.LogDebug("Git Changes file stamp and content version columns are present.");
+    }
 }

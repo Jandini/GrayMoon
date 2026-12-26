@@ -25,7 +25,7 @@ public sealed class HistoricalMarkupTests
 
     private sealed class Rows : IComponentActivator
     {
-        public IComponent CreateInstance(Type type) => type == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows() : (IComponent)Activator.CreateInstance(type)!;
+        public IComponent CreateInstance(Type type) => type == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows<GitChangesTreeRow>() : (IComponent)Activator.CreateInstance(type)!;
     }
 
     private static Dictionary<string, object?> Tree(bool isReadOnly) => new()

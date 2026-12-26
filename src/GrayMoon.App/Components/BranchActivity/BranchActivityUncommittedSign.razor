@@ -1,0 +1,11 @@
+@using System.Globalization
+@* The light sign of the map for what is not committed: with the letter at a file, and with their number at everything above files. *@
+<span class="branch-activity-uncommitted@(Value.State == "Unknown" ? " branch-activity-uncommitted--unknown" : "")" role="img" aria-label="@Title" title="@Title">@(Value.Kind ?? Value.Count.ToString("N0", CultureInfo.InvariantCulture))</span>
+
+@code {
+    [Parameter, EditorRequired] public BranchActivityUncommitted Value { get; set; } = null!;
+
+    private string Title =>
+        (Value.Kind is { } kind ? "Not committed: " + BranchActivityText.Uncommitted(kind).ToLowerInvariant() : BranchActivityText.Count(Value.Count, "uncommitted file", "uncommitted files"))
+        + Value.State switch { "Unknown" => ", the status is unknown at the moment", "TooMany" => ", too many to list", _ => "" };
+}

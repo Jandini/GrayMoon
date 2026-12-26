@@ -7,7 +7,7 @@ using GrayMoon.Worker.Services;
 
 namespace GrayMoon.Worker.Commands;
 
-public sealed class GetFileContentsCommand() : ICommandHandler<GetFileContentsRequest, GetFileContentsResponse>
+public sealed class GetFileContentsCommand(IRepositoryAccess access) : ICommandHandler<GetFileContentsRequest, GetFileContentsResponse>
 {
     private const long MaxBase64Bytes = 2 * 1024 * 1024;
 
@@ -28,9 +28,31 @@ public sealed class GetFileContentsCommand() : ICommandHandler<GetFileContentsRe
         }
 
         var fullFilePath = validation.FullPath;
+        if (!request.InsideRepositoryOnly)
+        {
+            return await ReadAsync(request, fullFilePath, cancellationToken);
+        }
+
+        using var lease = access.TryAcquireShared(repoPath, RepositoryAccessKind.ReadOnly) ?? throw new PathUnderRemovalException(repoPath);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Yield);
+        try
+        {
+            linked.Token.ThrowIfCancellationRequested();
+            return RepositoryPathContainment.GetEscapeReason(repoPath, fullFilePath) is { } escape
+                ? new GetFileContentsResponse { ErrorMessage = escape }
+                : await ReadAsync(request, fullFilePath, linked.Token);
+        }
+        catch (OperationCanceledException) when (lease.Yield.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PathUnderRemovalException(repoPath);
+        }
+    }
+
+    private static async Task<GetFileContentsResponse> ReadAsync(GetFileContentsRequest request, string fullFilePath, CancellationToken cancellationToken)
+    {
         if (!File.Exists(fullFilePath))
         {
-            return new GetFileContentsResponse { ErrorMessage = $"File not found: {filePath}" };
+            return new GetFileContentsResponse { ErrorMessage = $"File not found: {request.FilePath}" };
         }
 
         if (request.AsBase64)

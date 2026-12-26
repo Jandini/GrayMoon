@@ -168,7 +168,14 @@
     color: var(--text-primary);
 }
 
-/* The other view has news: commits not seen yet, or uncommitted changes. */
+/* In Activity: how many files wait in Working Changes. */
+.git-changes-header__count {
+    margin-left: 0.375rem;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+}
+
+/* In Working Changes: Activity has commits nobody has seen. */
 .git-changes-header__dot {
     position: absolute;
     top: 0.3rem;
@@ -235,10 +242,6 @@
 .git-changes-activity {
     display: flex;
     flex-direction: column;
-}
-
-.git-changes-tree > .gm-callout {
-    margin: 0.35rem 0.5rem 0.5rem;
 }
 
 .git-changes-empty {
@@ -624,32 +627,11 @@
     flex: 1 1 0;
     overflow-y: auto;
     min-height: 0;
-    padding: 0.25rem 0;
-    font-size: 0.85rem;
-    scrollbar-width: thin;
-    scrollbar-color: #5a5a5a var(--bg-card, #252526);
+    font-size: 0.8125rem;
     /* Tree rows are click/select targets - disable browser text selection so Shift/Ctrl
        multi-select does not highlight labels between clicks. */
     user-select: none;
     -webkit-user-select: none;
-}
-
-.git-changes-tree::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
-.git-changes-tree::-webkit-scrollbar-track {
-    background: var(--bg-card, #252526);
-}
-
-.git-changes-tree::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
-    border-radius: 4px;
-}
-
-.git-changes-tree::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
 }
 
 /* The number of files above the tree of read-only Changes, in the line that the panel of the map has too (.branch-activity-panel__switches).
@@ -675,17 +657,18 @@
     text-align: center;
 }
 
+/* The row of every file tree: Changes, the review, Documents, and the Outline of Branch Activity (which is no .git-changes-tree, see
+   FileTreeLookTests). The height is FileTree.RowHeightPx. The list beside the dependency graph has its own measures. */
 .git-changes-tree__row {
     display: flex;
     align-items: center;
-    gap: 0.35rem;
-    /* Fixed height keeps Virtualize ItemSize stable (28px). */
-    height: 28px;
+    gap: 0.375rem;
+    height: 26px;
     box-sizing: border-box;
     padding-top: 0;
     padding-bottom: 0;
-    padding-right: 0.5rem;
-    border-radius: 0.2rem;
+    padding-right: 0.375rem;
+    border-radius: 0.25rem;
     cursor: default;
     min-width: 0;
     overflow: hidden;
@@ -709,6 +692,12 @@
     background: var(--bg-active);
 }
 
+/* Changed by the shown commit of Branch Activity. The corners at the line are square: a shadow inside of the row bends with them. */
+.git-changes-tree__row--current {
+    border-radius: 0 0.25rem 0.25rem 0;
+    box-shadow: inset 2px 0 0 var(--info);
+}
+
 /* Ctrl/Shift multi-selected File rows - a lighter highlight than the single focused/diff row above,
    so both states remain visually distinguishable when a multi-selected row is also the focused one. */
 .git-changes-tree__row--multi-selected {
@@ -730,7 +719,6 @@
 }
 
 .git-changes-tree__row--repository {
-    font-weight: 600;
     color: var(--text-primary);
 }
 
@@ -749,10 +737,14 @@
     align-items: center;
     justify-content: center;
     color: var(--text-secondary);
+}
+
+/* A click on it copies the path. In the other trees it is only a picture. */
+.git-changes-tree__icon--action {
     cursor: pointer;
 }
 
-.git-changes-tree__icon:hover {
+.git-changes-tree__icon--action:hover {
     color: var(--text-primary);
 }
 
@@ -869,7 +861,6 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 0.15rem;
     opacity: 0;
     transition: opacity 0.1s ease;
 }
@@ -885,7 +876,7 @@
     opacity: 1;
 }
 
-/* Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
+/* 24 px, the least size of a target (WCAG 2.5.8), in a row of 26. Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
    spinner - or between the two different icon glyphs - never changes the button's own footprint,
    which would otherwise nudge sibling actions or the row's measured height. */
 .git-changes-tree__action-btn {
@@ -894,8 +885,8 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    width: 1.3rem;
-    height: 1.3rem;
+    width: 1.5rem;
+    height: 1.5rem;
     border: none;
     background: transparent;
     color: var(--text-secondary);
@@ -931,28 +922,29 @@
     to { transform: rotate(360deg); }
 }
 
-/* Inline commit box under a staged repository row */
-.git-changes-commit-box {
-    padding-top: 0.35rem;
-    padding-bottom: 0.6rem;
-    padding-right: 0.75rem;
-}
-
-.git-changes-commit-box__message {
-    background: var(--bg-input);
-    color: var(--text-primary);
-    border-color: var(--border-input);
-    font-size: 0.82rem;
-    resize: vertical;
-}
-
-.git-changes-commit-box__actions {
-    display: flex;
-    gap: 0.5rem;
-    margin-top: 0.4rem;
-}
-
 /* ---- Diff / markdown review chrome (Git Changes) ---- */
+
+/* The line above an uncommitted file under review. Of one height whatever it says, so that the text below stays where it is. */
+.git-changes-uncommitted {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 2rem;
+    min-width: 0;
+    padding: 0 0.35rem 0 0.5rem;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+}
+
+.git-changes-uncommitted .btn {
+    flex: 0 0 auto;
+    padding-block: 0;
+}
+
+.git-changes-uncommitted ~ .git-diff-expand-btn--float {
+    top: 2.3rem;
+}
 
 .git-diff-chrome {
     display: flex;

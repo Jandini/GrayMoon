@@ -34,7 +34,6 @@ public sealed class BranchActivityViewTests
             [nameof(BranchActivityView.OnReviewRequested)] = EventCallback.Factory.Create<BranchActivityReview>(raised, r => raised.Add(r)),
             [nameof(BranchActivityView.OnSearchChanged)] = EventCallback.Factory.Create<BranchActivitySearch?>(raised, r => raised.Add(r)),
             [nameof(BranchActivityView.OnSearchRequested)] = EventCallback.Factory.Create(raised, () => raised.Add("search")),
-            [nameof(BranchActivityView.OnUsed)] = EventCallback.Factory.Create(raised, () => raised.Add("used")),
         };
         foreach (var (name, value) in more ?? [])
             parameters[name] = value;
@@ -446,7 +445,7 @@ public sealed class BranchActivityViewTests
         await fixture.UntilAsync(() => fixture.Browser.Count("setPending") == 2);
 
         Assert.Equal(1, fixture.Browser.Count("load"));
-        Assert.Matches("\"repositoryId\":\\d+,\"count\":3", fixture.Browser.Commands.Last(c => c.StartsWith("setPending", StringComparison.Ordinal)));
+        Assert.Matches("\"repositoryId\":\\d+,\"count\":3,\"state\":\"Known\",\"version\":\"\\d+\",\"gap\":\"\\d+:\\d+\\.\\d+\"", fixture.Browser.Commands.Last(c => c.StartsWith("setPending", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -535,18 +534,6 @@ public sealed class BranchActivityViewTests
         Assert.Null(raised[^1]);
         await fixture.OnPageAsync(() => fixture.View.OnFocusSearch(0));
         Assert.Equal("search", raised[^1]);
-    }
-
-    [Fact]
-    public async Task The_page_hears_that_this_map_is_used_and_not_that_an_earlier_one_was()
-    {
-        var (fixture, raised) = await StartAsync();
-        await using var _f = fixture;
-
-        await fixture.OnPageAsync(() => fixture.View.OnUsedAsync(1));
-        Assert.Empty(raised);
-        await fixture.OnPageAsync(() => fixture.View.OnUsedAsync(0));
-        Assert.Equal(["used"], raised);
     }
 
     [Fact]

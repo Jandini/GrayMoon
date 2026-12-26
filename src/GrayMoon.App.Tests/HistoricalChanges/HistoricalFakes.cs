@@ -106,6 +106,9 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
     public Task<HistoricalAnswer<HistoricalMoment>> OpenStepAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, string generation, int stepIndex, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+    public Task<HistoricalAnswer<HistoricalMoment>> OpenCommitAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
     public Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
@@ -138,6 +141,71 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
 
 }
 
+/// <summary>The uncommitted files of "api". A test changes them like a person who saves.</summary>
+internal sealed class FakeUncommitted : IUncommittedChangesReadService
+{
+    public static HistoricalMoment Moment { get; } = FakeHistory.Moment() with
+    {
+        Repositories = [],
+        Commit = new HistoricalCommit { RepositoryId = FakeHistory.ApiId, RepositoryName = "api", Sha = HistoricalRange.Folder, Subject = "Uncommitted", Author = "" },
+    };
+
+    private int _saves;
+
+    public string Head { get; set; } = FakeHistory.Parent;
+    public SortedDictionary<string, (GitRevisionFileChange Change, string Mark, string Text)> Files { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>In place of the list.</summary>
+    public string? ListError { get; set; }
+    public string? FileError { get; set; }
+    public string? Note { get; set; }
+    public UncommittedEnd? End { get; set; }
+    public List<string> DiffReads { get; } = [];
+    public TaskCompletionSource? HeldDiff { get; set; }
+
+    public FakeUncommitted Save(string path, string text, GitChangeKind kind = GitChangeKind.Modified, string? from = null)
+    {
+        Files[path] = (FakeHistory.Change(path, kind, from), $"{kind} {++_saves}", text);
+        return this;
+    }
+
+    public Task<HistoricalAnswer<HistoricalMoment>> OpenAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    public Task<UncommittedEnd?> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default) =>
+        Task.FromResult(fromSha == toSha ? null : End);
+
+    public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
+        HistoricalMoment moment, HistoricalComparison comparison, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await Task.CompletedTask;
+        var range = new HistoricalRange(FakeHistory.ApiId, "api", Head, HistoricalRange.Folder);
+        yield return ListError is not null
+            ? new(range, HistoricalOutcome.Failed, [], ListError)
+            : new(range, HistoricalOutcome.Ok, [.. Files.Values.Select(f => f.Change)]) { Uncommitted = Files.ToDictionary(f => f.Key, f => new UncommittedFile(f.Value.Mark, Note)) };
+    }
+
+    public async Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default)
+    {
+        DiffReads.Add(file.Change.Path);
+        var answer = FileError is not null
+            ? new HistoricalAnswer<GitRevisionFileDiff>(HistoricalOutcome.Failed, Error: FileError)
+            : new(HistoricalOutcome.Ok, new GitRevisionFileDiff
+            {
+                Document = new GitDiffDocument
+                {
+                    Path = file.Change.Path, Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Normal, OriginalContent = "before",
+                    ModifiedContent = Files.TryGetValue(file.Change.Path, out var now) ? now.Text : "",
+                },
+            });
+        if (HeldDiff is { } held)
+            await held.Task.WaitAsync(cancellationToken);
+        return answer;
+    }
+
+    public Task<HistoricalAnswer<HistoricalFileContent>> GetFileAsync(HistoricalMoment moment, HistoricalSide side, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new HistoricalAnswer<HistoricalFileContent>(HistoricalOutcome.Ok, new HistoricalFileContent(side.Sha == HistoricalRange.Folder ? FakeHistory.Png : [], "image/png")));
+}
+
 /// <summary>The historical view as a circuit would show it, with the real viewers over a script runtime that records its calls.</summary>
 internal sealed class ViewRig : IAsyncDisposable
 {
@@ -145,6 +213,13 @@ internal sealed class ViewRig : IAsyncDisposable
     private readonly Activator _activator = new();
 
     public FakeHistory History { get; }
+    public string? Newest { get; set; }
+    public List<ReviewedCommit> Reviewed { get; } = [];
+
+    /// <summary>What the page remembers of a file from an earlier visit, and what it is told now.</summary>
+    public string? InitialFileSha { get; set; }
+    public string? InitialFilter { get; set; }
+    public List<string?> FileShas { get; } = [];
     public Script Js { get; } = new();
     public ToastService Toasts { get; } = new();
     public FakeWorkerBridge Bridge { get; } = new() { IsWorkerConnected = true };
@@ -158,7 +233,7 @@ internal sealed class ViewRig : IAsyncDisposable
     public GitChangesTree Tree => _activator.Created.OfType<GitChangesTree>().Last();
     private Host Page => _activator.Created.OfType<Host>().Single();
 
-    public ViewRig(FakeHistory history)
+    public ViewRig(FakeHistory history, FakeUncommitted? uncommitted = null)
     {
         History = history;
         var services = new ServiceCollection();
@@ -167,6 +242,7 @@ internal sealed class ViewRig : IAsyncDisposable
         services.AddSingleton<IToastService>(Toasts);
         services.AddSingleton(WorkerNotice = new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), Bridge));
         services.AddSingleton<IHistoricalChangesReadService>(history);
+        services.AddSingleton<IUncommittedChangesReadService>(uncommitted ?? new FakeUncommitted());
         services.AddSingleton(new HistoricalMarkdownRenderer(history, new MarkdownProseDiffService()));
         services.AddSingleton<IComponentActivator>(_activator);
         _services = services.BuildServiceProvider();
@@ -207,6 +283,11 @@ internal sealed class ViewRig : IAsyncDisposable
         ["Moment"] = moment,
         ["Comparison"] = comparison,
         ["InitialFile"] = file,
+        ["InitialFileSha"] = InitialFileSha,
+        ["FilterQuery"] = InitialFilter,
+        ["FileShaChanged"] = EventCallback.Factory.Create<string?>(this, FileShas.Add),
+        ["Newest"] = Newest,
+        ["OnReviewCommit"] = EventCallback.Factory.Create<ReviewedCommit>(this, Reviewed.Add),
         ["SelectedFileChanged"] = EventCallback.Factory.Create<HistoricalFileKey?>(this, key =>
         {
             Selected.Add(key);
@@ -245,7 +326,7 @@ internal sealed class ViewRig : IAsyncDisposable
 
         public IComponent CreateInstance(Type componentType)
         {
-            var component = componentType == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows() : (IComponent)System.Activator.CreateInstance(componentType)!;
+            var component = componentType == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows<GitChangesTreeRow>() : (IComponent)System.Activator.CreateInstance(componentType)!;
             Created.Add(component);
             return component;
         }
@@ -253,10 +334,10 @@ internal sealed class ViewRig : IAsyncDisposable
 }
 
 /// <summary>In place of the virtualized list, which draws nothing before a browser reports its size.</summary>
-internal sealed class AllRows : ComponentBase
+internal sealed class AllRows<T> : ComponentBase
 {
-    [Parameter] public ICollection<GitChangesTreeRow> Items { get; set; } = [];
-    [Parameter] public RenderFragment<GitChangesTreeRow>? ChildContent { get; set; }
+    [Parameter] public ICollection<T> Items { get; set; } = [];
+    [Parameter] public RenderFragment<T>? ChildContent { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public Dictionary<string, object>? Rest { get; set; }
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)

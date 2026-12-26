@@ -45,14 +45,16 @@ public sealed partial class GitDiffViewer
     /// editor is there: a caller does not wait for Monaco. When Monaco cannot be loaded the viewer says so itself.
     /// </summary>
     /// <param name="revealLast">Lands on the last change instead of the first once the diff is computed.</param>
-    public Task SetDiffAsync(GitDiffDocument document, bool revealLast = false) =>
+    /// <param name="keepPlace">The document is a newer text of the one on screen: it stays at the lines that are read, and no change is gone to.</param>
+    public Task SetDiffAsync(GitDiffDocument document, bool revealLast = false, bool keepPlace = false) =>
         AskForDocumentAsync(
             "setDiff",
             _elementId,
             document.OriginalContent ?? string.Empty,
             document.ModifiedContent ?? string.Empty,
             document.LanguageId ?? "plaintext",
-            revealLast);
+            revealLast,
+            keepPlace);
 
     public Task SetViewModeAsync(GitDiffViewMode mode) =>
         AskAsync("view mode", "setViewMode", _elementId, mode == GitDiffViewMode.SideBySide ? "side-by-side" : "inline");

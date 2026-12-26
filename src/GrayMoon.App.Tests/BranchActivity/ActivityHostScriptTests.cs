@@ -401,7 +401,8 @@ public sealed class ActivityHostScriptTests
 
     private const string Zoom = "parts.stage.fire('wheel', point({ x: 200, y: 150 }, { deltaY: -300, deltaMode: 0 }));";
 
-    /// <summary>Several commits are one target, so it is not the time to the next commit. After steps by hand and another speed it is the time from now on.</summary>
+    /// <summary>Several commits are one target, so it is not the time to the next commit. After steps by hand and another speed it is the time from now on.
+    /// 700 ms of it, at most half, are kept for looking.</summary>
     [Theory]
     [InlineData("host.replay();")]
     [InlineData("host.setSpeed(2); host.replay();")]
@@ -415,7 +416,7 @@ public sealed class ActivityHostScriptTests
             {{play}}
             """).Go(60000).Run("""
             var still = given.filter(function (g) { return g[1] === Infinity; }).length, wrong = [], timed = 0;
-            given.forEach(function (g, i) { if (g[1] === null || g[1] === Infinity) return; timed++; if (!(Math.abs(given[i + 1][0] - g[0] - g[1]) <= 17)) wrong.push([g[1], given[i + 1][0] - g[0]]); });
+            given.forEach(function (g, i) { if (g[1] === null || g[1] === Infinity) return; timed++; var shown = given[i + 1][0] - g[0]; if (!(Math.abs(Math.max(shown - 700, shown / 2) - g[1]) <= 17)) wrong.push([g[1], given[i + 1][0] - g[0]]); });
             """);
 
         Assert.Equal("[]", host.Text("JSON.stringify(wrong)"));
@@ -435,7 +436,7 @@ public sealed class ActivityHostScriptTests
     }
 
     [Theory]
-    [InlineData("host.pause(); key('Home');", "key('End');")]
+    [InlineData("host.pause(); key('Home');", "host.goTo(1, 'api20');")]
     [InlineData("host.pause(); key('Home');", "timelineCalls.begin(); timelineCalls.preview(9); timelineCalls.commit();")]
     [InlineData("host.replay();", "host.pause();")]
     public void The_names_come_soon_after_a_jump_and_after_a_pause(string before, string act)
@@ -503,55 +504,6 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("last().selection === null"));
     }
 
-    /// <summary>What a person does here on purpose is said once. The page does not close the map by itself after that.</summary>
-    [Theory]
-    [InlineData("root.fire('click', {});")]
-    [InlineData("root.fire('input', {});")]
-    [InlineData("root.fire('change', {});")]
-    [InlineData("parts.stage.fire('wheel', point({ x: 200, y: 150 }, { deltaY: -300, deltaMode: 0 }));")]
-    [InlineData("press({ x: 2, y: 2 }); move({ x: 40, y: 40 });")]
-    [InlineData("mini('pointerdown', { x: 1, y: 1 });")]
-    [InlineData("key(' ');")]
-    [InlineData("key('ArrowLeft');")]
-    [InlineData("key('ArrowDown', Object.assign(gmElement('data-activity-keys'), {}));")]
-    [InlineData("timelineCalls.begin();")]
-    public void The_first_use_of_the_map_is_said_once(string use)
-    {
-        var host = new HostScripts().Open(6000);
-        Assert.Equal(0, host.Number("named('OnUsed').length"));
-
-        host.Run(use).Go();
-        Assert.Equal(1, host.Number("named('OnUsed').length"));
-
-        host.Run("root.fire('click', {}); key('+');").Go();
-        Assert.Equal(1, host.Number("named('OnUsed').length"));
-    }
-
-    [Fact]
-    public void What_is_no_use_of_the_map_is_not_said()
-    {
-        var host = new HostScripts().Open(6000).Run("""
-            move({ x: 200, y: 200 }); move({ x: 300, y: 200 });
-            root.fire('wheel', { deltaY: 100, deltaMode: 0 });
-            root.fire('scroll', {}); page.fire('scroll', {});
-            key('q'); key('a', gmElement('input')); key('+', Object.assign(gmElement(), { isOutside: true }));
-            host.setPending([{ repositoryId: 1, count: 2 }]); server.data = gmThree('g2', 8); host.load();
-            """).Go(3000);
-
-        Assert.Equal(0, host.Number("named('OnUsed').length"));
-    }
-
-    [Fact]
-    public void A_use_that_did_not_arrive_is_said_with_the_next_one()
-    {
-        var host = new HostScripts().Open(6000).Run("isCut = true; key('+');").Go().Run("isCut = false;").Go();
-        Assert.Equal(0, host.Number("named('OnUsed').length"));
-
-        host.Run("key('+');").Go();
-
-        Assert.Equal(1, host.Number("named('OnUsed').length"));
-    }
-
     [Fact]
     public void The_minimap_moves_the_view_and_the_map_below_it_hears_nothing()
     {
@@ -578,6 +530,37 @@ public sealed class ActivityHostScriptTests
 
         host.Run("var wheel = parts.minimap.fire('wheel', { clientX: 5, clientY: 5, deltaY: -300, deltaMode: 0, target: parts.minimap });").Go();
         Assert.True(host.Is("wheel.defaultPrevented && Math.abs(drawing.at.k - k) < 1e-9 && last().selection.repository === 'api'"));
+    }
+
+    /// <summary>
+    /// It does not hold the layout to know that: hidden it would keep an old one with its whole model. That nothing does cannot be asked here, because the script engine of the
+    /// tests holds objects itself.
+    /// </summary>
+    [Fact]
+    public void The_minimap_is_drawn_anew_after_new_data_also_when_that_came_while_it_was_hidden()
+    {
+        var host = Rested().Run("""
+            var drawnScene = window.grayMoonActivity.scene, replaceIt = drawnScene.replace, arranged = null;
+            drawnScene.replace = function (scene, model, layout) { arranged = layout; layout.revision = 7; return replaceIt.apply(this, arguments); };
+            function isHidden() { return 'hidden' in parts.minimap.attributes; }
+            function isRight() { return JSON.stringify(parts.map.children.map(function (d) { return [d.attributes.cx, d.attributes.cy, d.attributes.r]; })) === JSON.stringify(arranged.repositories.map(function (a) { return [a.x + a.cx, a.y + a.cy, a.reach]; })); }
+            host.goTo(1, 'api3');
+            """).Go(3000).Run("server.data = gmThree('g2', 8); host.load();").Go(1000);
+        Assert.True(host.Is("!isHidden() && isRight()"));
+        // From far away, so that the larger map is whole in the view too.
+        host.Run("host.fit();").Go(6000).Run("for (var i = 0; i < 5; i++) host.zoom(-1);").Go(3000);
+        Assert.True(host.Is("isHidden()"));
+
+        // More files in each repository. The number of the layout is the same as before: it counts for one layout only.
+        host.Run("""
+            server.data = gmData('g3', ['api', 'web', 'lib'].map(function (name, i) {
+                return { id: i + 1, name: name, dependsOn: [], commits: gmRange(0, 9).map(function (c) { return { sha: name + c, at: 1000 * c + 100 * i, by: 'Ada', files: gmRange(0, 40).map(function (f) { return (c ? 'M' : 'A') + ' src/f' + f + '.cs'; }) }; }) };
+            }), 6);
+            host.load();
+            """).Go(1000);
+        Assert.True(host.Is("isHidden() && !isRight() && arranged.revision === 7"));
+        host.Run("for (var i = 0; i < 9; i++) host.zoom(1);").Go(3000);
+        Assert.True(host.Is("!isHidden() && isRight()"));
     }
 
     [Fact]
@@ -679,6 +662,37 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("Playing", host.Text("last().playback.state"));
     }
 
+    /// <summary>What the panel shows and which folders of the outline are open, also when the map is left right after the change.</summary>
+    [Fact]
+    public void Another_visit_has_the_panel_and_the_open_folders_of_the_outline()
+    {
+        const string Rows = "host.outline(0, 100).rows.map(function (r) { return r.name; })";
+        var host = Rested();
+        Assert.Equal("false false", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
+        host.Run($"host.goTo(1, 'api3');").Go().Run($"host.toggleOutline(1, ''); host.toggleOutline(1, 'docs'); host.toggleOutline(2, ''); host.toggleOutline(2, ''); host.keepPanel(true, true); var before = {Rows}; host.dispose(); gmMount();").Go(400);
+
+        Assert.Equal("true true", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
+        Assert.Contains("api0.md", host.Get<string[]>("before"));
+        Assert.Equal(host.Get<string[]>("before"), host.Get<string[]>(Rows));
+
+        host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(400);
+        Assert.Equal("false false", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
+    }
+
+    /// <summary>A visit that opens with a review has the map behind it, without a size, until the person goes back to it.</summary>
+    [Fact]
+    public void A_map_that_opens_behind_a_review_has_its_place_when_it_is_shown()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2'); host.select(3, 'docs');").Go(3000).Run("var view = Object.assign({}, drawing.at); host.dispose(); world.isNotShown = true; gmMount(); host.setShown(false);").Go(2000);
+        // Left from the review: nothing is lost.
+        host.Run("host.dispose(); gmMount(); host.setShown(false);").Go(2000);
+
+        host.Run("parts.stage.clientWidth = 1000; parts.stage.clientHeight = 700; host.setShown(true);").Go(400);
+
+        Assert.Equal("web2 docs", host.Text("last().moment.sha + ' ' + last().selection.path"));
+        Assert.True(host.Is("Math.abs(view.k - drawing.at.k) < 1e-6 && Math.abs(view.x - drawing.at.x) < 0.01 && Math.abs(view.y - drawing.at.y) < 0.01"));
+    }
+
     /// <summary>A replay that nobody stopped is not a moment that somebody chose: a map that stands still at the start for good would be the result.</summary>
     [Theory]
     [InlineData("", 0)] // left in the moment in which the map opened
@@ -724,6 +738,35 @@ public sealed class ActivityHostScriptTests
         Assert.Equal(1, host.Number("drawing.list.rings.count"));
     }
 
+    private const string PullAway = """
+            var C = window.grayMoonActivity.camera, make = C.setWorld, camera = null; C.setWorld = function (c) { camera = c; return make.apply(this, arguments); };
+            function sees(id, path) { try { var at = gmScreen(id, path); } catch (e) { return false; } return at.x > 0 && at.x < 1000 && at.y > 0 && at.y < 700; }
+            var from = gmScreen(2, ''); press(from); move({ x: from.x + 2500, y: from.y + 900 }); release({ x: from.x + 2500, y: from.y + 900 });
+            """;
+
+    /// <summary>A repository was pulled to another place while its commit is shown: Follow goes to where the commit is now, also at an earlier moment.</summary>
+    [Fact]
+    public void Follow_switched_on_after_a_pull_shows_the_commit_at_its_new_place()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2');").Go(4000).Run(PullAway).Go(1000);
+        Assert.False(host.Is("camera.following"));
+
+        host.Run("host.setFollowing(true);").Go(4000);
+        Assert.True(host.Is("camera.following && last().moment.sha === 'web2' && sees(2, 'src/web.cs')"));
+    }
+
+    /// <summary>The camera that follows goes to where the commit is now, and not to where it was.</summary>
+    [Fact]
+    public void After_a_reset_the_camera_shows_the_commit_at_its_new_place()
+    {
+        var host = Rested().Run(PullAway).Go().Run("host.setFollowing(true); host.goTo(2, 'web2');").Go(4000);
+        Assert.True(host.Is("sees(2, 'src/web.cs')"));
+
+        host.Run("host.resetLayout();").Go(5000);
+        Assert.True(host.Is("last().selection === null || !last().selection.isPinned"));
+        Assert.True(host.Is("camera.following && sees(2, 'src/web.cs')"));
+    }
+
     [Fact]
     public void Reset_is_in_the_outline_too()
     {
@@ -750,7 +793,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("web4 null web4", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path + ' ' + last().moment.sha"));
         // One that a merge brought in is not a step: the map stays where it is, and waits too.
         host.Run("calls = []; host.play(); host.review(2, 'side1');").Go();
-        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\"} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
+        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\",\"isUncommitted\":false} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
         // Before the first commit there is nothing to review.
         host.Run("calls = []; key('Home'); key('Enter');").Go();
         Assert.Equal(0, host.Number("named('OnReview').length"));
@@ -848,7 +891,7 @@ public sealed class ActivityHostScriptTests
     public void Edits_are_marked_only_where_the_newest_commit_is_shown()
     {
         var host = Rested().Run("""
-            function badges() { return Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length; }
+            function badges() { return drawing.list.edits.count; }
             host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
             """).Go();
         Assert.Equal("Live 1 4", host.Text("last().playback.state + ' ' + badges() + ' ' + last().selection.about.pendingCount"));
@@ -865,19 +908,19 @@ public sealed class ActivityHostScriptTests
     public void Edits_that_are_not_committed_belong_to_now()
     {
         var host = Rested().Run("host.setPending([{ repositoryId: 1, count: 4 }, { repositoryId: 2, count: null }]); host.select(1, '');").Go();
-        Assert.Equal("4 1", host.Text("last().selection.about.pendingCount + ' ' + Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length"));
+        Assert.Equal("4 1", host.Text("last().selection.about.pendingCount + ' ' + drawing.list.edits.count"));
         host.Run("host.select(2, '');").Go();
         Assert.True(host.Is("last().selection.about.pendingCount === null && last().selection.about.isLive"));
 
         host.Run("host.goTo(1, 'api2'); host.select(1, '');").Go();
-        Assert.Equal("null false 0", host.Text("last().selection.about.pendingCount + ' ' + last().selection.about.isLive + ' ' + Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length"));
+        Assert.Equal("null false 0", host.Text("last().selection.about.pendingCount + ' ' + last().selection.about.isLive + ' ' + drawing.list.edits.count"));
     }
 
     [Fact]
     public void A_held_preview_of_an_earlier_moment_is_not_now()
     {
         var host = Rested().Run("""
-            function badges() { return Array.from(drawing.list.rings.style.subarray(0, drawing.list.rings.count)).filter(function (s) { return s === 2; }).length; }
+            function badges() { return drawing.list.edits.count; }
             function now() { return badges() + ' ' + last().selection.about.pendingCount + ' ' + last().isAtNow; }
             host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
             """).Go(3000);
@@ -1006,9 +1049,94 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("guide.md", host.Text("gmGoal()"));
         // Elsewhere a choice ends it, and without following the outline goes to a file as before.
         host.Run("host.select(1, 'docs');").Go();
-        Assert.True(host.Is("!last().isFollowing && last().outlineFollow === null"));
-        host.Run("host.visit(1, 'docs/guide.md');").Go();
-        Assert.True(host.Is("!last().isFollowing && last().selection.path === 'docs/guide.md'"));
+        Assert.True(host.Is("!last().isFollowing"));
+        Assert.Equal("docs", host.Text("gmGoal()"));
+        // The row that was pressed is in view: the list does not move below the pointer.
+        host.Run("var was = last().outlineFollow.number; host.visit(1, 'docs/guide.md');").Go();
+        Assert.True(host.Is("!last().isFollowing && last().selection.path === 'docs/guide.md' && last().outlineFollow.number === was"));
+        // What was selected elsewhere is said to be that: the keyboard of the list goes on from it.
+        host.Run("host.select(1, 'docs/guide.md');").Go();
+        Assert.True(host.Is("last().outlineFollow.number !== was && last().outlineFollow.isSelection"));
+    }
+
+    /// <summary>A press on the map ends the wait for the hand in the list, although it reports nothing itself.</summary>
+    [Fact]
+    public void The_outline_goes_on_as_soon_as_the_hand_is_elsewhere()
+    {
+        var host = Trail().Run("root.fire('wheel', { target: world.outline }); host.next();").Go(200);
+        Assert.DoesNotContain("home.ts", host.Text("gmRows()"));
+        host.Run("root.fire('pointerdown', { target: page.body, clientX: 5, clientY: 5 });").Go(50);
+        Assert.Equal("home.ts", host.Text("gmGoal()"));
+    }
+
+    // What is selected elsewhere comes into view in the outline, whether the camera follows or not.
+
+    [Theory]
+    [InlineData("host.showResult(0);")]
+    [InlineData("host.stepResult(1);")]
+    public void A_commit_that_was_found_is_what_the_person_chose_in_the_list_of_commits(string act)
+    {
+        var host = Trail("commits").Run("host.search('w2');").Go().Run(act).Go();
+        Assert.True(host.Is("last().isFollowing"));
+        Assert.Equal("w2 true true", host.Text("(function (f) { return host.commits(f.row, 1).rows[0].sha + ' ' + f.isCommits + ' ' + f.isSelection; })(last().outlineFollow)"));
+    }
+
+    [Theory]
+    [InlineData("host.search('end.ts'); host.stepResult(1);")] // Enter in the search
+    [InlineData("host.search('end.ts'); host.showResult(0);")]
+    [InlineData("host.select(2, 'pages/end.ts');")]
+    [InlineData("host.selectFile('web/pages/end.ts');")]
+    public void What_is_selected_comes_into_view_in_the_outline(string select)
+    {
+        // The person closed the folder before and has a hand in the list; following is off.
+        var host = Trail().Run("host.goTo(2, 'w4');").Go().Run("host.toggleOutline(2, 'pages'); host.setFollowing(false);").Go();
+        Assert.DoesNotContain("end.ts", host.Text("gmRows()"));
+        Assert.True(host.Is("last().outlineFollow === null"));
+
+        host.Run("root.fire('wheel', { target: world.outline }); " + select).Go(100);
+
+        Assert.Equal("pages/end.ts", host.Text("last().selection.path"));
+        Assert.Equal("end.ts", host.Text("gmGoal()"));
+        Assert.Contains("0 web, 1 pages, 2 end.ts*", host.Text("gmRows()"));
+    }
+
+    [Fact]
+    public void A_click_on_the_map_brings_the_row_into_view_and_following_goes_on()
+    {
+        var host = Trail().Run("host.goTo(2, 'w4');").Go(6000).Run("var at = gmScreen(1, ''); press(at); release(at);").Go(100);
+
+        Assert.Equal("1 true", host.Text("last().selection.repositoryId + ' ' + last().isFollowing"));
+        Assert.Equal("api", host.Text("gmGoal()"));
+        host.Run("host.goTo(1, 'a2');").Go(600);
+        Assert.Equal("guide.md", host.Text("gmGoal()"));
+    }
+
+    [Fact]
+    public void An_outline_that_opens_later_goes_to_what_is_selected()
+    {
+        var host = Trail().Run("host.goTo(2, 'w4'); host.setFollowing(false); var was = world.outline; world.outline = null;").Go();
+        host.Run("host.select(1, 'docs/guide.md');").Go();
+        Assert.True(host.Is("last().outlineFollow === null"));
+
+        host.Run("world.outline = was; host.outlineShown();").Go();
+        Assert.Equal("guide.md", host.Text("gmGoal()"));
+    }
+
+    [Fact]
+    public void A_commit_that_the_search_goes_to_comes_into_view_in_the_list_of_commits()
+    {
+        var host = Trail("commits").Run("host.setFollowing(false);").Go().Run("host.search('w2');").Go().Run("host.stepResult(1);").Go(100);
+
+        Assert.Equal("w2", host.Text("last().moment.sha"));
+        Assert.Equal("w2 true", host.Text("host.commits(last().outlineFollow.row, 1).rows[0].sha + ' ' + last().outlineFollow.isCommits"));
+    }
+
+    [Fact]
+    public void A_search_for_something_that_is_not_there_yet_goes_to_the_folder_it_will_be_in()
+    {
+        var host = Trail().Run("host.goTo(2, 'w1'); host.setFollowing(false);").Go().Run("host.select(2, 'pages/end.ts');").Go();
+
+        Assert.Equal("pages", host.Text("gmGoal()"));
     }
 
     [Fact]
@@ -1078,6 +1206,7 @@ public sealed class ActivityHostScriptTests
         var host = Trail("commits").Run("host.goTo(2, 'w2');").Go();
 
         Assert.Equal("w2 true", host.Text("(function (c) { return c.sha + ' ' + c.isCurrent; })(host.commits(last().outlineFollow.row, 1).rows[0])"));
+        Assert.False(host.Is("last().outlineFollow.isSelection")); // the work goes there, not the person
         Assert.DoesNotContain("pages", host.Text("gmRows()"));
         // The other list is shown now: it goes there at once.
         host.Run("gmList('files', 30); host.outlineShown();").Go();
@@ -1325,7 +1454,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void A_slow_hand_is_not_a_slow_machine_and_draws_nothing_more()
     {
-        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(100);
+        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(400); // until nothing is dimmed any more
         host.Run("var draws = drawing.draws, moves = 0; hand(30, 60, [1], 7, function (n) { moves++; pan(n / 7); });").Go(100);
         Assert.False(host.Is("reduced"));
         Assert.Equal(0, host.Number("left"));

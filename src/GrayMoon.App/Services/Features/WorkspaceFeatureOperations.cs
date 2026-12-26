@@ -45,7 +45,8 @@ public sealed partial class WorkspaceFeatureOperations(
     RepositoryStateFreshness? stateFreshness = null,
     IRepositoryStateDriftMonitor? stateDriftMonitor = null,
     FeatureVersionStage? versionStage = null,
-    SyncRecomputeCoalescer? recomputeCoalescer = null) : IWorkspaceFeatureOperations
+    SyncRecomputeCoalescer? recomputeCoalescer = null,
+    WorkspaceGitChangesListening? gitChangesListening = null) : IWorkspaceFeatureOperations
 {
     private int MaxParallel => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
 
@@ -860,6 +861,7 @@ public sealed partial class WorkspaceFeatureOperations(
         stateFreshness?.ForgetContext(featureContextId);
         stateDriftMonitor?.ForgetContext(featureContextId);
         recomputeCoalescer?.Forget($"{info.WorkspaceId}:{featureContextId.Value}");
+        gitChangesListening?.ForgetContext(featureContextId.Value);
 
         return OperationResult.Ok() with
         {
@@ -2136,6 +2138,7 @@ public sealed partial class WorkspaceFeatureOperations(
             db.WorkspaceFeatures.Remove(featureRow);
             await db.SaveChangesAsync(cancellationToken);
         }, cancellationToken);
+        gitChangesListening?.ForgetContext(featureContextId.Value);
 
         // Every worktree is unregistered and the Feature's rows are gone. The Worker deletes the Feature root only
         // when it is empty, so a file that is not part of any worktree (codegraph.json, .codegraph) would leave the

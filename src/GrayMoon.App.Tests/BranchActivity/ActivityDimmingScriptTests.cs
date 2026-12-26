@@ -1,0 +1,199 @@
+namespace GrayMoon.App.Tests.BranchActivity;
+
+/// <summary>While the camera follows, what the shown commit did not touch steps back: <c>activity-scene.js</c> says what and when, <c>activity-host.js</c> for which commits.</summary>
+public sealed class ActivityDimmingScriptTests
+{
+    private const string Map = """
+        // Three repositories, web depends on api. Step 0: a1, 1: w1, 2: a2, 3: l1.
+        function gmMap() { return gmModel(gmData('g', [
+            { id: 1, name: 'api', commits: [{ sha: 'a1', at: 10, files: ['A src/core/one.cs', 'A src/core/two.cs', 'A docs/read.md', 'A docs/more.md'] }, { sha: 'a2', at: 30, files: ['M src/core/one.cs', 'R docs/read.md > docs/new.md'] }] },
+            { id: 2, name: 'web', dependsOn: [1], commits: [{ sha: 'w1', at: 20, files: ['A pages/a.ts', 'A pages/b.ts', 'A app/c.ts'] }] },
+            { id: 3, name: 'lib', commits: [{ sha: 'l1', at: 40, files: [] }] }])); }
+        var model = gmMap(), layout, scene, view, now = 1000;
+        M.seek(model, model.stepCount);
+        layout = L.create(model); scene = gmScene(model, layout); view = gmView(layout, null, 2.2);
+        S.resize(scene, 4000, 3000);
+        function at(id, path) { return M.nodeAt(model, id, path); }
+        function show(state, ms) { S.set(scene, state); now += ms || 0; return S.update(scene, view, now); }
+        /** The levels of the marks of a node: circle, dot. */
+        function levels(id, path) { var n = scene.list.nodes, found = []; for (var i = 0; i < n.count; i++) if (n.node[i] === at(id, path)) found.push(n.level[i]); return found.join(''); }
+        function all() { return [[1, ''], [1, 'src/core'], [1, 'src/core/one.cs'], [1, 'src/core/two.cs'], [1, 'docs/new.md'], [1, 'docs/read.md'], [1, 'docs/more.md'], [2, ''], [2, 'pages'], [2, 'pages/a.ts'], [3, '']].map(function (p) { return levels(p[0], p[1]); }).join(' '); }
+        /** How far something is from its own strength on the screen, by its label or mark. */
+        function strength(id, path) { var n = scene.list.nodes, f = scene.list.fade; for (var i = n.under; i < n.count; i++) if (n.node[i] === at(id, path)) return n.was[i] + (n.level[i] - n.was[i]) * f; }
+        function named(text) { var l = scene.list.labels, i = l.text.indexOf(text); return i < 0 ? 'none' : String(l.level[i]); }
+        """;
+
+    private static ActivityScripts Scripts() => PlaybackScripts.Create().Run(Map);
+
+    [Fact]
+    public void What_the_shown_commit_touched_stands_out_with_the_way_to_it()
+    {
+        var scripts = Scripts();
+        scripts.Run("show({}); var none = all(); show({ lit: [2, 3] });");
+        Assert.True(scripts.Is("/^[0 ]+$/.test(none)"));
+        // api is lit with its circle, the folder and the file; the others of api step back a little, and web and lib as a whole.
+        Assert.Equal("00 00 0 1 0 0 1 22 22 2 22", scripts.Text("all()"));
+        Assert.Equal("0 2", scripts.Text("[named('api'), named('web')].join(' ')"));
+        Assert.Equal("0 1 2", scripts.Text("[named('one.cs'), named('two.cs'), named('a.ts')].join(' ')"));
+
+        // Steps that are shown together stand out together. A commit without files has its repository.
+        scripts.Run("show({ lit: [1, 4] });");
+        Assert.Equal("00 00 0 1 0 0 1 00 00 0 00", scripts.Text("all()"));
+        scripts.Run("show({ lit: [] });");
+        Assert.True(scripts.Is("all() === none"));
+    }
+
+    [Fact]
+    public void What_a_person_looks_at_does_not_step_back()
+    {
+        var scripts = Scripts().Run("show({ lit: [3, 4], selected: at(1, 'src/core/two.cs') });");
+        Assert.Equal("00 00 2 0 2 2 2 00 22 2 00", scripts.Text("all()")); // web: a dependency leads from it to the repository of the selection
+        // A repository or a folder with everything in it.
+        scripts.Run("show({ selected: at(1, '') });");
+        Assert.Equal("00 00 0 0 0 0 0 00 22 2 00", scripts.Text("all()"));
+        scripts.Run("show({ selected: -1, matches: [at(1, 'docs/more.md'), at(2, 'pages/a.ts')] });");
+        Assert.Equal("00 22 2 2 2 2 0 00 00 0 00", scripts.Text("all()"));
+        scripts.Run("show({ matches: [], hovered: at(2, 'pages/a.ts') });");
+        Assert.Equal("22 22 2 2 2 2 2 22 22 0 00", scripts.Text("all()"));
+    }
+
+    [Fact]
+    public void A_dependency_that_is_strong_stays_so()
+    {
+        var scripts = Scripts().Run("show({ lit: [2, 3], step: 2 });");
+        Assert.Equal("[[0.8,0]]", scripts.Text("JSON.stringify(Array.from({ length: scene.list.curves.count }, function (_, i) { var c = scene.list.curves; return c.style[i] === 2 ? [Math.round(c.alpha[i] * 100) / 100, c.level[i]] : null; }).filter(Boolean))"));
+    }
+
+    [Fact]
+    public void The_sum_of_many_files_is_as_bright_as_the_brightest_of_them()
+    {
+        var scripts = PlaybackScripts.Create().Run("""
+            var files = Array.from({ length: 900 }, function (_, i) { return 'A big/f' + i + '.cs'; });
+            var model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: 'a1', at: 1, files: files }, { sha: 'a2', at: 2, files: ['M big/f7.cs'] }] }])); M.seek(model, 2);
+            var layout = L.create(model), scene = gmScene(model, layout), view = gmView(layout, null, 0.2);
+            S.set(scene, { lit: [1, 2] }); S.update(scene, view, 0);
+            var n = scene.list.nodes, bright = 0, dim = 0;
+            for (var i = n.under; i < n.count; i++) if (S.NODE_STYLES[n.style[i]].indexOf('aggregate') === 0) { if (n.level[i] === 0) bright++; else dim++; }
+            """);
+        Assert.Equal(1, scripts.Number("bright"));
+        Assert.True(scripts.Is("dim > 10"));
+    }
+
+    [Fact]
+    public void The_change_is_soft_and_goes_on_from_what_is_on_the_screen()
+    {
+        var scripts = Scripts().Run("""
+            show({ lit: [2, 3] }); show({}, 1000);
+            var log = [strength(2, 'pages/a.ts')], builds = 0;
+            show({ lit: [1, 2] }); log.push(strength(2, 'pages/a.ts'));
+            for (var i = 0; i < 5; i++) { if (show({}, 20)) builds++; log.push(strength(2, 'pages/a.ts')); }
+            var animates = S.isAnimating(scene, now);
+            // Back before it is over.
+            show({ lit: [2, 3] }); var back = strength(2, 'pages/a.ts');
+            show({}, 200); var end = strength(2, 'pages/a.ts') + ' ' + scene.list.fade + ' ' + S.isAnimating(scene, now + 5000);
+            """);
+        Assert.True(scripts.Is("log[0] === 2 && log[1] === 2 && log.slice(2).every(function (v, i) { return v < log[i + 1]; }) && Math.abs(log[6] - 1) < 0.01"), scripts.Text("log.join()"));
+        Assert.Equal(0, scripts.Number("builds")); // the list stays the same while it fades
+        Assert.True(scripts.Is("animates && Math.abs(back - log[6]) < 0.01"), scripts.Text("String(back)"));
+        Assert.Equal("2 1 false", scripts.Text("end"));
+    }
+
+    [Fact]
+    public void With_reduced_motion_it_is_at_once()
+    {
+        var scripts = Scripts().Run("show({ lit: [2, 3], reducedMotion: true }); show({}, 1000); show({ lit: [1, 2] });");
+        Assert.Equal("0 1", scripts.Text("strength(2, 'pages/a.ts') + ' ' + scene.list.fade"));
+    }
+
+    [Fact]
+    public void Newer_data_goes_on_with_what_was_lit()
+    {
+        var scripts = Scripts().Run("""
+            show({ lit: [2, 3] }); show({}, 1000);
+            var next = gmMap(); M.seek(next, next.stepCount); model = next; layout = L.update(layout, next);
+            S.replace(scene, model, layout, { lit: [2, 3] });
+            show({ lit: [1, 2] });
+            """);
+        Assert.Equal("2 0", scripts.Text("strength(2, 'pages/a.ts') + ' ' + scene.list.fade"));
+    }
+
+    [Fact]
+    public void Entries_that_are_opened_have_the_level_of_their_repository()
+    {
+        var scripts = Scripts().Run("""
+            show({ lit: [2, 3] }); show({}, 1000);
+            L.addNodes(layout, M.addTreePage(model, { schemaVersion: 1, repositoryId: 2, folder: 'pages', entries: [{ name: 'old.ts', kind: 'File' }] }));
+            show({ expanded: new Set([at(2, 'pages')]) });
+            """);
+        Assert.Equal("2 2 1", scripts.Text("levels(2, 'pages/old.ts') + ' ' + strength(2, 'pages/old.ts') + ' ' + scene.list.fade"));
+    }
+
+    // The host.
+
+    /// <summary>Three repositories with six commits each, at the end and following.</summary>
+    private static HostScripts Host()
+    {
+        var host = new HostScripts().Run("""
+            function count(level) { var n = drawing.list.nodes, c = 0; for (var i = 0; i < n.count; i++) if (n.level[i] === level) c++; return c; }
+            function dims() { return count(1) + count(2) > 0; }
+            """).Open().Run("host.goLive(); host.goLive(); host.setFollowing(true);").Go(6000);
+        Assert.Equal(0, host.Number("world.frames.size"));
+        return host;
+    }
+
+    [Fact]
+    public void Only_while_the_camera_follows_and_only_with_a_commit()
+    {
+        var host = Host();
+        Assert.True(host.Is("last().isFollowing && dims()"));
+        host.Run("host.setFollowing(false);").Go(1000);
+        Assert.False(host.Is("dims()"));
+        host.Run("host.setFollowing(true);").Go(3000);
+        Assert.True(host.Is("dims()"));
+        host.Run("host.first();").Go(3000);
+        Assert.False(host.Is("dims()"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+        // A movement by hand ends following.
+        host.Run("host.last();").Go(3000).Run("host.zoom(1);").Go(1000);
+        Assert.False(host.Is("dims()"));
+    }
+
+    /// <summary>The camera shows several commits at once when they follow each other quickly. What stands out changes with it and not with every commit.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void At_a_high_speed_nothing_flickers(int speed)
+    {
+        var host = new HostScripts("gmThree('g1', 60)").Open().Run($"host.setSpeed({speed}); host.replay();").Go(100).Run("""
+            var S2 = window.grayMoonActivity.scene, set = S2.set, changes = [], lit = '';
+            S2.set = function (scene, what) { set(scene, what); if (what.lit && String(what.lit) !== lit) { lit = String(what.lit); changes.push([world.now, what.lit[0], what.lit[1]]); } };
+            """).Go(12_000);
+        Assert.True(host.Is("changes.length >= 3"), host.Text("JSON.stringify(changes)"));
+        Assert.True(host.Is("changes.slice(2, -1).every(function (c, i) { return c[0] - changes[i + 1][0] > 600; })"), host.Text("JSON.stringify(changes)"));
+        Assert.True(host.Is("changes.some(function (c) { return c[2] - c[1] > 3; })"));
+    }
+
+    [Fact]
+    public void The_fade_is_drawn_and_then_nothing_is()
+    {
+        var host = Host().Run("var draws = drawing.draws, version = drawing.list.version; host.select(2, 'src/web.cs');").Go(3000);
+        Assert.Equal(0, host.Number("world.frames.size"));
+        host.Run("draws = drawing.draws;").Go(5000);
+        Assert.True(host.Is("drawing.draws === draws && drawing.list.fade === 1"));
+    }
+
+    [Fact]
+    public void What_is_under_the_mouse_stands_out_while_something_steps_back()
+    {
+        var host = Host().Run("""
+            function level() { var n = drawing.list.nodes; for (var i = n.under; i < n.count; i++) if (n.node[i] === gmNode(1, '')) return n.level[i]; }
+            var before = level(), spot = gmScreen(1, ''); move(spot);
+            """).Go(500);
+        Assert.Equal("2 0", host.Text("before + ' ' + level()"));
+        host.Run("parts.stage.fire('pointerleave', point({ x: -5, y: 0 }));").Go(500);
+        Assert.Equal(2, host.Number("level()"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+        host.Run("move(spot, { pointerType: 'touch' });").Go(500);
+        Assert.Equal(2, host.Number("level()"));
+    }
+}

@@ -3,10 +3,12 @@ using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Components.Pages;
@@ -20,8 +22,10 @@ public sealed partial class WorkspaceGitChanges
 {
     [Inject] private BranchActivityBridge ActivityBridge { get; set; } = default!;
     [Inject] private IHistoricalChangesReadService HistoricalChanges { get; set; } = default!;
+    [Inject] private IUncommittedChangesReadService UncommittedChanges { get; set; } = default!;
 
     private const string FilterInputId = "git-changes-filter";
+    private const string RetryActivityId = "git-changes-retry-activity";
 
     private ChangesPageMode _mode = ChangesPageMode.For();
 
@@ -43,7 +47,7 @@ public sealed partial class WorkspaceGitChanges
     private bool _areHistoriesShown;
     private bool _historyCheckFailed;
 
-    /// <summary>Nothing is known about the context but its working files: neither whether it is clean nor its history.</summary>
+    /// <summary>Nothing is known about the context but its working files. The place of the map stays empty below the message; the list is one click away.</summary>
     private bool _hasActivityFailed;
 
     /// <summary>The removed context the page is leaving, or could not leave.</summary>
@@ -51,12 +55,16 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>A link with <c>?q=</c> came and its files were not shown yet.</summary>
     private bool _isFilterAskedFor;
+    private bool _areRemovedContextsForgotten;
     private string _activitySearch = string.Empty;
     private BranchActivitySearch? _activityMatches;
+    private BranchActivityFileSteps _activityFileSteps;
 
     private HistoricalMoment? _moment;
     private HistoricalComparison _comparison;
     private HistoricalFileKey? _momentFile;
+    private string? _momentFileSha;
+    private IReadOnlyCollection<string>? _momentClosed;
     private HistoricalSummary? _momentSummary;
     private HistoricalChangesView? _historicalView;
     private string _historicalFilter = string.Empty;
@@ -64,14 +72,14 @@ public sealed partial class WorkspaceGitChanges
     private bool _isMomentOpening;
 
     private bool _wasWorkingShown;
+    private bool _wasReviewShown;
     private bool _hasViewChanged;
 
     /// <summary>
-    /// False for the moment after the page opened in which it is not known yet which view belongs to the context, so that it
-    /// does not show one and jump to the other. Uncommitted changes settle it at once.
+    /// False for the moment after the page opened in which it is not known yet what the person chose for the context, so that it
+    /// does not show one view and jump to the other.
     /// </summary>
-    private bool IsViewKnown => _mode.IsHistorical
-        || (_isIntentKnown && (_mode.Intent != ChangesPageIntent.Auto || _activityStatus is not null || _hasActivityFailed || ChangedRepositoryCount > 0));
+    private bool IsViewKnown => _mode.IsHistorical || _isIntentKnown;
 
     private bool IsWorkingShown => IsViewKnown && _mode.View == ChangesPageView.Working;
 
@@ -95,26 +103,33 @@ public sealed partial class WorkspaceGitChanges
         switch (_mode.View)
         {
             case ChangesPageView.Activity:
-                _activitySearch = value;
-                if (value.Length > 0)
-                    UseMap();
+                SearchMap(value);
                 break;
             case ChangesPageView.Historical:
                 _historicalFilter = value;
+                RememberReview(r => r with { Search = value });
                 break;
             default:
+                Remember(v => v with { ListSearch = value });
                 OnFilterChanged(value);
                 break;
         }
     }
 
+    private void SearchMap(string text)
+    {
+        _activitySearch = text;
+        Remember(v => v with { MapSearch = text });
+    }
+
+    /// <summary>The map that is there. After the history could not be opened the field still has the one before.</summary>
+    private BranchActivityView? OpenMap => IsActivityShown && !_hasActivityFailed ? _activityView : null;
+
     private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)
     {
-        if (_mode.View != ChangesPageView.Activity || _activityView is not { } map)
-            return;
-        if (e.Key == "Escape")
-            _activitySearch = string.Empty;
-        else if (e.Key == "Enter")
+        if (e.Key == "Escape" && SearchText.Length > 0)
+            OnSearchTextChanged(string.Empty);
+        else if (e.Key == "Enter" && OpenMap is { } map)
             await (e.ShiftKey ? map.ShowPreviousResultAsync() : map.ShowNextResultAsync());
     }
 
@@ -125,20 +140,35 @@ public sealed partial class WorkspaceGitChanges
             _activityMatches = matches;
     }
 
+    private void OnActivityFileStepsChanged(BranchActivityFileSteps steps)
+    {
+        if (!_disposed)
+            _activityFileSteps = steps;
+    }
+
     private async Task FocusSearchAsync()
+    {
+        if (!await FocusAsync(FilterInputId))
+            ToastService.ShowWarning("The search box could not be reached. Click it to search.");
+    }
+
+    /// <summary>False when the browser is there and could not do it.</summary>
+    private async Task<bool> FocusAsync(string id)
     {
         try
         {
-            await Js.InvokeVoidAsync("focusElement", FilterInputId);
+            await Js.InvokeVoidAsync("focusElement", id);
         }
         catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or OperationCanceledException)
         {
         }
         catch (JSException ex)
         {
-            Logger.LogWarning(ex, "The search box could not be focused");
-            ToastService.ShowWarning("The search box could not be reached. Click it to search.");
+            Logger.LogWarning(ex, "{Element} could not be focused", id);
+            return false;
         }
+
+        return true;
     }
 
     // ---- the context
@@ -162,8 +192,9 @@ public sealed partial class WorkspaceGitChanges
         _isBridgeOpen = _isIntentKnown = false;
         _activityStatus = null;
         _historyCheckFailed = _hasActivityFailed = false;
-        _activitySearch = string.Empty;
+        TakeRememberedSearches();
         _activityMatches = null;
+        _activityFileSteps = default;
         CloseMoment();
         ActivityBridge.HideActivity();
         _areHistoriesShown = false;
@@ -186,11 +217,13 @@ public sealed partial class WorkspaceGitChanges
             if (_disposed || _openedContext != context)
                 return;
 
+            // Nothing is shown until the review that was open is there again, or is known to be gone.
+            WorkspaceGitChangesSelectionMemory.Review? review = null;
             if (!_isIntentKnown)
             {
-                _isIntentKnown = true;
-                if (remembered.Intent != ChangesPageIntent.Auto)
-                    _mode = _mode.SwitchContext(remembered.Intent, _mode.Changes);
+                _mode = _mode.SwitchContext(remembered.Intent);
+                review = _mode.View == ChangesPageView.Activity ? SelectionMemory.Of(context.WorkspaceId, context.ContextId).Review : null;
+                _isIntentKnown = review is null;
             }
 
             ActivityBridge.Open(context.WorkspaceId, context.ContextId);
@@ -199,6 +232,8 @@ public sealed partial class WorkspaceGitChanges
             // Away and back before the bridge followed: it has nothing new to say about a context that it never left.
             if (_activityStatus is null && _latestActivityStatus is { } latest && IsOf(context, latest))
                 TakeActivityStatus(latest);
+            if (review is not null)
+                await ReopenReviewAsync(context, review);
         }
         catch (Exception ex)
         {
@@ -212,13 +247,16 @@ public sealed partial class WorkspaceGitChanges
         StateHasChanged();
     }
 
-    private Task RetryActivityAsync()
+    private async Task RetryActivityAsync()
     {
         // The bridge may have opened halfway, and would take a second Open for the same.
         ActivityBridge.Close();
         _hasActivityFailed = _isBridgeOpen = _areHistoriesShown = false;
         _openedContext = null;
-        return OpenActivityAsync();
+        await OpenActivityAsync();
+        // The button that was pressed is gone. When it failed again there is a new one.
+        if (!_disposed)
+            await FocusAsync(_hasActivityFailed ? RetryActivityId : FilterInputId);
     }
 
     private static bool IsOf((int WorkspaceId, WorkspaceFeatureContextId ContextId) context, BranchActivityStatus status) =>
@@ -234,7 +272,7 @@ public sealed partial class WorkspaceGitChanges
             return Task.CompletedTask;
 
         TakeActivityStatus(update.Status);
-        if (update.HistoryChanged && _moment is { } moment)
+        if (update.HistoryChanged && _moment is { IsUncommitted: false } moment)
             _ = CheckMomentAsync(moment);
         StateHasChanged();
         return Task.CompletedTask;
@@ -242,7 +280,6 @@ public sealed partial class WorkspaceGitChanges
 
     private void TakeActivityStatus(BranchActivityStatus status)
     {
-        FollowChanges(status);
         _activityStatus = status;
         if (status.Monitoring != BranchActivityMonitoring.ContextRemoved || _mode.IsContextRemoved)
             return;
@@ -253,37 +290,12 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>
-    /// Auto follows the changes for as long as the page is open, but it takes nothing away: while a question is open or
-    /// something this page started still runs, the view stays, and the next render after that catches up.
-    /// </summary>
-    private void FollowChanges(BranchActivityStatus status)
-    {
-        var next = _mode.SetChanges(status.Changes);
-        if (next != _mode && (next.View == _mode.View || !(IsQuestionOpen || IsOwnWorkRunning)))
-            SetMode(next);
-    }
-
-    /// <summary>After every render: what waited for a question or for work that has ended.</summary>
-    private void CatchUp()
-    {
-        if (_disposed)
-            return;
-
-        var before = _mode;
-        if (_activityStatus is { } status)
-            FollowChanges(status);
-        LeaveRemovedContext();
-        if (_mode != before)
-            StateHasChanged();
-    }
-
-    /// <summary>
     /// The Feature is gone. Who reads its history stays there and leaves with one of the two exits. As in the selector, no
-    /// other context is shown while something of the page runs; the end of that is a render, and it goes on then.
+    /// other context is shown while something of the page runs; the end of that is a render, and this is called after every one.
     /// </summary>
     private void LeaveRemovedContext()
     {
-        if (!_mode.MustSwitchContext || IsOwnWorkRunning || _modeContext is not { } context || _leavingContext == context)
+        if (_disposed || !_mode.MustSwitchContext || IsOwnWorkRunning || _modeContext is not { } context || _leavingContext == context)
             return;
 
         _leavingContext = context;
@@ -342,6 +354,7 @@ public sealed partial class WorkspaceGitChanges
     {
         _moment = null;
         _momentFile = null;
+        _momentClosed = null;
         _momentSummary = null;
         _isMomentGone = false;
         _historicalFilter = string.Empty;
@@ -362,12 +375,14 @@ public sealed partial class WorkspaceGitChanges
                 ActivityBridge.HideActivity();
         }
 
-        if (_wasWorkingShown == IsWorkingShown)
+        var isOtherBody = _wasWorkingShown != IsWorkingShown;
+        if (!isOtherBody && _wasReviewShown == _mode.IsHistorical)
             return;
 
         _wasWorkingShown = IsWorkingShown;
+        _wasReviewShown = _mode.IsHistorical;
         await SyncDiffReviewEscListenerAsync();
-        if (IsWorkingShown)
+        if (isOtherBody && IsWorkingShown)
             await RestoreWorkingBodyAsync();
     }
 
@@ -415,14 +430,10 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
-    private void UseMap() => SetMode(_mode.UseMap());
-
     private Task ToggleModeAsync()
     {
         _isIntentKnown = true;
-        // What Auto waits for can be the view the person asks for.
-        var followed = _activityStatus is { } status ? _mode.SetChanges(status.Changes) : _mode;
-        SetMode(followed.View != _mode.View ? followed.UseMap() : _mode.Toggle());
+        SetMode(_mode.Toggle());
         return RememberIntentAsync();
     }
 
@@ -437,7 +448,7 @@ public sealed partial class WorkspaceGitChanges
 
         _isFilterAskedFor = false;
         _isIntentKnown = true;
-        SetMode(_mode.SwitchContext(ChangesPageIntent.ExplicitWorking, _mode.Changes));
+        SetMode(_mode.SwitchContext(ChangesPageIntent.ExplicitWorking));
         CloseQuestions();
     }
 
@@ -456,7 +467,8 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        var map = IsActivityShown && !IsShownContextPaused ? _activityView : null;
+        // Without a map the files can still be scanned: the button in the message tries the history again.
+        var map = IsShownContextPaused ? null : OpenMap;
         if (map is not null && IsLocalGitChangesWorkRunning)
             _isScanAsked = true;
         else
@@ -466,10 +478,12 @@ public sealed partial class WorkspaceGitChanges
     }
 
     private Task GoToNextChangeAsync() =>
-        _mode.IsHistorical ? _historicalView?.GoToNextChangeAsync() ?? Task.CompletedTask : NavigateNextChangeAsync();
+        IsActivityShown ? _activityView?.StepFileAsync(1) ?? Task.CompletedTask
+        : _mode.IsHistorical ? _historicalView?.GoToNextChangeAsync() ?? Task.CompletedTask : NavigateNextChangeAsync();
 
     private Task GoToPreviousChangeAsync() =>
-        _mode.IsHistorical ? _historicalView?.GoToPreviousChangeAsync() ?? Task.CompletedTask : NavigatePreviousChangeAsync();
+        IsActivityShown ? _activityView?.StepFileAsync(-1) ?? Task.CompletedTask
+        : _mode.IsHistorical ? _historicalView?.GoToPreviousChangeAsync() ?? Task.CompletedTask : NavigatePreviousChangeAsync();
 
     // ---- the review of a moment
 
@@ -481,7 +495,9 @@ public sealed partial class WorkspaceGitChanges
         _isMomentOpening = true;
         try
         {
-            var answer = review is { Generation: { } generation, StepIndex: { } step }
+            var answer = review.IsUncommitted
+                ? await UncommittedChanges.OpenAsync(context.WorkspaceId, context.ContextId, review.RepositoryId)
+                : review is { Generation: { } generation, StepIndex: { } step }
                 ? await HistoricalChanges.OpenStepAsync(context.WorkspaceId, context.ContextId, generation, step)
                 : await HistoricalChanges.OpenSideCommitAsync(context.WorkspaceId, context.ContextId, review.RepositoryId, review.Sha);
             if (_disposed || _modeContext != context || _mode.View != ChangesPageView.Activity)
@@ -489,7 +505,10 @@ public sealed partial class WorkspaceGitChanges
 
             if (answer is not { Outcome: HistoricalOutcome.Ok, Value: { } moment })
             {
-                SayWhyNotReviewed(answer);
+                if (review.IsUncommitted)
+                    ToastService.ShowWarning(answer.Error ?? "The files could not be opened.");
+                else
+                    SayWhyNotReviewed(answer);
                 return;
             }
 
@@ -497,6 +516,9 @@ public sealed partial class WorkspaceGitChanges
             SetMode(_mode.ReviewMoment());
             _moment = moment;
             _momentFile = review.Path is { } path ? new HistoricalFileKey(review.RepositoryId, path) : null;
+            _momentFileSha = null;
+            _momentClosed = null;
+            Remember(v => v with { Review = new(moment, _comparison, _momentFile?.RepositoryId, _momentFile?.Path) });
         }
         catch (Exception ex)
         {
@@ -509,6 +531,93 @@ public sealed partial class WorkspaceGitChanges
             _isMomentOpening = false;
         }
     }
+
+    /// <summary>
+    /// The review the person left by going elsewhere is open again, as it was. When its commit is not on the branch any more the map opens, and that is said
+    /// once. What the person chose meanwhile wins.
+    /// </summary>
+    private async Task ReopenReviewAsync((int WorkspaceId, WorkspaceFeatureContextId ContextId) context, WorkspaceGitChangesSelectionMemory.Review review)
+    {
+        var isThere = false;
+        try
+        {
+            // The uncommitted files are read when they are shown; only their repository can be gone.
+            isThere = review.Moment is { IsUncommitted: true, Commit.RepositoryId: var repositoryOf }
+                ? (await UncommittedChanges.OpenAsync(context.WorkspaceId, context.ContextId, repositoryOf)).Outcome == HistoricalOutcome.Ok
+                : await HistoricalChanges.IsOnBranchAsync(review.Moment);
+            if (!isThere && IsStillWanted())
+            {
+                Remember(v => v with { Review = null });
+                if (!review.Moment.IsUncommitted)
+                    SayWhyNotReviewed(new(HistoricalOutcome.CommitGone));
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The review could not be opened again. WorkspaceId={WorkspaceId}, ContextId={ContextId}", context.WorkspaceId, context.ContextId.Value);
+            if (IsStillWanted())
+                ToastService.ShowError("The moment could not be opened. See logs for details.");
+        }
+
+        if (!IsStillWanted())
+            return;
+        _isIntentKnown = true;
+        if (!isThere || _mode.IsContextRemoved)
+            return;
+        _mode = _mode.ReviewMoment();
+        _moment = review.Moment;
+        _comparison = review.Comparison;
+        _momentFile = review is { FileRepositoryId: { } repositoryId, FilePath: { } path } ? new HistoricalFileKey(repositoryId, path) : null;
+        _momentFileSha = review.FileSha;
+        _momentClosed = review.ClosedFolders;
+        _historicalFilter = review.Search;
+
+        bool IsStillWanted() => !_disposed && !_isIntentKnown && _modeContext == context;
+    }
+
+    /// <summary>From an uncommitted file to the commit that took it. The review goes on with the commit.</summary>
+    private async Task ReviewCommitAsync(ReviewedCommit commit)
+    {
+        if (_isMomentOpening || _moment is not { } reviewed)
+            return;
+
+        _isMomentOpening = true;
+        try
+        {
+            var answer = await HistoricalChanges.OpenCommitAsync(reviewed.WorkspaceId, reviewed.ContextId, commit.RepositoryId, commit.Sha);
+            if (_disposed || !ReferenceEquals(_moment, reviewed))
+                return;
+
+            if (answer is not { Outcome: HistoricalOutcome.Ok, Value: { } moment })
+            {
+                SayWhyNotReviewed(answer);
+                return;
+            }
+
+            _comparison = HistoricalComparison.ThisCommit;
+            _moment = moment;
+            _momentFile = new HistoricalFileKey(commit.RepositoryId, commit.Path);
+            _momentFileSha = null;
+            _momentClosed = null;
+            Remember(v => v with { Review = new(moment, _comparison, commit.RepositoryId, commit.Path, Search: _historicalFilter) });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "A commit could not be opened. WorkspaceId={WorkspaceId}, ContextId={ContextId}", reviewed.WorkspaceId, reviewed.ContextId.Value);
+            if (!_disposed)
+                ToastService.ShowError("The commit could not be opened. See logs for details.");
+        }
+        finally
+        {
+            _isMomentOpening = false;
+        }
+    }
+
+    /// <summary>Another text when the uncommitted files or the last commit of the repository can be others.</summary>
+    private string? NewestOf(HistoricalMoment moment) =>
+        moment.IsUncommitted && _activityStatus?.Repositories.FirstOrDefault(r => r.Id == moment.Commit.RepositoryId) is { } repository
+            ? $"{repository.PendingState} {repository.PendingVersion} {repository.TipSha}"
+            : null;
 
     private void SayWhyNotReviewed(HistoricalAnswer<HistoricalMoment> answer)
     {
@@ -561,10 +670,69 @@ public sealed partial class WorkspaceGitChanges
             _momentSummary = summary;
     }
 
+    private void OnMomentFileChanged(HistoricalFileKey? file) => 
+        RememberReview(r => r with { FileRepositoryId = file?.RepositoryId, FilePath = file?.Path, FileSha = null });
+
+    private void OnMomentFileShaChanged(string? sha) => RememberReview(r => r with { FileSha = sha });
+
+    private void OnMomentClosedChanged(IReadOnlyCollection<string> folders) => RememberReview(r => r with { ClosedFolders = folders });
+
     private Task ChangeComparisonAsync(HistoricalComparison comparison)
     {
         _comparison = comparison;
+        RememberReview(r => r with { Comparison = comparison });
         return RememberAsync(null, comparison == HistoricalComparison.BranchToHere ? BranchComparison : "commit");
+    }
+
+    // ---- what the tab remembers, until a reload
+
+    private void Remember(Func<WorkspaceGitChangesSelectionMemory.Visit, WorkspaceGitChangesSelectionMemory.Visit> change)
+    {
+        if (!_disposed && _modeContext is { } context)
+            SelectionMemory.Change(context.WorkspaceId, context.ContextId, change);
+    }
+
+    private void RememberReview(Func<WorkspaceGitChangesSelectionMemory.Review, WorkspaceGitChangesSelectionMemory.Review> change)
+    {
+        if (_moment is not null)
+            Remember(v => v with { Review = v.Review is { } review ? change(review) : null });
+    }
+
+    /// <summary>
+    /// Before the files of the context are read, so the list is drawn with its search at once. A link with <c>?q=</c> is newer. A context in which the person
+    /// searched nothing shows the text of the one before; it is not stored as its own, so clearing it there is enough.
+    /// </summary>
+    private void TakeRememberedSearches()
+    {
+        var visit = _modeContext is { } context ? SelectionMemory.Of(context.WorkspaceId, context.ContextId) : new();
+        _activitySearch = visit.MapSearch;
+        if (!_isFilterAskedFor)
+            _filterQuery = visit.ListSearch ?? _filterQuery;
+    }
+
+    /// <summary>What was remembered of Features and Workspaces that are not there any more. Once for each visit of the page, and the files are shown also when it fails.</summary>
+    private async Task ForgetRemovedContextsAsync()
+    {
+        if (_areRemovedContextsForgotten)
+            return;
+
+        _areRemovedContextsForgotten = true;
+        var remembered = SelectionMemory.Contexts;
+        if (remembered.Count == 0)
+            return;
+
+        try
+        {
+            var ids = remembered.Select(c => c.ContextId.Value).ToList();
+            await using var db = await DbContextFactory.CreateDbContextAsync();
+            var present = await db.WorkspaceFeatureContexts.Where(c => ids.Contains(c.WorkspaceFeatureContextId)).Select(c => c.WorkspaceFeatureContextId).ToListAsync();
+            foreach (var gone in remembered.Where(c => !present.Contains(c.ContextId.Value)))
+                SelectionMemory.Forget(gone.WorkspaceId, gone.ContextId);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "What is remembered of removed Features and Workspaces could not be forgotten");
+        }
     }
 
     // ---- what the browser remembers (activity-state.js)
@@ -596,7 +764,12 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
-    private Task RememberIntentAsync() => RememberAsync(_mode.Intent, null);
+    /// <summary>The person chose a view, so a review that was open is not any more.</summary>
+    private Task RememberIntentAsync()
+    {
+        Remember(v => v with { Review = null });
+        return RememberAsync(_mode.Intent, null);
+    }
 
     private async Task RememberAsync(ChangesPageIntent? intent, string? comparison)
     {

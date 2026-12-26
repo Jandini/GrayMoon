@@ -1,6 +1,6 @@
 // Filter box (FilterSearchInput.razor): everything the user sees while typing happens here, in the
 // browser, in the same task as the keystroke. The server is told the value only after the debounce
-// (or at once for Escape, Enter and Clear), so typing and Backspace never wait on a round trip.
+// (or at once for Escape, Enter, Clear and when the box loses the focus), so typing and Backspace never wait on a round trip.
 //
 // The grammar in scan() mirrors GrayMoon.Common.Search.FilterSearchExpression (the parser that does
 // the filtering). FilterSearchInputScriptTests runs this file against that parser; change both together.
@@ -161,6 +161,13 @@ window.grayMoonFilterSearch = (function () {
         this.onKeyDown = function (e) {
             self.keyDown(e);
         };
+        this.onBlur = function () {
+            // The next click can leave the page, and a text that still waits would be lost.
+            if (self.timer !== 0) {
+                self.cancelCommit();
+                self.commit();
+            }
+        };
         this.onClearClick = function (e) {
             // The button is inside rows and bars that react to a click themselves.
             e.stopPropagation();
@@ -170,6 +177,7 @@ window.grayMoonFilterSearch = (function () {
         input.addEventListener('input', this.onInput);
         input.addEventListener('scroll', this.onScroll, { passive: true });
         input.addEventListener('keydown', this.onKeyDown);
+        input.addEventListener('blur', this.onBlur);
         clearButton.addEventListener('click', this.onClearClick);
 
         this.render();
@@ -360,6 +368,7 @@ window.grayMoonFilterSearch = (function () {
         this.input.removeEventListener('input', this.onInput);
         this.input.removeEventListener('scroll', this.onScroll);
         this.input.removeEventListener('keydown', this.onKeyDown);
+        this.input.removeEventListener('blur', this.onBlur);
         this.clearButton.removeEventListener('click', this.onClearClick);
     };
 

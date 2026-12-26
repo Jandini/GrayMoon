@@ -16,6 +16,12 @@
 // knows since which commit it is there (`since` is the number of commits at that moment, and 0 when the basis was arranged around it), and a repository
 // knows its `earlier` pins, because where a commit went depends on them. There are at most 2000 pins: then the one moved longest ago goes.
 //
+// A file that no commit has yet can have a place too (`keep`). It keeps it when it is committed, and what is committed beside it goes around it. So a repository knows
+// what is `kept` for them, in the order in which it was taken, each with the number of commits at that moment (`since`) and at the one when it was given back (`until`):
+// places in a bubble ({ path, folder, bubble, slot }, the bubble by its number among those of the folder), bubbles that were made for them ({ folder, bubble, x, y,
+// capacity }), and bubbles that grew for them ({ folder, bubble, capacity, was }). They are put in between the commits when these are repeated. What was taken and
+// given back between two commits leaves nothing. The circle that commits see (`core`) does not know them.
+//
 // A repository can be there before its history: without commits, and so without anything in it. What was stored about it waits then (`waiting`), is in every
 // snapshot as it was, and is applied by the `update` that brings the commits, as `create` would have done.
 //
@@ -33,7 +39,7 @@
     const CROWDED = 64; // a bubble with more files than this packs them closer and draws them smaller
     const WIDE = 1.45; // screens are wider than high, and so is the map
     const NO_SHIFT = { x: 0, y: 0 };
-    const BUBBLES_IN_STEP = 200, SNAPSHOT_VERSION = 1, MOST_DISTANCE = 1e6, MOST_EARLIER = 200, MOST_PINS = 2000, LATER = Number.MAX_SAFE_INTEGER;
+    const BUBBLES_IN_STEP = 200, SNAPSHOT_VERSION = 1, MOST_DISTANCE = 1e6, MOST_EARLIER = 200, MOST_PINS = 2000, MOST_KEPT = 400, MOST_NEW = 200, MOST_PLACES = 1e6, LATER = Number.MAX_SAFE_INTEGER;
     const RIM = 8; // from the outermost bubble to the edge of the area
 
     function innerSlots(isRepository) { const r = (isRepository ? REPOSITORY_R : FOLDER_R) + FILE_R + PAD; return r * r / (FILE_STEP * FILE_STEP); }
@@ -80,8 +86,22 @@
 
     function start(work) {
         work.share = 0;
+        addKeptNodes(work);
         work.seen = sourcesOf(work);
         work.steps = arrange(work.model, work.snapshot, work.previous);
+    }
+
+    /** What has a place and is in no commit needs its nodes in the new data too, and so do the folders of all bubbles that were made for it. */
+    function addKeptNodes(work) {
+        const model = work.model, previous = work.previous;
+        model.manifest.repositories.forEach(function (info) {
+            const r0 = previous && previous.model.repoOfId.has(info.id) ? previous.model.repoOfId.get(info.id) : -1, before = r0 >= 0 ? previous.repositories[r0] : null;
+            const files = before ? Array.from(before.held, function (node) { return activity.model.pathOf(previous.model, node); }) : [], folders = [];
+            [before, before && before.waiting, work.snapshot.repositories.get(info.id)].forEach(function (entry) {
+                if (entry) entry.kept.forEach(function (k) { if (k.path === undefined) folders.push(k.folder); else if (k.until === undefined) files.push(k.path); });
+            });
+            if (files.length + folders.length > 0) activity.model.addPaths(model, info.id, files, folders);
+        });
     }
 
     /** Changes with everything that a layout in the making has read or will read. */
@@ -106,6 +126,21 @@
     function isPlace(value) { return !!value && Number.isFinite(value.x) && Number.isFinite(value.y) && Math.abs(value.x) <= MOST_DISTANCE && Math.abs(value.y) <= MOST_DISTANCE; }
     function isCount(value) { return Number.isInteger(value) && value >= 0; }
 
+    function isKept(k, commits) {
+        if (!k || typeof k.folder !== 'string' || !isCount(k.bubble) || k.bubble > MOST_PLACES || !isCount(k.since) || k.since < commits || (k.until !== undefined && !(isCount(k.until) && k.until > k.since))) return false;
+        if (k.path !== undefined) return typeof k.path === 'string' && isCount(k.slot) && k.slot < MOST_PLACES;
+        return isCount(k.capacity) && k.capacity <= MOST_PLACES && (k.was !== undefined ? isCount(k.was) : isPlace(k));
+    }
+
+    /** Only what belongs to it. */
+    function copyKept(k) {
+        const copy = k.path !== undefined ? { path: k.path, folder: k.folder, bubble: k.bubble, slot: k.slot, since: k.since }
+            : k.was !== undefined ? { folder: k.folder, bubble: k.bubble, capacity: k.capacity, was: k.was, since: k.since }
+                : { folder: k.folder, bubble: k.bubble, x: k.x, y: k.y, capacity: k.capacity, since: k.since };
+        if (k.until !== undefined) copy.until = k.until;
+        return copy;
+    }
+
     /**
      * What is usable of a stored snapshot. It comes from a storage that others can write to and that can be cut off, so an entry that is damaged is left
      * out on its own: a repository without a place gets a new one, one without a basis is arranged anew at its place, a pin is gone.
@@ -115,12 +150,14 @@
         if (!stored || stored.version !== SNAPSHOT_VERSION) return result;
         (Array.isArray(stored.repositories) ? stored.repositories : []).forEach(function (r) {
             if (!isPlace(r) || !Number.isInteger(r.id) || result.repositories.has(r.id)) return;
-            const earlier = r.earlier === undefined ? [] : r.earlier;
+            const earlier = r.earlier === undefined ? [] : r.earlier, kept = r.kept === undefined ? [] : r.kept;
             const whole = isCount(r.commits) && (r.commits === 0 || typeof r.sha === 'string') && Array.isArray(earlier) &&
-                earlier.length <= MOST_EARLIER && earlier.every(function (p) { return isPlace(p) && typeof p.path === 'string' && isCount(p.since) && isCount(p.until); });
+                earlier.length <= MOST_EARLIER && earlier.every(function (p) { return isPlace(p) && typeof p.path === 'string' && isCount(p.since) && isCount(p.until); }) &&
+                Array.isArray(kept) && kept.length <= MOST_KEPT && kept.every(function (k) { return isKept(k, r.commits); });
             result.repositories.set(r.id, {
                 x: r.x, y: r.y, commits: whole ? r.commits : null, sha: whole && r.commits > 0 ? r.sha : null,
-                earlier: whole ? earlier.map(function (p) { return { path: p.path, x: p.x, y: p.y, since: p.since, until: p.until }; }) : []
+                earlier: whole ? earlier.map(function (p) { return { path: p.path, x: p.x, y: p.y, since: p.since, until: p.until }; }) : [],
+                kept: whole ? kept.map(copyKept) : []
             });
         });
         // The newest are at the end.
@@ -140,7 +177,8 @@
         const layout = {
             model: model, revision: 1,
             x: new Float64Array(size), y: new Float64Array(size), // of files; a folder is at its bubble
-            bubbles: [], hub: new Int32Array(size).fill(-1), filling: new Int32Array(size).fill(-1), bubbleOf: new Int32Array(size).fill(-1), slot: new Int32Array(size),
+            bubbles: [], spare: [], made: 0, // the numbers of bubbles that were taken away, for the next ones, and how many there ever were
+            hub: new Int32Array(size).fill(-1), filling: new Int32Array(size).fill(-1), bubbleOf: new Int32Array(size).fill(-1), slot: new Int32Array(size),
             bubblesIn: new Int32Array(size), // folders with a bubble, at any depth, itself included
             filled: 0, // changes when files were added to bubbles
             repositories: [],
@@ -159,9 +197,11 @@
         for (let r = 0; r < count; r++) {
             const id = model.manifest.repositories[r].id, shas = layout.shas[r], files = filesByCommit(layout, r), r0 = previous ? mapped[r] : -1;
             const before = r0 >= 0 ? previous.repositories[r0] : null, stored = (before && before.waiting) || snapshot.repositories.get(id) || null;
-            const arrives = before !== null && previous.shas[r0].length === 0 && shas.length > 0; // there was nothing in it that could stay where it is
+            const arrives = before !== null && previous.shas[r0].length === 0 && shas.length > 0 && before.held.size === 0; // there was nothing in it that could stay where it is
             const area = {
-                id: id, x: 0, y: 0, cx: 0, cy: 0, r: EMPTY_R, reach: EMPTY_R, bubbles: [], commits: shas.length, sha: null, earlier: [], rewritten: false,
+                id: id, x: 0, y: 0, cx: 0, cy: 0, r: EMPTY_R, reach: EMPTY_R, bubbles: [], commits: shas.length, sha: null, earlier: [], kept: [], rewritten: false,
+                core: { cx: 0, cy: 0, r: EMPTY_R, wide: false }, // the circle around what commits brought
+                held: new Set(), // the files that have a place and are in no commit
                 placed: 0, // the last commit that needed room: a new bubble or a larger one
                 waiting: null, // what was stored, until there are commits for it
                 closed: null // the arrangement before folders were opened: only that goes into newer data
@@ -181,8 +221,10 @@
                 } else if (before.commits !== null && same >= before.commits && sameFiles(layout, r, previous, r0, mapped, before.commits)) {
                     area.commits = before.commits;
                     area.earlier = before.earlier.map(function (p) { return Object.assign({}, p); });
+                    area.kept = before.kept.map(copyKept);
                     trimPins(layout, r, same);
-                    yield* share(repeat(layout, r, files));
+                    trimKept(area, same);
+                    yield* share(repeat(layout, r, files, bubblesByFolder(previous, r0)));
                 } else {
                     // The basis itself was rewritten while the person looks at it: every path that is still there keeps its place. That is also so when all
                     // commits are gone, as after a reset to the parent: the basis is gone afterwards, and commits that come back are arranged anew.
@@ -192,16 +234,19 @@
                     yield r / count;
                     yield* share(carry(layout, r, previous, r0, now));
                     trimPins(layout, r, shas.length);
-                    yield* share(addCommit(layout, r, files.flat().filter(function (node) { return layout.bubbleOf[node] < 0; }), null, createSpace(layout, r)));
+                    yield* share(addCommit(layout, r, files.flat().filter(function (node) { return layout.bubbleOf[node] < 0; }), null, createSpace(layout, r), area.core));
                 }
             } else {
+                const isEmpty = shas.length === 0 && stored && stored.commits === 0 && stored.kept.length > 0; // it had no commits then either
                 const known = stored && stored.commits !== null && stored.commits <= shas.length && (stored.commits === 0 || shas[stored.commits - 1] === stored.sha);
                 if (known) { area.commits = stored.commits; area.earlier = copyEntry(stored).earlier; }
-                if (stored && shas.length === 0) area.waiting = copyEntry(stored);
+                if (known && (shas.length > 0 || isEmpty)) { area.kept = copyEntry(stored).kept; trimKept(area, shas.length); }
+                if (stored && shas.length === 0 && !isEmpty) area.waiting = copyEntry(stored);
                 else trimPins(layout, r, known ? shas.length : 0); // 0: a new basis is arranged around the pins that are there
                 yield* share(repeat(layout, r, files));
             }
             area.sha = area.commits ? shas[area.commits - 1] : null;
+            if (!still.has(r)) frame(layout, area);
             const pin = layout.pins.get(id + '/'), place = pin || (arrives && stored) || before || stored;
             if (place) { area.x = place.x; area.y = place.y; } else added.push(r);
             // Those that grow under the eyes of a person push harder. One that arrives does not: the others are what the person looks at.
@@ -228,21 +273,25 @@
         }
     }
 
-    /** Arranges the basis and adds every later commit. */
-    function* repeat(layout, r, files) {
+    /** Arranges the basis and adds every later commit, with what was kept between them. `known`: the bubbles of an earlier layout, for what was kept in one of a commit that is gone. */
+    function* repeat(layout, r, files, known) {
         const area = layout.repositories[r], space = createSpace(layout, r);
         area.placed = area.commits;
         newBubble(layout, r, r, 0, 0, 0);
         yield* arrangeRepository(layout, r, files.slice(0, area.commits + 1).flat(), space);
-        enclose(layout, area);
-        yield* addCommits(layout, r, files, area.commits, space);
+        enclose(layout, area, area.core);
+        if (area.kept.length === 0) { yield* addCommits(layout, r, files, area.commits, space); return; }
+        for (let commit = area.commits; commit <= layout.shas[r].length; commit++) {
+            if (commit > area.commits && files[commit]) yield* addCommit(layout, r, files[commit], commit, space, area.core);
+            repeatKept(layout, r, space, commit, known);
+        }
     }
 
     function* addCommits(layout, r, files, from, space) {
         for (let commit = from + 1; commit < files.length; commit++) {
             if (!files[commit]) continue;
             space = space || createSpace(layout, r);
-            yield* addCommit(layout, r, files[commit], commit, space);
+            yield* addCommit(layout, r, files[commit], commit, space, layout.repositories[r].core);
         }
     }
 
@@ -292,14 +341,25 @@
     // Bubbles. Their places are relative to the repository.
 
     function newBubble(layout, r, folder, capacity, x, y) {
-        const inner = innerSlots(folder < layout.model.repoCount), number = layout.bubbles.length, first = layout.hub[folder] < 0;
-        const bubble = { repository: r, folder: folder, first: first, parent: -1, rx: x, ry: y, r: 0, capacity: 0, scale: 1, inner: inner, turn: hash(layout.model.name[folder]) % 628 / 100, used: 0, files: [], x: 0, y: 0, reach: 0 };
+        const inner = innerSlots(folder < layout.model.repoCount), first = layout.hub[folder] < 0;
+        const bubble = { repository: r, folder: folder, first: first, parent: -1, rx: x, ry: y, r: 0, capacity: 0, scale: 1, inner: inner, turn: hash(layout.model.name[folder]) % 628 / 100, used: 0, files: [], x: 0, y: 0, reach: 0,
+            free: [], // places below `used` that were given back, in order: the next files take them
+            isMade: false, isKept: false // made for a file that no commit had; and no commit has put anything into it since
+        };
         sizeBubble(bubble, capacity);
-        layout.bubbles.push(bubble);
-        layout.repositories[r].bubbles.push(number);
+        const number = putBubble(layout, r, bubble);
         layout.filling[folder] = number;
         if (first) countBubble(layout, folder, number);
         return bubble;
+    }
+
+    /** Its number is its place in the list, and is used again after it. Its `id` never is: by that the drawing knows one from another. */
+    function putBubble(layout, r, bubble) {
+        const number = layout.spare.length > 0 ? layout.spare.pop() : layout.bubbles.length;
+        bubble.id = layout.made++;
+        layout.bubbles[number] = bubble;
+        layout.repositories[r].bubbles.push(number);
+        return number;
     }
 
     function countBubble(layout, folder, number) {
@@ -317,9 +377,41 @@
     function fill(layout, number, node) {
         const bubble = layout.bubbles[number];
         layout.bubbleOf[node] = number;
-        layout.slot[node] = bubble.used;
-        bubble.files[bubble.used++] = node;
+        layout.slot[node] = bubble.free.length > 0 ? bubble.free.shift() : bubble.used++;
+        bubble.files[layout.slot[node]] = node;
     }
+
+    function filled(bubble) { return bubble.used - bubble.free.length; }
+
+    /** Takes one place of a bubble; -1 for a file that is gone later. */
+    function occupy(bubble, slot, node) {
+        for (; bubble.used <= slot; bubble.used++) bubble.free.push(bubble.used);
+        bubble.free.splice(bubble.free.indexOf(slot), 1);
+        bubble.files[slot] = node;
+    }
+
+    /** Gives a place back. Afterwards the bubble is as if nothing had been there. */
+    function release(bubble, slot) {
+        delete bubble.files[slot];
+        bubble.free.push(slot);
+        bubble.free.sort(function (a, b) { return a - b; });
+        while (bubble.free.length > 0 && bubble.free[bubble.free.length - 1] === bubble.used - 1) { bubble.free.pop(); bubble.used--; }
+        bubble.files.length = bubble.used;
+    }
+
+    /** Takes the last bubble of a folder away. */
+    function removeBubble(layout, number) {
+        const bubble = layout.bubbles[number], area = layout.repositories[bubble.repository], folder = bubble.folder;
+        area.bubbles.splice(area.bubbles.indexOf(number), 1);
+        layout.spare.push(number);
+        bubble.files = [];
+        if (bubble.first) {
+            layout.hub[folder] = layout.filling[folder] = -1;
+            for (let id = folder; id >= 0; id = layout.model.parent[id]) layout.bubblesIn[id]--;
+        } else layout.filling[folder] = bubblesOfFolder(layout, area, folder).pop();
+    }
+
+    function bubblesOfFolder(layout, area, folder) { return area.bubbles.filter(function (n) { return layout.bubbles[n].folder === folder; }); }
 
     /** The place of a file, relative to the repository. */
     function slotIn(bubble, slot) {
@@ -563,47 +655,50 @@
      * Adds the new files of one commit (or, with null, the entries of an opened folder). No bubble that is there already moves. The files are taken by
      * their paths, so that the same commit gives the same places in any data.
      */
-    function* addCommit(layout, r, nodes, commit, space) {
+    function* addCommit(layout, r, nodes, commit, space, circle) {
         const model = layout.model, area = layout.repositories[r], groups = [];
         if (nodes.length === 0) return;
-        groupByFolder(model, nodes).forEach(function (files, folder) { groups.push({ folder: folder, path: activity.model.pathOf(model, folder), files: byName(model, files) }); });
+        // A file that had a place before its commit stays there.
+        if (commit !== null) nodes.forEach(function (node) { if (layout.bubbleOf[node] >= 0) belong(layout.bubbles[layout.bubbleOf[node]]); });
+        function belong(bubble) { bubble.isKept = false; include(circle, bubble); }
+        groupByFolder(model, nodes.filter(function (node) { return layout.bubbleOf[node] < 0; })).forEach(function (files, folder) { groups.push({ folder: folder, path: activity.model.pathOf(model, folder), files: byName(model, files) }); });
         groups.sort(function (a, b) { return order(a.path, b.path); });
         usePins(layout, r, space, commit);
         for (let g = 0; g < groups.length; g++) {
             const folder = groups[g].folder, files = groups[g].files, count = area.bubbles.length, isFull = layout.hub[folder] < 0 || needsRoom(layout, folder, files.length);
             if (isFull && commit !== null) area.placed = commit;
-            if (layout.hub[folder] < 0) open(layout, r, folder, capacityFor(files.length), space);
+            if (layout.hub[folder] < 0) open(layout, r, folder, capacityFor(files.length), space, circle);
             const bubble = layout.bubbles[layout.filling[folder]];
-            if (bubble.used + files.length > bubble.capacity) enlarge(layout, space, bubble, bubble.used + files.length);
-            include(layout, area, bubble);
+            if (filled(bubble) + files.length > bubble.capacity) enlarge(layout, space, bubble, filled(bubble) + files.length);
+            belong(bubble);
             let next = 0;
-            while (next < files.length && bubble.used < bubble.capacity) fill(layout, layout.filling[folder], files[next++]);
+            while (next < files.length && filled(bubble) < bubble.capacity) fill(layout, layout.filling[folder], files[next++]);
             if (next < files.length) {
                 // The rest goes on next to it, with at least half as much room as was needed so far.
-                const capacity = capacityFor(Math.max(files.length - next, Math.min(bubble.used, CROWDED) / 2));
-                addNear(layout, r, folder, capacity, layout.bubbles[layout.hub[folder]], null, space);
+                const capacity = capacityFor(Math.max(files.length - next, Math.min(filled(bubble), CROWDED) / 2));
+                addNear(layout, r, folder, capacity, layout.bubbles[layout.hub[folder]], null, space, circle);
                 while (next < files.length) fill(layout, layout.filling[folder], files[next++]);
             }
-            for (let n = count; n < area.bubbles.length; n++) include(layout, area, layout.bubbles[area.bubbles[n]]);
+            for (let n = count; n < area.bubbles.length; n++) include(circle, layout.bubbles[area.bubbles[n]]);
             yield;
         }
-        if (area.wide) enclose(layout, area);
+        if (circle.wide) enclose(layout, area, circle);
     }
 
-    function needsRoom(layout, folder, files) { const bubble = layout.bubbles[layout.filling[folder]]; return bubble.used + files > bubble.capacity; }
+    function needsRoom(layout, folder, files) { const bubble = layout.bubbles[layout.filling[folder]]; return filled(bubble) + files > bubble.capacity; }
 
     /** A bubble for a folder that had none, and before it one for the folder where its path leaves the path of another bubble. */
-    function open(layout, r, folder, capacity, space) {
+    function open(layout, r, folder, capacity, space, circle) {
         const model = layout.model;
-        for (let id = model.parent[folder]; layout.hub[id] < 0; id = model.parent[id]) if (layout.bubblesIn[id] > layout.bubblesIn[folder]) { open(layout, r, id, 0, space); break; }
+        for (let id = model.parent[folder]; layout.hub[id] < 0; id = model.parent[id]) if (layout.bubblesIn[id] > layout.bubblesIn[folder]) { open(layout, r, id, 0, space, circle); break; }
         const inside = bubbleFor(layout, folder);
-        addNear(layout, r, folder, capacity, layout.bubbles[bubbleAbove(layout, folder)], inside < 0 ? null : layout.bubbles[inside], space);
+        addNear(layout, r, folder, capacity, layout.bubbles[bubbleAbove(layout, folder)], inside < 0 ? null : layout.bubbles[inside], space, circle);
     }
 
-    /** A new bubble at a free place next to another one, preferably towards `target`, else towards the middle of the area. */
-    function addNear(layout, r, folder, capacity, from, target, space) {
-        const area = layout.repositories[r], radius = radiusFor(capacity, scaleFor(capacity), innerSlots(folder < layout.model.repoCount)), blocked = blockedBy(layout, space, folder, radius, from, false);
-        const spot = findSpot(from.rx, from.ry, from.r + BUBBLE_GAP + radius, target ? { x: target.rx, y: target.ry } : { x: area.cx, y: area.cy }, blocked);
+    /** A new bubble at a free place next to another one, preferably towards `target`, else towards the middle of the circle. */
+    function addNear(layout, r, folder, capacity, from, target, space, circle) {
+        const radius = radiusFor(capacity, scaleFor(capacity), innerSlots(folder < layout.model.repoCount)), blocked = blockedBy(layout, space, folder, radius, from, false);
+        const spot = findSpot(from.rx, from.ry, from.r + BUBBLE_GAP + radius, target ? { x: target.rx, y: target.ry } : { x: circle.cx, y: circle.cy }, blocked);
         addBubble(layout, space, newBubble(layout, r, folder, capacity, spot.x, spot.y));
     }
 
@@ -620,6 +715,10 @@
         const fits = Math.floor(square(Math.max(0, free - FILE_R * bubble.scale - PAD) / (FILE_STEP * bubble.scale)) - bubble.inner / square(bubble.scale) + 1);
         const capacity = Math.min(capacityFor(files), fits);
         if (capacity <= bubble.capacity) return;
+        resizeBubble(space, bubble, capacity);
+    }
+
+    function resizeBubble(space, bubble, capacity) {
         bubble.capacity = capacity;
         bubble.r = radiusFor(capacity, bubble.scale, bubble.inner);
         [space.arranged, space.shown].forEach(function (field) {
@@ -629,13 +728,11 @@
 
     /** Takes over everything of a repository from an earlier layout with the same files. `now`: for every node there the one here, or -1. */
     function* copyRepository(layout, r, previous, r0, now) {
-        const area = layout.repositories[r], old = previous.repositories[r0], first = layout.bubbles.length, from = old.closed || old, bubbles = old.closed ? old.closed.bubbles : bubblesOf(previous, old);
-        const numbers = new Map(old.bubbles.map(function (n, i) { return [n, first + i]; }));
+        const area = layout.repositories[r], old = previous.repositories[r0], numbers = new Map(), from = old.closed || old, bubbles = old.closed ? old.closed.bubbles : bubblesOf(previous, old);
         for (let i = 0; i < bubbles.length; i++) {
-            const was = bubbles[i], number = layout.bubbles.length, files = [];
-            const bubble = Object.assign({}, was, { repository: r, folder: now[was.folder], parent: numbers.has(was.parent) ? numbers.get(was.parent) : -1, files: files });
-            layout.bubbles.push(bubble);
-            area.bubbles.push(number);
+            const was = bubbles[i], files = [];
+            const bubble = Object.assign({}, was, { repository: r, folder: now[was.folder], files: files, free: was.free.slice() }), number = putBubble(layout, r, bubble);
+            numbers.set(old.bubbles[i], number);
             layout.filling[bubble.folder] = number;
             if (bubble.first) countBubble(layout, bubble.folder, number);
             was.files.forEach(function (node, slot) {
@@ -645,20 +742,29 @@
             });
             if (i % BUBBLES_IN_STEP === BUBBLES_IN_STEP - 1) yield;
         }
+        area.bubbles.forEach(function (n) { const b = layout.bubbles[n]; b.parent = numbers.has(b.parent) ? numbers.get(b.parent) : -1; });
         ['cx', 'cy', 'r', 'reach'].forEach(function (field) { area[field] = from[field]; });
         ['commits', 'rewritten', 'placed'].forEach(function (field) { area[field] = old[field]; });
+        area.core = Object.assign({}, old.core);
+        area.kept = old.kept.map(copyKept);
+        copyHeld(layout, area, old, now);
         if (old.waiting) area.waiting = copyEntry(old.waiting);
         area.earlier = old.earlier.map(function (p) { return Object.assign({}, p); });
     }
 
-    function copyEntry(entry) { return Object.assign({}, entry, { earlier: entry.earlier.map(function (p) { return Object.assign({}, p); }) }); }
+    function copyEntry(entry) { return Object.assign({}, entry, { earlier: entry.earlier.map(function (p) { return Object.assign({}, p); }), kept: entry.kept.map(copyKept) }); }
+
+    /** The files without a commit, as far as the new data has none for them either. */
+    function copyHeld(layout, area, old, now) { old.held.forEach(function (node) { if (now[node] >= layout.model.rowEnd) area.held.add(now[node]); }); }
 
     function bubblesOf(layout, area) { return area.bubbles.map(function (n) { return layout.bubbles[n]; }); }
 
     /** The world coordinates of a copied repository that did not move. */
     function copyPlaces(layout, r, previous, mapped) {
         const model = layout.model;
-        for (let id = model.firstNode[r]; id < model.firstNode[r + 1]; id++) if (layout.bubbleOf[id] >= 0) { layout.x[id] = previous.x[mapped[id]]; layout.y[id] = previous.y[mapped[id]]; }
+        function copy(id) { if (layout.bubbleOf[id] >= 0) { layout.x[id] = previous.x[mapped[id]]; layout.y[id] = previous.y[mapped[id]]; } }
+        for (let id = model.firstNode[r]; id < model.firstNode[r + 1]; id++) copy(id);
+        layout.repositories[r].held.forEach(copy);
         layout.repositories[r].bubbles.forEach(function (n, i) { const at = previous.bubbles[previous.repositories[mapped[r]].bubbles[i]]; layout.bubbles[n].x = at.x; layout.bubbles[n].y = at.y; });
     }
 
@@ -667,15 +773,17 @@
         const model = layout.model, area = layout.repositories[r], hasFiles = new Uint8Array(model.nodeCount);
         hasFiles[r] = 1;
         for (let id = model.firstNode[r + 1] - 1; id >= model.firstNode[r]; id--) if (model.isFile[id] || hasFiles[id]) hasFiles[model.parent[id]] = 1;
+        previous.repositories[r0].held.forEach(function (node) { for (let id = now[node]; id >= 0 && !hasFiles[id]; id = model.parent[id]) hasFiles[id] = 1; });
         const numbers = previous.repositories[r0].bubbles;
         for (let i = 0; i < numbers.length; i++) {
             if (i % BUBBLES_IN_STEP === 0) yield;
             const was = previous.bubbles[numbers[i]], folder = now[was.folder];
             const files = was.files.map(function (f) { return now[f] >= 0 && model.isFile[now[f]] ? now[f] : -1; });
             if (folder < 0 || !hasFiles[folder] || (!was.first && files.every(function (f) { return f < 0; }))) continue;
-            const number = folder === r && was.first ? layout.hub[r] : layout.bubbles.length;
-            const bubble = number < layout.bubbles.length ? layout.bubbles[number] : newBubble(layout, r, folder, was.capacity, was.rx, was.ry);
-            ['r', 'capacity', 'scale', 'inner', 'used'].forEach(function (field) { bubble[field] = was[field]; });
+            const isRoot = folder === r && was.first;
+            const bubble = isRoot ? layout.bubbles[layout.hub[r]] : newBubble(layout, r, folder, was.capacity, was.rx, was.ry), number = isRoot ? layout.hub[r] : area.bubbles[area.bubbles.length - 1];
+            ['r', 'capacity', 'scale', 'inner', 'used', 'isMade'].forEach(function (field) { bubble[field] = was[field]; });
+            bubble.free = was.free.slice();
             files.forEach(function (node, slot) {
                 if (node < 0) return;
                 bubble.files[slot] = node; // a file that is gone leaves its place empty
@@ -683,17 +791,209 @@
                 layout.slot[node] = slot;
             });
         }
-        enclose(layout, area);
+        copyHeld(layout, area, previous.repositories[r0], now);
+        enclose(layout, area, area.core);
     }
 
-    /** Notes when a new or larger bubble does not fit into the area any more. */
-    function include(layout, area, bubble) { if (distance(bubble.rx, bubble.ry, area.cx, area.cy) + bubble.r > area.r - RIM) area.wide = true; }
+    // What is kept for files without a commit.
 
-    /** The smallest circle around all bubbles, found by going to the farthest one in smaller and smaller steps. */
-    function enclose(layout, area) {
-        const x0 = area.cx, y0 = area.cy;
+    /** The commits after `commits` are other ones than those between which it was kept. */
+    function trimKept(area, commits) {
+        area.kept.forEach(function (k) { k.since = Math.min(k.since, commits); if (k.until !== undefined) k.until = Math.min(k.until, commits); });
+        area.kept = area.kept.filter(function (k) { return k.until === undefined || k.since < k.until; });
+    }
+
+    function bubblesByFolder(layout, r) {
+        const found = new Map();
+        bubblesOf(layout, layout.repositories[r]).forEach(function (b) { const path = activity.model.pathOf(layout.model, b.folder); if (found.has(path)) found.get(path).push(b); else found.set(path, [b]); });
+        return found;
+    }
+
+    /**
+     * Puts in what was kept after `commit` and takes away what was given back then. The history can be another one than when this was stored: what does not fit
+     * into it is left out, and the file gets a new place.
+     */
+    function repeatKept(layout, r, space, commit, known) {
+        const area = layout.repositories[r], model = layout.model, misfits = new Set(), added = new Map();
+        // More files than there are here, with all that can be kept, are no size: a damaged number would make a map that takes long to arrange.
+        const largest = capacityFor(model.firstNode[r + 1] - model.firstNode[r] + MOST_KEPT);
+        function nodeOf(path) { return activity.model.nodeAt(model, area.id, path); }
+        function numberOf(k) { const n = bubblesOfFolder(layout, area, nodeOf(k.folder))[k.bubble]; return n === undefined ? -1 : n; }
+        function make(k) {
+            const node = nodeOf(k.folder), bubble = newBubble(layout, r, node, k.capacity, k.x, k.y);
+            bubble.isMade = bubble.isKept = true;
+            addBubble(layout, space, bubble);
+        }
+        const over = area.kept.filter(function (k) { return k.until === commit; });
+        over.forEach(function (k) { const n = numberOf(k); if (k.path !== undefined && n >= 0 && layout.bubbles[n].files[k.slot] === -1) release(layout.bubbles[n], k.slot); });
+        over.reverse().forEach(function (k) {
+            const n = numberOf(k);
+            if (k.path !== undefined || k.was !== undefined || n < 0 || filled(layout.bubbles[n]) > 0 || layout.filling[layout.bubbles[n].folder] !== n) return;
+            removeBubble(layout, n);
+            forget(layout, r, space);
+        });
+        area.kept.forEach(function (k) {
+            if (k.since !== commit) return;
+            let number = numberOf(k);
+            const isBubble = k.path === undefined && k.was === undefined, count = bubblesOfFolder(layout, area, nodeOf(k.folder)).length;
+            if (isBubble) { if (k.capacity <= largest && k.bubble === count && nodeOf(k.folder) >= 0) make(k); else misfits.add(k); return; }
+            const was = number < 0 && known && nodeOf(k.folder) >= 0 && k.bubble === count && known.has(k.folder) ? known.get(k.folder)[k.bubble] : null;
+            if (was) {
+                // It was in the bubble of a commit that is gone. The bubble stays for it.
+                added.set(k, { folder: k.folder, bubble: k.bubble, x: was.rx, y: was.ry, capacity: was.capacity, since: commit });
+                make(added.get(k));
+                number = numberOf(k);
+            }
+            const bubble = number < 0 ? null : layout.bubbles[number];
+            if (k.path === undefined) { if (bubble && k.capacity > bubble.capacity && k.capacity <= largest) resizeBubble(space, bubble, k.capacity); else misfits.add(k); return; }
+            const node = k.until === undefined ? nodeOf(k.path) : -1;
+            if (!bubble || k.slot >= bubble.capacity || bubble.files[k.slot] !== undefined || (node >= 0 && layout.bubbleOf[node] >= 0)) { misfits.add(k); return; }
+            occupy(bubble, k.slot, node);
+            if (node < 0) return;
+            layout.bubbleOf[node] = number;
+            layout.slot[node] = k.slot;
+            if (node >= model.rowEnd) area.held.add(node);
+        });
+        if (misfits.size + added.size > 0) area.kept = area.kept.flatMap(function (k) { return misfits.has(k) ? [] : added.has(k) ? [added.get(k), k] : [k]; });
+    }
+
+    /** After a bubble was taken away: the space has less in it than it knows. */
+    function forget(layout, r, space) {
+        Object.assign(space, { arranged: createField(), shown: null, shifts: new Map(), full: [] });
+        layout.repositories[r].bubbles.forEach(function (n) { addBubble(layout, space, layout.bubbles[n]); });
+    }
+
+    /**
+     * Says which files of a repository have a place though no commit has them: `paths`, all of them. New ones get one, like the files of a commit, and nothing that is
+     * there moves. Those that are not named any more give theirs back. In one folder at most 200 get a place, and those that have one come first. Returns
+     * { changed, left }: `left` has the number of files without a place for the path of each folder where there are any. While the history of the repository is still to
+     * come, nothing is changed: its places can only be found with it.
+     */
+    function keep(layout, repositoryId, paths) {
+        const model = layout.model, r = model.repoOfId.has(repositoryId) ? model.repoOfId.get(repositoryId) : -1, left = new Map(), rules = activity.model;
+        if (r < 0) return { changed: false, left: left };
+        const area = layout.repositories[r], held = new Map(Array.from(area.held, function (node) { return [rules.pathOf(model, node), node]; })), counts = new Map(), wanted = new Set();
+        if (area.waiting && area.waiting.commits !== null) return { changed: false, left: left };
+        const files = Array.from(new Set(paths)).filter(function (path) { const node = rules.nodeAt(model, repositoryId, path); return path !== '' && (node < 0 || node >= model.rowEnd); }).sort(order);
+        function folderOf(path) { return path.slice(0, Math.max(0, path.lastIndexOf('/'))); }
+        [true, false].forEach(function (isThere) {
+            files.forEach(function (path) {
+                if (held.has(path) !== isThere) return;
+                const folder = folderOf(path), count = counts.get(folder) || 0;
+                if (count >= MOST_NEW) { left.set(folder, (left.get(folder) || 0) + 1); return; }
+                counts.set(folder, count + 1);
+                wanted.add(path);
+            });
+        });
+        const gone = [], fresh = Array.from(wanted).filter(function (path) { return !held.has(path); }).sort(order);
+        held.forEach(function (node, path) { if (!wanted.has(path)) gone.push(node); });
+        const changed = gone.length + fresh.length > 0;
+        if (changed) {
+            area.waiting = null;
+            rules.addPaths(model, repositoryId, fresh);
+            growWith(layout);
+            const opened = closeOpened(layout, r);
+            giveBack(layout, r, gone);
+            take(layout, r, fresh.map(function (path) { return rules.nodeAt(model, repositoryId, path); }));
+            frame(layout, area);
+            // An entry of an opened folder whose change was thrown away is only that again.
+            const again = opened.concat(gone.filter(function (node) { return model.treeKind.has(node); }));
+            if (again.length > 0) openAgain(layout, r, again);
+            layout.filled++;
+            if (settle(layout, [r]).moved > 0) locateAll(layout); else locate(layout, r);
+            layout.revision++;
+        }
+        rules.setListed(model, repositoryId, Array.from(wanted, function (path) { return rules.nodeAt(model, repositoryId, path); }));
+        return { changed: changed, left: left };
+    }
+
+    function giveBack(layout, r, nodes) {
+        const area = layout.repositories[r], model = layout.model, count = layout.shas[r].length, before = new Set(nodes.map(function (node) { return activity.model.pathOf(model, node); }));
+        if (nodes.length === 0) return;
+        nodes.forEach(function (node) {
+            release(layout.bubbles[layout.bubbleOf[node]], layout.slot[node]);
+            layout.bubbleOf[node] = -1;
+            area.held.delete(node);
+        });
+        end(function (k) { return k.path !== undefined && before.has(k.path); });
+        /** What was taken after the last commit made no difference to any. */
+        function end(is) {
+            area.kept = area.kept.filter(function (k) {
+                if (k.until !== undefined || !is(k)) return true;
+                if (k.since === count) return false;
+                k.until = count;
+                return true;
+            });
+        }
+        /** Nothing is in it, and it does not stand where the ways to two other folders part. */
+        function isLeft(n) {
+            const b = layout.bubbles[n];
+            if (!b.isMade || filled(b) > 0 || layout.filling[b.folder] !== n) return false;
+            let ways = 0;
+            for (let c = model.firstChild[b.folder]; b.first && c >= 0; c = model.nextSibling[c]) if (layout.bubblesIn[c] > 0) ways++;
+            return ways < 2;
+        }
+        for (let again = true; again;) {
+            again = false;
+            area.bubbles.slice().reverse().forEach(function (n) {
+                if (!isLeft(n)) return;
+                const folder = activity.model.pathOf(model, layout.bubbles[n].folder), bubble = bubblesOfFolder(layout, area, layout.bubbles[n].folder).indexOf(n);
+                removeBubble(layout, n);
+                area.kept = area.kept.filter(function (k) { return !(k.was !== undefined && k.folder === folder && k.bubble === bubble && k.since === count); });
+                end(function (k) { return k.path === undefined && k.folder === folder && k.bubble === bubble; });
+                again = true;
+            });
+        }
+        for (let i = area.kept.length - 1; i >= 0; i--) {
+            const k = area.kept[i];
+            if (k.was === undefined || k.since !== count || k.until !== undefined) continue;
+            const bubble = layout.bubbles[bubblesOfFolder(layout, area, activity.model.nodeAt(model, area.id, k.folder))[k.bubble]];
+            if (bubble.capacity !== k.capacity || bubble.used > k.was) continue;
+            bubble.capacity = k.was;
+            bubble.r = radiusFor(k.was, bubble.scale, bubble.inner);
+            area.kept.splice(i, 1);
+        }
+    }
+
+    function take(layout, r, nodes) {
+        const area = layout.repositories[r], model = layout.model, since = layout.shas[r].length, sizes = area.bubbles.map(function (n) { return layout.bubbles[n].capacity; });
+        if (nodes.length === 0) return;
+        const anywhere = { cx: area.core.cx, cy: area.core.cy, r: Infinity, wide: false }, unkept = new Set(area.bubbles.filter(function (n) { return !layout.bubbles[n].isKept; }));
+        for (const steps = addCommit(layout, r, nodes, null, createSpace(layout, r), anywhere); !steps.next().done;);
+        area.bubbles.forEach(function (n, i) {
+            const b = layout.bubbles[n];
+            if (!unkept.has(n)) b.isMade = b.isKept = true;
+            if (i < sizes.length && b.capacity === sizes[i]) return;
+            const folder = activity.model.pathOf(model, b.folder), bubble = bubblesOfFolder(layout, area, b.folder).indexOf(n);
+            if (i >= sizes.length) area.kept.push({ folder: folder, bubble: bubble, x: b.rx, y: b.ry, capacity: b.capacity, since: since });
+            else area.kept.push({ folder: folder, bubble: bubble, capacity: b.capacity, was: sizes[i], since: since });
+        });
+        nodes.forEach(function (node) {
+            const b = layout.bubbles[layout.bubbleOf[node]];
+            area.held.add(node);
+            area.kept.push({ path: activity.model.pathOf(model, node), folder: activity.model.pathOf(model, b.folder), bubble: bubblesOfFolder(layout, area, b.folder).indexOf(layout.bubbleOf[node]), slot: layout.slot[node], since: since });
+        });
+        // Too many to keep: the snapshot says then that this repository has to be arranged anew, and so nothing has to be kept for that.
+        if (area.commits === null || area.kept.length > MOST_KEPT) { area.commits = area.sha = null; area.kept = []; }
+    }
+
+    /** The circle of the area: that around what commits brought, or a larger one when something for a file without a commit is outside of it. */
+    function frame(layout, area) {
+        const core = area.core, isInside = area.bubbles.every(function (n) { const b = layout.bubbles[n]; return distance(b.rx, b.ry, core.cx, core.cy) + b.r <= core.r - RIM + 1e-6; });
+        area.cx = core.cx;
+        area.cy = core.cy;
+        area.r = core.r;
+        if (!isInside) enclose(layout, area, area);
+    }
+
+    /** Notes when a new or larger bubble does not fit into the circle any more. */
+    function include(circle, bubble) { if (distance(bubble.rx, bubble.ry, circle.cx, circle.cy) + bubble.r > circle.r - RIM) circle.wide = true; }
+
+    /** The smallest circle around all bubbles, found by going to the farthest one in smaller and smaller steps. The core does not have those that are only kept. */
+    function enclose(layout, area, circle) {
+        const x0 = circle.cx, y0 = circle.cy;
         // The farthest first: after a way of `gone` from the start, only those can be the farthest that were within twice that way of the first.
-        const all = area.bubbles.map(function (n) { const b = layout.bubbles[n]; return { x: b.rx, y: b.ry, r: b.r, far: distance(b.rx, b.ry, x0, y0) + b.r }; }).sort(function (a, b) { return b.far - a.far; });
+        const all = area.bubbles.filter(function (n) { return circle !== area.core || !layout.bubbles[n].isKept; }).map(function (n) { const b = layout.bubbles[n]; return { x: b.rx, y: b.ry, r: b.r, far: distance(b.rx, b.ry, x0, y0) + b.r }; }).sort(function (a, b) { return b.far - a.far; });
         let x = x0, y = y0, best = null;
         for (let pass = 0; pass < 60; pass++) {
             const gone = distance(x, y, x0, y0);
@@ -706,10 +1006,10 @@
             x += (at.x - x) / (pass + 2);
             y += (at.y - y) / (pass + 2);
         }
-        area.cx = best.x;
-        area.cy = best.y;
-        area.r = Math.max(EMPTY_R, best.r + RIM);
-        area.wide = false;
+        circle.cx = best.x;
+        circle.cy = best.y;
+        circle.r = Math.max(EMPTY_R, best.r + RIM);
+        circle.wide = false;
     }
 
     /**
@@ -1043,7 +1343,7 @@
         if (old && path !== '' && old.since < placed && entry.commits !== null) {
             entry.earlier.push({ path: path, x: old.x, y: old.y, since: old.since, until: commits });
             // Too many to keep: the snapshot says then that this repository has to be arranged anew.
-            if (entry.earlier.length > MOST_EARLIER) { entry.earlier = []; entry.commits = entry.sha = null; }
+            if (entry.earlier.length > MOST_EARLIER) { entry.earlier = []; entry.kept = []; entry.commits = entry.sha = null; }
         }
         if (place) addPin(layout, { repositoryId: area.id, path: path, x: place.x, y: place.y, since: commits }); else removePin(layout, area.id, path);
     }
@@ -1108,7 +1408,20 @@
 
     /** Places for entries of a folder that a person opened: the result of `activity.model.addTreePage`. */
     function addNodes(layout, nodes) {
-        const model = layout.model, groups = new Map();
+        const groups = new Map();
+        growWith(layout);
+        nodes.forEach(function (node) { const r = layout.model.repoOf[node]; if (groups.has(r)) groups.get(r).push(node); else groups.set(r, [node]); });
+        groups.forEach(function (own, r) { openAgain(layout, r, own); });
+        layout.filled++;
+        const result = settle(layout, Array.from(groups.keys()));
+        locateAll(layout);
+        layout.revision++;
+        return result;
+    }
+
+    /** Room for the nodes that the model got since. */
+    function growWith(layout) {
+        const model = layout.model;
         ['x', 'y', 'hub', 'filling', 'bubbleOf', 'slot', 'bubblesIn'].forEach(function (field) {
             const old = layout[field];
             if (old.length >= model.parent.length) return;
@@ -1117,17 +1430,36 @@
             bigger.set(old);
             layout[field] = bigger;
         });
-        nodes.forEach(function (node) { const r = model.repoOf[node]; if (groups.has(r)) groups.get(r).push(node); else groups.set(r, [node]); });
-        groups.forEach(function (own, r) {
-            const area = layout.repositories[r];
-            if (!area.closed) area.closed = { cx: area.cx, cy: area.cy, r: area.r, reach: area.reach, bubbles: bubblesOf(layout, area).map(function (b) { return Object.assign({}, b, { files: b.files.slice() }); }) };
-            for (const steps = addCommit(layout, r, own, null, createSpace(layout, r)); !steps.next().done;);
+    }
+
+    function openAgain(layout, r, nodes) {
+        const area = layout.repositories[r];
+        if (!area.closed) area.closed = { cx: area.cx, cy: area.cy, r: area.r, reach: area.reach, bubbles: bubblesOf(layout, area).map(function (b) { return Object.assign({}, b, { files: b.files.slice(), free: b.free.slice() }); }) };
+        for (const steps = addCommit(layout, r, nodes, null, createSpace(layout, r), area); !steps.next().done;);
+    }
+
+    /** Takes the entries of opened folders out of a repository again, and returns their nodes: they do not take part in where anything else goes. */
+    function closeOpened(layout, r) {
+        const area = layout.repositories[r], closed = area.closed, numbers = area.bubbles, nodes = [];
+        if (!closed) return nodes;
+        numbers.forEach(function (n) {
+            const b = layout.bubbles[n];
+            b.files.forEach(function (node) { nodes.push(node); layout.bubbleOf[node] = -1; });
+            b.files = [];
+            layout.hub[b.folder] = layout.filling[b.folder] = -1;
+            for (let id = b.folder; id >= 0; id = layout.model.parent[id]) layout.bubblesIn[id] = 0;
         });
-        layout.filled++;
-        const result = settle(layout, Array.from(groups.keys()));
-        locateAll(layout);
-        layout.revision++;
-        return result;
+        area.bubbles = numbers.slice(0, closed.bubbles.length);
+        layout.spare.push(...numbers.slice(closed.bubbles.length));
+        closed.bubbles.forEach(function (b, i) {
+            layout.bubbles[numbers[i]] = b;
+            layout.filling[b.folder] = numbers[i];
+            if (b.first) countBubble(layout, b.folder, numbers[i]);
+            b.files.forEach(function (node, slot) { layout.bubbleOf[node] = numbers[i]; layout.slot[node] = slot; });
+        });
+        ['cx', 'cy', 'r', 'reach'].forEach(function (field) { area[field] = closed[field]; });
+        area.closed = null;
+        return nodes.filter(function (node) { return layout.bubbleOf[node] < 0; });
     }
 
     /** What has to be stored to see the same picture again: a few numbers for each repository, and the pins. `commits` is null for one without a basis. */
@@ -1135,10 +1467,12 @@
         return {
             version: SNAPSHOT_VERSION,
             repositories: layout.repositories.map(function (a, r) {
-                const from = a.waiting || a, earlier = copyEntry(from).earlier;
+                const from = a.waiting || a, copy = copyEntry(from);
                 // Without commits there is no basis yet. The first ones are arranged together.
-                const row = { id: a.id, x: from.x, y: from.y, commits: a.waiting || layout.shas[r].length > 0 ? from.commits : null, sha: from.sha };
-                return earlier.length > 0 ? Object.assign(row, { earlier: earlier }) : row;
+                const row = { id: a.id, x: from.x, y: from.y, commits: a.waiting || layout.shas[r].length > 0 || copy.kept.length > 0 ? from.commits : null, sha: from.sha };
+                if (copy.earlier.length > 0) row.earlier = copy.earlier;
+                if (copy.kept.length > 0) row.kept = copy.kept;
+                return row;
             }),
             pins: Array.from(layout.pins.values()).map(function (p) { return { repositoryId: p.repositoryId, path: p.path, x: p.x, y: p.y, since: Math.min(p.since, LATER) }; })
         };
@@ -1165,7 +1499,7 @@
     function distance(ax, ay, bx, by) { return Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by)); }
 
     activity.layout = {
-        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, addNodes: addNodes, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf,
+        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, addNodes: addNodes, keep: keep, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf,
         FILE_R: FILE_R, FOLDER_R: FOLDER_R, REPOSITORY_R: REPOSITORY_R
     };
 })();

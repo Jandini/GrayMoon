@@ -1067,6 +1067,12 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
         public IDisposable Pause(int workspaceId, int contextId) => throw new InvalidOperationException("The removal broke.");
 
         public bool IsPaused(int contextId) => false;
+
+        public long EndedPauses(int contextId) => 0;
+
+        public void Forget(int contextId)
+        {
+        }
     }
 
     private sealed class StoppableHost : IHostApplicationLifetime
@@ -1153,7 +1159,7 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
 
         public Task<GitChangesDiffResult> GetDiffAsync(
             string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-            string path, GitDiffComparison comparison, CancellationToken cancellationToken) =>
+            string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null) =>
             throw new NotSupportedException();
 
         public Task<GitChangesFileTextResult> GetFileTextAsync(

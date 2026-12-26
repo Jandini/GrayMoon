@@ -306,3 +306,44 @@ test('the memory gate goes from the first to the tenth mount', () => {
     assert.deepEqual(run([100, 90, 104]), [true, 0.04, 1.08]);
     assert.deepEqual(run([100, 105]), [false, 0.05, 1.1]);
 });
+
+test('the measured picture has what the App draws: letters, light dots, dashed rings, circles, rings of saved files and what steps back', () => {
+    const activity = modules(), { model, layout } = load(activity, 'S'), scene = activity.scene.create(model, layout), list = scene.list;
+    const count = column => [...column].filter(v => v !== 0).length, part = (columns, name) => columns[name].slice(0, columns.count);
+    scene.width = 1920; scene.height = 1080;
+    activity.model.seek(model, model.steps.length);
+    const busiest = [...layout.files.keys()].reduce((a, b) => (layout.files[b] ?? []).length > (layout.files[a] ?? []).length ? b : a, 0);
+    const near = activity.camera.transformOf({ cx: layout.x[busiest], cy: layout.y[busiest], k: 0.62 }, 1920, 1080);
+
+    activity.scene.update(scene, near, 1000);
+    assert.deepEqual([...new Set(part(list.nodes, 'sign'))].sort(), [0, 1, 2, 3], 'letters of every kind');
+    assert.ok(list.edits.count > 0 && count(part(list.edits, 'kind')) > 0 && count(part(list.nodes, 'isNew')) > 0, 'light dots with letters, and dashed rings');
+    assert.equal(count(part(list.nodes, 'level')) + list.pulses.count, 0, 'at rest nothing steps back and nothing runs');
+    activity.scene.touch(scene, 1000);
+    activity.scene.update(scene, near, 1100);
+    assert.ok(list.pulses.count > 0 && part(list.pulses, 'style').every(s => s === activity.scene.SAVED));
+    activity.scene.update(scene, near, 2000);
+    assert.equal(list.pulses.count, 0);
+
+    const at = model.steps.findIndex((s, i) => i > 0 && s.repo !== model.steps[i - 1].repo && s.nodes.length <= 24);
+    for (const i of [at - 1, at]) {
+        activity.model.seek(model, i + 1);
+        activity.scene.pulse(scene, model.steps[i], 3000 + 2000 * (i - at));
+        scene.activeRepositories = [model.steps[i].repo]; scene.dirty = true;
+        activity.scene.update(scene, near, 3000 + 2000 * (i - at));
+    }
+    const wide = activity.camera.transformOf(activity.camera.frame(layout.bounds, 1920, 1080, 40, 0.001, 1.5), 1920, 1080);
+    activity.scene.update(scene, wide, 3300);
+    assert.equal(list.pulses.count, 2 * model.steps[at].nodes.length, 'two circles for each file, as in the App');
+    assert.ok(new Set(part(list.pulses, 'width')).size > 1);
+    assert.ok(part(list.nodes, 'level').includes(2) && part(list.nodes, 'level').includes(0) && part(list.edges, 'level').includes(2) && part(list.labels, 'level').includes(2));
+    assert.ok(part(list.nodes, 'was').some((v, i) => v !== list.nodes.level[i]), 'another repository than before');
+    assert.equal(list.fade, 1);
+    assert.equal(list.edits.count, 0, 'a replay has no uncommitted files');
+    const version = list.version;
+    activity.scene.pulse(scene, model.steps[at], 4000);
+    activity.scene.update(scene, wide, 4000);
+    const built = list.version;
+    activity.scene.update(scene, wide, 4100);
+    assert.ok(built > version && list.version === built && list.fade === 0.5, 'it steps back over some frames without another list');
+});

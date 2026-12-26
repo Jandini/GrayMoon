@@ -11,11 +11,19 @@
 //   curves       count, id, from, to, x1, y1, cx, cy, x2, y2, style (EDGE_STYLES), alpha. Quadratic curves with an arrow head: dependencies, with the
 //                tip at the end, and where a renamed or copied file came from, with the tip 14 units before it.
 //   rings        count, id, x, y, r, style (RING_STYLES), alpha.
+//   edits        count, node, x, y, r, kind (EDIT_KINDS), isUnknown. Something at this mark is not committed: a light dot at its upper right, cut out of it (`dotOf` says
+//                where, by the size of the mark on the screen). `kind` is its letter, 0 for a mark that stands for more than one file. `isUnknown`: nobody
+//                knows whether it is so now. It never steps back, and what it is at does not either. x, y and r are those of the mark.
 //   labels       count, id, x, y, offset (screen pixels below the anchor, can be negative), text, style (LABEL_STYLES), align (0: centered at the anchor,
 //                1: it begins BESIDE_PX right of it, -1: it ends that much left of it). Text has a fixed size on the screen and is untrusted: draw it,
 //                never put it into markup.
+//   isNew        of nodes: a file that no commit has and that is added or untracked; its ring is dashed. One that is changed for the first time is not new.
+//   level, was   of nodes, edges, curves and labels: how far the mark steps back, now and before the last change (0: not at all, 1: another file of a repository of
+//                the shown commit, 2: another repository; `was` can lie between them). `fade` of the list goes from 0 to 1 while `was` becomes `level`, without
+//                another version. How weak a level is, the renderer knows.
 //   unnamed      the numbers of the repositories that are on the screen without a name, because there is no room for it: a page can list them.
-//   pulses       count, x, y, r, style (PULSE_STYLES: the net states of the model and 'renamed', as the color of the dot), alpha. Changes in every frame, without a new version.
+//   pulses       count, x, y, r, style (PULSE_STYLES: the net states of the model and 'renamed', as the color of the dot, or 'saved'), alpha, width (of the line, in pixels). Changes in every
+//                frame, without a new version.
 // Ids of nodes: a repository or a file has its number in the model; bubbles, areas and aggregates have negative ids.
 (function () {
     'use strict';
@@ -27,23 +35,28 @@
         'folder', 'folder-added', 'folder-modified', 'folder-deleted', 'folder-touched-unchanged', 'folder-transient',
         'file', 'file-added', 'file-modified', 'file-deleted', 'file-touched-unchanged', 'file-transient',
         'aggregate', 'aggregate-added', 'aggregate-modified', 'aggregate-deleted', 'aggregate-touched-unchanged', 'aggregate-transient',
-        'area', 'area-active', 'area-stale', 'area-unavailable', 'area-loading', 'folder-area'
+        'area', 'area-active', 'area-stale', 'area-unavailable', 'area-loading', 'folder-area',
+        'repository-active' // the shown commit is one of it. The other looks of a repository are the same for every kind of change.
     ];
-    const REPOSITORY = 0, FOLDER = 6, FILE = 12, AGGREGATE = 18, AREA = 24, AREA_ACTIVE = 25, AREA_STALE = 26, AREA_UNAVAILABLE = 27, AREA_LOADING = 28, FOLDER_AREA = 29;
+    const REPOSITORY = 0, FOLDER = 6, FILE = 12, AGGREGATE = 18, AREA = 24, AREA_ACTIVE = 25, AREA_STALE = 26, AREA_UNAVAILABLE = 27, AREA_LOADING = 28, FOLDER_AREA = 29, REPOSITORY_ACTIVE = 30;
     const EDGE_STYLES = ['folder', 'file', 'dependency', 'origin'];
-    const RING_STYLES = ['match', 'selected', 'pending'];
+    const RING_STYLES = ['match', 'selected'];
+    const EDIT_KINDS = ['', 'A', 'M', 'D', 'R', 'C', 'T', '!']; // what would be committed; the last one is a conflict
+    // The dot of uncommitted files. In parts of the radius of its mark: its own radius, that of one with a letter, and in parts of itself how far its middle is outside of the
+    // mark. In device pixels: from which radius of the mark on it has a letter. In pixels: the least and the largest radius.
+    const DOT = { share: 0.42, nearShare: 0.45, out: 0.25, near: 14, least: 1.5, most: 5 };
     const LABEL_STYLES = ['repository', 'path', 'highlighted'];
-    const PULSE_STYLES = ['untouched', 'added', 'modified', 'deleted', 'same', 'transient', 'renamed'];
+    const PULSE_STYLES = ['untouched', 'added', 'modified', 'deleted', 'same', 'transient', 'renamed', 'saved'];
     const LABEL_SIZE = [13, 11, 13]; // pixels
 
     const MARGIN = 0.18, SCALE_RATIO = 1.12; // how far the view can move, and how much it can zoom, before the list is built again
     const MIN_FILE_PX = 2, MIN_CROWDED_PX = 1, MAX_FILES = 6000, MAX_FILE_PX = 11, MIN_AREA_PX = 24, CELL_PX = 5, MAX_LABELS = 220;
     const MIN_GROUPS_PX = 40, GROUP_PX = 7, MAX_GROUPS = 600, FIRST_GROUP_ID = -2000000000; // sums of a large folder
-    const MAX_ORIGINS = 40, MAX_PULSES = 96, MAX_NODE_PULSES = 24, PULSE_MS = 900, AWAY_MS = 600, GOLDEN = Math.PI * (3 - Math.sqrt(5)), HIT_PX = 7, SHORTEST_PX = 12, HOLD_PX = 4;
+    const MAX_ORIGINS = 40, MAX_PULSES = 96, MAX_NODE_PULSES = 24, PULSE_MS = 900, SECOND_MS = 180, SAVED_MS = 600, SAVED_AGAIN_MS = 2000, CIRCLES_MS = PULSE_MS + SECOND_MS, AWAY_MS = 600, GOLDEN = Math.PI * (3 - Math.sqrt(5)), HIT_PX = 7, SHORTEST_PX = 12, HOLD_PX = 4;
     // Names of repositories: how far one is beside its circle, how much nearer it is to its own circle than to any other (less when it is there), and up
     // to which radius on the screen a circle has a small name (more when it has one already).
     const BESIDE_PX = 5, NEARER_PX = 6, STILL_NEARER_PX = 4, SMALL_PX = 14, STILL_SMALL_PX = 17, INSIDE = 4; // the number of the place in the circle
-    const REST_MS = 300, REPLAY_REST_MS = 2000, REPLAY_MS = 4000, PAUSE_MS = 250, LEAST_ZOOM = 0.0002; // when the view rests after a zoom, and what a zoom is
+    const REST_MS = 300, REPLAY_REST_MS = 2000, REPLAY_MS = 4000, PAUSE_MS = 250, FADE_MS = 200, GONE_MS = 150, LEAST_ZOOM = 0.0002; // when the view rests after a zoom, and what a zoom is
 
     function columns(fields, capacity) {
         const c = { count: 0, capacity: capacity }, names = Object.keys(fields);
@@ -63,19 +76,21 @@
         const F = Float32Array, I = Int32Array, B = Uint8Array;
         const list = {
             version: 0, buildScale: 1,
-            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, node: I, sign: B }, 2048),
-            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F }, 1024),
-            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F }, 128),
+            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, node: I, sign: B, isNew: B, level: B, was: F }, 2048),
+            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 1024),
+            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 128),
             rings: columns({ id: I, x: F, y: F, r: F, style: B, alpha: F }, 128),
-            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array }, MAX_LABELS),
-            pulses: columns({ x: F, y: F, r: F, style: B, alpha: F }, MAX_PULSES)
+            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: B, was: F }, MAX_LABELS),
+            edits: columns({ node: I, x: F, y: F, r: F, kind: B, isUnknown: B }, 128),
+            pulses: columns({ x: F, y: F, r: F, style: B, alpha: F, width: F }, MAX_PULSES)
         };
         list.labels.text = [];
         list.unnamed = [];
         list.nodes.under = 0;
+        list.fade = 1;
         return {
-            list: list, model: model, layout: layout, width: 0, height: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], summary: null, forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(),
-            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), expanded: new Set(), reducedDetail: false, isPlaying: false }
+            list: list, model: model, layout: layout, width: 0, height: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], leaving: [], saved: new Map(), summary: null, levels: null, forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(),
+            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), expanded: new Set(), reducedDetail: false, isPlaying: false, lit: [], hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map() }
         };
     }
 
@@ -85,19 +100,26 @@
      */
     function createNames() { return { known: new Map(), unnamed: new Set(), heldAt: 0, chosenAt: 0, zoom: 0, at: -Infinity, zoomedAt: -Infinity, step: -1, steppedAt: -Infinity, isWaiting: false }; }
 
-    /** New data of the same context. The state that names nodes has to be set again: the numbers of nodes changed. */
-    function replace(scene, model, layout) {
+    /**
+     * New data of the same context. The state that names nodes has to be set again: the numbers of nodes changed. `state`: what makes something stand out in
+     * the new data (`lit` and `edits`), as it is on the screen now. The next change goes on from there.
+     */
+    function replace(scene, model, layout, state) {
         scene.model = model;
         scene.layout = layout;
         scene.summary = null;
         scene.live = [];
+        scene.leaving = [];
+        scene.saved = new Map();
         scene.named = new Map();
         scene.left = new Map();
         scene.small = new Set();
         scene.places = new Map();
         scene.shortNames = null;
         scene.names = createNames();
-        set(scene, { selected: -1, matches: [], step: -1, expanded: new Set() });
+        set(scene, Object.assign({ selected: -1, matches: [], step: -1, expanded: new Set(), hovered: -1, lit: [], edits: new Map() }, state));
+        scene.levels = null;
+        relevel(scene, 0);
         scene.dirty = true;
     }
 
@@ -111,7 +133,10 @@
     /**
      * Changes any of: selected (node or -1), matches (nodes), step (the step that is active, or -1), showAllDependencies, pending (Map from repository id
      * to the number of uncommitted changes), expanded (Set of folders whose untouched entries are shown), reducedDetail (for slow machines), isPlaying
-     * (commits follow each other, so the camera goes on soon).
+     * (commits follow each other, so the camera goes on soon), lit ([first, last] of the steps that stand out, `last` excluded, while everything else steps
+     * back; [] for none), hovered (the node under the pointer, or -1), reducedMotion (nothing fades), edits (Map from the file nodes with uncommitted changes to the number
+     * of their kind in EDIT_KINDS), statuses (Map from repository id to 'Unknown' or 'TooMany', none for the other two states, when what is known of its uncommitted files is not all, or not of now),
+     * more (Map from the folder nodes to the number of new files in them that have no place).
      * Only what is really another value makes the scene build again. Lists are copied, so a caller can go on with its own.
      */
     function set(scene, changes) {
@@ -120,7 +145,73 @@
             if (isSame(old, value)) return;
             scene.state[name] = value instanceof Map ? new Map(value) : value instanceof Set ? new Set(value) : Array.isArray(value) ? value.slice() : value;
             scene.dirty = true;
+            if (scene.levels && LIGHTS.has(name)) scene.levels.isOld = true;
         });
+    }
+
+    /** Files without a commit that were thrown away: the marks they have on the screen go softly. */
+    function discard(scene, thrown) {
+        const nodes = scene.list.nodes, gone = new Set(thrown);
+        for (let i = nodes.under; i < nodes.count && gone.size > 0 && !scene.state.reducedMotion; i++) {
+            if (gone.has(nodes.node[i]) && scene.leaving.length < MAX_PULSES) scene.leaving.push({ x: nodes.x[i], y: nodes.y[i], r: nodes.r[i], net: nodes.style[i] - FILE, start: null });
+        }
+    }
+
+    // What stands out. While something is lit, everything else steps back a little.
+
+    const LIGHTS = new Set(['lit', 'selected', 'matches', 'hovered', 'edits']); // the state it depends on
+
+    /** For every node: 0 stands out, 1 is another one of a repository that has something lit, 2 one of another repository. */
+    function levelsOf(scene) {
+        const model = scene.model, state = scene.state, first = state.lit[0], last = Math.min(state.lit[1], model.stepCount), levels = new Uint8Array(model.nodeCount);
+        if (!(first < last)) return levels;
+        const repositories = new Uint8Array(model.repoCount).fill(2);
+        for (let s = first; s < last; s++) repositories[model.stepRepo[s]] = 1;
+        state.edits.forEach(function (_, node) { repositories[model.repoOf[node]] = 1; });
+        for (let id = 0; id < levels.length; id++) levels[id] = repositories[model.repoOf[id]];
+        /** The node and the way to it. */
+        function light(node) { for (let id = node; id >= 0 && levels[id] > 0; id = model.parent[id]) levels[id] = 0; }
+        for (let s = first; s < last; s++) {
+            light(model.stepRepo[s]);
+            for (let e = model.stepFirstEvent[s]; e < model.stepFirstEvent[s + 1]; e++) {
+                light(model.eventNode[e]);
+                if (model.eventKind[e] === activity.model.KIND.renamed) light(model.eventFrom[e]);
+            }
+        }
+        state.matches.forEach(light);
+        state.edits.forEach(function (_, node) { light(node); });
+        if (state.hovered >= 0) levels[state.hovered] = 0; // the way to it is not under the pointer
+        if (state.selected < 0) return levels;
+        // What is selected, with everything in it, and the circles that its dependencies lead to.
+        const inside = new Uint8Array(levels.length), own = model.repoOf[state.selected];
+        light(state.selected);
+        inside[state.selected] = 1;
+        for (let id = Math.max(model.repoCount, state.selected + 1); id < levels.length; id++) if (inside[model.parent[id]]) { inside[id] = 1; levels[id] = 0; }
+        model.manifest.repositories.forEach(function (repository, from) {
+            repository.dependsOn.forEach(function (id) { const to = model.repoOfId.get(id); if (to !== undefined && (from === own || to === own)) levels[from] = levels[to] = 0; });
+        });
+        return levels;
+    }
+
+    /** How far the change is at this time, from 0 to 1. */
+    function fadeAt(scene, now) {
+        const t = scene.levels ? (now - scene.levels.start) / FADE_MS : 1;
+        return t >= 0 && t < 1 ? t * t * (3 - 2 * t) : 1;
+    }
+
+    /** The levels after a change of the state. One that comes while another is on its way goes on from what is on the screen. */
+    function relevel(scene, now) {
+        const old = scene.levels, count = scene.model.nodeCount;
+        if (old && !old.isOld && old.to.length === count) return;
+        const to = levelsOf(scene);
+        if (!old) { scene.levels = { to: to, from: new Float32Array(to), start: -Infinity, isOld: false }; return; }
+        const known = old.to.length, both = Math.min(known, count), before = old.to, start = old.from;
+        let isOther = false;
+        for (let id = 0; id < both && !isOther; id++) isOther = to[id] !== before[id];
+        if (!isOther && known === count) { old.isOld = false; return; }
+        const t = fadeAt(scene, now), from = new Float32Array(to);
+        for (let id = 0; id < both; id++) from[id] = t === 1 ? before[id] : start[id] + (before[id] - start[id]) * t;
+        scene.levels = { to: to, from: from, start: scene.state.reducedMotion || !isOther && t === 1 ? -Infinity : now, isOld: false };
     }
 
     function isSame(a, b) {
@@ -130,9 +221,15 @@
         return a === b;
     }
 
-    function partId(bubble, part) { return -1 - (bubble * 3 + part); }
+    /** What a file without a commit looks like: as its change would after a commit, by the letter of that. { net, sign, isNew } */
+    function lookOf(kind) {
+        const letter = EDIT_KINDS[kind];
+        return { net: letter === 'D' ? 3 : letter === 'M' || letter === 'T' || letter === '!' ? 2 : 1, sign: letter === 'R' ? 1 : letter === 'C' ? 2 : letter === 'T' ? 3 : 0, isNew: letter === 'A' || letter === 'R' || letter === 'C' ? 1 : 0 };
+    }
+
+    function partId(layout, number, part) { return -1 - (layout.bubbles[number].id * 3 + part); }
     const HUB = 0, WHOLE = 1, SUM = 2;
-    function idOfBubble(scene, number) { const b = scene.layout.bubbles[number]; return b.first && b.folder < scene.model.repoCount ? b.folder : partId(number, HUB); }
+    function idOfBubble(scene, number) { const b = scene.layout.bubbles[number]; return b.first && b.folder < scene.model.repoCount ? b.folder : partId(scene.layout, number, HUB); }
 
     /** The files of each bubble by net state, and their events. After a step only the bubbles are touched whose files it changed. */
     function summarize(scene) {
@@ -183,7 +280,9 @@
             top: (-transform.y - scene.height * MARGIN) / k, bottom: (-transform.y + scene.height * (1 + MARGIN)) / k, k: k
         };
         const nodes = list.nodes, edges = list.edges, summary = summarize(scene);
-        nodes.count = edges.count = list.curves.count = list.rings.count = list.labels.count = 0;
+        relevel(scene, now);
+        const level = scene.levels.to, was = scene.levels.from;
+        nodes.count = edges.count = list.curves.count = list.rings.count = list.labels.count = list.edits.count = 0;
         list.labels.text.length = 0;
         list.unnamed = [];
         list.version++;
@@ -194,6 +293,11 @@
         const matches = new Set(state.matches), forced = scene.forced = new Set(), active = new Set();
         function force(node) { for (let id = node; id >= 0 && !forced.has(id); id = model.parent[id]) forced.add(id); }
         state.matches.forEach(force);
+        const edited = new Set(); // the bubbles with uncommitted files
+        state.edits.forEach(function (_, node) { force(node); edited.add(layout.bubbleOf[node]); });
+        state.more.forEach(function (_, folder) { force(folder); if (layout.hub[folder] >= 0) edited.add(layout.hub[folder]); });
+        /** The dot at a mark. */
+        function dot(node, x, y, r, kind) { list.edits.add([node, x, y, r, kind, state.statuses.get(layout.repositories[model.repoOf[node]].id) === 'Unknown' ? 1 : 0]); }
         state.expanded.forEach(force);
         if (state.selected >= 0) { force(state.selected); active.add(model.repoOf[state.selected]); }
         if (state.step >= 0) active.add(model.stepRepo[state.step]);
@@ -207,18 +311,18 @@
             const area = layout.repositories[r], x = area.x + area.cx, y = area.y + area.cy;
             if (!visible(x, y, area.reach)) continue;
             open.push(r);
-            nodes.add([partId(layout.hub[r], WHOLE), x, y, area.r, areaStyle(scene, r, active), 0, 1, r, 0]);
+            nodes.add([partId(layout, layout.hub[r], WHOLE), x, y, area.r, areaStyle(scene, r, active), 0, 1, r, 0, 0, level[r], was[r]]);
         }
         open.forEach(function (r) {
             const area = layout.repositories[r];
             if (area.r * k < MIN_AREA_PX) return;
             const cells = new Set();
             area.bubbles.forEach(function (n) {
-                const b = layout.bubbles[n], shown = b.first ? b.folder === r || rules.touchedIn(model, b.folder) > 0 || forced.has(b.folder) : summary.touched[n] > 0 || state.expanded.has(b.folder);
+                const b = layout.bubbles[n], shown = b.first ? b.folder === r || rules.touchedIn(model, b.folder) > 0 || forced.has(b.folder) : summary.touched[n] > 0 || edited.has(n) || state.expanded.has(b.folder);
                 if (!shown) return;
                 if (b.folder >= model.repoCount && b.r * k <= CELL_PX) {
                     const key = (Math.floor(b.x / cell) * 2097152 + Math.floor(b.y / cell)) * rules.NETS + (summary.touched[n] > 0 ? mainOf(summary, n) : 0);
-                    if (cells.has(key)) hidden.add(n); else cells.add(key);
+                    if (cells.has(key) && !edited.has(n)) hidden.add(n); else cells.add(key);
                 }
                 if (visible(b.x, b.y, b.reach)) inView.push(n);
             });
@@ -235,7 +339,7 @@
 
         inView.forEach(function (n) {
             const b = layout.bubbles[n];
-            if (b.folder >= model.repoCount && b.r * k >= 7) nodes.add([partId(n, WHOLE), b.x, b.y, b.r, FOLDER_AREA, 0, 1, b.folder, 0]);
+            if (b.folder >= model.repoCount && b.r * k >= 7) nodes.add([partId(layout, n, WHOLE), b.x, b.y, b.r, FOLDER_AREA, 0, 1, b.folder, 0, 0, level[b.folder], was[b.folder]]);
         });
         nodes.under = nodes.count;
 
@@ -247,41 +351,51 @@
             if (visible((from.x + b.x) / 2, (from.y + b.y) / 2, Math.abs(from.x - b.x) / 2 + Math.abs(from.y - b.y) / 2)) {
                 // A long line says less than the short ones it crosses.
                 const gap = Math.max(1, Math.hypot(from.x - b.x, from.y - b.y) - from.r - b.r);
-                edges.add([partId(n, HUB), idOfBubble(scene, b.parent), idOfBubble(scene, n), from.x, from.y, b.x, b.y, 0, Math.max(0.14, Math.min(0.9, 45 / gap)) * (rules.touchedIn(model, b.folder) > 0 ? 1 : 0.5)]);
+                edges.add([partId(layout, n, HUB), idOfBubble(scene, b.parent), idOfBubble(scene, n), from.x, from.y, b.x, b.y, 0, Math.max(0.14, Math.min(0.9, 45 / gap)) * (rules.touchedIn(model, b.folder) > 0 ? 1 : 0.5), level[b.folder], was[b.folder]]);
             }
         });
         drawn.forEach(function (n) {
             const b = layout.bubbles[n], root = b.folder < model.repoCount && b.first;
             if (!showsFiles(b)) {
                 const main = mainOf(summary, n);
-                if (summary.touched[n] > 0 && b.r * k >= MIN_GROUPS_PX) groups(scene, n, visible);
-                else if (summary.touched[n] > 0) {
+                if (summary.touched[n] > 0 && b.r * k >= MIN_GROUPS_PX) groups(scene, n, visible, edited.has(n) ? dot : null);
+                else if (summary.touched[n] > 0 || edited.has(n) && b.r * k < 5) {
                     const share = Math.sqrt(Math.min(1, (summary.touched[n] + 2) / (b.capacity + 2)));
-                    nodes.add([partId(n, SUM), b.x, b.y, Math.max(b.r * (0.34 + 0.3 * share), 1.7 / k), AGGREGATE + main, rules.groupIntensity(summary.events[n]), 0.85, b.folder, 0]);
+                    const r = Math.max(b.r * (0.34 + 0.3 * share), 1.7 / k);
+                    if (edited.has(n)) dot(b.folder, b.x, b.y, r, 0);
+                    nodes.add([partId(layout, n, SUM), b.x, b.y, r, AGGREGATE + main, rules.groupIntensity(summary.events[n]), 0.85, b.folder, 0, 0, level[b.folder], was[b.folder]]);
                 }
             } else {
                 const r = Math.min(places.FILE_R * b.scale, MAX_FILE_PX / k), spokes = !state.reducedDetail && b.files.length <= 16 && k >= 0.9;
                 b.files.forEach(function (node) {
-                    const net = model.net[node], x = layout.x[node], y = layout.y[node];
-                    if (net === 0 && !matches.has(node) && node !== state.selected && !(node >= model.rowEnd && state.expanded.has(model.parent[node]))) return;
+                    const look = node >= model.rowEnd && state.edits.has(node) ? lookOf(state.edits.get(node)) : null, net = look ? look.net : model.net[node], x = layout.x[node], y = layout.y[node];
+                    // One that no commit has is there only as long as it is uncommitted now.
+                    if (node >= model.rowEnd && !look && !model.treeKind.has(node)) return;
+                    if (net === 0 && !matches.has(node) && node !== state.selected && !state.edits.has(node) && !(node >= model.rowEnd && state.expanded.has(model.parent[node]))) return;
                     if (!visible(x, y, r * 2)) return;
                     if (net === 0 && layout.hub[node] >= 0 && forced.has(node)) return; // an opened folder is shown as its bubble
-                    const id = layout.hub[node] >= 0 ? partId(layout.hub[node], SUM) : node, gone = net === 3 || net === 5;
-                    if (spokes) edges.add([node, idOfBubble(scene, n), id, b.x, b.y, x, y, 1, net === 0 ? 0.35 : 0.6]);
-                    nodes.add([id, x, y, r, (net === 0 && !model.isFile[node] ? FOLDER : FILE) + net, rules.intensity(model.count[node]), gone ? 0.7 : net === 0 ? 0.6 : 1, node, net === 0 ? 0 : model.sign[node]]);
+                    const id = layout.hub[node] >= 0 ? partId(layout, layout.hub[node], SUM) : node, gone = net === 3 || net === 5;
+                    if (spokes) edges.add([node, idOfBubble(scene, n), id, b.x, b.y, x, y, 1, net === 0 ? 0.35 : 0.6, level[node], was[node]]);
+                    nodes.add([id, x, y, r, (net === 0 && !model.isFile[node] ? FOLDER : FILE) + net, rules.intensity(model.count[node]), gone ? 0.7 : net === 0 ? 0.6 : 1, node, look ? look.sign : net === 0 ? 0 : model.sign[node], look ? look.isNew : 0, level[node], was[node]]);
+                    if (state.edits.has(node)) dot(node, x, y, r, state.edits.get(node));
                     wanted.files.push({ node: node, id: id, x: x, y: y, r: r });
                 });
             }
             if (!root && b.r * k >= 5) {
                 const change = b.first ? rules.mainChange(model, b.folder) : mainOf(summary, n);
-                if (showsFiles(b) || summary.touched[n] === 0) nodes.add([partId(n, HUB), b.x, b.y, Math.min(b.first ? places.FOLDER_R : places.FOLDER_R * 0.6, MAX_FILE_PX / k), FOLDER + change, 0, change ? 1 : 0.6, b.folder, 0]);
+                const r = Math.min(b.first ? places.FOLDER_R : places.FOLDER_R * 0.6, MAX_FILE_PX / k);
+                if (showsFiles(b) ? b.first && state.more.has(b.folder) : summary.touched[n] === 0 && edited.has(n)) dot(b.folder, b.x, b.y, r, 0);
+                if (showsFiles(b) || summary.touched[n] === 0) nodes.add([partId(layout, n, HUB), b.x, b.y, r, FOLDER + change, 0, change ? 1 : 0.6, b.folder, 0, 0, level[b.folder], was[b.folder]]);
                 if (b.first && b.r * k >= 16) wanted.folders.push(n);
             }
         });
         open.forEach(function (r) {
-            const area = layout.repositories[r], root = layout.bubbles[layout.hub[r]], change = rules.mainChange(model, r), small = area.r * k < MIN_AREA_PX;
-            if (small && change) nodes.add([partId(layout.hub[r], SUM), area.x + area.cx, area.y + area.cy, Math.max(area.r * 0.62, 2 / k), AGGREGATE + change, rules.groupIntensity(model.events[r]), 0.9, r, 0]);
-            else nodes.add([r, root.x, root.y, Math.max(Math.min(places.REPOSITORY_R, MAX_FILE_PX * 1.6 / k), Math.min(3.5 / k, area.r * 0.4)), REPOSITORY + change, 0, 1, r, 0]);
+            const area = layout.repositories[r], root = layout.bubbles[layout.hub[r]], change = rules.mainChange(model, r), isSum = area.r * k < MIN_AREA_PX && change > 0;
+            const isActive = state.step >= 0 && model.stepRepo[state.step] === r, x = isSum ? area.x + area.cx : root.x, y = isSum ? area.y + area.cy : root.y;
+            const size = isSum ? Math.max(area.r * 0.62, 2 / k) : Math.max(Math.min(places.REPOSITORY_R, MAX_FILE_PX * 1.6 / k), Math.min(3.5 / k, area.r * 0.4));
+            if (state.pending.get(area.id) > 0) dot(r, x, y, size, 0);
+            if (isSum) nodes.add([partId(layout, layout.hub[r], SUM), x, y, size, AGGREGATE + change, rules.groupIntensity(model.events[r]), 0.9, r, 0, 0, level[r], was[r]]);
+            else nodes.add([r, x, y, size, isActive ? REPOSITORY_ACTIVE : REPOSITORY + change, 0, 1, r, 0, 0, level[r], was[r]]);
             wanted.repositories.push(r);
         });
 
@@ -295,23 +409,30 @@
         scene.dirty = false;
     }
 
-    /** A large folder that has no room for every file: some dots spread over it, each for the files that lie at that distance from the middle. */
-    function groups(scene, n, visible) {
+    /** A large folder that has no room for every file: some dots spread over it, each for the files that lie at that distance from the middle. `dot` marks one with uncommitted files. */
+    function groups(scene, n, visible, dot) {
         const model = scene.model, b = scene.layout.bubbles[n], k = scene.list.buildScale, rules = activity.model, size = b.files.length;
         const count = Math.min(size, MAX_GROUPS, Math.floor(square(b.r * k / GROUP_PX))), inner = Math.sqrt(b.inner) / Math.sqrt(b.capacity + b.inner), reach = b.r * Math.sqrt(Math.min(1, size / b.capacity)) * 0.93;
         for (let g = 0; g < count; g++) {
             const nets = [0, 0, 0, 0, 0, 0], from = Math.floor(g * size / count), to = Math.floor((g + 1) * size / count);
-            let events = 0, touched = 0;
+            let events = 0, touched = 0, level = 2, was = 2, isEdited = false; // as bright as the brightest of its files
             for (let i = from; i < to; i++) {
                 const node = b.files[i];
-                if (node === undefined || model.net[node] === 0) continue;
-                nets[model.net[node]]++;
+                if (node === undefined) continue;
+                const kind = dot && scene.state.edits.get(node), net = kind !== undefined && kind !== null && node >= model.rowEnd ? lookOf(kind).net : model.net[node];
+                if (dot && scene.state.edits.has(node)) isEdited = true;
+                if (net === 0) continue;
+                nets[net]++;
                 events += model.count[node];
                 touched++;
+                level = Math.min(level, scene.levels.to[node]);
+                was = Math.min(was, scene.levels.from[node]);
             }
             if (touched === 0) continue;
             const d = reach * Math.sqrt(inner * inner + (1 - inner * inner) * (g + 0.5) / count), x = b.x + Math.cos(g * GOLDEN) * d, y = b.y + Math.sin(g * GOLDEN) * d, r = reach * 0.62 / Math.sqrt(count);
-            if (visible(x, y, r)) scene.list.nodes.add([FIRST_GROUP_ID + n * MAX_GROUPS + g, x, y, r, AGGREGATE + nets.indexOf(Math.max.apply(null, nets)), rules.intensity(Math.round(events / touched)), 0.9, b.folder, 0]);
+            if (!visible(x, y, r)) continue;
+            if (isEdited) dot(b.folder, x, y, r, 0);
+            scene.list.nodes.add([FIRST_GROUP_ID + b.id * MAX_GROUPS + g, x, y, r, AGGREGATE + nets.indexOf(Math.max.apply(null, nets)), rules.intensity(Math.round(events / touched)), 0.9, b.folder, 0, 0, level, was]);
         }
     }
 
@@ -332,7 +453,8 @@
                 const a = areas[from], b = areas[to], ax = a.x + a.cx, ay = a.y + a.cy, bx = b.x + b.cx, by = b.y + b.cy;
                 const cx = (ax + bx) / 2 - (by - ay) * 0.16, cy = (ay + by) / 2 + (bx - ax) * 0.16;
                 if (Math.max(ax, bx, cx) < view.left || Math.min(ax, bx, cx) > view.right || Math.max(ay, by, cy) < view.top || Math.min(ay, by, cy) > view.bottom) return;
-                list.add([from * count + to, from, to].concat(between(ax, ay, a.r, cx, cy, bx, by, b.r, SHORTEST_PX / scene.list.buildScale), [2, strong.has(from) || strong.has(to) ? 0.8 : others]));
+                // Those that are not strong have stepped back already.
+                list.add([from * count + to, from, to].concat(between(ax, ay, a.r, cx, cy, bx, by, b.r, SHORTEST_PX / scene.list.buildScale), [2, strong.has(from) || strong.has(to) ? 0.8 : others, 0, 0]));
             });
         });
     }
@@ -373,7 +495,7 @@
             const from = model.eventFrom[event], to = model.eventNode[event], ax = layout.x[from], ay = layout.y[from], bx = layout.x[to], by = layout.y[to], d = Math.hypot(bx - ax, by - ay);
             if (d < 1 || !visible((ax + bx) / 2, (ay + by) / 2, d)) return;
             const cx = (ax + bx) / 2 - (by - ay) * 0.2, cy = (ay + by) / 2 + (bx - ax) * 0.2;
-            list.add([-1 - event, from, to, ax, ay, cx, cy, bx, by, 3, 0.8]);
+            list.add([-1 - event, from, to, ax, ay, cx, cy, bx, by, 3, 0.8, 0, 0]);
         });
     }
 
@@ -382,21 +504,21 @@
         /** The mark that stands for a node at this zoom. */
         function markOf(node) {
             const area = layout.repositories[model.repoOf[node]];
-            if (area.r * k < MIN_AREA_PX) return { id: partId(layout.hub[model.repoOf[node]], SUM), x: area.x + area.cx, y: area.y + area.cy, r: area.r };
+            if (area.r * k < MIN_AREA_PX) return { id: partId(layout, layout.hub[model.repoOf[node]], SUM), x: area.x + area.cx, y: area.y + area.cy, r: area.r };
             const at = activity.layout.placeOf(layout, node);
             if (!at) return null;
             if (node < model.repoCount) return { id: node, x: at.x, y: at.y, r: Math.max(activity.layout.REPOSITORY_R, 3.5 / k) };
             const bubble = layout.bubbles[at.bubble], isFile = layout.bubbleOf[node] === at.bubble && bubble.folder !== node;
             if (isFile && showsFiles(bubble)) return { id: node, x: at.x, y: at.y, r: Math.min(at.r, MAX_FILE_PX / k) };
-            return { id: partId(at.bubble, HUB), x: bubble.x, y: bubble.y, r: isFile || bubble.r * k < 14 ? bubble.r * 0.9 : Math.min(activity.layout.FOLDER_R, MAX_FILE_PX / k) };
+            return { id: partId(layout, at.bubble, HUB), x: bubble.x, y: bubble.y, r: isFile || bubble.r * k < 14 ? bubble.r * 0.9 : Math.min(activity.layout.FOLDER_R, MAX_FILE_PX / k) };
         }
         function add(node, style, more) {
+            if (activity.model.isSilent(model, node)) return; // selected, and not there at this moment
             const mark = markOf(node);
             if (!mark || seen.has(style + '/' + mark.id) || !visible(mark.x, mark.y, mark.r + 12 / k)) return;
             seen.add(style + '/' + mark.id);
             list.add([mark.id * RING_STYLES.length + style, mark.x, mark.y, Math.max(mark.r + more / k, 5 / k), style, 1]);
         }
-        state.pending.forEach(function (count, id) { if (count > 0 && model.repoOfId.has(id)) add(model.repoOfId.get(id), 2, 8); });
         matches.forEach(function (node) { add(node, 0, 3); });
         if (state.selected >= 0) add(state.selected, 1, 5);
     }
@@ -532,6 +654,11 @@
             const r = nodes.r[i] * k * 0.85, x = nodes.x[i] * k + transform.x, y = nodes.y[i] * k + transform.y;
             if (r >= 1.2 && x > -100 && y > -50 && x < scene.width + 100 && y < scene.height + 50) occupy({ x0: x - r, y0: y - r, x1: x + r, y1: y + r, repository: model.repoOf[nodes.node[i]], key: 'nodes ' + model.repoOf[nodes.node[i]] + ' ' + dots.get(model.repoOf[nodes.node[i]]) });
         }
+        const edits = scene.list.edits;
+        for (let i = 0; i < edits.count; i++) {
+            const d = dotOf(edits.r[i] * k), x = edits.x[i] * k + transform.x + d.away, y = edits.y[i] * k + transform.y - d.away;
+            occupy({ x0: x - d.r, y0: y - d.r, x1: x + d.r, y1: y + d.r, repository: -1, key: 'dot ' + edits.node[i] });
+        }
 
         /** Only for what belongs to repository `r`: that many pixels nearer to its circle than to that of any other one. */
         function isBesideItsOwn(box, r, nearer) {
@@ -545,9 +672,9 @@
 
         /**
          * `places`: x and y in the world, the offset on the screen and the alignment; a negative offset is meant from the bottom of the text, and beside the
-         * anchor from the middle of it. `near`: the repository whose circle has to be the nearest.
+         * anchor from the middle of it. `near`: the repository whose circle has to be the nearest. `node`: what it is about.
          */
-        function put(id, text, style, places, near) {
+        function put(id, text, style, places, near, node) {
             if (list.count >= most || text === '') return false;
             if (style !== 2 && gone.has(id)) { scene.returns = Math.min(scene.returns, gone.get(id) + AWAY_MS); return false; }
             const had = before.get(id), order = places.map(function (_, p) { return p; });
@@ -559,7 +686,7 @@
                 box.key = keyOf(id, p, style, text);
                 occupy(box);
                 list.text.push(text);
-                list.add([id, places[p][0], places[p][1], box.offset, style, places[p][3] || 0]);
+                list.add([id, places[p][0], places[p][1], box.offset, style, places[p][3] || 0, scene.levels.to[node], scene.levels.from[node]]);
                 scene.named.set(id, p);
                 return true;
             }
@@ -629,7 +756,7 @@
         function show(r, p, box) {
             const one = names.known.get(r), place = one.places[p];
             list.text.push(scene.shortNames[r]);
-            list.add([r, place[0], place[1], box.offset, one.style, place[3] || 0]);
+            list.add([r, place[0], place[1], box.offset, one.style, place[3] || 0, scene.levels.to[r], scene.levels.from[r]]);
             scene.named.set(r, p);
             scene.places.set(r, p);
         }
@@ -653,24 +780,32 @@
                 else if (back) scene.returns = Math.min(scene.returns, back);
                 else scene.list.unnamed.push(r);
             }
-            const pending = state.pending.get(area.id) || 0;
-            if (pending > 0) put(partId(layout.hub[r], WHOLE), pending === 1 ? '1 uncommitted change' : pending + ' uncommitted changes', 1, [[x, y + area.r, 21], [x, y + area.r, 3], [x, y - area.r, -21]], r);
+            const pending = state.pending.get(area.id) || 0, status = state.statuses.get(area.id);
+            const about = status === 'Unknown' ? 'status unknown' : pending > 0 ? pending + (pending === 1 ? ' uncommitted change' : ' uncommitted changes') + (status === 'TooMany' ? ', too many to draw' : '') : '';
+            if (about) put(partId(layout, layout.hub[r], WHOLE), about, 1, [[x, y + area.r, 21], [x, y + area.r, 3], [x, y - area.r, -21]], r, r);
         }
-        function file(f) { put(f.id, displayText(model.name[f.node], 34), matches.has(f.node) || f.node === state.selected ? 2 : 1, [[f.x, f.y, f.r * k + 2], [f.x, f.y, -f.r * k - 2]], -1); }
+        function file(f) { put(f.id, displayText(model.name[f.node], 34), matches.has(f.node) || f.node === state.selected ? 2 : 1, [[f.x, f.y, f.r * k + 2], [f.x, f.y, -f.r * k - 2]], -1, f.node); }
         const special = new Set(matches);
         if (state.selected >= 0) special.add(state.selected);
         wanted.repositories.filter(function (r) { return active.has(r); }).forEach(repository);
         wanted.files.forEach(function (f) { if (special.has(f.node)) file(f); });
         thereFirst(wanted.repositories.filter(function (r) { return !active.has(r); }), function (r) { return r; }).forEach(repository);
         wanted.folders.sort(function (a, b) { return layout.bubbles[b].r - layout.bubbles[a].r || a - b; });
-        thereFirst(wanted.folders, function (n) { return partId(n, HUB); }).forEach(function (n) {
+        thereFirst(wanted.folders, function (n) { return partId(layout, n, HUB); }).forEach(function (n) {
             const b = layout.bubbles[n], bright = special.has(b.folder) ? 2 : 1;
-            put(partId(n, HUB), displayText(titleOf(layout, n), 36) + (showsFiles(b) || b.r * k < MIN_GROUPS_PX ? '' : ' (' + summarize(scene).touched[n] + ' files)'), bright, [[b.x, b.y + b.r, 1], [b.x, b.y - b.r, -1]], -1);
+            const more = b.first ? state.more.get(b.folder) || 0 : 0;
+            put(partId(layout, n, HUB), displayText(titleOf(layout, n), 36) + (more > 0 ? ', ' + more + (more === 1 ? ' more new file' : ' more new files') : '') + (showsFiles(b) || b.r * k < MIN_GROUPS_PX ? '' : ' (' + summarize(scene).touched[n] + ' files)'), bright, [[b.x, b.y + b.r, 1], [b.x, b.y - b.r, -1]], -1, b.folder);
         });
         scene.list.unnamed.sort(function (a, b) { return a - b; });
         names.unnamed = new Set(scene.list.unnamed);
         if (k >= 1.6) thereFirst(wanted.files, function (f) { return f.id; }).forEach(function (f) { if (!special.has(f.node)) file(f); });
         before.forEach(function (_, id) { if (!scene.named.has(id)) gone.set(id, now); });
+    }
+
+    /** The dot of uncommitted files at a mark with the radius `r` on the screen: its own radius, and how far its middle is to the right of that of the mark, and above it. */
+    function dotOf(r) {
+        const own = Math.min(DOT.most, Math.max(DOT.least, DOT.share * r));
+        return { r: own, away: r * Math.SQRT1_2 + DOT.out * own };
     }
 
     function square(v) { return v * v; }
@@ -685,11 +820,14 @@
             (scene.width - transform.x) / transform.k > b.right || (scene.height - transform.y) / transform.k > b.bottom;
     }
 
-    /** Shows what a step changes, once: a few files on their own, many as their folders. `now` in milliseconds, any clock that `update` uses too. */
-    function pulse(scene, step, now) {
-        const model = scene.model, first = model.stepFirstEvent[step], end = model.stepFirstEvent[step + 1];
+    /**
+     * Shows what a step changes, once: a few files on their own, many as their folders. `now` in milliseconds, any clock that `update` uses too.
+     * `waits`: the camera is on its way there, and the circles begin with `arrive`.
+     */
+    function pulse(scene, step, now, waits) {
+        const start = waits ? null : now, model = scene.model, first = model.stepFirstEvent[step], end = model.stepFirstEvent[step + 1];
         if (end - first <= MAX_NODE_PULSES) {
-            for (let e = first; e < end; e++) scene.live.push({ node: model.eventNode[e], bubble: -1, net: model.eventNet[e], start: now });
+            for (let e = first; e < end; e++) scene.live.push({ node: model.eventNode[e], bubble: -1, net: model.eventNet[e], start: start });
         } else {
             const groups = new Map();
             for (let e = first; e < end; e++) {
@@ -699,14 +837,78 @@
                 groups.get(n).nets[model.eventNet[e]]++;
             }
             Array.from(groups.values()).sort(function (a, b) { return b.count - a.count || a.bubble - b.bubble; }).slice(0, MAX_NODE_PULSES).forEach(function (g) {
-                scene.live.push({ node: -1, bubble: g.bubble, net: g.nets.indexOf(Math.max.apply(null, g.nets)), start: now });
+                scene.live.push({ node: -1, bubble: g.bubble, of: scene.layout.bubbles[g.bubble].id, net: g.nets.indexOf(Math.max.apply(null, g.nets)), start: start });
             });
         }
         if (scene.live.length > MAX_PULSES) scene.live.splice(0, scene.live.length - MAX_PULSES);
     }
 
-    /** True while a pulse is running or a name waits to come back: another frame is needed even when nothing else changes. */
-    function isAnimating(scene, now) { return scene.returns < Infinity || scene.names.isWaiting || scene.live.some(function (p) { return now - p.start < PULSE_MS; }); }
+    /**
+     * Listed files were saved again: one calm ring at the light dot of each, or of their folders when they are many, at most every two seconds. `waits` as above.
+     */
+    function touch(scene, nodes, now, waits) {
+        if (scene.state.reducedMotion) return;
+        const parent = scene.model.parent;
+        let marks = Array.from(new Set(nodes));
+        if (marks.length > MAX_NODE_PULSES) marks = Array.from(new Set(marks.map(function (node) { return parent[node] >= 0 ? parent[node] : node; }))).slice(0, MAX_NODE_PULSES);
+        scene.saved.forEach(function (at, node) { if (now - at >= SAVED_AGAIN_MS) scene.saved.delete(node); });
+        marks.forEach(function (node) {
+            if (scene.saved.has(node)) return;
+            scene.saved.set(node, now);
+            scene.live.push({ node: node, bubble: -1, isSaved: true, start: waits ? null : now });
+        });
+        if (scene.live.length > MAX_PULSES) scene.live.splice(0, scene.live.length - MAX_PULSES);
+    }
+
+    /** The rings of saved files, each at the dot of the nearest mark that is drawn: the file, a folder or the repository. */
+    function addSaved(scene, transform, now) {
+        const k = transform.k, saved = scene.live.filter(function (p) { return p.isSaved && p.start !== null && now >= p.start; }), edits = scene.list.edits, at = new Map();
+        if (saved.length === 0) return;
+        for (let i = 0; i < edits.count; i++) at.set(edits.node[i], i);
+        const rings = new Map();
+        saved.forEach(function (p) {
+            let node = p.node;
+            while (node >= 0 && !at.has(node)) node = scene.model.parent[node];
+            const i = node >= 0 ? at.get(node) : -1;
+            p.isOutside = i < 0 || !isInView(scene, transform, edits.x[i], edits.y[i], edits.r[i] * k + 20);
+            if (!p.isOutside) rings.set(node, Math.max(rings.has(node) ? rings.get(node) : 0, p.start)); // several in one mark are one ring
+        });
+        rings.forEach(function (start, node) {
+            const i = at.get(node), dot = dotOf(edits.r[i] * k), t = (now - start) / SAVED_MS;
+            scene.list.pulses.add([edits.x[i] + dot.away / k, edits.y[i] - dot.away / k, (dot.r + 1 + 7 * t * (2 - t)) / k, PULSE_STYLES.indexOf('saved'), 0.7 * (1 - t * t), 1.5]);
+        });
+    }
+
+    /** The camera is there. */
+    function arrive(scene, now) { scene.live.forEach(function (p) { if (p.start === null) p.start = now; }); }
+
+    /** Another commit is shown before the camera was there: nothing is left over from this one. */
+    function dropWaiting(scene) { if (scene.live.length > 0) scene.live = scene.live.filter(function (p) { return p.start !== null; }); }
+
+    function isOver(p, now) { return p.start !== null && now - p.start >= (p.isSaved ? SAVED_MS : CIRCLES_MS); }
+
+    /** How long the circles of a commit still run that a person sees, or will see: those that wait for the camera. */
+    function timeOfCircles(scene, now) { return scene.live.reduce(function (most, p) { return p.isSaved || p.isOutside && p.start !== null ? most : Math.max(most, p.start === null ? CIRCLES_MS : p.start + CIRCLES_MS - now); }, 0); }
+
+    /** Whether a circle is in the view, also a part of it. */
+    function isInView(scene, t, x, y, r) { return x * t.k + t.x > -r && x * t.k + t.x < scene.width + r && y * t.k + t.y > -r && y * t.k + t.y < scene.height + r; }
+
+    /** The circles around a mark, one shortly after the other. They grow with the mark, never less than can be seen, and the line gets thinner. */
+    function addCircles(scene, p, transform, now) {
+        const k = transform.k, layout = scene.layout, isFolder = p.bubble >= 0, b = layout.bubbles[isFolder ? p.bubble : layout.bubbleOf[p.node]];
+        if (isFolder && b.id !== p.of) { p.isOutside = true; return; } // it is gone, and another one has its number
+        const x = isFolder ? b.x : layout.x[p.node], y = isFolder ? b.y : layout.y[p.node], r = Math.max(3, isFolder ? b.r * k : Math.min(activity.layout.FILE_R * b.scale * k, MAX_FILE_PX));
+        const grows = isFolder ? Math.max(20, Math.min(56, r * 0.35)) : Math.max(22, r * 2), net = isFolder ? p.net : colorOf(scene.model, p.node);
+        p.isOutside = !isInView(scene, transform, x, y, r + grows);
+        for (let n = 0; n < 2 && !p.isOutside; n++) {
+            const t = (now - p.start - n * SECOND_MS) / PULSE_MS;
+            if (p.start === null || t < 0 || t >= 1) continue;
+            scene.list.pulses.add([x, y, (r + grows * (1 - (1 - t) * (1 - t))) / k, net, (n === 0 ? 0.95 : 0.65) * (1 - t * t), n === 0 ? 4 - 3 * t : 3 - 2 * t]);
+        }
+    }
+
+    /** True while a pulse in the view is running, or one waits, something steps back or comes forward, or a name waits to come back: another frame is needed even when nothing else changes. */
+    function isAnimating(scene, now) { return fadeAt(scene, now) < 1 || scene.returns < Infinity || scene.names.isWaiting || scene.leaving.length > 0 || scene.live.some(function (p) { return !p.isOutside && !isOver(p, now); }); }
 
     /** When the view rests: after a zoom, and later while a replay goes from commit to commit, because the camera goes on with one of the next then. */
     function restOf(scene) { const names = scene.names; return names.zoomedAt + (scene.state.isPlaying && names.zoomedAt - names.steppedAt < REPLAY_MS ? REPLAY_REST_MS : REST_MS); }
@@ -728,15 +930,16 @@
     /** Brings the DrawList up to date for this frame. Returns true when it was built again. `transform`: screen = world * k + (x, y). */
     function update(scene, transform, now) {
         watchZoom(scene.names, transform.k, scene.state.step, now);
-        const again = needsBuild(scene, transform, now), pulses = scene.list.pulses, layout = scene.layout, k = transform.k;
+        const again = needsBuild(scene, transform, now), pulses = scene.list.pulses, k = transform.k;
         if (again) build(scene, transform, now);
+        scene.list.fade = fadeAt(scene, now);
         pulses.count = 0;
-        scene.live = scene.live.filter(function (p) { return now - p.start < PULSE_MS; });
-        scene.live.forEach(function (p) {
-            const t = Math.max(0, (now - p.start) / PULSE_MS), eased = 1 - (1 - t) * (1 - t), b = layout.bubbles[p.bubble >= 0 ? p.bubble : layout.bubbleOf[p.node]];
-            const x = p.bubble >= 0 ? b.x : layout.x[p.node], y = p.bubble >= 0 ? b.y : layout.y[p.node], r = p.bubble >= 0 ? b.r : Math.min(activity.layout.FILE_R * b.scale, MAX_FILE_PX / k);
-            pulses.add([x, y, Math.max(r, 3 / k) + (p.bubble >= 0 ? 10 : 14) * eased / k, p.bubble >= 0 ? p.net : colorOf(scene.model, p.node), (1 - t) * 0.8]);
-        });
+        scene.live = scene.live.filter(function (p) { return !isOver(p, now); });
+        scene.live.forEach(function (p) { if (!p.isSaved) addCircles(scene, p, transform, now); });
+        addSaved(scene, transform, now);
+        // What was thrown away goes at its place and in its size.
+        scene.leaving = scene.leaving.filter(function (p) { if (p.start === null) p.start = now; return now - p.start < GONE_MS; });
+        scene.leaving.forEach(function (p) { pulses.add([p.x, p.y, p.r, p.net, 0.8 * (1 - (now - p.start) / GONE_MS), 2]); });
         return again;
     }
 
@@ -759,7 +962,7 @@
     }
 
     activity.scene = {
-        create: create, replace: replace, resize: resize, set: set, update: update, pulse: pulse, isAnimating: isAnimating, hit: hit, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
-        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, SIGNS: activity.model.SIGNS, PULSE_MS: PULSE_MS, BESIDE_PX: BESIDE_PX
+        create: create, replace: replace, resize: resize, set: set, discard: discard, update: update, pulse: pulse, touch: touch, timeOfCircles: timeOfCircles, arrive: arrive, dropWaiting: dropWaiting, isAnimating: isAnimating, hit: hit, dotOf: dotOf, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
+        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, DOT: DOT, SIGNS: activity.model.SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
     };
 })();

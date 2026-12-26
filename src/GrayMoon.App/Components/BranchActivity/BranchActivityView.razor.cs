@@ -32,11 +32,11 @@ public sealed partial class BranchActivityView(
     /// <summary>What was found, when it changed; null when there is no search. For the count and the previous and next buttons of the page.</summary>
     [Parameter] public EventCallback<BranchActivitySearch?> OnSearchChanged { get; set; }
 
+    /// <summary>Another file comes after or before the selected one, or none does any more.</summary>
+    [Parameter] public EventCallback<BranchActivityFileSteps> OnFileStepsChanged { get; set; }
+
     /// <summary>The person pressed the key of the search: the page gives the focus to its box.</summary>
     [Parameter] public EventCallback OnSearchRequested { get; set; }
-
-    /// <summary>The person did something here on purpose. Said at least once for a map, and not for what only passes over it.</summary>
-    [Parameter] public EventCallback OnUsed { get; set; }
 
     /// <summary>"Review": the page opens the read-only Changes and sets <see cref="IsShown"/> to false. The playback is paused already.</summary>
     [Parameter] public EventCallback<BranchActivityReview> OnReviewRequested { get; set; }
@@ -60,6 +60,7 @@ public sealed partial class BranchActivityView(
     private string? _refreshError;
     private bool _showsOutline;
     private bool _listsCommits;
+    private int _panelNumber = -1; // the map whose tabs were taken
     private bool _hasNews;
     private bool _isShownThere = true;
     private string _searchThere = "";
@@ -185,21 +186,21 @@ public sealed partial class BranchActivityView(
     /// <summary>Ends this map. The next render has new elements, and another map starts in them.</summary>
     private async Task EndMapAsync(WorkspaceFeatureContextId contextId)
     {
-        var (script, number, hadSearch) = (_script, _mapNumber, _report.Search is not null);
+        var (script, number, last) = (_script, _mapNumber, _report);
         _script = null;
         _mapNumber++;
         _report = new BranchActivityReport();
         _status = null;
         _startError = _refreshError = null;
         _hasNews = false;
-        await EndScriptAsync(script, number, contextId, hadSearch);
+        await EndScriptAsync(script, number, contextId, last);
     }
 
     /// <summary>What was found belongs to the map that ends, and so does the last word about what was seen.</summary>
-    private async Task EndScriptAsync(BranchActivityScript? script, int number, WorkspaceFeatureContextId contextId, bool hadSearch)
+    private async Task EndScriptAsync(BranchActivityScript? script, int number, WorkspaceFeatureContextId contextId, BranchActivityReport last)
     {
         // Said before the wait: when the script has ended, the next map can have a search of its own.
-        var telling = hadSearch ? OnSearchChanged.InvokeAsync(null) : Task.CompletedTask;
+        var telling = Task.WhenAll(last.Search is not null ? OnSearchChanged.InvokeAsync(null) : Task.CompletedTask, StepsOf(last) != default ? OnFileStepsChanged.InvokeAsync(default) : Task.CompletedTask);
         if (script is not null)
         {
             _ending = (number, contextId);
@@ -244,11 +245,16 @@ public sealed partial class BranchActivityView(
 
     private Task TryAgainAsync() => RunAsync("tryAgain");
 
-    private Task ShowOutlineAsync()
+    private async Task ShowOutlineAsync()
     {
         _showsOutline = true;
-        return _report.IsInspectorOpen ? Task.CompletedTask : RunAsync("setInspectorOpen", true);
+        await KeepPanelAsync();
+        if (!_report.IsInspectorOpen)
+            await RunAsync("setInspectorOpen", true);
     }
+
+    /// <summary>The browser keeps the tabs of the panel for this context.</summary>
+    private Task KeepPanelAsync() => RunAsync("keepPanel", _showsOutline, _listsCommits);
 
     /// <summary>The next result of the search, or the one before.</summary>
     public Task ShowNextResultAsync() => RunAsync("stepResult", 1);
@@ -301,7 +307,7 @@ public sealed partial class BranchActivityView(
     }
 
     private Task TellPendingAsync(BranchActivityStatus status) =>
-        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount }).ToList());
+        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount, state = r.PendingState.ToString(), version = r.PendingVersion, gap = r.Gap }).ToList());
 
     // Calls of the script. A map that ended can still have one on its way: it has another number.
 
@@ -311,14 +317,28 @@ public sealed partial class BranchActivityView(
         if (_isDisposed || number != _mapNumber)
             return;
         var before = _report.Search;
+        var steps = StepsOf(_report);
         _report = report;
+        if (report.Panel is { } panel && _panelNumber != number)
+        {
+            _panelNumber = number;
+            (_showsOutline, _listsCommits) = (panel.ShowsOutline, panel.ListsCommits);
+        }
+
         StateHasChanged();
         var isSame = before is null || report.Search is null
             ? before == report.Search
             : (before.Text, before.Total, before.Index) == (report.Search.Text, report.Search.Total, report.Search.Index);
-        if (!isSame)
-            await OnSearchChanged.InvokeAsync(report.Search);
+        // Both before a wait: after it another map or a newer report can be here.
+        await Task.WhenAll(
+            StepsOf(report) == steps ? Task.CompletedTask : OnFileStepsChanged.InvokeAsync(StepsOf(report)),
+            isSame ? Task.CompletedTask : OnSearchChanged.InvokeAsync(report.Search));
     }
+
+    private static BranchActivityFileSteps StepsOf(BranchActivityReport report) => new(report.CanNextFile, report.CanPreviousFile);
+
+    /// <summary>The next file of the map (1) or the one before (-1).</summary>
+    public Task StepFileAsync(int way) => RunAsync("stepFile", way);
 
     [JSInvokable]
     public Task OnReview(int number, BranchActivityReview review) =>
@@ -326,9 +346,6 @@ public sealed partial class BranchActivityView(
 
     [JSInvokable]
     public Task OnFocusSearch(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnSearchRequested.InvokeAsync();
-
-    [JSInvokable("OnUsed")]
-    public Task OnUsedAsync(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnUsed.InvokeAsync();
 
     [JSInvokable]
     public void OnLastSeen(int number, IReadOnlyList<BranchActivityLastSeen> lastSeen)
@@ -345,7 +362,7 @@ public sealed partial class BranchActivityView(
             return;
         _isDisposed = true;
         _subscription?.Dispose();
-        await EndScriptAsync(_script, _mapNumber, ContextId, _report.Search is not null);
+        await EndScriptAsync(_script, _mapNumber, ContextId, _report);
         await ReleaseModuleAsync();
         _self?.Dispose();
     }

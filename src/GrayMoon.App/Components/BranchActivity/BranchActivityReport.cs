@@ -75,14 +75,28 @@ public sealed record BranchActivityReport
     /// <summary>Another text means that the outline and the lists have to be read again.</summary>
     public string OutlineVersion { get; init; } = "";
 
+    /// <summary>There is a file after the selected one, in this commit, a later one, or in what is not committed.</summary>
+    public bool CanNextFile { get; init; }
+    public bool CanPreviousFile { get; init; }
+
     /// <summary>Where the outline goes with the work. Null while the camera does not follow, or the outline is not shown.</summary>
     public BranchActivityFollow? OutlineFollow { get; init; }
+
+    /// <summary>The tabs of the panel as the browser has them. They count once, when the map opens: after that the page has the newer ones.</summary>
+    public BranchActivityPanelTabs? Panel { get; init; }
 }
+
+/// <summary>Which tab the panel shows, and what its outline lists.</summary>
+public sealed record BranchActivityPanelTabs(bool ShowsOutline, bool ListsCommits);
 
 /// <param name="Number">Another one is another place to go to.</param>
 /// <param name="Row">In the whole list.</param>
 /// <param name="IsCommits">The list is that of the commits.</param>
-public sealed record BranchActivityFollow(int Number, int Row, bool IsCommits);
+/// <param name="IsSelection">The person selected it on the map or in the search; else the work went there.</param>
+public sealed record BranchActivityFollow(int Number, int Row, bool IsCommits, bool IsSelection = false);
+
+/// <summary>Whether Next and Previous lead to another file of the map.</summary>
+public readonly record struct BranchActivityFileSteps(bool CanNext, bool CanPrevious);
 
 public sealed record BranchActivityName(int RepositoryId, string Name);
 
@@ -148,6 +162,13 @@ public sealed record BranchActivitySelection
     /// <summary>Empty for the repository itself.</summary>
     public string Path { get; init; } = "";
     public string Title { get; init; } = "";
+
+    /// <summary>False for a file or folder that was never committed, at an earlier moment.</summary>
+    public bool IsThere { get; init; } = true;
+
+    /// <summary>It is not there, and the newest commit is shown: it is not committed, and Live shows it.</summary>
+    public bool IsShownInLive { get; init; }
+
     public int Net { get; init; }
 
     /// <summary>How a file came to be what it is: 0 nothing, 1 renamed, 2 copied, 3 another type.</summary>
@@ -168,7 +189,30 @@ public sealed record BranchActivitySelection
     /// <summary>Where the repository is at the moment; null when that is the empty tree.</summary>
     public string? Sha { get; init; }
     public BranchActivityRepositoryInfo? About { get; init; }
+
+    /// <summary>What is not committed in a repository or a folder; null without any, and at an earlier moment.</summary>
+    public BranchActivityUncommitted? Uncommitted { get; init; }
+
+    /// <summary>The same of a file.</summary>
+    public BranchActivityUncommittedFile? UncommittedFile { get; init; }
 }
+
+/// <summary>What is not committed at one place of the tree.</summary>
+/// <param name="State"><c>Known</c>, <c>TooMany</c> (there is only the number) or <c>Unknown</c> (this is what was known last).</param>
+/// <param name="Kind">The letter of a file: A, M, D, R, C, T, or ! for a conflict. Null for everything above files.</param>
+/// <param name="NotListed">New files directly below that have no place on the map, and so no row.</param>
+public sealed record BranchActivityUncommitted(int Count, string State, string? Kind = null, int NotListed = 0);
+
+/// <summary>A file with changes that are not committed.</summary>
+/// <param name="Path">The path itself, for a question; <paramref name="Title"/> is what is shown.</param>
+/// <param name="IsStaged">With <paramref name="IsChanged"/> too, only a part of it is staged.</param>
+/// <param name="IsOnMap">There are more new files in its folder than the map draws when it is not.</param>
+public sealed record BranchActivityUncommittedFile(int RepositoryId, string Repository, string Path, string Title, string Kind, string? From, bool IsStaged, bool IsChanged, bool IsConflicted, bool IsOnMap);
+
+/// <summary>What is not committed in all repositories.</summary>
+/// <param name="TooMany">The repositories with more files than the App lists.</param>
+/// <param name="Unknown">The repositories whose status is not known now.</param>
+public sealed record BranchActivityUncommittedOverview(int Count, IReadOnlyList<BranchActivityQuietRepository> TooMany, IReadOnlyList<BranchActivityQuietRepository> Unknown);
 
 /// <summary>What the manifest says about a repository, and where it is at the moment.</summary>
 public sealed record BranchActivityRepositoryInfo
@@ -202,6 +246,9 @@ public sealed record BranchActivityOverview
     /// <summary>All files by <c>ActivityNetState</c>.</summary>
     public IReadOnlyList<int> Totals { get; init; } = [];
 
+    /// <summary>Null at an earlier moment.</summary>
+    public BranchActivityUncommittedOverview? Uncommitted { get; init; }
+
     /// <summary>The repositories a person has to know something about: the history is not complete, not current or not there.</summary>
     public IReadOnlyList<BranchActivityRepositoryInfo> Notes { get; init; } = [];
 
@@ -218,7 +265,9 @@ public sealed record BranchActivityOverview
 
 /// <param name="Total">All results; <paramref name="Items"/> has the first ones.</param>
 /// <param name="Index">The shown result in <paramref name="Items"/>, or -1.</param>
-public sealed record BranchActivitySearch(string Text, int Total, int Index, IReadOnlyList<BranchActivitySearchItem> Items);
+/// <param name="Files">The files that the outline holds while this is searched.</param>
+/// <param name="Commits">The commits in its other list.</param>
+public sealed record BranchActivitySearch(string Text, int Total, int Index, IReadOnlyList<BranchActivitySearchItem> Items, int Files = 0, int Commits = 0);
 
 /// <param name="Kind"><c>repository</c>, <c>folder</c>, <c>file</c>, <c>commit</c> or <c>author</c>.</param>
 /// <param name="Sha">The commit that is shown for it: itself, or the last one of an author.</param>
@@ -244,6 +293,9 @@ public sealed record BranchActivityOutlineRow
 
     /// <summary>The state of a repository.</summary>
     public string? State { get; init; }
+
+    /// <summary>What is not committed in it; null without any, and at an earlier moment.</summary>
+    public BranchActivityUncommitted? Uncommitted { get; init; }
 }
 
 /// <summary>A part of a list that stays in the browser.</summary>
@@ -255,7 +307,7 @@ public sealed record BranchActivityPart<TRow>(int Total, IReadOnlyList<TRow> Row
 /// <summary>
 /// "Review": what the page needs to open the read-only Changes. A commit of the main line is the step <see cref="StepIndex"/> of
 /// <see cref="Generation"/> (<c>IHistoricalChangesReadService.OpenStepAsync</c>); one that a merge brought in has neither
-/// (<c>OpenSideCommitAsync</c>). All of it comes from the browser and is checked by these methods.
+/// (<c>OpenSideCommitAsync</c>), and so do uncommitted files (<c>IUncommittedChangesReadService.OpenAsync</c>). All of it comes from the browser and is checked by these methods.
 /// </summary>
 public sealed record BranchActivityReview
 {
@@ -263,6 +315,9 @@ public sealed record BranchActivityReview
     public int? StepIndex { get; init; }
     public int RepositoryId { get; init; }
     public string Sha { get; init; } = "";
+
+    /// <summary>The files of the repository as they are in the folder, and not a commit; <see cref="Sha"/> is empty then.</summary>
+    public bool IsUncommitted { get; init; }
 
     /// <summary>The selected file, when it is in the repository of the commit.</summary>
     public string? Path { get; init; }

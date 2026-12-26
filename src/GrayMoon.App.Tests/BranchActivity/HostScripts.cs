@@ -151,7 +151,7 @@ internal sealed class HostScripts
 
         var parts = {}, reports = [], calls = [], shown = [], host = null, timelineCalls = null, timelineEnds = 0;
         var root = Object.assign(gmElement('section'), { ownerDocument: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
-            parts[name] = Object.assign(gmElement(), { clientWidth: 1000, clientHeight: 700, parentNode: gmElement() });
+            parts[name] = Object.assign(gmElement(), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
             // The minimap lies in the stage, and one pixel of it is two units of the map.
             if (name === 'minimap') Object.assign(parts.minimap, { up: parts.stage, getScreenCTM: function () { return { inverse: function () { return function (p) { return { x: 2 * p.x, y: 2 * p.y }; }; } }; } });
             return parts[name]; } });

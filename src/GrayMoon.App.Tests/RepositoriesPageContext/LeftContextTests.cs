@@ -205,7 +205,7 @@ public sealed class LeftContextTests
         await using var page = await ChangesPageFixture.CreateAsync();
         page.Ctx.Resolve<Microsoft.Extensions.Options.IOptions<GrayMoon.Common.Git.GitChangesOptions>>().Value.FullHydrationMaxEntries = 0;
         await page.ScanAsync(files: ChangesPageFixture.Changed("src/work.cs"));
-        await page.OpenAsync();
+        await page.OpenListAsync();
         await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == page.Workspace, "the files of the Workspace");
         var isCancelled = false;
         page.Reads.Answers["SearchEntriesAsync"] = args =>

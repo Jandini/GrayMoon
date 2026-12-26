@@ -211,8 +211,7 @@ public sealed class ChangesPageMutationTests
 
         page.Ctx.Resolve<WorkspaceGitChangesCommitMessageMemory>().Set(page.Ctx.WorkspaceId, page.Workspace.Value, message ?? "");
         await page.ScanAsync(null, way == "commit on the default branch" ? "main" : "feature/x", Files);
-        await page.OpenAsync();
-        await page.WhenAsync(ShowsWorking);
+        await page.OpenListAsync();
         await SelectAsync(page, way);
         return page;
     }
@@ -268,17 +267,16 @@ public sealed class ChangesPageMutationTests
             await page.CallAsync("OnDefaultBranchWarningProceedAsync");
     }
 
-    /// <summary>A job is there as soon as the call that starts it returns, so there is nothing to wait for.</summary>
     private static async Task AssertNothingAsync(ChangesPageFixture page)
     {
-        Assert.False(page.IsJobRunning);
+        await page.WaitForEarlierJobsAsync();
         Assert.Empty(page.Mutations);
         // Nothing is asked and nothing is said about something that may not start.
         Assert.DoesNotContain("modal-dialog", await page.Renderer.HtmlAsync());
         Assert.Empty(page.Toasts.Toasts);
         await page.CallAsync("OnConfirmModalYesAsync");
         await page.CallAsync("OnDefaultBranchWarningProceedAsync");
-        Assert.False(page.IsJobRunning);
+        await page.WaitForEarlierJobsAsync();
         Assert.Empty(page.Mutations);
     }
 

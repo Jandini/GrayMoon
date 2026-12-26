@@ -16,6 +16,25 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
     public int CallCount;
     public TimeSpan Delay = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>True: every scan ends with a failure that is worth a retry.</summary>
+    public bool Fails;
+
+    public string ErrorCode = "Simulated";
+
+    private TaskCompletionSource? _held;
+
+    /// <summary>Scans do not end until the result is disposed.</summary>
+    public IDisposable Hold()
+    {
+        var held = _held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return new Held(held);
+    }
+
+    private sealed class Held(TaskCompletionSource held) : IDisposable
+    {
+        public void Dispose() => held.TrySetResult();
+    }
+
     /// <summary>Snapshot versions observed by each <see cref="GetStatusAsync"/> call, in call order - lets
     /// tests identify which scan (first vs. follow-up) a given caller's result actually came from.</summary>
     public readonly ConcurrentQueue<long> ObservedVersions = new();
@@ -41,10 +60,24 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
         var repoActive = _activeCallsPerRepo.AddOrUpdate(repoPath, 1, (_, c) => c + 1);
         _maxConcurrentCallsPerRepo.AddOrUpdate(repoPath, repoActive, (_, existing) => Math.Max(existing, repoActive));
 
-        await Task.Delay(Delay, cancellationToken);
+        try
+        {
+            await Task.Delay(Delay, cancellationToken);
+            if (_held is { } held)
+            {
+                await held.Task.WaitAsync(cancellationToken);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeCalls);
+            _activeCallsPerRepo.AddOrUpdate(repoPath, 0, (_, c) => c - 1);
+        }
 
-        Interlocked.Decrement(ref _activeCalls);
-        _activeCallsPerRepo.AddOrUpdate(repoPath, 0, (_, c) => c - 1);
+        if (Fails)
+        {
+            return new GitChangeStatusResult { Success = false, ErrorCode = ErrorCode, ErrorMessage = "Simulated failure." };
+        }
 
         return new GitChangeStatusResult
         {

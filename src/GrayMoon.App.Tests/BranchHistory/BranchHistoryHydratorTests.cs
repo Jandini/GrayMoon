@@ -240,6 +240,27 @@ public sealed class BranchHistoryHydratorTests
     }
 
     [Fact]
+    public async Task A_history_the_old_Worker_did_not_answer_is_read_when_another_one_takes_over()
+    {
+        await using var rig = await OpenedAsync();
+        var connection = rig.Ctx.Resolve<WorkerConnectionTracker>();
+        connection.OnWorkerConnected("old");
+        await rig.SettleAsync();
+        rig.Ctx.WorkerBridge.IsWorkerConnected = false;
+        rig.WorkspaceCheckout.Commits = [Commit("c", "b"), .. rig.WorkspaceCheckout.Commits];
+        await rig.OpenAsync(rig.Workspace);
+        Assert.Equal(BranchHistoryState.Stale, (await rig.RowAsync(rig.Workspace)).State);
+
+        rig.Ctx.WorkerBridge.IsWorkerConnected = true;
+        connection.OnWorkerConnected("new");
+        connection.OnWorkerDisconnected("old");
+        await rig.SettleAsync();
+
+        Assert.Equal(BranchHistoryState.Ready, (await rig.RowAsync(rig.Workspace)).State);
+        Assert.Equal(["a", "b", "c"], await rig.SubjectsAsync(rig.Workspace));
+    }
+
+    [Fact]
     public async Task While_GrayMoon_creates_or_removes_the_folders_nothing_is_read_and_afterwards_it_is()
     {
         await using var rig = await OpenedAsync();

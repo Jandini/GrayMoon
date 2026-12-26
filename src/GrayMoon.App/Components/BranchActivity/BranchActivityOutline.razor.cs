@@ -19,6 +19,13 @@ public sealed partial class BranchActivityOutline
     /// <summary>Commits in place of the files. The switch is in the row above, beside that of the panel.</summary>
     [Parameter] public bool ShowsCommits { get; set; }
 
+    /// <summary>The lists show only what this found; null without a search.</summary>
+    [Parameter] public BranchActivitySearch? Search { get; set; }
+
+    private string FilterText(BranchActivitySearch search) =>
+        Total == 0 && _readText == search.Text ? "Nothing matches."
+        : $"Only what matches: {(_showsCommits ? BranchActivityText.Count(search.Commits, "commit", "commits") : BranchActivityText.Count(search.Files, "file", "files"))}";
+
     private readonly string _id = "branch-activity-row-" + Guid.NewGuid().ToString("N");
     private BranchActivityPart<BranchActivityOutlineRow> _nodes = BranchActivityPart<BranchActivityOutlineRow>.Empty;
     private BranchActivityPart<BranchActivityCommit> _commits = BranchActivityPart<BranchActivityCommit>.Empty;
@@ -34,6 +41,9 @@ public sealed partial class BranchActivityOutline
     private bool _mustTell;
     private (bool Commits, int Offset, int Active) _wanted; // where the reading goes; what is shown changes only together with its rows
     private int _read;
+    private string _text = ""; // of the search
+    private string? _readText; // the one that the rows are for, null while the other list is read
+    private (bool Commits, int Offset, int Active, (int, string)? ActiveRow)? _before; // where the list was before the search
     private string? _shownVersion;
     private bool _mustReveal;
 
@@ -50,12 +60,30 @@ public sealed partial class BranchActivityOutline
         if (_shownVersion == Version && _wanted.Commits == ShowsCommits && goal is null)
             return;
         _shownVersion = Version;
+        var text = Search?.Text ?? "";
+        var isOtherText = text != _text;
+        if (_text.Length == 0 && isOtherText)
+            _before = (_wanted.Commits, _wanted.Offset, _wanted.Active, _activeRow);
+        _text = text;
         if (_wanted.Commits != ShowsCommits)
         {
             _wanted = (ShowsCommits, 0, 0);
             _activeRow = null;
             _goal = _mustFollow = null;
             _isTold = false;
+            _readText = null;
+        }
+
+        if (isOtherText)
+        {
+            // Another list: from its start, and after the search from where it was before.
+            var back = text.Length == 0 && _before is { } before && before.Commits == ShowsCommits ? _before : null;
+            _wanted = (ShowsCommits, back?.Offset ?? 0, back?.Active ?? 0);
+            _activeRow = back?.ActiveRow;
+            _isMoving = back is null;
+            _goal = null;
+            if (text.Length == 0)
+                _before = null;
         }
 
         if (goal is not null)
@@ -63,9 +91,14 @@ public sealed partial class BranchActivityOutline
             _followed = goal.Number;
             _goal = goal.Row;
             _wanted = _wanted with { Offset = goal.Row / PageSize * PageSize };
+            // The keyboard goes on from what the person chose, and not from where it was. The work takes it nowhere, also when a selection is still being read.
+            _isMoving = goal.IsSelection;
+            if (goal.IsSelection)
+                _wanted = _wanted with { Active = goal.Row % PageSize };
         }
 
         await ReadAsync();
+        _mustReveal |= isOtherText && goal is null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -109,7 +142,7 @@ public sealed partial class BranchActivityOutline
 
     private async Task ReadAsync()
     {
-        var read = ++_read;
+        var (read, text) = (++_read, _text);
         while (true)
         {
             var (commits, offset, _) = _wanted;
@@ -133,6 +166,7 @@ public sealed partial class BranchActivityOutline
             _isMoving = false;
             _mustFollow = _goal ?? _mustFollow;
             _goal = null;
+            _readText = text;
             _mustTell |= !_isTold;
             _isTold = true;
             return;
@@ -261,11 +295,9 @@ public sealed partial class BranchActivityOutline
 
     private static string? Expanded(BranchActivityOutlineRow node) => node.CanExpand ? node.IsExpanded ? "true" : "false" : null;
 
-    private static string Indent(int depth) => (0.25 + Math.Min(depth, 12) * 0.9).ToString(System.Globalization.CultureInfo.InvariantCulture);
-
     private static string Icon(BranchActivityNodeKind kind) => kind switch
     {
-        BranchActivityNodeKind.Repository => "bi-folder",
+        BranchActivityNodeKind.Repository => "bi-git",
         BranchActivityNodeKind.File => "bi-file-earmark",
         _ => "bi-folder",
     };
@@ -273,6 +305,8 @@ public sealed partial class BranchActivityOutline
     /// <summary>What a repository or a folder has at the right, where a file has its letter.</summary>
     private static string Detail(BranchActivityOutlineRow node) =>
         node is { Kind: BranchActivityNodeKind.Repository, State: { } state } && state != "Ready" ? BranchActivityText.State(state)
+        : node.Uncommitted is { Count: 0 } ? "Status unknown"
+        : node.Uncommitted is { NotListed: > 0 and var left } ? $"{left.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} not listed"
         : node.TouchedCount > 0 ? BranchActivityText.Count(node.TouchedCount, "file", "files")
         : "";
 }

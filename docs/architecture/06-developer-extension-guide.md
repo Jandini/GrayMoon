@@ -468,7 +468,7 @@ Lock scopes (`IWorkspaceOperationLock`, implemented by `OperationCoordinator` ov
 
 - `TryStartStructural` locks the whole Workspace and is refused while any context mutation runs. Current structural kinds: `create-feature`, `repair-feature`, `rollback-feature`, `remove-external-worktree`, `enable-workspace-repository`, plus legacy `TryStart` and REST `WorkspaceCommandHttp.RunExclusiveAsync`.
 - `TryStartContext` locks one context and is refused while the Workspace is structurally busy. A page job takes a context lock through `BackgroundJobService.StartWorkspaceJob` with a descriptor from `OperationDescriptors` and the context captured at queue time (Git Changes), or through a `WorkspaceJobKeys.ContextOverlayKey` job key. Never call the runner's start methods: `OperationStartConventionTests` fails.
-- Remove Feature takes no lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
+- Remove Feature takes no Workspace lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. It reserves the context of its Feature, which takes no new work. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
 
 Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/AGENTS.md` "Blazor page jobs: page state only on the dispatcher", rule 4). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
 
@@ -514,8 +514,9 @@ Pool selection is by command name in `Services/WorkerCommandPoolRouter.cs` (call
 
 | Pool | Commands | Option (default) |
 |---|---|---|
-| Read (`ReadOnlyCommands`) | `GetGitChangeStatus`, `EnsureGitChangesWatchers`, `ListGitWorktrees`, `InspectWorktree`, `GetGitChangesMonitoring`, `ListWorkspaceRootFolders`, `InspectWorkspaceFolder` | `MaxConcurrentReadCommands` (8) |
-| Diff (`DiffCommands`) | `GetGitFileDiff`, `CheckFileVersions`, `ResolveGeneratedPackageReferences`, `HoldWorktreeHookSyncs` | `MaxConcurrentDiffCommands` (4) |
+| Read (`ReadOnlyCommands`) | `GetGitChangeStatus`, `EnsureGitChangesWatchers`, `ListGitWorktrees`, `InspectWorktree`, `GetGitChangesMonitoring`, `ListWorkspaceRootFolders`, `InspectWorkspaceFolder`, `ReconcileDocumentCatalog`, `GetGitBranchHistory` | `MaxConcurrentReadCommands` (8) |
+| Diff (`DiffCommands`) | `GetGitFileDiff`, `CheckFileVersions`, `ResolveGeneratedPackageReferences`, `HoldWorktreeHookSyncs`, `ReadDocumentCatalog`, `ReadDocumentFile`, `CompareGitRevisions`, `GetGitRevisionFileDiff`, `GetGitRevisionTree`, `GetGitRevisionFile` | `MaxConcurrentDiffCommands` (4) |
+| Code symbol | `QueryCodeSymbols` | fixed: 1 (queue of 8) |
 | AI (`AiCommands`) | `CollectGitEvidence`, `GenerateAiText`, `GetAiProviders` | `MaxConcurrentAiCommands` (4) |
 | Main | everything else, including worktree create/remove and CodeGraph | `MaxConcurrentCommands` (`ProcessorCount * 2`) |
 
@@ -653,6 +654,7 @@ Do not create page-specific mini query languages unless the page truly needs an 
 
 - **One matcher per kind of row.** A page passes its rows and the query to a static class `<Name>SearchMatcher` in `GrayMoon.App/Services/Ui` (for example `WorkspacePackageSearchMatcher`), which decides what a word and a field such as `registry:` match. The query itself is evaluated by the shared `FilterSearchMatcher` or `FilterSearchExpression` in `GrayMoon.Common/Search`. There is no common matcher interface.
 - **Change the script and the parser together.** `wwwroot/js/filterSearchInput.js` has its own copy of the grammar of `FilterSearchExpression`; `FilterSearchInputScriptTests` holds the two to each other.
+- **The box commits its text on Enter, Escape, Clear, after a pause in typing and when it loses the focus.** So a text typed just before the user leaves is not lost.
 - **Never render the input's value or the colored text from the component.** The browser owns the box while the user types, and a late render would overwrite what was typed. See "The filter box" in `05-user-capability-reference.md`.
 
 ---
@@ -705,12 +707,14 @@ Reference test: `WorkspaceRepositoryLinkListQueryServiceTests.Feature_context_so
 ## 20B. Worktree safety rules
 
 - HEAD is per worktree; `refs/heads/*`, remote refs and hooks are shared through the common git dir. Never copy `.git`, edit `.git/worktrees/*`, move a worktree with a filesystem move, or bypass `git worktree`.
-- Never `git worktree add --force`. `git worktree remove --force` only when the user authorized discarding changes; unlock only when authorized. No global `git worktree prune`. One exception, inside `GitWorktreeService.CreateWorktreeAsync` only: a worktree that create itself left unfinished (no index, so no staged work and no commit) is force-removed and unlocked without asking, together with its Feature branch while that still points at the base commit, so Create and Repair never report a half-written worktree as existing.
+- Never `git worktree add --force`. `git worktree remove --force` only when the user authorized discarding changes; unlock only when authorized. No global `git worktree prune`. One exception, inside `GitWorktreeService.CreateWorktreeAsync` only: a worktree that create itself left unfinished (no index, so no staged work and no commit) is force-removed and unlocked without asking, together with its Feature branch while that still points at the base commit, so Create and Repair never report a half-written worktree as existing. A second one, also in create: an entry whose folder is missing or empty is replaced with `git worktree add --force`, after the checks for a lock, a drive that is not connected, a moved folder and the branch being in use.
 - Never auto-adopt external worktrees, and never default an ambiguous hook path to the Workspace (`WorkspaceHookContextAttributor` skips unknown paths).
 - Persist intent before the Git mutation (Create: Feature `Creating` + context + `Pending` rows in one transaction); on failure persist the lifecycle and per-repository error and allow retry (Repair). Never "catch, delete rows, hope". Git is authoritative for worktree existence, SQLite for ownership and intent.
 - Do not call `IWorkspaceContextPathResolver` (or anything that opens a second `AppDbContext`) inside the intent transaction: SQLite deadlock.
-- Worktree create is idempotent per repository (an existing matching, finished worktree is success; an unfinished one is created again, see above); keep that when changing retry or ordering. The Workspace-role (root) worktree is created first and removed last.
-- Deletes below the Feature storage root go through the Worker's guarded cleaners (`FeatureFolderCleaner`, residue removal): never a folder holding a `.git` directory, a registered worktree, an existing Feature, or a path outside a managed `...\features` root. Reparse points are deleted, never followed.
+- Worktree create is idempotent per repository (an existing matching, finished worktree is success; an unfinished one is created again, see above; finished means git has written its index, and a registration alone proves nothing); keep that when changing retry or ordering. The Workspace-role (root) worktree is created first and removed last.
+- Deletes below the Feature storage root go through the Worker's guarded cleaners (`FeatureFolderCleaner`, residue removal): never a folder holding a `.git` directory, a registered worktree, an existing Feature, or a path outside a managed `...\features` root. Without a record (a worktree this removal unregistered, a pending-delete marker) only GrayMoon's own entries are deleted. Reparse points are deleted, never followed.
+- Never advise or run `git worktree prune` for a missing folder: it also drops the entry of a moved one, with what is staged there.
+- A file the Worker rewrites in a repository is replaced in one step (`TextFileRewrite`), keeping encoding, BOM, line ends and attributes.
 - Repair, reconcile and rollback never delete worktrees the user still needs; the reconciler only changes lifecycle state.
 
 ---
@@ -726,7 +730,9 @@ unpreserved commits  detached HEAD on a commit no branch, remote-tracking branch
                      only when the inventory says detached); refused with or without force
 unfinished operation MERGE_HEAD, CHERRY_PICK_HEAD, rebase-merge, rebase-apply in the worktree's git directory;
                      refused without force
-changed since review with force and expectedHeadSha: HEAD is another commit than the reviewed one; refused
+changed since review with force: HEAD is another commit than expectedHeadSha, or the working tree fingerprint
+                     is not expectedWorkingTreeFingerprint; refused
+folder               no .git file, a link, an unreadable .git file, moved nearby, on a missing drive; refused
 ```
 
 Rules when changing this code:
@@ -734,7 +740,7 @@ Rules when changing this code:
 - A refusal that says work is at stake is an error code set from evidence (`WorktreeRemovalErrorCodes`), never a match on git's message. `UncommittedChanges` is established by reading the worktree's status after git refused and the worktree is still registered. Message text only tells an open file from a denied access, which changes wording only.
 - Exit code 0 is trusted (no second inventory read). A caller that got no answer does not send the removal again: it lists the worktrees. A second removal of an unregistered path answers `alreadyRemoved` without running git.
 - Force is never implied and never retried. Ignored files go with the worktree by decision; a new guard that keeps more must not make the removal of an ordinary built .NET worktree fail.
-- Do not add a git process to the removal of a clean worktree on its branch: it costs two (inventory, remove), held by `The_guards_add_no_git_process_to_the_removal_of_a_clean_worktree_on_its_branch`.
+- Do not add a git process to the removal of a clean worktree on its branch: it costs two (inventory, remove; a forced one reads the status as well), held by `The_guards_add_no_git_process_to_the_removal_of_a_clean_worktree_on_its_branch`.
 - A branch delete reports `failureKind`, the tip and the upstream from the listing it already runs (`BranchDeleteResult`); pass `expectedSha` for a forced local delete so a branch that moved is kept.
 
 On the App side `WorkspaceFeatureOperations.Removal.cs` owns the removal: per repository a Worktree, LocalBranch, RemoteBranch and Residue step, each stored on the row (`FeatureRepositoryRemovalRecord` in `RemovalOutcomeJson`) right after it ran. A new step gets a key in `RemoveFeatureSteps`, an `OperationStepOutcome`, and a place in "is this step unresolved"; a step that kept something on purpose is `Skipped` or `Blocked`, never `Failed`.

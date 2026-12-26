@@ -1,0 +1,538 @@
+namespace GrayMoon.App.Tests.BranchActivity;
+
+/// <summary>
+/// The places of files that no commit has yet (<c>keep</c> in <c>activity-layout.js</c>). A file that is committed later stays where a person saw it,
+/// and what was committed in between is where it was, in the session and after a reload.
+/// </summary>
+public sealed class ActivityKeptPlacesScriptTests
+{
+    // 'c3' and later are the commits that a test adds. `all` has the paths of everything that is seen, relative to its repository: another one can make room.
+    private const string Map = """
+        var first = [{ sha: 'c1', at: 10, files: ['A src/core/a.cs', 'A src/core/b.cs', 'A docs/read.md'] }, { sha: 'c2', at: 20, files: ['A src/ui/page.razor', 'M docs/read.md', 'A tools/run.ps1'] }];
+        var others = gmWorkspace(4, 4, 6).map(function (r) { return Object.assign(r, { id: r.id + 1, dependsOn: [] }); }), number = 0;
+        function map(more, start) { return gmModel(gmData('g' + number++, [{ id: 1, name: 'api', commits: (start || first).concat((more || []).map(function (files, i) { return { sha: 'n' + files.join() + i, at: 5000 + i, files: files }; })) }].concat(others))); }
+        var T = window.grayMoonActivity.state, storage = gmStorage();
+        /** The arrangement as the browser gives it back: saved for this Workspace and opened again. */
+        function stored(layout) {
+            var store = T.open(storage, 1, 1), result = T.save(store, T.capture(store.state, { model: layout.model, layout: layout }), 1), again = T.open(storage, 1, 1);
+            if (!result.saved || store.problem || again.damaged.length > 0) steps.push('stored: ' + JSON.stringify([result, store.problem, again.damaged]));
+            return again.state.layout;
+        }
+        function reload(layout, more, start) { return L.create(map(more, start), stored(layout)); }
+        /** Files, and folders with a bubble of their own: another one is shown where the only bubble in it is. */
+        function spots(layout, only) {
+            var root = L.placeOf(layout, 0), model = layout.model, found = {};
+            for (var id = model.repoCount; id < model.nodeCount; id++) {
+                var at = L.placeOf(layout, id), path = M.pathOf(model, id);
+                if (model.repoOf[id] === 0 && at && (model.isFile[id] || layout.hub[id] >= 0) && (!only || only.indexOf(path) >= 0)) found[path] = [at.x - root.x, at.y - root.y];
+            }
+            return found;
+        }
+        /** How far what is in `before` is away from there; what is gone is far away. */
+        function moved(before, after) { return Object.keys(before).reduce(function (most, path) { return Math.max(most, after[path] ? Math.hypot(before[path][0] - after[path][0], before[path][1] - after[path][1]) : 1e9); }, 0); }
+        function kept(layout) { return JSON.stringify(L.snapshot(layout).repositories[0].kept || []); }
+        function files(layout) { return JSON.parse(kept(layout)).filter(function (k) { return k.path !== undefined; }); }
+        var steps = [];
+        /** Nothing that was there moved, and a reload gives the same. */
+        function same(before, layout, more, what, start) {
+            var far = moved(before, spots(layout)), again = reload(layout, more, start), away = moved(spots(layout), spots(again));
+            if (far > 1e-6) steps.push(what + ': moved ' + far);
+            if (away > 1e-6) steps.push(what + ': after a reload ' + away);
+            if (gmOverlaps(layout) || gmOverlaps(again)) steps.push(what + ': covered');
+            if (kept(layout) !== kept(again)) steps.push(what + ': ' + kept(layout) + ' is ' + kept(again));
+            return again;
+        }
+        """;
+
+    /// <summary>With the state, because a reload goes through what the browser keeps.</summary>
+    private static ActivityScripts Scripts() => ActivityStateScriptTests.Scripts().Run(Map);
+
+    private static ActivityScripts Run(string script)
+    {
+        var scripts = Scripts().Run(script);
+        Assert.Equal([], scripts.Get<string[]>("steps"));
+        return scripts;
+    }
+
+    private static void IsNear(ActivityScripts scripts, string distance) => Assert.InRange(scripts.Number(distance), 0, 1e-6);
+
+    // 1
+    [Theory]
+    [InlineData("src/core/new.cs", "'A src/core/x.cs', 'A src/core/y.cs'")]
+    [InlineData("src/brand/new.cs", "'A src/brand/x.cs', 'A src/brand/y.cs', 'A src/other/z.cs'")] // a folder of its own
+    [InlineData("root.txt", "'A x.txt', 'A y.txt', 'A more/z.txt'")] // in the repository itself
+    [InlineData("deep/one/two/new.cs", "'A deep/three/x.cs', 'A deep/one/y.cs'")]
+    public void A_new_file_and_what_is_committed_beside_it_are_there_again_after_a_reload(string path, string commit)
+    {
+        var scripts = Run($$"""
+            var layout = L.create(map()), before = spots(layout);
+            L.keep(layout, 1, ['{{path}}']);
+            var file = spots(layout, ['{{path}}']);
+            same(before, layout, [], 'new'); before = spots(layout);
+            layout = L.update(layout, map([[{{commit}}]]));
+            same(before, layout, [[{{commit}}]], 'commit');
+            """);
+        Assert.Equal(1, scripts.Number("Object.keys(file).length"));
+    }
+
+    // 2
+    [Theory]
+    [InlineData("src/core/new.cs")]
+    [InlineData("src/brand/new.cs")]
+    [InlineData("new.txt")]
+    public void A_new_file_that_is_committed_stays_to_the_pixel(string path) => Run($$"""
+        var layout = L.create(map());
+        L.keep(layout, 1, ['{{path}}']);
+        var before = spots(layout), commit = ['A src/core/more.cs', 'A {{path}}', 'A src/brand/more.cs'];
+        layout = L.update(layout, map([commit]));
+        L.keep(layout, 1, []);
+        same(before, layout, [commit], 'commit');
+        // Also from a reload before the commit.
+        var other = L.create(map()); L.keep(other, 1, ['{{path}}']); other = L.update(reload(other), map([commit])); L.keep(other, 1, []);
+        if (moved(spots(layout), spots(other)) > 1e-6) steps.push('a reload before the commit');
+        """);
+
+    // 3
+    [Fact]
+    public void Files_that_are_committed_in_another_order_stay()
+    {
+        var scripts = Run("""
+            var layout = L.create(map()), more = [];
+            L.keep(layout, 1, ['src/new/a.cs', 'src/new/b.cs', 'src/new/c.cs']);
+            var before = spots(layout); same(before, layout, more, 'new');
+            more.push(['A src/new/c.cs']);
+            layout = L.update(layout, map(more)); L.keep(layout, 1, ['src/new/a.cs', 'src/new/b.cs']); same(before, layout, more, 'c');
+            layout = reload(layout, more); L.keep(layout, 1, ['src/new/a.cs', 'src/new/b.cs']);
+            more.push(['A src/new/d.cs', 'A src/new/a.cs']);
+            layout = L.update(layout, map(more)); L.keep(layout, 1, ['src/new/b.cs']); same(before, layout, more, 'a');
+            more.push(['A src/new/b.cs']);
+            layout = L.update(layout, map(more)); L.keep(layout, 1, []); same(before, layout, more, 'b');
+            """);
+        Assert.Equal(["src/new/a.cs", "src/new/b.cs", "src/new/c.cs"], scripts.Get<string[]>("files(layout).map(function (k) { return k.path; })"));
+        Assert.True(scripts.Is("files(layout).every(function (k) { return k.until === undefined; })"));
+    }
+
+    /// <summary>
+    /// Damaged numbers cannot make the repository so large that the arrangement takes long: more files than the repository can have are no size. The entry is
+    /// left out, and its file gets a new place.
+    /// </summary>
+    [Theory]
+    [InlineData("row.kept[0].capacity = 900000")]
+    [InlineData("row.kept[1].slot = 900000")]
+    [InlineData("row.kept.push({ folder: 'src/core', bubble: 0, capacity: 900000, was: 4, since: 2 })")]
+    public void A_size_that_no_folder_can_have_is_left_out(string damage) => Run($$"""
+        var layout = L.create(map()); L.keep(layout, 1, ['src/brand/new.cs']);
+        var found = stored(layout), row = found.repositories[0]; {{damage}};
+        var again = L.create(map(), found); L.keep(again, 1, ['src/brand/new.cs']);
+        if (again.repositories[0].r > layout.repositories[0].r * 1.5) steps.push('large: ' + again.repositories[0].r);
+        if (!spots(again)['src/brand/new.cs']) steps.push('no place');
+        """);
+
+    /// <summary>What holds is the place in its repository. An area that grows makes its neighbours go aside, as for a commit; one that a person moved stays.</summary>
+    [Fact]
+    public void Neighbours_go_aside_when_the_area_has_to_grow_and_a_pinned_one_stays()
+    {
+        var scripts = Run("""
+            var layout = L.create(map()), own = layout.repositories[0], pinned = layout.repositories[1], many = Array.from({ length: 160 }, function (_, i) { return 'brand' + (i % 20) + '/n' + i + '.cs'; });
+            L.move(layout, 1, own.x - own.r - pinned.r - 30, own.y);
+            var pin = JSON.stringify(L.placeOf(layout, 1)), before = spots(layout), around = gmPlaces(layout), size = own.r;
+            L.keep(layout, 1, many);
+            var far = gmMoved(around, gmPlaces(layout), function (p) { return p.indexOf('1/') === 0; });
+            if (JSON.stringify(L.placeOf(layout, 1)) !== pin) steps.push('the pinned one moved');
+            if (moved(before, spots(layout)) > 1e-6 || far.inside > 1e-6) steps.push('something moved in its repository');
+            if (gmOverlaps(layout)) steps.push('covered');
+            """);
+        Assert.True(scripts.Is("layout.repositories[0].r > size && far.most > 1"), scripts.Text("JSON.stringify([size, layout.repositories[0].r, far])"));
+    }
+
+    // 4
+    [Fact]
+    public void A_new_file_moves_nothing()
+    {
+        var scripts = Run("""
+            var layout = L.create(map()), all = gmPlaces(layout), pin = M.nodeAt(layout.model, 1, 'src/core/a.cs'), folder = M.nodeAt(layout.model, 1, 'docs');
+            L.move(layout, pin, 90, 40); L.move(layout, folder, -160, 70);
+            var world = [L.placeOf(layout, pin), L.placeOf(layout, folder)], before = spots(layout), around = gmPlaces(layout);
+            // More than the free places of its folder, a new folder, and one in a folder that was moved.
+            L.keep(layout, 1, ['src/core/1.cs', 'src/core/2.cs', 'src/core/3.cs', 'src/core/4.cs', 'src/core/5.cs', 'src/core/6.cs', 'src/brand/new.cs', 'docs/new.md']);
+            if (moved(before, spots(layout)) > 1e-6) steps.push('moved');
+            var after = [L.placeOf(layout, pin), L.placeOf(layout, folder)], a = JSON.stringify(world), b = JSON.stringify(after);
+            """);
+        Assert.Equal(scripts.Text("a"), scripts.Text("b"));
+        Assert.Equal(8, scripts.Number("files(layout).length"));
+        Assert.InRange(scripts.Number("gmMoved(around, gmPlaces(layout), function (p) { return p.indexOf('1/') === 0; }).most"), 0, 20);
+        // New places are in the area, like those of a commit.
+        Assert.True(scripts.Is("layout.repositories[0].bubbles.every(function (n) { var b = layout.bubbles[n], a = layout.repositories[0]; return Math.hypot(b.rx - a.cx, b.ry - a.cy) + b.r <= a.r; })"));
+        scripts.Run("var again = reload(layout);");
+        IsNear(scripts, "moved(spots(layout), spots(again))");
+    }
+
+    // 5
+    [Theory]
+    [InlineData("src/core/n.cs", "src/core/z.cs")]
+    [InlineData("src/brand/n.cs", "src/brand/z.cs")]
+    public void The_place_of_a_file_that_was_thrown_away_is_free_for_the_next_one(string path, string next) => Run($$"""
+        var layout = L.create(map()), more = [['A {{path[..path.LastIndexOf('/')]}}/between.cs', 'A src/later/x.cs']];
+        L.keep(layout, 1, ['{{path}}']);
+        var place = spots(layout, ['{{path}}'])['{{path}}'];
+        layout = L.update(layout, map(more));
+        var before = spots(layout, ['src/core/a.cs', 'src/later/x.cs', '{{path[..path.LastIndexOf('/')]}}/between.cs']);
+        L.keep(layout, 1, []);
+        if (spots(layout)['{{path}}']) steps.push('it is still there');
+        if (files(layout)[0].until !== 3) steps.push('not given back: ' + kept(layout));
+        layout = same(before, layout, more, 'gone');
+        L.keep(layout, 1, ['{{next}}']);
+        if (moved({ '{{next}}': place }, spots(layout)) > 1e-6) steps.push('another place');
+        layout = same(before, layout, more, 'next');
+        more.push(['A {{path}}', 'A src/even/later.cs']);
+        before = spots(layout);
+        same(before, L.update(layout, map(more)), more, 'later');
+        """);
+
+    [Fact]
+    public void A_folder_whose_files_were_all_thrown_away_leaves_its_room_and_what_came_beside_it_stays() => Run("""
+        var layout = L.create(map()), more = [['A src/later/x.cs', 'A src/gone/deeper/y.cs'], ['A src/later/z.cs']];
+        L.keep(layout, 1, ['src/gone/1.cs', 'src/gone/2.cs', 'src/empty/3.cs']);
+        layout = L.update(layout, map(more.slice(0, 1)));
+        var count = layout.repositories[0].bubbles.length, before = spots(layout, ['src/later/x.cs', 'src/gone/deeper/y.cs', 'docs/read.md']);
+        L.keep(layout, 1, []);
+        if (layout.repositories[0].bubbles.length !== count - 2) steps.push('the room is not free');
+        same(before, layout, more.slice(0, 1), 'gone');
+        var other = L.update(reload(layout, more.slice(0, 1)), map(more));
+        layout = L.update(layout, map(more));
+        same(before, layout, more, 'later');
+        if (moved(spots(layout), spots(other)) > 1e-6) steps.push('a reload before the last commit');
+        """);
+
+    // 6
+    [Fact]
+    public void What_was_there_only_between_two_commits_leaves_nothing() => Run("""
+        var layout = L.create(map()), more = [['A src/core/x.cs', 'A src/brand/x.cs', 'A src/other/y.cs']], plain = L.update(L.create(map()), map(more));
+        var before = kept(layout), shape = gmShape(layout), all = spots(layout);
+        for (var round = 0; round < 3; round++) {
+            L.keep(layout, 1, ['src/core/1.cs', 'src/core/2.cs', 'src/core/3.cs', 'src/core/4.cs', 'src/core/5.cs', 'src/core/6.cs', 'src/core/7.cs', 'src/brand/1.cs', 'src/other/2.cs', 'q/w/e.cs', 'q/r/t.cs']);
+            L.keep(layout, 1, ['src/core/6.cs', 'q/r/t.cs']);
+            if (round === 1) layout = reload(layout);
+            L.keep(layout, 1, []);
+            if (kept(layout) !== before) steps.push(round + ' the list is ' + kept(layout));
+            if (moved(all, spots(layout)) > 1e-6 || Object.keys(spots(layout)).some(function (p) { return !all[p]; })) steps.push(round + ' something is left');
+        }
+        layout = L.update(layout, map(more));
+        if (moved(spots(plain), spots(layout)) > 1e-6) steps.push('a commit goes somewhere else ' + moved(spots(plain), spots(layout)));
+        """);
+
+    /// <summary>Agents make and delete files all day while the same map is shown.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, folder: 'src/core', entries: names('old', 60).map(function (n) { return { name: n, kind: 'File' }; }) }));")] // arranged again with each list
+    public void Files_that_come_and_go_leave_nothing_behind(string opened) => Run($$"""
+        function names(start, count) { return Array.from({ length: count }, function (_, i) { return start + i + '.cs'; }); }
+        var layout = L.create(map()), counts = [], shapes = [];
+        {{opened}}
+        for (var round = 0; round < 12; round++) {
+            var listed = names('src/core/new', 40).concat(names('src/brand/new', 30), names('q' + round % 2 + '/w/new', 5), names('docs/new', 3));
+            L.keep(layout, 1, listed);
+            shapes.push(JSON.stringify(spots(layout, listed)));
+            L.keep(layout, 1, listed.slice(0, 50));
+            L.keep(layout, 1, []);
+            counts.push(layout.bubbles.length);
+        }
+        if (counts[11] !== counts[1]) steps.push('bubbles ' + counts);
+        if (shapes[11] !== shapes[1] || shapes[10] !== shapes[0]) steps.push('other places');
+        // Each number is of one bubble, and what is not in use has nothing in it.
+        var used = layout.repositories.flatMap(function (a) { return a.bubbles; });
+        if (new Set(used).size !== used.length) steps.push('used twice');
+        layout.bubbles.forEach(function (b, n) { if (used.indexOf(n) < 0 && b.files.length) steps.push('a file in ' + n); });
+        """);
+
+    /// <summary>What is kept names a bubble by its folder and its place among those of the folder. That the numbers were used again must not show in it.</summary>
+    [Fact]
+    public void What_is_kept_names_the_right_bubble_after_numbers_were_used_again() => Run("""
+        function names(start, count) { return Array.from({ length: count }, function (_, i) { return start + i + '.cs'; }); }
+        // The same files in the end, once in a fresh map, and once where others came and went before, so that the numbers go another way.
+        var files1 = names('src/core/k', 45), files2 = names('b/x', 4).concat(names('docs/k', 12)), more = [['A b/later.cs', 'A src/core/later.cs', 'A c/d.cs']];
+        var plain = L.create(map()), layout = L.create(map());
+        L.keep(layout, 1, names('v/w/1', 3).concat(names('src/core/old', 40), names('t/2', 30), names('src/ui/3', 40)));
+        L.keep(layout, 1, names('t/2', 2)); L.keep(layout, 1, []);
+        [plain, layout].forEach(function (l) { L.keep(l, 1, files1); L.keep(l, 1, files1.concat(files2)); });
+        function numbers(l) { return JSON.stringify(l.repositories[0].bubbles); }
+        if (numbers(plain) === numbers(layout)) steps.push('the numbers are the same: this shows nothing');
+        if (kept(plain) !== kept(layout)) steps.push(kept(layout));
+        if (moved(spots(plain), spots(layout)) > 1e-6) steps.push('other places');
+        var before = spots(layout), again = same(before, layout, [], 'used again');
+        L.keep(again, 1, files1.concat(files2));
+        if (kept(again) !== kept(layout)) steps.push('after a reload ' + kept(again));
+        layout = L.update(layout, map(more));
+        same(before, layout, more, 'after a commit');
+        var one = L.snapshot(layout).repositories, two = L.snapshot(L.update(plain, map(more))).repositories;
+        // Not where the repositories are: they went aside for the files that were there meanwhile.
+        one.concat(two).forEach(function (r) { delete r.x; delete r.y; });
+        one.forEach(function (r, i) { if (JSON.stringify(r) !== JSON.stringify(two[i])) steps.push(JSON.stringify(r).slice(0, 300) + ' is ' + JSON.stringify(two[i]).slice(0, 300)); });
+        """);
+
+    /// <summary>A name or a circle that is still fading would go on at the other one.</summary>
+    [Fact]
+    public void Another_folder_is_never_drawn_as_one_that_is_gone() => Run("""
+        var layout = L.create(map()), scene = S.create(layout.model, layout), seen = new Map();
+        S.resize(scene, 1000, 800);
+        for (var round = 0; round < 4; round++) {
+            L.keep(layout, 1, ['f' + round + '/1.cs', 'f' + round + '/2.cs']);
+            S.set(scene, { edits: new Map([[M.nodeAt(layout.model, 1, 'f' + round + '/1.cs'), { kind: 1 }]]) });
+            var at = L.placeOf(layout, M.nodeAt(layout.model, 1, 'f' + round));
+            S.update(scene, { k: 2, x: 500 - at.x * 2, y: 400 - at.y * 2 }, round * 5000);
+            var n = scene.list.nodes, here = 0;
+            for (var i = 0; i < n.count; i++) {
+                var path = M.pathOf(layout.model, n.node[i]);
+                if (n.id[i] < 0 && seen.has(n.id[i]) && seen.get(n.id[i]) !== path) steps.push(path + ' is drawn as ' + seen.get(n.id[i]));
+                seen.set(n.id[i], path);
+                if (path === 'f' + round) here++;
+            }
+            if (!here) steps.push('f' + round + ' is not drawn');
+        }
+        // A circle of a folder that is gone does not go on at the next one in its place.
+        var node = M.nodeAt(layout.model, 1, 'f3/1.cs'), number = layout.bubbleOf[node];
+        scene.live.push({ node: -1, bubble: number, of: layout.bubbles[number].id, net: 1, start: 20000 });
+        var view = { k: 2, x: 500 - layout.bubbles[number].x * 2, y: 400 - layout.bubbles[number].y * 2 };
+        S.update(scene, view, 20100);
+        if (scene.list.pulses.count !== 1) steps.push('no circle');
+        L.keep(layout, 1, []); L.keep(layout, 1, ['g/1.cs']);
+        if (layout.bubbleOf[M.nodeAt(layout.model, 1, 'g/1.cs')] !== number) steps.push('the number is not used again');
+        S.update(scene, view, 20200);
+        if (scene.list.pulses.count !== 0) steps.push('the circle goes on');
+        if (S.isAnimating(scene, 25000)) steps.push('it does not end');
+        """);
+
+    // 7 is the same as a new file here: what a change is, only the drawing knows.
+    [Fact]
+    public void A_place_does_not_ask_what_the_change_is()
+    {
+        // The layout gets paths. A changed file that no commit names is one of them.
+        Assert.Equal(3, new ActivityScripts().Number("L.keep.length"));
+    }
+
+    // 8
+    [Fact]
+    public void A_stored_arrangement_without_kept_places_is_read_as_before() => Run("""
+        var more = [['A src/core/x.cs', 'A src/brand/y.cs']], layout = L.update(L.create(map()), map(more)), found = stored(layout);
+        if ('kept' in found.repositories[0] || found.version !== 1) steps.push('stored ' + JSON.stringify(found.repositories[0]));
+        if (moved(spots(layout), spots(L.create(map(more), found))) > 1e-6) steps.push('moved');
+        """);
+
+    [Theory]
+    [InlineData("row.kept = 'x'")]
+    [InlineData("row.kept = [null]")]
+    [InlineData("delete row.kept[0].since")]
+    [InlineData("row.kept[row.kept.length - 1].slot = -1")]
+    [InlineData("row.kept[row.kept.length - 1].slot = 1e12")]
+    [InlineData("row.kept[0].x = 1e12")]
+    [InlineData("row.kept[0].capacity = 1e12")]
+    [InlineData("row.kept[row.kept.length - 1].path = 5")]
+    [InlineData("row.kept[row.kept.length - 1].until = 0")]
+    [InlineData("while (row.kept.length <= 400) row.kept.push(row.kept[row.kept.length - 1])")]
+    public void Kept_places_that_cannot_be_read_cost_the_arrangement_of_that_repository(string damage) => Run($$"""
+        var layout = L.create(map()), more = [['A src/core/x.cs']];
+        L.keep(layout, 1, ['src/brand/new.cs']);
+        layout = L.update(layout, map(more));
+        L.move(layout, 0, 700, -300);
+        var stored = JSON.parse(JSON.stringify(L.snapshot(layout))), row = stored.repositories[0];
+        {{damage}};
+        var again = L.create(map(more), stored), fresh = L.create(map(more)), at = L.placeOf(again, 0);
+        if (at.x !== 700 || at.y !== -300) steps.push('the repository moved');
+        if (moved(spots(fresh), spots(again)) > 1e-6) steps.push('not arranged anew');
+        if (kept(again) !== '[]') steps.push(kept(again));
+        L.keep(again, 1, ['src/brand/new.cs']);
+        if (!spots(again)['src/brand/new.cs']) steps.push('no new place');
+        """);
+
+    /// <summary>What was stored can be about another history: commits were amended while the page was closed. Nobody promised that place.</summary>
+    [Fact]
+    public void Kept_places_that_do_not_fit_the_history_any_more_are_left_out() => Run("""
+        var layout = L.create(map()), more = [['A src/brand/x.cs', 'A src/core/y.cs']];
+        layout = L.update(layout, map(more));
+        L.keep(layout, 1, ['src/brand/new.cs', 'src/core/new.cs']);
+        var again = reload(layout, [['A q.cs', 'A src/core/1.cs', 'A src/core/2.cs', 'A src/core/3.cs']]);
+        L.keep(again, 1, ['src/brand/new.cs', 'src/core/new.cs']);
+        if (gmOverlaps(again)) steps.push('covered');
+        ['src/brand/new.cs', 'src/core/new.cs'].forEach(function (p) { if (!spots(again)[p]) steps.push(p + ' has no place'); });
+        var places = Object.values(spots(again)).map(String);
+        same(spots(again), again, [['A q.cs', 'A src/core/1.cs', 'A src/core/2.cs', 'A src/core/3.cs']], 'later');
+        """);
+
+    [Fact]
+    public void An_amended_commit_leaves_new_files_where_they_are() => Run("""
+        var layout = L.update(L.create(map()), map([['A src/brand/x.cs', 'A src/core/y.cs']]));
+        L.keep(layout, 1, ['src/brand/new.cs', 'src/core/new.cs', 'other/new.cs']);
+        var before = spots(layout, ['src/brand/new.cs', 'src/core/new.cs', 'other/new.cs', 'src/core/a.cs']), more = [['A src/brand/x.cs', 'A src/core/y.cs', 'A src/core/z.cs']];
+        layout = L.update(layout, map(more));
+        L.keep(layout, 1, ['src/brand/new.cs', 'src/core/new.cs', 'other/new.cs']);
+        same(before, layout, more, 'amended');
+        // And when the first commits were rewritten, which costs the arrangement.
+        var start = [{ sha: 'r1', at: 10, files: first[0].files }];
+        layout = L.update(layout, map(more, start));
+        L.keep(layout, 1, ['src/brand/new.cs', 'src/core/new.cs', 'other/new.cs']);
+        if (moved(before, spots(layout)) > 1e-6) steps.push('rewritten');
+        if (L.snapshot(layout).repositories[0].commits !== null || kept(layout) !== '[]') steps.push('there is a basis');
+        L.keep(layout, 1, ['src/core/new.cs']);
+        if (spots(layout)['src/brand/new.cs'] || !spots(layout)['src/core/new.cs']) steps.push('not given back');
+        """);
+
+    // 9
+    [Fact]
+    public void Too_many_kept_places_cost_the_arrangement_after_a_reload_and_nothing_before() => Run("""
+        var layout = L.create(map()), paths = [], more = [];
+        for (var i = 0; i < 402; i++) paths.push('many/f' + i % 5 + '/n' + i + '.cs');
+        L.keep(layout, 1, paths.slice(0, 300));
+        var before = spots(layout);
+        if (files(layout).length !== 300 || L.snapshot(layout).repositories[0].commits !== 2) steps.push('300 are not too many');
+        L.keep(layout, 1, paths);
+        if (moved(before, spots(layout)) > 1e-6) steps.push('moved');
+        if (kept(layout) !== '[]' || L.snapshot(layout).repositories[0].commits !== null) steps.push('still a basis');
+        before = spots(layout); more.push(['A ' + paths[0], 'A src/core/x.cs']);
+        layout = L.update(layout, map(more)); L.keep(layout, 1, paths.slice(1));
+        if (moved(before, spots(layout)) > 1e-6) steps.push('moved by a commit');
+        if (moved(spots(L.create(map(more))), spots(reload(layout, more))) > 1e-6) steps.push('not arranged anew');
+        """);
+
+    // 10
+    [Fact]
+    public void A_folder_has_at_most_two_hundred_new_files() => Run("""
+        var layout = L.create(map()), paths = [];
+        for (var i = 0; i < 201; i++) paths.push('many/n' + String(i).padStart(3, '0') + '.cs');
+        var nodes = layout.model.nodeCount, result = L.keep(layout, 1, paths.concat(['src/core/one.cs']));
+        if (files(layout).length !== 201 || layout.model.nodeCount !== nodes + 202) steps.push(files(layout).length + ' files, ' + (layout.model.nodeCount - nodes) + ' nodes');
+        if (JSON.stringify(Array.from(result.left)) !== '[["many",1]]') steps.push('left ' + JSON.stringify(Array.from(result.left)));
+        if (spots(layout)['many/n200.cs']) steps.push('the last one has a place');
+        // One goes, and there is room for the one that had none. Those that have a place keep it.
+        L.keep(layout, 1, paths.slice(1).concat(['many/a.cs']));
+        if (!spots(layout)['many/a.cs'] || spots(layout)['many/n200.cs']) steps.push('the next one');
+        """);
+
+    // 11
+    [Fact]
+    public void Places_whose_files_are_gone_are_given_back_after_a_reload_however_the_work_is_divided() => Run("""
+        var layout = L.create(map()), more = [['A src/brand/x.cs']], shapes = [];
+        L.keep(layout, 1, ['src/brand/1.cs', 'src/brand/2.cs', 'src/lost/3.cs', 'src/core/4.cs']);
+        layout = L.update(layout, map(more));
+        [1, 7, 1000].forEach(function (every) {
+            var work = L.begin(map(more), stored(layout)), n = 0;
+            while (!L.advance(work, function () { return ++n % every === 0; }));
+            L.keep(work.layout, 1, ['src/brand/2.cs']);
+            if (files(work.layout).filter(function (k) { return k.until === 3; }).length !== 3) steps.push(kept(work.layout));
+            if (spots(work.layout)['src/lost/3.cs']) steps.push('still there');
+            shapes.push(gmShape(work.layout) + kept(work.layout));
+        });
+        if (shapes[0] !== shapes[1] || shapes[1] !== shapes[2]) steps.push('not the same');
+        // The same in a session.
+        L.keep(layout, 1, ['src/brand/2.cs']);
+        if (kept(layout) !== kept(work = L.create(map(more), L.snapshot(layout))) || moved(spots(layout), spots(work)) > 1e-6) steps.push('not as in the session');
+        """);
+
+    // 12
+    [Fact]
+    public void The_same_input_gives_the_same_places()
+    {
+        const string Make = """
+            var layout = L.create(map());
+            L.keep(layout, 1, ['src/brand/1.cs', 'src/core/2.cs']); layout = L.update(layout, map([['A src/core/x.cs']])); L.keep(layout, 1, ['src/core/2.cs', 'z/z.cs']);
+            var text = JSON.stringify(L.snapshot(layout)) + JSON.stringify(Array.from(gmPlaces(layout)));
+            """;
+        Assert.Equal(Run(Make).Text("text"), Run("Math.random = Date.now = function () { throw new Error('not allowed'); };" + Make).Text("text"));
+        // Whatever order the list has.
+        Assert.Equal(Run(Make).Text("text"), Run(Make.Replace("['src/brand/1.cs', 'src/core/2.cs']", "['src/core/2.cs', 'src/brand/1.cs']")).Text("text"));
+    }
+
+    // What else can happen at the same time.
+
+    [Fact]
+    public void Many_saves_commits_and_reloads_never_move_anything()
+    {
+        var scripts = Run("""
+            var random = gmRandom(11), layout = L.create(map()), more = [], open = [], reloads = 0;
+            function pick(n) { return Math.floor(random() * n); }
+            for (var round = 0; round < 60; round++) {
+                var before = spots(layout), kind = pick(4), gone = [];
+                if (kind === 0) { for (var i = 0; i < 1 + pick(5); i++) { var p = 'src/' + ['core', 'ui', 'p' + pick(5), 'p' + pick(5) + '/q' + pick(3)][pick(4)] + '/n' + round + '-' + i + '.cs'; open.push(p); } }
+                if (kind === 1 && open.length) gone = open.splice(pick(open.length), 1 + pick(3));
+                if (kind === 2) { var taken = open.splice(pick(open.length + 1), pick(4)); more.push(taken.map(function (p) { return 'A ' + p; }).concat(['A src/p' + pick(6) + '/c' + round + '.cs', 'A src/core/c' + round + '.cs'])); layout = L.update(layout, map(more)); }
+                if (kind === 3) { layout = reload(layout, more); reloads++; }
+                L.keep(layout, 1, open);
+                gone.forEach(function (p) { delete before[p]; for (var f = p; (f = f.slice(0, Math.max(0, f.lastIndexOf('/')))) !== '';) delete before[f]; });
+                same(before, layout, more, round + ' ' + kind);
+                if (steps.length) break;
+            }
+            """);
+        Assert.True(scripts.Is("more.length > 5 && reloads > 5 && files(layout).length > 15"));
+    }
+
+    [Fact]
+    public void A_repository_without_commits_keeps_the_places_of_its_first_files() => Run("""
+        var layout = L.create(map([], [])), more = [['A src/a.cs', 'A src/c.cs']];
+        if (L.snapshot(layout).repositories[0].commits !== null) steps.push('a basis without anything');
+        L.keep(layout, 1, ['src/a.cs', 'src/b.cs', 'read.md']);
+        var before = spots(layout);
+        layout = same(before, layout, [], 'new', []);
+        layout = L.update(layout, map(more, [])); L.keep(layout, 1, ['src/b.cs', 'read.md']);
+        same(before, layout, more, 'first commit', []);
+        """);
+
+    /// <summary>What was stored waits for the history. Nothing gets a place before it: it would be another one.</summary>
+    [Fact]
+    public void Kept_places_wait_for_the_history_of_their_repository() => Run("""
+        var layout = L.create(map());
+        L.keep(layout, 1, ['src/brand/new.cs']);
+        var before = spots(layout), late = reload(layout, [], []);
+        L.keep(late, 1, ['src/brand/new.cs']);
+        if (spots(late)['src/brand/new.cs']) steps.push('too early');
+        if (kept(late) !== kept(layout)) steps.push('lost: ' + kept(late));
+        late = L.update(late, map());
+        L.keep(late, 1, ['src/brand/new.cs']);
+        same(before, late, [], 'arrived');
+        """);
+
+    [Fact]
+    public void Opened_folders_and_new_files_do_not_disturb_each_other() => Run("""
+        var layout = L.create(map()), plain = L.create(map()), more = [['A src/core/x.cs']];
+        function open(layout, folder, names) { L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, folder: folder, entries: names.map(function (n) { return { name: n, kind: 'File' }; }) })); }
+        var names = []; for (var i = 0; i < 30; i++) names.push('old' + i + '.cs');
+        open(layout, 'src/core', names);
+        // One of them is changed.
+        L.keep(layout, 1, ['src/core/new.cs', 'src/core/old3.cs']); L.keep(plain, 1, ['src/core/new.cs', 'src/core/old3.cs']);
+        var own = ['src/core/a.cs', 'src/core/new.cs', 'src/core/old3.cs', 'docs/read.md'];
+        if (moved(spots(plain, own), spots(layout, own)) > 1e-6) steps.push('other places');
+        if (Object.keys(spots(layout)).filter(function (p) { return /old/.test(p); }).length !== 30) steps.push('the opened ones are gone');
+        if (kept(layout) !== kept(plain)) steps.push(kept(layout));
+        L.keep(layout, 1, ['src/core/new.cs']); L.keep(plain, 1, ['src/core/new.cs']);
+        layout = L.update(layout, map(more)); plain = L.update(plain, map(more));
+        if (moved(spots(plain), spots(layout)) > 1e-6) steps.push('after a commit');
+        """);
+
+    [Fact]
+    public void A_new_file_that_a_person_moved_stays_there() => Run("""
+        var layout = L.create(map()), more = [['A src/brand/new.cs', 'A src/brand/x.cs']];
+        L.keep(layout, 1, ['src/brand/new.cs', 'src/core/new.cs']);
+        L.move(layout, M.nodeAt(layout.model, 1, 'src/brand/new.cs'), 200, 210); L.move(layout, M.nodeAt(layout.model, 1, 'src/core/new.cs'), -200, 210);
+        var before = spots(layout);
+        same(before, layout, [], 'moved');
+        layout = L.update(layout, map(more)); L.keep(layout, 1, ['src/core/new.cs']);
+        same(before, layout, more, 'committed');
+        """);
+
+    [Fact]
+    public void A_file_that_is_saved_while_newer_data_is_arranged_is_in_the_result() => Run("""
+        var layout = L.create(map()), more = [['A src/core/x.cs']];
+        L.keep(layout, 1, ['src/core/1.cs']);
+        var work = L.begin(map(more), null, layout); L.advance(work, function () { return true; });
+        L.keep(layout, 1, ['src/core/1.cs', 'src/brand/2.cs']);
+        var before = spots(layout);
+        while (!L.advance(work, function () { return true; }));
+        same(before, work.layout, more, 'later');
+        """);
+
+    /// <summary>A save is a small thing also in a large repository.</summary>
+    [Fact]
+    public void The_same_list_again_changes_nothing()
+    {
+        var scripts = Run("var layout = L.create(map()); L.keep(layout, 1, ['src/core/1.cs']); var revision = layout.revision, filled = layout.filled, again = L.keep(layout, 1, ['src/core/1.cs']);");
+        Assert.True(scripts.Is("revision === layout.revision && filled === layout.filled && again.changed === false"));
+    }
+}

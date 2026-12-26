@@ -6,9 +6,13 @@ namespace GrayMoon.App.Services.BranchActivity;
 [JsonConverter(typeof(JsonStringEnumConverter<ChangesPageIntent>))]
 public enum ChangesPageIntent
 {
-    /// <summary>Working Changes while there are uncommitted changes, Activity while there are none.</summary>
+    /// <summary>Activity, the default.</summary>
     Auto,
+
+    /// <summary>The person asked for the list of the working changes, and it stays until the person asks for the map.</summary>
     ExplicitWorking,
+
+    /// <summary>Stored by earlier versions. It is read as <see cref="Auto"/> and never written.</summary>
     ExplicitActivity,
 }
 
@@ -18,15 +22,6 @@ public enum ChangesPageView
     Historical,
     Activity,
     Working,
-}
-
-/// <summary>Whether the context has uncommitted changes, from the stored Git Changes projection.</summary>
-public enum WorkingChangesState
-{
-    /// <summary>No repository is known to have changes, and at least one with a checkout has no scan without an error, or none has a checkout.</summary>
-    Unknown,
-    Clean,
-    Changed,
 }
 
 /// <summary>What the page showed when a person started something that changes files, the index or commits.</summary>
@@ -51,45 +46,27 @@ public sealed record ChangesMutationStart
 /// the event, and the page keeps the last one on its dispatcher.
 /// </summary>
 /// <remarks>
-/// The view follows from the intent: ExplicitWorking shows Working and ExplicitActivity shows Activity. Auto shows Activity
-/// when the context is clean and Working when it has changes or nothing is known yet. A map that the person used stays in Auto
-/// too, whatever changes, until the person closes it or the context changes.
+/// Activity is shown unless the person chose the list. Changes of the working files move nothing: the switch in the header has
+/// their number.
 /// <code>
-/// Event                         Auto                                 ExplicitWorking      ExplicitActivity     Historical
-/// SetChanges(Changed)           shows Working; a used map stays      stays                stays                stays (noted)
-/// SetChanges(Clean)             shows Activity                       stays                stays                stays (noted)
-/// SetChanges(Unknown)           keeps what was known                 stays                stays                stays
-/// new edit                      is SetChanges(Changed)               stays                stays                stays
-/// new commit                    no event of its own; SetChanges(Clean) when nothing else is changed             stays
-/// Toggle, Working shown         ExplicitActivity; is UseMap          Auto when clean,     -                    ignored
-///                                                                    else ExplicitActivity;
-///                                                                    is UseMap
-/// Toggle, Activity shown        ExplicitWorking                      -                    Auto when changed,   ignored
-///                                                                                         else ExplicitWorking
-/// UseMap                        Activity: the map is used now,       ignored              the map is used now  the map is used now
-///                               ignored from Working
-/// ReviewMoment                  Historical from Activity,            ignored              Historical           stays
-///                               ignored from Working; is UseMap
-/// BackToActivity                ignored                              ignored              ignored              Activity, the intent stays; the map is used
-/// ToWorkingChanges              ignored                              ignored              ignored              Working: Auto when changed, else
-///                                                                                                              ExplicitWorking
-/// RemoveContext                 the page switches the context        the same             the same             stays; the page switches after the
-///                                                                                                              person left it
-/// SwitchContext                 the intent and changes of the other context, never Historical: only a person or a removed context switches
+/// Event                         Auto (Activity)                 ExplicitWorking (Working)       Historical
+/// new edit, new commit          stays                           stays                           stays
+/// Toggle                        ExplicitWorking                 Auto                            ignored
+/// ReviewMoment                  Historical                      ignored                         stays
+/// BackToActivity                ignored                         ignored                         Activity, the intent stays
+/// ToWorkingChanges              ignored                         ignored                         ExplicitWorking
+/// RemoveContext                 the page switches the context   the same                        stays; the page switches after the person left it
+/// SwitchContext                 the intent of the other context, never Historical: only a person or a removed context switches
 /// </code>
 /// No event ever leaves Historical, only the person does.
 /// </remarks>
 public sealed record ChangesPageMode
 {
-    private ChangesPageMode(ChangesPageIntent intent, WorkingChangesState changes) => (Intent, Changes) = (intent, changes);
+    private ChangesPageMode(ChangesPageIntent intent) => Intent = intent;
 
     public ChangesPageIntent Intent { get; private init; }
-    public WorkingChangesState Changes { get; private init; }
     public bool IsHistorical { get; private init; }
     public bool IsContextRemoved { get; private init; }
-
-    /// <summary>Auto keeps the map while this is so.</summary>
-    private bool IsMapUsed { get; init; }
 
     /// <summary>Goes up when the view or the context changes.</summary>
     private int Epoch { get; init; }
@@ -97,54 +74,40 @@ public sealed record ChangesPageMode
     /// <summary>Two pages count their epochs on their own, so a number alone could be right by chance.</summary>
     private object Lineage { get; init; } = new();
 
-    public ChangesPageView View => IsHistorical ? ChangesPageView.Historical : Intent switch
-    {
-        ChangesPageIntent.ExplicitWorking => ChangesPageView.Working,
-        ChangesPageIntent.ExplicitActivity => ChangesPageView.Activity,
-        _ => Changes == WorkingChangesState.Clean || IsMapUsed ? ChangesPageView.Activity : ChangesPageView.Working,
-    };
+    public ChangesPageView View => IsHistorical ? ChangesPageView.Historical
+        : Intent == ChangesPageIntent.ExplicitWorking ? ChangesPageView.Working : ChangesPageView.Activity;
 
     /// <summary>The context is gone and the person does not read its history: the page selects another one.</summary>
     public bool MustSwitchContext => IsContextRemoved && !IsHistorical;
 
     /// <summary>For a new page. One that is there changes with the methods below and keeps the last mode.</summary>
-    /// <param name="intent">What is stored for the context; an unknown value counts as Auto.</param>
-    public static ChangesPageMode For(ChangesPageIntent intent = ChangesPageIntent.Auto, WorkingChangesState changes = WorkingChangesState.Unknown) =>
-        new(Enum.IsDefined(intent) ? intent : ChangesPageIntent.Auto, changes);
+    /// <param name="intent">What is stored for the context; everything but <see cref="ChangesPageIntent.ExplicitWorking"/> counts as Auto.</param>
+    public static ChangesPageMode For(ChangesPageIntent intent = ChangesPageIntent.Auto) =>
+        new(intent == ChangesPageIntent.ExplicitWorking ? intent : ChangesPageIntent.Auto);
 
     /// <summary>
     /// The page shows another context. What was started in the one before does not carry over. This leaves Historical, so the
     /// page calls it when the person chose another context, and by itself only when <see cref="MustSwitchContext"/> says so.
     /// </summary>
-    public ChangesPageMode SwitchContext(ChangesPageIntent intent = ChangesPageIntent.Auto, WorkingChangesState changes = WorkingChangesState.Unknown) =>
-        For(intent, changes) with { Epoch = Epoch + 1, Lineage = Lineage };
-
-    /// <summary>The stored projection was read. Unknown says nothing new about a context that was known.</summary>
-    public ChangesPageMode SetChanges(WorkingChangesState changes) =>
-        changes == WorkingChangesState.Unknown ? this : To(this with { Changes = changes });
+    public ChangesPageMode SwitchContext(ChangesPageIntent intent = ChangesPageIntent.Auto) =>
+        For(intent) with { Epoch = Epoch + 1, Lineage = Lineage };
 
     /// <summary>The Activity button in the header.</summary>
     public ChangesPageMode Toggle() => View switch
     {
-        ChangesPageView.Working => To(this with { Intent = Choose(ChangesPageView.Activity), IsMapUsed = true }),
-        ChangesPageView.Activity => To(this with { Intent = Choose(ChangesPageView.Working), IsMapUsed = false }),
+        ChangesPageView.Working => To(this with { Intent = ChangesPageIntent.Auto }),
+        ChangesPageView.Activity => To(this with { Intent = ChangesPageIntent.ExplicitWorking }),
         _ => this,
     };
 
-    /// <summary>
-    /// The person did something with the map on purpose. New changes do not close it from now on, until the person does or the
-    /// context changes. This is not stored: the next visit decides by the stored intent.
-    /// </summary>
-    public ChangesPageMode UseMap() => View == ChangesPageView.Working || IsMapUsed ? this : this with { IsMapUsed = true };
-
     /// <summary>"Review" in the panel, Enter on the map, or a merged commit in the details. Only from Activity.</summary>
-    public ChangesPageMode ReviewMoment() => View == ChangesPageView.Activity ? To(this with { IsHistorical = true, IsMapUsed = true }) : this;
+    public ChangesPageMode ReviewMoment() => View == ChangesPageView.Activity ? To(this with { IsHistorical = true }) : this;
 
-    /// <summary>Back to the same moment, also when there are changes by now: the review was a use of the map.</summary>
+    /// <summary>Back to the same moment.</summary>
     public ChangesPageMode BackToActivity() => !IsHistorical ? this : To(this with { IsHistorical = false });
 
     /// <summary>The Activity button in the history.</summary>
-    public ChangesPageMode ToWorkingChanges() => !IsHistorical ? this : To(this with { IsHistorical = false, Intent = Choose(ChangesPageView.Working), IsMapUsed = false });
+    public ChangesPageMode ToWorkingChanges() => !IsHistorical ? this : To(this with { IsHistorical = false, Intent = ChangesPageIntent.ExplicitWorking });
 
     /// <summary>The Feature was removed.</summary>
     public ChangesPageMode RemoveContext() => IsContextRemoved ? this : this with { IsContextRemoved = true, Epoch = Epoch + 1 };
@@ -160,14 +123,6 @@ public sealed record ChangesPageMode
     /// it is back: what the person confirms is what the page showed when it asked.
     /// </summary>
     public bool MayConfirm(ChangesMutationStart start) => start.IsAllowed && start.Lineage == Lineage && start.Epoch == Epoch;
-
-    /// <summary>Auto when it would show the view now, so that the page follows the changes again; the view itself otherwise.</summary>
-    private ChangesPageIntent Choose(ChangesPageView view) => (view, Changes) switch
-    {
-        (ChangesPageView.Activity, WorkingChangesState.Clean) or (ChangesPageView.Working, WorkingChangesState.Changed) => ChangesPageIntent.Auto,
-        (ChangesPageView.Activity, _) => ChangesPageIntent.ExplicitActivity,
-        _ => ChangesPageIntent.ExplicitWorking,
-    };
 
     private ChangesPageMode To(ChangesPageMode next) => next.View == View ? next : next with { Epoch = Epoch + 1 };
 }

@@ -84,9 +84,11 @@ public sealed partial class WorkspaceGitChanges
             ShowFiles(ctxId, GitChangesTreeBuilder.ViewFromSummaries(summaries), GitChangesHydrationMode.Summary);
 
             // F5 / Ctrl+F5 / reload: put back whatever the user had expanded, then re-fetch those prefixes.
-            await RestoreTreeStateAsync(ctxId.Value, generation);
+            var expandState = await ReadTreeStateAsync(ctxId.Value, GitChangesHydrationMode.Summary);
             if (generation != _loadGeneration)
                 return false;
+
+            ApplyTreeState(expandState);
 
             await HydrateRestoredTreeAsync();
             if (generation != _loadGeneration)
@@ -105,7 +107,19 @@ public sealed partial class WorkspaceGitChanges
         if (generation != _loadGeneration)
             return false;
 
+        // A refresh keeps the folders as they are; a tree that opens gets the ones the person closed before it is drawn.
+        var isOpening = _treeContextId != ctxId || _view is null || _hydrationMode != GitChangesHydrationMode.Full;
+        var closed = isOpening ? await ReadTreeStateAsync(ctxId.Value, GitChangesHydrationMode.Full) : null;
+        if (generation != _loadGeneration)
+            return false;
+
         ShowFiles(ctxId, full, GitChangesHydrationMode.Full);
+        if (closed is not null)
+        {
+            ApplyTreeState(closed);
+            RebuildRows();
+        }
+
         return true;
     }
 

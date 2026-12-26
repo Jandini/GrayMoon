@@ -3,26 +3,9 @@ using GrayMoon.Common.Git;
 
 namespace GrayMoon.Application.GitChanges;
 
-/// <summary>
-/// Everything the historical Changes view can ask for. It reads commits and nothing else: no member changes a repository,
-/// and none reads a file on disk or the index. Keep it so: this is what makes the view read only, not the buttons it
-/// leaves out.
-/// </summary>
-public interface IHistoricalChangesReadService
+/// <summary>What the review reads of the moment it shows. No member changes a repository.</summary>
+public interface IReviewSource
 {
-    /// <summary>Freezes the moment a playback step leads to. From then on the history can change without changing it.</summary>
-    /// <param name="generation">The generation of the manifest <paramref name="stepIndex"/> counts in.</param>
-    /// <param name="stepIndex">From 0, over all chunks.</param>
-    Task<HistoricalAnswer<HistoricalMoment>> OpenStepAsync(
-        int workspaceId, WorkspaceFeatureContextId contextId, string generation, int stepIndex, CancellationToken cancellationToken = default);
-
-    /// <summary>Freezes a commit a merge brought in. It can be reviewed, but it was never the state of the Workspace.</summary>
-    Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
-        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default);
-
-    /// <summary>Whether the stored history of the branch still has the commit of the moment. False after a rewrite.</summary>
-    Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default);
-
     /// <summary>
     /// What the comparison changed, one answer for each repository that takes part, as they come in; the one of the
     /// selected commit is asked first. A repository that cannot be read is an answer too and does not stop the others.
@@ -32,8 +15,33 @@ public interface IHistoricalChangesReadService
 
     Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default);
 
-    /// <summary>One file as one commit has it. A file that is not in that commit is an error that says so.</summary>
+    /// <summary>One file as one side of the moment has it. A file that is not there is an error that says so.</summary>
     Task<HistoricalAnswer<HistoricalFileContent>> GetFileAsync(HistoricalMoment moment, HistoricalSide side, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Everything the historical Changes view can ask for about commits. It reads commits and nothing else: no member changes a
+/// repository, and none reads a file on disk or the index. Keep it so: this is what makes the view read only, not the buttons it
+/// leaves out. The files in the folder are read by <see cref="IUncommittedChangesReadService"/> alone.
+/// </summary>
+public interface IHistoricalChangesReadService : IReviewSource
+{
+    /// <summary>Freezes the moment a playback step leads to. From then on the history can change without changing it.</summary>
+    /// <param name="generation">The generation of the manifest <paramref name="stepIndex"/> counts in.</param>
+    /// <param name="stepIndex">From 0, over all chunks.</param>
+    Task<HistoricalAnswer<HistoricalMoment>> OpenStepAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, string generation, int stepIndex, CancellationToken cancellationToken = default);
+
+    /// <summary>Freezes a commit that is a step of the timeline as it is stored now.</summary>
+    Task<HistoricalAnswer<HistoricalMoment>> OpenCommitAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default);
+
+    /// <summary>Freezes a commit a merge brought in. It can be reviewed, but it was never the state of the Workspace.</summary>
+    Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default);
+
+    /// <summary>Whether the stored history of the branch still has the commit of the moment. False after a rewrite.</summary>
+    Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default);
 }
 
 public enum HistoricalOutcome
@@ -78,8 +86,14 @@ public sealed record HistoricalMoment
     /// <summary>Every repository of the context, in the order of the manifest. Empty for a side commit.</summary>
     public required IReadOnlyList<HistoricalRepository> Repositories { get; init; }
 
-    /// <summary>False for a side commit: the Workspace never was in that state, and only the commit itself can be shown.</summary>
-    public bool IsWorkspaceMoment => !Commit.IsSideCommit;
+    /// <summary>False for a side commit: the Workspace never was in that state, and only the commit itself can be shown. False too for uncommitted files.</summary>
+    public bool IsWorkspaceMoment => !Commit.IsSideCommit && !IsUncommitted;
+
+    /// <summary>
+    /// The uncommitted files of one repository, compared with its last commit. <see cref="Commit"/> then only names the repository, and
+    /// <see cref="IUncommittedChangesReadService"/> reads the moment.
+    /// </summary>
+    public bool IsUncommitted => Commit.Sha == HistoricalRange.Folder;
 
     /// <summary>
     /// What a comparison reads, the selected commit first: its files are what the person looks for. Empty when there is
@@ -152,12 +166,25 @@ public sealed record HistoricalRepository
 
 /// <summary>Two commits of one repository.</summary>
 /// <param name="FromSha">Null is the empty tree.</param>
-public sealed record HistoricalRange(int RepositoryId, string RepositoryName, string? FromSha, string ToSha);
+/// <param name="ToSha"><see cref="Folder"/> for the files as they are in the folder.</param>
+public sealed record HistoricalRange(int RepositoryId, string RepositoryName, string? FromSha, string ToSha)
+{
+    /// <summary>In the place of a commit id: not a commit.</summary>
+    public const string Folder = "";
+}
 
 /// <param name="Files">Empty unless <paramref name="Outcome"/> is Ok.</param>
 /// <param name="Error">For a person, when it is not.</param>
 public sealed record HistoricalRepositoryChanges(
-    HistoricalRange Range, HistoricalOutcome Outcome, IReadOnlyList<GitRevisionFileChange> Files, string? Error = null);
+    HistoricalRange Range, HistoricalOutcome Outcome, IReadOnlyList<GitRevisionFileChange> Files, string? Error = null)
+{
+    /// <summary>For uncommitted files, by path: another text means that the file was saved again or became another kind of change. Empty for commits.</summary>
+    public IReadOnlyDictionary<string, UncommittedFile> Uncommitted { get; init; } = new Dictionary<string, UncommittedFile>();
+}
+
+/// <param name="Mark">What tells one state of the file from another. Staging does not change it, because it does not change the text.</param>
+/// <param name="Note">For a person: what to know about the comparison; null when there is nothing.</param>
+public sealed record UncommittedFile(string Mark, string? Note);
 
 public enum HistoricalSideKind
 {

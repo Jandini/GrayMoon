@@ -289,6 +289,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
             sp.GetRequiredService<IGitChangesAuditScheduler>,
             sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
+        services.AddSingleton<WorkspaceGitChangesListening>();
         services.AddSingleton<IGitChangesWorkspaceScanner, GitChangesWorkspaceScanner>();
         services.AddSingleton<IGitChangesLineStatsRefresh, GitChangesLineStatsRefresh>();
         services.AddScoped<IWorkspaceGitChangesActivation, WorkspaceGitChangesActivation>();
