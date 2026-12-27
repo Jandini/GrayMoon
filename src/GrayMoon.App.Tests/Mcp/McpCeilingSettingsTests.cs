@@ -167,21 +167,6 @@ public sealed class McpCeilingSettingsTests
         Assert.Equal((McpCapabilities.Read, null), (grant.Capabilities, grant.MaxCapabilities));
     }
 
-    /// <summary>An update must not give a client more, or less, than the person chose.</summary>
-    [Fact]
-    public async Task Permissions_of_an_earlier_version_show_as_custom_and_stay_until_a_choice_is_made()
-    {
-        await using var f = await StartAsync(McpCapabilities.Default, Push);
-        var html = await f.Page.HtmlAsync();
-        Assert.Equal(["Custom"], AgentSelections(html));
-        Assert.Contains("Set in an earlier version and kept until you choose another.", html);
-
-        await f.Page.SelectAsync(IsPermission, "");
-
-        var grant = await f.GrantAsync();
-        Assert.Equal((McpCapabilities.Default, (McpCapabilities?)Push), (grant.Capabilities, grant.MaxCapabilities));
-    }
-
     /// <summary>The person reads that what they approved ended with the change; a change that ended nothing says nothing of it.</summary>
     [Theory]
     [InlineData("Work in Features", false)]

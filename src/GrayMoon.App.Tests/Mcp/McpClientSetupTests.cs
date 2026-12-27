@@ -292,7 +292,7 @@ public sealed class McpClientSetupTests
     }
 
     [Fact]
-    public void Settings_says_in_full_what_each_permission_allows_and_names_a_set_no_choice_has()
+    public void Settings_says_in_full_what_each_permission_allows()
     {
         // The list showed only "Local changes" and the like, and people could not tell what it was for.
         var texts = McpCapabilityPresets.All.Select(p => GrayMoon.App.Components.Pages.Settings.McpPermissionText(Granted(p.Capabilities, p.MaxCapabilities))).ToList();
@@ -302,23 +302,6 @@ public sealed class McpClientSetupTests
         Assert.Contains("Never commits in the main checkouts", GrayMoon.App.Components.Pages.Settings.McpPermissionText(
             Granted(McpCapabilityPresets.Recommended.Capabilities, McpCapabilityPresets.Recommended.MaxCapabilities)));
         Assert.Equal(3, McpClients.All.Count);
-    }
-
-    /// <summary>Permissions no choice has any more stay as they are, and Settings says all they allow.</summary>
-    [Theory]
-    [InlineData(McpCapabilities.Default, null, "pulls and creates Features", "commit")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, null, "commits everywhere without asking", "asks you")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Destructive, McpCaller.Elevatable, "asks you once per Feature before it may commit, push and open pull requests", "without asking")]
-    [InlineData(McpCapabilities.Read, McpCapabilities.Commit, "asks you once per Feature before it may commit there", "push")]
-    public void Settings_names_every_part_of_permissions_from_an_earlier_version(McpCapabilities capabilities, McpCapabilities? max, string says, string neverSays)
-    {
-        var grant = Granted(capabilities, max);
-
-        Assert.Null(GrayMoon.App.Components.Pages.Settings.McpPreset(grant));
-        var text = GrayMoon.App.Components.Pages.Settings.McpPermissionText(grant);
-        Assert.StartsWith("Set in an earlier version and kept until you choose another.", text);
-        Assert.Contains(says, text);
-        Assert.DoesNotContain(neverSays, text);
     }
 
     private static McpGrantSummary Granted(McpCapabilities capabilities, McpCapabilities? max) =>

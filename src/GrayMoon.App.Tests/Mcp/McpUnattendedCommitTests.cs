@@ -198,11 +198,18 @@ public sealed class McpUnattendedCommitTests
         var refused = Refused(await Call(client, "gm_changes_commit", f.Commit(push: true)), "AuthorizationRequired");
         Assert.Equal(["push"], Missing(refused));
         Assert.True(refused.GetProperty("details").GetProperty("elevatable").GetBoolean());
+        Assert.Equal("ask_user", refused.GetProperty("nextAction").GetString());
         Assert.Empty(f.Commits);
 
         object Ask(string operation) => new { action = "request", workspaceId = f.WorkspaceId, contextId = f.FeatureId, operations = new[] { operation } };
         Assert.Contains("may already do that", Refused(await Call(client, "gm_authorization", Ask("commit")), "NotElevatable").GetProperty("message").GetString());
         var asked = McpResultReader.Read(await Call(client, "gm_authorization", Ask("push"))).Payload.GetProperty("authorizationId").GetString()!;
+
+        // A push tried while the request waits must not stop the agent's other work.
+        refused = Refused(await Call(client, "gm_changes_commit", f.Commit(push: true)), "AuthorizationRequired");
+        Assert.Equal("wait", refused.GetProperty("nextAction").GetString());
+        Assert.Contains(asked, refused.GetProperty("details").GetProperty("hint").GetString());
+        Assert.Empty(f.Commits);
         Assert.True(await f.Authorizations.ApproveAsync(asked, TimeSpan.FromHours(1)));
 
         var text = McpResultReader.Text(await Call(client, "gm_changes_commit", f.Commit(push: true)));

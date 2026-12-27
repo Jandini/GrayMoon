@@ -70,6 +70,48 @@ public static partial class Migrations
     }
 
     /// <summary>
+    /// Strict step 40: gives every grant one of the three choices of Settings, so no client has a set the page cannot show.
+    /// Read alone is "Look only", commit and push everywhere is "Work everywhere on its own", and every other set is "Work in
+    /// Features". The numbers are the values of <c>McpCapabilities</c> of this step's day, never read from the code: a later
+    /// change of a choice must not change what this step does, and needs a step of its own. Idempotent.
+    /// </summary>
+    public static async Task MigrateMcpPermissionChoicesAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "McpGrants"))
+            return;
+
+        // The column comes with step 37; a database can run the steps out of order in tests only.
+        await AddNullableIntegerColumnIfMissingAsync(conn, "McpGrants", "MaxCapabilities");
+        // Read 1, local 2, commit 4, push 8, ask to merge or remove 16, commit in Features 32. Every right side reads the old row.
+        await ExecuteNonQueryAsync(conn, """
+            UPDATE McpGrants SET
+                Capabilities = CASE
+                    WHEN Capabilities = 1 AND (COALESCE(MaxCapabilities, 0) & 12) = 0 THEN 1
+                    WHEN (Capabilities & 12) = 12 THEN 31
+                    ELSE 51 END,
+                MaxCapabilities = CASE
+                    WHEN Capabilities = 1 AND (COALESCE(MaxCapabilities, 0) & 12) = 0 THEN NULL
+                    WHEN (Capabilities & 12) = 12 THEN NULL
+                    ELSE 12 END
+            """);
+        // An open work authorization for a commit alone allows nothing any more: it would stand in the way of the request for a
+        // push. It ends as when a person changes the choice in Settings (State 0 pending, 1 approved, 4 revoked).
+        if (await TableExistsAsync(conn, "WorkAuthorizations"))
+        {
+            await ExecuteNonQueryAsync(conn, """
+                UPDATE WorkAuthorizations SET State = 4, DecidedAt = strftime('%Y-%m-%d %H:%M:%f', 'now')
+                WHERE State IN (0, 1) AND (Capabilities & 8) = 0 AND ExpiresAt > strftime('%Y-%m-%d %H:%M:%f', 'now')
+                """);
+        }
+
+        logger?.LogDebug("Every MCP grant has one of the three choices.");
+    }
+
+    /// <summary>
     /// Strict step 28: adds the nullable <c>Connectors.CatalogCompleteAtUtc</c>, the time a connector last answered with
     /// its whole repository list. Existing connectors start with null (unknown until their next complete refresh).
     /// Idempotent.

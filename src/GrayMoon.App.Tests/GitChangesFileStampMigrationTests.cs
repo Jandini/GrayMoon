@@ -30,7 +30,7 @@ public sealed class GitChangesFileStampMigrationTests
         Assert.Equal((0L, (long?)null), await VersionsAsync(db, never));
         var entry = Assert.Single(await db.WorkspaceGitContextChangeEntries.AsNoTracking().ToListAsync());
         Assert.Equal(("a.txt", GitChangeKind.Modified, null, null), (entry.Path, entry.WorktreeChange, entry.FileWriteTicks, entry.FileLength));
-        Assert.Equal([39L], await db.Database.SqlQueryRaw<long>("SELECT user_version AS Value FROM pragma_user_version").ToListAsync());
+        Assert.Equal([40L], await db.Database.SqlQueryRaw<long>("SELECT user_version AS Value FROM pragma_user_version").ToListAsync());
     }
 
     /// <summary>It runs in front of older steps too. A version that a scan wrote since must stay.</summary>

@@ -72,7 +72,7 @@ public static class McpCapabilityPresets
             "Commits, pushes and opens pull requests in Features and in the main checkouts, without asking you. Asks you before every merge or removal that could lose commits."),
     ];
 
-    /// <summary>The choice a grant has, or null when its permissions were set in an earlier version and match none.</summary>
+    /// <summary>The choice a grant has, or null for a set that no choice of Settings gives.</summary>
     public static McpCapabilityPreset? Find(McpCapabilities capabilities, McpCapabilities? maxCapabilities) =>
         All.FirstOrDefault(p => p.Matches(capabilities, maxCapabilities));
 

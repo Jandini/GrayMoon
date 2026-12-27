@@ -226,14 +226,14 @@ public sealed class McpWorkAuthorizationTests
         };
     }
 
-    private static JsonElement Refused(CallToolResult result, string reason, bool? elevatable = null)
+    private static JsonElement Refused(CallToolResult result, string reason, bool? elevatable = null, string next = "ask_user")
     {
         Assert.True(result.IsError);
         var payload = McpResultReader.Read(result).Payload;
         Assert.Equal(reason, payload.GetProperty("reason").GetString());
         if (elevatable is { } expected)
         {
-            Assert.Equal("ask_user", payload.GetProperty("nextAction").GetString());
+            Assert.Equal(next, payload.GetProperty("nextAction").GetString());
             Assert.Equal(expected, payload.GetProperty("details").GetProperty("elevatable").GetBoolean());
             Assert.NotEmpty(payload.GetProperty("details").GetProperty("hint").GetString()!);
         }
@@ -399,7 +399,7 @@ public sealed class McpWorkAuthorizationTests
                 Assert.Equal("closed", McpResultReader.Read(await Call(client, "gm_authorization", new { action = "release", authorizationId = id })).Payload.GetProperty("state").GetString());
         }
 
-        Refused(await Call(client, "gm_changes_commit", f.Commit()), "AuthorizationRequired", elevatable: true);
+        Refused(await Call(client, "gm_changes_commit", f.Commit()), "AuthorizationRequired", elevatable: true, next: end == "pending" ? "wait" : "ask_user");
         Assert.Empty(f.Changes);
     }
 
@@ -933,7 +933,8 @@ public sealed class McpWorkAuthorizationTests
         var first = McpResultReader.Read(await RequestAsync(f.FeatureId, "commit")).Payload;
         Assert.Equal((f.FeatureId, "login"), (first.GetProperty("context").GetProperty("contextId").GetInt32(), first.GetProperty("context").GetProperty("feature").GetString()));
         Assert.Equal(["commit"], Strings(first.GetProperty("operations")));
-        Assert.Equal("ask_user", first.GetProperty("nextAction").GetString());
+        // Told to ask the user, an agent stopped its whole run until the push was approved.
+        Assert.Equal("wait", first.GetProperty("nextAction").GetString());
         Assert.Equal(f.Server.Clock.GetUtcNow() + TimeSpan.FromMinutes(30), first.GetProperty("expiresAt").GetDateTimeOffset());
         var id = first.GetProperty("authorizationId").GetString();
         Assert.Equal(id, McpResultReader.Read(await RequestAsync(f.FeatureId, "commit")).Payload.GetProperty("authorizationId").GetString());
