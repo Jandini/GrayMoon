@@ -176,7 +176,16 @@ public sealed class GitStaysInItsRepositoryCaseTests
     {
         using var scenario = Create();
         using var host = new WorkerCommandHost();
-        using var owner = new GitProcessEnvironmentScope(new Dictionary<string, string> { ["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1" });
+        // The computer can trust every folder (safe.directory = * on the build servers of GitHub), and then no owner is
+        // dubious. So git reads an empty file as the configuration of the system and as the one of the person.
+        var empty = Path.Combine(scenario.Root, "empty.gitconfig");
+        File.WriteAllText(empty, "");
+        using var owner = new GitProcessEnvironmentScope(new Dictionary<string, string>
+        {
+            ["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1",
+            ["GIT_CONFIG_SYSTEM"] = empty,
+            ["GIT_CONFIG_GLOBAL"] = empty,
+        });
 
         var outcome = await NestedCommandOutcome.RunAsync(host, NestedCommandCase.All.Single(c => c.Name == "read the changes"), scenario);
 
