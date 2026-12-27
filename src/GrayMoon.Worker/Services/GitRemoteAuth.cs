@@ -62,6 +62,10 @@ internal static partial class GitRemoteAuth
         return $"-c core.askpass=true -c credential.helper= -c \"http.extraHeader={escaped}\"";
     }
 
+    /// <summary>The same options as <see cref="BuildArgumentPrefix"/>, one argument each, for a command started with an argument list.</summary>
+    internal static IReadOnlyList<string> BuildArgumentList(string bearerToken)
+        => [.. BuildConfigEntries(bearerToken).SelectMany(entry => new[] { "-c", $"{entry.Key}={entry.Value}" })];
+
     internal static int ReadExistingConfigCount()
         => int.TryParse(Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT"), out var n) && n > 0 ? n : 0;
 

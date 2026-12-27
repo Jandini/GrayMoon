@@ -2,6 +2,7 @@ using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -55,6 +56,73 @@ public sealed class WorkspaceDetachOperationsTests
     }
 
     [Fact]
+    public async Task Remove_takes_the_branch_histories_of_the_workspace_along_and_leaves_those_of_another_one()
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        var elsewhere = await fixture.Seed.AddWorkspaceAsync("elsewhere");
+        await using (var db = new AppDbContext(fixture.Seed.Options))
+        {
+            var repositoryId = await db.Repositories.Select(r => r.RepositoryId).FirstAsync();
+            db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink { WorkspaceId = elsewhere.WorkspaceId, RepositoryId = repositoryId });
+            await db.SaveChangesAsync();
+            foreach (var workspaceId in new[] { workspace.WorkspaceId, elsewhere.WorkspaceId })
+            {
+                var context = await db.WorkspaceFeatureContexts.FirstOrDefaultAsync(c => c.WorkspaceId == workspaceId)
+                    ?? db.WorkspaceFeatureContexts.Add(new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Workspace, CreatedAt = DateTime.UtcNow }).Entity;
+                foreach (var link in await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).ToListAsync())
+                {
+                    db.WorkspaceGitContextCommits.Add(new WorkspaceGitContextCommit
+                    {
+                        Sha = new string('a', 40),
+                        History = new WorkspaceGitContextBranchHistory { WorkspaceFeatureContext = context, WorkspaceRepository = link },
+                        Files = [new WorkspaceGitContextCommitFile { Path = $"{workspaceId}" }],
+                    });
+                }
+            }
+
+            await db.SaveChangesAsync();
+            Assert.Equal(4, await db.WorkspaceGitContextBranchHistories.CountAsync());
+            foreach (var context in await db.WorkspaceFeatureContexts.ToListAsync())
+                fixture.MonitoringPause.Pause(context.WorkspaceId, context.WorkspaceFeatureContextId).Dispose();
+        }
+
+        fixture.Bridge.Handler = (command, args) => DetachScript.Answer(command, args);
+        var result = await fixture.Operations.RemoveWorkspaceAsync(workspace.WorkspaceId);
+
+        Assert.True(result.Success, result.Error);
+        await using var read = new AppDbContext(fixture.Seed.Options);
+        Assert.Equal([$"{elsewhere.WorkspaceId}"], await read.WorkspaceGitContextCommitFiles.Select(f => f.Path).ToListAsync());
+        Assert.Equal(1, await read.WorkspaceGitContextCommits.CountAsync());
+        Assert.Equal([elsewhere.WorkspaceId], await read.WorkspaceGitContextBranchHistories.Select(h => h.WorkspaceFeatureContext!.WorkspaceId).ToListAsync());
+        Assert.Equal(1, fixture.MonitoringPause.KeptContexts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Remove_ends_what_was_asked_or_approved_in_the_workspace_unless_it_failed(bool fails)
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        var asked = await fixture.Approvals.AskAsync(workspace.WorkspaceId, 5);
+        var elsewhere = await fixture.Approvals.AskAsync(workspace.WorkspaceId + 1, 6);
+        fixture.Bridge.Handler = (command, args) => DetachScript.Answer(command, args);
+        if (fails)
+        {
+            await using var db = new AppDbContext(fixture.Seed.Options);
+            await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER keep_workspace BEFORE DELETE ON Workspaces BEGIN SELECT RAISE(ABORT, 'kept by the test'); END;");
+        }
+
+        var result = await fixture.Operations.RemoveWorkspaceAsync(workspace.WorkspaceId);
+
+        Assert.Equal(!fails, result.Success);
+        Assert.Equal(fails ? AgentApprovalStores.AsAsked : AgentApprovalStores.Ended, await fixture.Approvals.StatesAsync(asked));
+        Assert.Equal(AgentApprovalStores.AsAsked, await fixture.Approvals.StatesAsync(elsewhere));
+        Assert.Equal(fails ? [] : ["work", "merge", "one-time"], fixture.Approvals.Announced);
+    }
+
+    [Fact]
     public async Task Remove_with_a_repository_that_cannot_be_cleaned_deletes_nothing_and_names_the_file()
     {
         await using var fixture = await OperationsFixture.CreateAsync();
@@ -86,6 +154,7 @@ public sealed class WorkspaceDetachOperationsTests
             links.Select(l => l.WorkspaceRepositoryId).Order(),
             (await fixture.GetLinksAsync(workspace.WorkspaceId)).Select(l => l.WorkspaceRepositoryId).Order());
         Assert.False(fixture.MonitoringPause.IsPaused(1), "monitoring resumes when the removal did not happen");
+        Assert.Equal([(workspace.WorkspaceId, 1, GitChangesAuditReason.PauseEnded)], fixture.Audits.Requests);
     }
 
     [Fact]
@@ -164,10 +233,15 @@ public sealed class WorkspaceDetachOperationsTests
         await using var fixture = await OperationsFixture.CreateAsync();
         var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
         var pausedDuringDetach = false;
+        var auditsDuringDetach = -1;
         fixture.Bridge.Handler = (command, args) =>
         {
             if (command == Detach)
+            {
                 pausedDuringDetach = fixture.MonitoringPause.IsPaused(1);
+                auditsDuringDetach = fixture.Audits.Requests.Count;
+            }
+
             return DetachScript.Answer(command, args);
         };
 
@@ -176,6 +250,8 @@ public sealed class WorkspaceDetachOperationsTests
         Assert.True(result.Success, result.Error);
         Assert.True(pausedDuringDetach, "a watcher renewal during the detach would put the watcher back");
         Assert.False(fixture.MonitoringPause.IsPaused(1));
+        Assert.Equal(0, auditsDuringDetach);
+        Assert.Equal([(workspace.WorkspaceId, 1, GitChangesAuditReason.PauseEnded)], fixture.Audits.Requests);
     }
 
     [Fact]
@@ -425,10 +501,23 @@ public sealed class WorkspaceDetachOperationsTests
         fixture.UseDefinition(OperationsDefinition.Basic());
         // The clone works, then the definition read after it is invalid: the Workspace repository link exists.
         fixture.Bridge.RespondWithFile("{ \"version\": 1 }");
+        AskedInContext? asked = null;
+        var answer = fixture.Bridge.Handler;
+        fixture.Bridge.Handler = (command, args) =>
+        {
+            if (command == Detach)
+            {
+                using var db = new AppDbContext(fixture.Seed.Options);
+                asked = fixture.Approvals.AskAsync(db.Workspaces.Single().WorkspaceId, 5).GetAwaiter().GetResult();
+            }
+
+            return answer(command, args);
+        };
 
         var result = await fixture.Operations.RestoreFromRepositoryAsync(root.RepositoryId, "restored");
 
         Assert.False(result.Success);
+        Assert.Equal(AgentApprovalStores.Ended, await fixture.Approvals.StatesAsync(asked!));
         var commands = fixture.Bridge.Sent.Select(s => s.Command).ToList();
         var detach = commands.IndexOf(Detach);
         Assert.True(detach >= 0, "the attach wrote hooks; the rollback has to take them back");

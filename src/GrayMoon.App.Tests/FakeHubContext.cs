@@ -8,8 +8,14 @@ public sealed class FakeClientProxy : IClientProxy
 {
     public List<(string Method, object?[] Args)> Sent { get; } = [];
 
+    /// <summary>Runs once, at the next send, before it is recorded. Lets a test drop the connection or fail that send.</summary>
+    public Action? OnNextSend { get; set; }
+
     public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default)
     {
+        var onSend = OnNextSend;
+        OnNextSend = null;
+        onSend?.Invoke();
         Sent.Add((method, args));
         return Task.CompletedTask;
     }

@@ -136,6 +136,14 @@ public class GitHubWorkflowRunDto
     [JsonPropertyName("run_attempt")]
     public int RunAttempt { get; set; }
 
+    /// <summary>Counts the runs of one workflow; a re-run keeps it. A higher number is a newer run.</summary>
+    [JsonPropertyName("run_number")]
+    public long RunNumber { get; set; }
+
+    /// <summary>The check suite that holds the check runs (jobs) of this run.</summary>
+    [JsonPropertyName("check_suite_id")]
+    public long? CheckSuiteId { get; set; }
+
     /// <summary>The repository the run belongs to.</summary>
     [JsonPropertyName("repository")]
     public GitHubWorkflowRunRepositoryDto? Repository { get; set; }
@@ -161,6 +169,9 @@ public sealed class GitHubWorkflowRunTimingDto
 
 public class GitHubWorkflowRunsResponse
 {
+    [JsonPropertyName("total_count")]
+    public int TotalCount { get; set; }
+
     [JsonPropertyName("workflow_runs")]
     public List<GitHubWorkflowRunDto> WorkflowRuns { get; set; } = new();
 }
@@ -441,9 +452,20 @@ public sealed class GitHubCheckRunDto
     [JsonPropertyName("completed_at")]
     public DateTimeOffset? CompletedAt { get; set; }
 
+    /// <summary>The suite the run belongs to: one per workflow run, so a push and a pull request of the same commit have their own.</summary>
+    [JsonPropertyName("check_suite")]
+    public GitHubCheckSuiteRefDto? CheckSuite { get; set; }
+
     /// <summary>Browser URL for this check run. GitHub Actions jobs typically land on <c>/actions/runs/{runId}/job/{jobId}</c>.</summary>
     [JsonPropertyName("html_url")]
     public string? HtmlUrl { get; set; }
+}
+
+/// <summary>The <c>check_suite</c> of a check run.</summary>
+public sealed class GitHubCheckSuiteRefDto
+{
+    [JsonPropertyName("id")]
+    public long? Id { get; set; }
 }
 
 /// <summary>Body for PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge.</summary>

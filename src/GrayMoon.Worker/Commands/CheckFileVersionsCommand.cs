@@ -37,6 +37,22 @@ public sealed class CheckFileVersionsCommand(ILogger<CheckFileVersionsCommand> l
             var expectedTokenCount = patternEntries.Count(e => expectedValues.ContainsKey(e.Token.TokenKey));
             if (fullFilePath is null)
                 logger.LogWarning("CheckFileVersions rejected {FilePath}: {Reason}", filePath, validation.ErrorMessage);
+            // Before the read: everything after the prefix of a pattern is the "version", so a value could be any line of the file.
+            if (fullFilePath is not null && RepositoryPathContainment.GetEscapeReason(repoPath, fullFilePath) is { } escape)
+            {
+                logger.LogWarning("CheckFileVersions did not read {FilePath}: {Reason}", filePath, escape);
+                results.Add(new CheckFileVersionsResult
+                {
+                    RepositoryName = repositoryName,
+                    FilePath = filePath,
+                    FileName = fileName,
+                    ExpectedTokenCount = expectedTokenCount,
+                    ErrorMessage = escape,
+                    OutOfDateLines = []
+                });
+                continue;
+            }
+
             if (fullFilePath is null || !File.Exists(fullFilePath))
             {
                 results.Add(new CheckFileVersionsResult

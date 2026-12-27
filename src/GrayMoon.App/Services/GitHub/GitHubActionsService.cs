@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
@@ -8,6 +10,7 @@ namespace GrayMoon.App.Services.GitHub;
 
 public sealed class GitHubActionsService(
     ConnectorRepository connectorRepository,
+    IDbContextFactory<AppDbContext> dbContextFactory,
     GitHubRepositoryService repositoryService,
     GitHubService gitHubService,
     IMemoryCache memoryCache,
@@ -110,7 +113,7 @@ public sealed class GitHubActionsService(
             return null;
         }
 
-        var connector = await connectorRepository.GetByNameAsync(repository.ConnectorName);
+        var connector = await FindConnectorAsync(repository.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for actions.", repository.ConnectorName);
@@ -171,7 +174,7 @@ public sealed class GitHubActionsService(
         if (string.IsNullOrWhiteSpace(branch))
             return [new ActionStatusInfo { Status = "none", BranchName = branch }];
 
-        var connector = await connectorRepository.GetByNameAsync(repository.ConnectorName);
+        var connector = await FindConnectorAsync(repository.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for workflow statuses.", repository.ConnectorName);
@@ -461,6 +464,16 @@ public sealed class GitHubActionsService(
         };
     }
 
+    /// <summary>
+    /// On a context of its own: a bulk action asks for many workflows at once, while the page that started it loads with the
+    /// context of the circuit.
+    /// </summary>
+    private async Task<Connector?> FindConnectorAsync(string connectorName)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync();
+        return await ConnectorRepository.GetByNameAsync(db, connectorName);
+    }
+
     private static bool IsFailureConclusion(string? conclusion) =>
         string.Equals(conclusion, "failure", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(conclusion, "timed_out", StringComparison.OrdinalIgnoreCase);
@@ -477,7 +490,7 @@ public sealed class GitHubActionsService(
             throw new InvalidOperationException("Workflow owner and repository are required.");
         }
 
-        var connector = await connectorRepository.GetByNameAsync(action.ConnectorName);
+        var connector = await FindConnectorAsync(action.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for rerun.", action.ConnectorName);
@@ -495,7 +508,7 @@ public sealed class GitHubActionsService(
         if (string.IsNullOrWhiteSpace(action.Owner) || string.IsNullOrWhiteSpace(action.RepositoryName))
             throw new InvalidOperationException("Workflow owner and repository are required.");
 
-        var connector = await connectorRepository.GetByNameAsync(action.ConnectorName);
+        var connector = await FindConnectorAsync(action.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for rerun failed jobs.", action.ConnectorName);
@@ -522,7 +535,7 @@ public sealed class GitHubActionsService(
             throw new InvalidOperationException("Workflow branch is not available.");
         }
 
-        var connector = await connectorRepository.GetByNameAsync(action.ConnectorName);
+        var connector = await FindConnectorAsync(action.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for run.", action.ConnectorName);
@@ -545,7 +558,7 @@ public sealed class GitHubActionsService(
         if (string.IsNullOrWhiteSpace(action.Owner) || string.IsNullOrWhiteSpace(action.RepositoryName))
             throw new InvalidOperationException("Workflow owner and repository are required.");
 
-        var connector = await connectorRepository.GetByNameAsync(action.ConnectorName);
+        var connector = await FindConnectorAsync(action.ConnectorName);
         if (connector == null)
         {
             logger.LogWarning("Connector {ConnectorName} not found for cancel.", action.ConnectorName);

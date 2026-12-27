@@ -50,6 +50,9 @@ public sealed class McpOperationToolTests
             return new GitChangesMutationResult { Success = true };
         }
 
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         private async Task RunAsync(string kind, GitChangeOperationScope scope, IReadOnlyList<string> paths, string? message)
         {
             Interlocked.Increment(ref Calls);
@@ -150,7 +153,7 @@ public sealed class McpOperationToolTests
         f.Changes.Release.SetResult();
         await Call(client, "gm_operation", new { operationId = OperationId(results[0]), waitMs = 15000 });
         // After it settled the key is answered from the journal: still the same operation, still one run.
-        Assert.Equal(OperationId(results[0]), OperationId(await Call(client, "gm_changes_commit", Commit(f))));
+        Assert.Contains("Same request as before", McpResultReader.Text(await Call(client, "gm_changes_commit", Commit(f))));
         Assert.Equal(1, f.Changes.Calls);
     }
 
@@ -250,6 +253,35 @@ public sealed class McpOperationToolTests
         release.SetResult();
     }
 
+    [Theory]
+    [InlineData("gm_changes_commit")] // locks its context
+    [InlineData("gm_workspace_refresh")] // locks the whole Workspace and names the context it works for
+    public async Task A_start_in_a_Feature_that_is_being_removed_is_refused_and_leaves_no_operation(string tool)
+    {
+        await using var f = await StartAsync();
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync(capabilities: Committer));
+        Assert.True(f.Coordinator.TryBeginClosing(new WorkspaceFeatureContextId(f.ContextId), f.WorkspaceId, out var closing));
+
+        var refused = await Call(client, tool, tool == "gm_changes_commit"
+            ? Commit(f)
+            : new { workspaceId = f.WorkspaceId, contextId = f.ContextId, waitMs = 0 });
+
+        Assert.Equal("ContextRemoving", Reason(refused));
+        var payload = McpResultReader.Read(refused).Payload;
+        Assert.StartsWith("This Feature is being removed.", payload.GetProperty("message").GetString());
+        // The list has nothing about a removal that waits, so the agent must not read it as "it is over".
+        Assert.Contains("gm_workspace_status with view contexts still shows it as before", payload.GetProperty("message").GetString());
+        Assert.Contains("If the removal fails, the Feature stays and can be used again.", payload.GetProperty("message").GetString());
+        Assert.Equal("list_contexts", payload.GetProperty("nextAction").GetString());
+        Assert.Empty(f.Coordinator.ListActive(f.WorkspaceId));
+        Assert.Empty(f.Changes.Seen);
+
+        // The removal failed and its reservation ended: the same call is a new request, not a replay.
+        closing.Dispose();
+        if (tool == "gm_changes_commit")
+            OperationId(await Call(client, tool, Commit(f)));
+    }
+
     [Fact]
     public async Task Commit_needs_the_commit_capability_and_stages_everything_when_nothing_is_staged_as_the_page_offers()
     {
@@ -259,9 +291,8 @@ public sealed class McpOperationToolTests
 
         await using var committer = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
         f.Changes.Release.SetResult();
-        var receipt = McpResultReader.Read(await Call(committer, "gm_changes_commit",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message = "Add a", waitMs = 15000 })).Payload;
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(committer, "gm_changes_commit",
+            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message = "Add a", waitMs = 15000 })));
         // Nothing is staged, so the Changes page offers Commit All: the commit stages every change first.
         Assert.Equal(("commit", "Add a [stage-all]"), (f.Changes.Seen[0].Kind, f.Changes.Seen[0].Message));
     }
@@ -290,10 +321,12 @@ public sealed class McpOperationToolTests
         await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Committer));
         await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Committer));
         f.Changes.Release.SetResult();
-        var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000)));
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000))));
 
         var list = McpResultReader.Read(await Call(owner, "gm_operation", new { workspaceId = f.WorkspaceId })).Payload;
-        Assert.Equal(id, Assert.Single(list.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());
+        var listed = Assert.Single(list.GetProperty("operations").EnumerateArray());
+        Assert.Equal("changes.commit", listed.GetProperty("intent").GetString());
+        var id = listed.GetProperty("operationId").GetString();
         Assert.Empty(McpResultReader.Read(await Call(other, "gm_operation", new { })).Payload.GetProperty("operations").EnumerateArray());
 
         var details = McpResultReader.Read(await Call(owner, "gm_operation", new { operationId = id, targets = "all" })).Payload;

@@ -37,6 +37,7 @@ public sealed class DesktopNotificationHub(
     AppSettingRepository appSettingRepository,
     WorkerUpgradeStartupPrompt workerUpgradeStartupPrompt,
     WorkerConnectionTracker workerConnectionTracker,
+    GrayMoon.App.Services.Operations.AgentDecisionDesktopNotifier agentDecisionNotifier,
     IWorkerBridge workerBridge) : Hub
 {
     public override async Task OnConnectedAsync()
@@ -62,14 +63,13 @@ public sealed class DesktopNotificationHub(
             await Clients.Caller.SendAsync(WorkerUpgradePrompt.ClientEventName, workerUpgrade with { AutoUpdate = autoUpdate });
         }
 
-        // The MCP tool contract this App serves: Desktop brings the user-level skills it installed up to its own
-        // package for it (never installs new ones).
-        await Clients.Caller.SendAsync(GrayMoon.App.Services.AgentSkills.AgentIntegrationHub.ContractEvent, GrayMoon.App.Services.Mcp.McpToolContract.Version);
+        agentDecisionNotifier.OnDesktopConnected(Context.ConnectionId);
     }
 
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         workerUpgradeStartupPrompt.OnDesktopDisconnected();
+        agentDecisionNotifier.OnDesktopDisconnected(Context.ConnectionId);
         return base.OnDisconnectedAsync(exception);
     }
 

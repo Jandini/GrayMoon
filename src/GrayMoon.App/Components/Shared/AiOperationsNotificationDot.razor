@@ -5,8 +5,8 @@
 @implements IDisposable
 
 @*
-    Agents nav dot. Workspace menu: solid while something in this Workspace needs a person, hollow while AI work in
-    this Workspace only runs. Main menu: solid only, for every Workspace, and the title names the Workspaces.
+    Agents nav dot. Workspace menu: solid red while something in this Workspace needs a person, hollow blue while AI
+    work in this Workspace only runs. Main menu: solid only, for every Workspace, and the title names the Workspaces.
 *@
 @if (Determine(_attention, WorkspaceId) is { } dot)
 {
@@ -17,7 +17,7 @@
 }
 
 @code {
-    internal const string NeedsPersonClass = "nav-notification-dot nav-notification-dot--ai";
+    internal const string NeedsPersonClass = "nav-notification-dot";
     internal const string RunningClass = "nav-notification-dot nav-notification-dot--ai-running";
 
     /// <summary>

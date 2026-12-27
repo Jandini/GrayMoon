@@ -147,6 +147,15 @@ Current strict steps:
 35  Merge authorizations plan                              (MergeAuthorizations.PlanLines / Methods, nullable, section 18)
 36  Remove the Workspace agent skills switch               (drops Workspaces.AgentSkillsEnabled and the AgentIntegration.ReplacedTargets
                                                            setting when present; development builds only)
+37  Work authorizations                                    (WorkAuthorizations, McpGrants.MaxCapabilities and OperationReceipts.AuthorizationId;
+                                                           every existing grant keeps no ceiling: nothing more than its capabilities)
+38  Branch history                                         (WorkspaceGitContextBranchHistories, WorkspaceGitContextCommits,
+                                                           WorkspaceGitContextCommitFiles, section 13A; no existing row is read or written)
+39  Git Changes file stamps and content version            (FileWriteTicks, FileLength on WorkspaceGitContextChangeEntries;
+                                                           ContentVersion on WorkspaceGitContextRepositoryStatuses, filled from SnapshotVersion
+                                                           where it is above zero; section 13. The runner adds them before older steps
+                                                           too: step 16 copies rows through EF)
+40  AI client permissions to the three choices             (McpGrants.Capabilities and MaxCapabilities; values only)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -167,28 +176,51 @@ Before any pending step (baseline or strict), `BackupDatabaseAsync` writes `VACU
 ### SQLite connection setup
 
 ```text
-Connection string (Program.cs, EnsureConnectionSetting adds each only when absent):
+Connection string (Data Source from configuration; AppDatabase.WithDefaults adds each of the others only when absent):
   Data Source=db/graymoon.db      default when ConnectionStrings:DefaultConnection is unset
-  Cache=Shared
   Default Timeout=5               command timeout, seconds
   Foreign Keys=True
 
 Per connection (SqliteConnectionPragmasInterceptor, on every open, sync and async):
   PRAGMA busy_timeout=5000
   PRAGMA foreign_keys=ON
+  PRAGMA synchronous=NORMAL
 
-Once at startup (persisted in the file or harmless to repeat):
+Per connection, after startup (DatabaseWriteInterceptor, on every open):
+  PRAGMA query_only=ON            only the write lease turns it off, for its own write
+
+Once at startup (journal_mode is persisted in the file, the others are harmless to repeat):
   PRAGMA journal_mode=WAL
   PRAGMA busy_timeout=5000
   PRAGMA synchronous=NORMAL
 ```
 
-`busy_timeout` and `foreign_keys` are per connection, so a startup PRAGMA alone would not cover later pooled or factory connections; the interceptor is registered on the `AddDbContextFactory<AppDbContext>` options, so every scoped and factory context gets it. The scoped `AppDbContext` is created from that factory (registering both `AddDbContext` and `AddDbContextFactory` fails on EF Core 10).
+`busy_timeout`, `foreign_keys` and `synchronous` are per connection, so a startup PRAGMA alone would not cover later pooled or factory connections. `AppDatabase.UseAppDatabase` (`Data/AppDatabase.cs`) builds the options of the `AddDbContextFactory<AppDbContext>` registration, so every scoped and factory context gets the pragmas and the write lease. The scoped `AppDbContext` is created from that factory (registering both `AddDbContext` and `AddDbContextFactory` fails on EF Core 10).
 
-### Write discipline (SQLITE_BUSY)
+No shared cache: GrayMoon adds no `Cache=` setting. With a shared cache a lock conflict is `SQLITE_LOCKED`, `busy_timeout` does not apply to it and readers wait for the writer. A configured connection string that sets `Cache=` itself is kept as it is; do not set `Cache=Shared` there. With the default cache and WAL a reader is never blocked by the writer and sees the last committed state.
 
-SQLite allows one writer at a time; `busy_timeout` only waits. GrayMoon keeps concurrent writers few and short:
+### Write discipline (one write lease)
 
+SQLite has one write transaction at a time, and a writer it blocks polls and gives up after the command timeout, so a steady stream of writes can starve another one. In the App, writers therefore wait for each other before they ask SQLite: `DatabaseWriteGate` (`Data/DatabaseWriteGate.cs`, one singleton) hands out one write lease at a time, in the order it was asked for. `DatabaseWriteInterceptor` (`Data/DatabaseWriteInterceptor.cs`) takes and releases it, so no caller does.
+
+| Write | Lease held |
+|---|---|
+| Explicit transaction, and every `SaveChanges` | From before `BEGIN IMMEDIATE` until the transaction is cleared or disposed (`LeasedTransaction`) |
+| `ExecuteUpdate`, `ExecuteDelete`, `ExecuteSqlRaw` outside a transaction | For that one command |
+| Anything left over | Until the connection is closed or disposed |
+
+- `AppDbContext` sets `Database.AutoTransactionBehavior = Always`, so a save of a single row has a transaction and takes the lease too.
+- The lease belongs to the connection: everything inside one transaction shares it. Reading takes none. Synchronous writes wait in the same line and block their thread; a cancelled asynchronous waiter leaves the line.
+- A waiter gives up after 30 seconds with `DatabaseWriteTimeoutException`, which names the running operation (when there is one), the first 200 characters of the holder's last statement and how long it has held the lease. No parameter values. A lease held longer than 1 second is logged once as a warning with the same description. The time in the line does not count against the 5 second command timeout.
+- The guard: after the startup block of `Program.cs` (migrations and their `VACUUM INTO` backup write before it) every connection opens with `query_only=ON`. A write that does not own the lease (raw ADO.NET, a write sent through a query) fails at once with "attempt to write a readonly database".
+- An in-memory database (tests) gets neither the lease nor the guard. A test of them needs a WAL database file with the App's options.
+- A second process on the same file is not in this line; `busy_timeout=5000` is what covers it.
+
+Rules for callers:
+
+- **Lock order:** take any other lock first and the lease (the write or the transaction) second. Never write through a second context while holding the lease: that write waits for itself and ends in the 30 second error. The projection gate comes before the transaction; asking for it inside an open one is refused (`FeatureFinalizationCoordinator.RefuseInsideTransaction`).
+- **Never block a page's thread on the line:** page code calls `OperationHoldStore.PlaceAsync` and `OperationCoordinator.RequestCancelAsync`, not the synchronous forms, which block until they could write. A transaction of the same circuit could then never go on (04, the person's hold).
+- **Short transactions:** load, compute and call the Worker, git, the network or a hub outside the transaction; inside it read only what the decision needs, and write. Open every explicit transaction with `using`; one that is never disposed blocks all writes. Do not save on a context while a query on it is still being read.
 - Keep Worker, git and HTTP work parallel, but give each parallel task its own factory context, or collect results and persist once. Never share an `AppDbContext` across tasks, and never capture a circuit `AppDbContext` in `Task.Run`, `WorkspaceOperationRunner` or `BackgroundJobService` closures.
 - Batch: mutate, then one `SaveChanges`; never `SaveChanges` in a loop.
 - Serialized write paths: `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` are single-reader channels; `WorkerSyncNotificationQueue` stores each notification's state and runs one recompute per run of consecutive notifications of one context (04, "Hook sync batches"); `SyncRecomputeCoalescer` keeps that recompute from overlapping a pull's recompute of the same (workspaceId, contextId); `SyncBackgroundService.DefaultMaxConcurrency` = 4 (`Sync:MaxConcurrency` overrides it).
@@ -409,7 +441,7 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 
 - `Serialize`: System.Text.Json, camelCase, indented; connectors sorted by `url`, repositories by `name`, versionFiles by `repository` then `path` (all ordinal ignore-case); LF line endings plus a trailing newline. Optional sections are omitted when null.
 - `TryParse` (case-insensitive) fails on: empty content, invalid JSON, newer schema, a missing `workspace` object, an invalid tag pin, a versionFile without `repository` or `path`, an `ai` provider entry without `provider` or `providers` that is not a list. A leftover `workspace.name` is ignored.
-- `ai`: unknown and duplicate providers are kept in the file and checked when used (a duplicate or an unsafe model disables that provider with a message; an unknown id shows a notice). Feature contexts read `ai` from the special Workspace's file.
+- `ai` (read into `WorkspaceManifestAi`): unknown and duplicate providers are kept in the file and checked when used (a duplicate or an unsafe model disables that provider with a message; an unknown id shows a notice). Feature contexts read `ai` from the special Workspace's file.
 - URL identity (`GrayMoon.Common/Git/RepositoryUrlIdentity`): `NormalizeConnectorUrl` lowercases scheme and host, drops the default port, a trailing slash and `/api/v3`; `NormalizeRepositoryUrl` turns https, http, ssh and scp forms into `https://host/owner/repo` (lower host, no `.git`). The connector URL is `RepositoryUrlHelper.GetWebRootFromConnectorApiBase(ApiBaseUrl)`.
 
 ### Tag pins
@@ -432,7 +464,7 @@ Never       anything local: the Workspace name (folder), pinned AI provider, cre
 - The shared `mcp` is read and kept, but no GrayMoon page writes it. `GetMcpSettingAsync` reads graymoon.json and graymoon.local.json and stores the effective value in `Workspaces.McpEnabled`, the copy the MCP server reads on every call; a local file that cannot be trusted stores false (fail closed). `GetMcpSwitchAsync` returns that effective value (false without a Workspace repository); a shared read that fails leaves the copy as it was. The files stay the switch: a value pulled from the remote takes effect when Settings next reads it. `SetMcpLocalAsync` writes only graymoon.local.json.
 - `SetCodeGraphEnabledAsync` writes `codegraph` true or false and leaves every other property alone. It fails when there is no Workspace repository (the flag is not stored) or the definition is missing. A later authoritative rewrite keeps the value it wrote. Workspace settings then calls `SyncDefinitionToDiskAsync`, so `.gitignore` and `codegraph.json` follow the new switch, and starts an index of the Workspace folder only when the Worker reports `Started` or `AlreadyRunning`.
 - `WriteVersionFilesAsync` replaces only `versionFiles` and keeps the entries of repositories not linked here (`WithUnlinkedEntriesAsync`). The Versions page calls it after a configuration save, a configured file's removal and Keep GrayMoon's version. It takes the hash of the content the caller compared (`CheckVersionFilesAsync`) and writes with `ExpectedSha256`, so a file that changed since then is not overwritten.
-- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never writes a tracked file. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
+- `SyncDefinitionToDiskAsync` order: managed `.gitignore` section (`WriteManagedGitIgnoreAsync`), then `WriteAuthoritativeManifestAsync`, then `codegraph.json` only when the shared `codegraph` is true (`GetSharedCodeGraphSwitchAsync`); a switch turned on only on this computer never makes this sync write `codegraph.json`. An index build for a Feature is separate: Create Feature (when an index was asked for) and Repair Feature (effective switch on) write `codegraph.json` in the Workspace root and the Feature root whatever the shared switch says. Called on Source membership change (Repositories modal), profile change (Workspaces page), and the drift banner's "Write Workspace definition to disk".
 - Managed `.gitignore` (`ManagedGitIgnoreSection`): between `# <graymoon-repositories>` and `# </graymoon-repositories>`, one `/<Name>/` per Source (sorted) plus `/.codegraph/` and `/graymoon.local.json`, always, so no personal preference changes the shared `.gitignore`; lines outside the markers are preserved byte for byte; CRLF is kept when the file already uses it, else LF; a start marker with no end marker gets a new section appended.
 - `codegraph.json` (`CodeGraphConfigFile`): GrayMoon owns only `include` (`Name/` per Source); other properties are kept; a file whose root is not a JSON object is never overwritten.
 - Adopting an existing root that already is this repository leaves `.gitignore` and `graymoon.json` untouched (a rewrite would drop entries not yet imported).
@@ -508,8 +540,9 @@ revision         ReferenceRevisionRecorder: a repository read only by a local ov
                  repositories[].referenceRevision of the local file; one read only for the team records into graymoon.json
 ai               ReadAiAsync merges both; an untrusted local file fails the read. RecordAiProviderInUseAsync writes only the
                  local file, and only when the effective entry does not name a model
-codegraph        GetCodeGraphSwitchAsync is effective (Create / Repair Feature, Workspace settings); codegraph.json and
-                 .gitignore follow only the shared switch. On this computer with no codegraph.json: setup is required
+codegraph        GetCodeGraphSwitchAsync is effective (Create / Repair Feature, Workspace settings); the definition sync
+                 writes codegraph.json only for the shared switch, but an index build of Create / Repair Feature
+                 writes it whatever that switch says; .gitignore always lists /.codegraph/. On this computer with no codegraph.json: setup is required
 mcp              McpEnabled is effective and fails closed; McpWorkspaceSetup.SetLocalAsync writes graymoon.local.json
                  and the context files; AI tools are connected per Windows user, outside the Workspace
 drift            compares graymoon.json with the shared projection only; local problems are not drift
@@ -536,7 +569,7 @@ This table is the persisted ref inventory. Remote rows are stored as `origin/<na
 
 Unique: `WorkspaceRepositoryId + BranchName + IsRemote` (plus the non-unique `IX_RepositoryBranches_WorkspaceRepositoryId`). A workspace checkout runs every repository at once, and each checkout's hook sync can insert the same ref this checkout is inserting. The later writer keeps the row already stored and still writes its other branch changes, so that repository does not show a checkout failure. The checkouts stay parallel. The handling is in `AppDbContext.SaveChangesAsync` (`AppDbContext.BranchRows.cs`), not in each writer: every save of any context drops an added branch row whose key is already stored and writes the rest, so the push completion, the state writer (`ApplyAsync` / `ApplyBatchAsync`, including the project-merge save), the hook sync and fetch all survive a lost race, and a new writer is covered by default. A save that adds branch rows opens a transaction first (on SQLite that is `BEGIN IMMEDIATE`, which takes the database write lock), reads under that lock which of its added rows are stored, drops those, inserts the rest and commits; when the caller already has a transaction open, that one holds the lock. No other writer can commit between the read and the insert, so the insert of a stored row is never sent and nothing is retried. A unique violation that still occurs (two added rows with the same key in one save) is a real conflict and is rethrown. The same save also survives the opposite race, a row that another writer removed first: Return to Default deletes the local branch, the `reference-transaction` hook reports the same deletion, and both the hook sync and the operation's own result remove the row. EF Core reports the second one as `DbUpdateConcurrencyException`. When every row it names is a branch row, the save forgets the rows it wanted to remove (they are gone), stores the rows it wanted to update again (this writer still lists them, and the later save decides, as for every row that did not collide) and is repeated, at most three times. A conflict on any other kind of row is rethrown. Test anchor: `BranchRowSaveRaceTests`. Before this the read ran without the lock, the losing insert failed, EF Core logged two errors with a stack trace, and the save was repeated (App logs of 2026-11-25 and 2026-11-26). Without it, a first push of a new branch could fail after one level when the hook sync stored `origin/<branch>` while the push waited on the Worker, ending Push Updated early. `BranchRowSaveRaceTests` covers each path; `RepositoryBranchWriterRaceTests` proves on a database file in WAL mode that a competing insert is refused as busy during the save.
 
-`Services/Workspaces/RepositoryBranchWriter` is the single owner of branch row changes. `PersistAsync` is the authoritative full refresh; `AddLocalBranchesAsync`, `AddRemoteBranchAsync`, `RemoveBranchAsync`, `PruneRemoteBranchesAsync` and `ToRemoteBranchName` (the one place the `origin/` normalization happens) handle incremental changes and never touch tag rows. The writer changes `RepositoryBranches` rows only: the tag a checkout is on, `HasNewerTag` and the upstream flag are per-context state, written by `WorkspaceRepositoryStateWriter` (`ApplyTagRefreshAsync` for a tag refresh, `ApplyAsync` for the upstream flag) to the context the refresh, fetch or delete ran in, and mirrored onto `WorkspaceRepositoryLink` only for the special Workspace. Package restore (`WorkspaceGitService.GetTagPinnedRepositoryIdsAsync`) reads the tag pin the same way: the link for the special Workspace, the context state for a Feature. Test anchor: `FeatureContextBranchRefreshScopingTests`. `WorkspaceGitService`, `WorkspaceBranchOperations` (create, set-upstream, delete) and Return to default delegate to it. `WorkspaceFeatureOperations` records the Feature branch after Create and Repair, and removes rows only after git confirms the delete (Remove local, Remove remote, roll back); Kept, KeptUnmerged and Failed leave the row. Each Feature write uses its own DI scope, and a failed row write is logged and reconciled by the next branch refresh, so it never fails an operation whose git work already succeeded.
+`Services/Workspaces/RepositoryBranchWriter` is the single owner of branch row changes. `PersistAsync` is the authoritative full refresh; `AddLocalBranchesAsync`, `AddRemoteBranchAsync`, `RemoveBranchAsync`, `PruneRemoteBranchesAsync` and `ToRemoteBranchName` (the one place the `origin/` normalization happens) handle incremental changes and never touch tag rows. The writer changes `RepositoryBranches` rows only: the tag a checkout is on, `HasNewerTag` and the upstream flag are per-context state, written by `WorkspaceRepositoryStateWriter` (`ApplyTagRefreshAsync` for a tag refresh, `ApplyAsync` for the upstream flag) to the context the refresh, fetch or delete ran in, and mirrored onto `WorkspaceRepositoryLink` only for the special Workspace. Package restore (`WorkspaceGitService.GetTagPinnedRepositoryIdsAsync`) reads the tag pin the same way: the link for the special Workspace, the context state for a Feature. Test anchor: `FeatureContextBranchRefreshScopingTests`. `WorkspaceGitService`, `WorkspaceBranchOperations` (create, set-upstream, delete) and Return to default delegate to it. `WorkspaceFeatureOperations` records the remote row of a parent branch that Create published or found on the remote, records the Feature branch after Create and Repair, and removes rows only after git confirms the delete (Remove local, Remove remote, roll back); Kept, KeptUnmerged and Failed leave the row. Each Feature write uses its own DI scope, and a failed row write is logged and reconciled by the next branch refresh, so it never fails an operation whose git work already succeeded.
 
 Quick Fetch (`WorkspaceGitService.QuickFetchAsync`, also the refresh the Feature removal queue runs before a removal) writes the tag rows and the local and remote branch rows the Worker's `FetchCommits` listed after its pruning fetch, through `WorkspaceRepositoryStateWriter` with `BranchesProbed`; when the Worker could not list the branches it refreshes only tags and leaves branch rows alone. Branches created or deleted outside GrayMoon arrive through the `reference-transaction` hook as a branch-lists-only snapshot. Remaining exceptions to the single-owner rule: `WorkspacePushService` still adds remote rows inline, and `BuildSnapshot` injects the expected Feature branch at display time only. Test anchor: `FeatureBranchPersistenceTests`.
 
@@ -626,7 +659,7 @@ Version
 
 Only Workspace-internal package relationships become persisted project dependency edges. The package-target index (`PackageTargetIndex` in `WorkspaceProjectRepository.Merge.cs`) is keyed by non-empty effective `PackageId` only, with no `ProjectName` fallback, so a project that is not a package (section 6) is never a dependency target. A physical producer wins over a generated row of the same id; more than one producer is ambiguous, creates no edge and logs a warning naming the producers. The referencing projects are stored in `AmbiguousPackageReferences` (dependent project, package id, version) so the Packages page can list them. That list is replaced when the consumer is scanned, deleted with the consumer project, and deleted when the context no longer has any project with that package id. It is not a graph edge: dependency levels and synchronized push still ignore an ambiguous package. The next scan of the consumer after a single producer remains writes the normal edge and removes the usage row. Dependents are matched to rows by physical path. Edges whose referenced project stopped being a unique producer are dropped (and logged as needing a consumer rescan) and levels recomputed. Generated package rows keep a `PackageId` and take part.
 
-Project snapshots reach the database through one entry point, `WorkspaceProjectRepository.ReconcileProjectSnapshotAsync` (`WorkspaceProjectRepository.Reconcile.cs`), used by the manual refresh (all repositories and a single repository), the sync state writer (single and batch). Each repository result is a `ProjectScanOutcome`: `Success`, `EmptySuccess` (an authoritative empty scan removes the repository's physical projects, never generated rows) or `Failure` (failed, cancelled or not scanned: its projects and edges are left untouched and its repository type is not changed). The call takes the projection gate once; when it merges both projects and edges it runs them in one database transaction (joining one the caller already opened) so a fault rolls back the whole projection, while a projects-only call is a single `SaveChanges`, already atomic, and stays off an explicit transaction because SQLite shared-cache table locks would otherwise make concurrent writers fail. Worker discovery always happens before the call. The batched sync still merges the whole edge graph in `WorkspaceGitService.PersistVersionsAsync` right after the projects commit, so its projects and edges are two commits.
+Project snapshots reach the database through one entry point, `WorkspaceProjectRepository.ReconcileProjectSnapshotAsync` (`WorkspaceProjectRepository.Reconcile.cs`), used by the manual refresh (all repositories and a single repository), the sync state writer (single and batch). Each repository result is a `ProjectScanOutcome`: `Success`, `EmptySuccess` (an authoritative empty scan removes the repository's physical projects, never generated rows) or `Failure` (failed, cancelled or not scanned: its projects and edges are left untouched and its repository type is not changed). The call takes the projection gate once; when it merges both projects and edges it runs them in one database transaction, so a fault rolls back the whole projection, while a projects-only call is a single `SaveChanges`, already atomic, and stays off an explicit transaction because every other writer waits while a transaction is open. It is refused inside a transaction the caller already opened, because the projection gate comes before the transaction. Worker discovery always happens before the call. The batched sync still merges the whole edge graph in `WorkspaceGitService.PersistVersionsAsync` right after the projects commit, so its projects and edges are two commits.
 
 The project graph is later collapsed into repository-level relationships and dependency levels.
 
@@ -646,6 +679,8 @@ ReferencedWorkspaceRepositoryId
 These are merged with implicit relationships discovered from project references and configured files.
 
 The UI prevents circular dependency choices and distinguishes user-declared edges from implicit locked edges.
+
+`WorkspaceRepositoryCustomDependencyRepository` reads and writes the rows; the user edits them in `CustomDependenciesModal`.
 
 ---
 
@@ -672,6 +707,12 @@ HasSelfFileVersionToken
 ```
 
 The repository grid reads these values directly.
+
+How the level is calculated (`WorkspaceProjectRepository.DependencyStats.cs`): a topological sort of the repositories (Kahn's algorithm: take every repository without open dependencies, give it the current level, remove its edges, go on with the next level). Level 1 has no dependencies. When a cycle leaves repositories over, no repository gets a level. The edges are merged before the sort (`BuildRepoDependencyEdgeSetsAsync`): project `PackageReference` entries, generated packages, repository tokens of version files (`{@repository}`, `{@repository:branch}`, `{@repository:commit}`) and the user's custom dependencies.
+
+The Workspace-role repository takes part, but it is always stored as the top level (highest source level + 1), and an edge that points at it is dropped (`IsEdgeIntoWorkspaceRole`), so it never closes a cycle and is updated and pushed last.
+
+The levels drive the grouping of the grid, the order of the synchronized push and the dependency update. `ImplicitReferencedRepoIdsBySource` gives the implicit references of one repository split into `FromProject`, `FromFile` and `FromPackage`, so the interface can say where an edge comes from.
 
 A batch recomputation must operate on a complete snapshot after all repository changes in the batch have been persisted.
 
@@ -721,11 +762,11 @@ NotCheckedReason
 
 Unique: `WorkspaceFeatureContextId + RepositoryId + FilePath + TokenName`.
 
-This table supports diagnostics and dependency badge computation.
+This table supports diagnostics and dependency badge computation. Every check deletes the rows of its context and writes them again.
 
 A row is either a token that was compared and is out of date (`CurrentValue`, `ExpectedValue`), or a token the check could not compare (`NotCheckedReason` set, the values null). There are two such cases: a `{@Repo:commit}` token of a repository whose HEAD commit the context has not stored, and a `{@Repo}` token of a repository without a version (GitVersion failed) in a Workspace that uses repository versioning. A version that is still being calculated for a new Feature (`GitVersionPending`) is not reported, and neither is a `{@Repo:branch}` token of a repository without a branch: a tag pin or a read only snapshot has none on purpose, and a badge for it could never be cleared. A token that was not checked counts in `OutOfDateFileRepos` like an out-of-date one, so the file never looks up to date; the badge tooltip shows "not checked" and the reason.
 
-The check (`WorkspaceFileVersionService.CheckAndPersistFileVersionStatusAsync`) takes every expected value from the context's stored state: the effective version, `BranchName` and `HeadCommit` of `WorkspaceRepositoryContextStates`. It makes no `GetHeadCommits` call. Every configured file is sent to the Worker, also one whose tokens all have no value (with nothing to compare), so its missing-on-disk state is refreshed by every check; a file the Worker reports missing has no "not checked" rows. A Feature never reads the Workspace's row or the link for a value. Only the update (`UpdateAllVersionsAsync`), whose value is written into a file and committed, reads the commit from the checkout.
+The check (`WorkspaceFileVersionService.CheckAndPersistFileVersionStatusAsync`) takes every expected value from the context's stored state: the effective version, `BranchName` and `HeadCommit` of `WorkspaceRepositoryContextStates`. It makes no `GetHeadCommits` call. Every configured file is sent to the Worker, also one whose tokens all have no value (with nothing to compare), so its missing-on-disk state is refreshed by every check; a file the Worker reports missing has no "not checked" rows. A Feature never reads the Workspace's row or the link for a value. Only the update (`UpdateAllVersionsAsync`), whose value is written into a file and committed, reads the commit from the checkout. `DependencyUpdateOrchestrator` reads the commits its tokens name once at its start (`ReadLiveCommitTokenHeadsAsync`), stores them through `WorkspaceRepositoryStateWriter.WriteHeadCommitsAsync` and stops when one cannot be read.
 
 `HeadCommit` is written with replace semantics whenever a snapshot probed identity (`WorkspaceRepositoryStateWriter.ApplyIdentity`): a blank commit clears it. Every path that moves HEAD stores the new one:
 
@@ -742,7 +783,7 @@ Update, Update and Push, Prepare Workspace     the commits version files name ar
 
 A notification or response without a state snapshot is not applied: a hook notification without `State` is logged and ignored, a pull that reports none writes only the sync status, and a successful Return to Default without one is reported as a failure. `RefreshRepositoryVersion` fails for a folder that is not there. What still cannot be detected is a HEAD moved with no hook GrayMoon hears (`git reset`, a rebase, a foreign `core.hooksPath`, a notification lost while the Worker was disconnected): the badge compares with the old commit until the next hook, Sync or Update.
 
-`WorkspaceFile` and `WorkspaceFileVersionConfig` are shared by all contexts of a Workspace. Per-context file presence (`IsMissingOnDisk`, `LastCheckedAt`) is stored in `WorkspaceFileContextStates`.
+`WorkspaceFile` and `WorkspaceFileVersionConfig` are shared by all contexts of a Workspace. Per-context file presence (`IsMissingOnDisk`, `LastCheckedAt`) is stored in `WorkspaceFileContextStates`. A file that is missing in a context is left out of the badge counters and of the version update there.
 
 ---
 
@@ -810,11 +851,14 @@ HeadCommit
 detached/unborn flags
 merge/rebase/cherry-pick state
 staged/changed/conflict counts
+ContentVersion (context table only; migration 39)
 insertions/deletions (working tree and staged)
 scan/persist timestamps
 ContentDigest, PathCount (nullable; migration 14)
 last error
 ```
+
+`SnapshotVersion` orders the Worker's snapshots. `ContentVersion` is the version of the snapshot that last changed what the uncommitted files are: it takes the new snapshot's version when the entry rows differ, when `HeadCommit` changed, or when it was null. Line counts and a repeated identical scan do not move it. Branch Activity uses it to tell whether its list of uncommitted files is current.
 
 Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceFeatureContextId + WorkspaceRepositoryId`) and `WorkspaceGitContextChangeEntries` with the same shape. `ContentDigest` (SHA-256 over every entry plus the status fields the page shows) and `PathCount` are computed in `GitChangesSnapshotPushHandler` so the page can skip a repaint for identical content. Legacy writes are off by default (`GitChangesOptions.WriteLegacyGitChangesTables`), so the special Workspace context writes only the context tables. The legacy `WorkspaceGitRepositoryStatus` and entry tables are used only by the one-time upgrade copy and by row cleanup. The Merge pull request dialog and bulk merge read the uncommitted count (staged + changed) from the special Workspace context status row; no row means 0.
 
@@ -822,7 +866,7 @@ Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceF
 
 Stores changed paths for the latest snapshot.
 
-Every new snapshot replaces the set of entries for the repository (`ExecuteDeleteAsync` then `AddRange` in `GitChangesSnapshotPushHandler`). There is no per-path upsert and no cap on entry count.
+After a new snapshot the entries of the repository are exactly the entries of that snapshot, but only the differences are written: `GitChangesSnapshotPushHandler` reads the stored rows inside its transaction and `GitChangesRowDiff` compares whole rows (every stored column except the key), counting equal ones, because one path can have more than one entry. Rows that are gone are deleted and rows that are new are added; a changed row is one of each. An unchanged snapshot writes no entry row, but still updates the status row and moves the context's `StateRevision`. The context entries and, while they are written, the legacy entries are stored the same way. There is no cap on entry count.
 
 Fields include:
 
@@ -836,9 +880,54 @@ IsConflicted
 IsSubmodule
 ```
 
+The context table also has `FileWriteTicks` and `FileLength` (nullable; migration 39): the last write time and length of the file on disk when the Worker scanned it (`04-runtime-communication-and-concurrency.md`, section 9). The stamp is part of the row comparison, so a file that was saved again keeps its row and gets the new stamp, and it is not part of `ContentDigest`. The legacy tables carry no stamp.
+
 The page reads these rows instead of invoking Git during rendering. `WorkspaceGitChangesReadService` loads **all** context entries for the selected Feature context into `WorkspaceGitChangesView` in one query (grouped by repository). Status rows (`StagedCount` / `ChangedCount` / `ConflictCount`, optional line stats) are the only aggregated fields; folder summaries are not persisted.
 
 See `07-git-changes-projection-and-tree.md` for the full projection and tree pipeline.
+
+---
+
+## 13A. Branch history
+
+The App keeps the history of every checkout that Branch Activity has shown: the commits of its branch and the paths each commit changed. It holds no file content. The tables are a cache of what Git says and can be deleted; the next opening reads them again. How they are filled is in `04-runtime-communication-and-concurrency.md` (section 9C).
+
+### WorkspaceGitContextBranchHistories
+
+One row per `(WorkspaceFeatureContextId, WorkspaceRepositoryId)` (unique), with `ON DELETE CASCADE` from the context and from the `WorkspaceRepositoryLink`.
+
+```text
+BranchName, TipSha                      the branch and HEAD the stored commits were read for
+RangePolicy, Coverage, Reason           which commits belong to the range and how complete they are
+ParentRef, ParentSource, ExcludedShas   what the range was measured against
+AnchorSha                               the commit playback starts from; null = the empty tree
+StickyAnchorSha, RecordedBaseSha        the anchor kept for a default branch, and the recorded origin of the branch
+RangeKey                                SHA-256 over the range; an unchanged key lets the Worker answer "not modified"
+Generation                              raised by every published change
+State                                   Missing, Loading, Ready, Stale, Deferred or Failed
+LastError
+SpineCount, CommitCount
+RefreshedAtUtc                          when the stored answer was written, not when it was last checked
+LastViewedAtUtc                         when Branch Activity last showed it
+```
+
+A read that fails, is deferred or cannot reach the repository changes only `State`, `LastError`, `Coverage` and `Reason`. The commits and the columns that describe them always come from one read.
+
+### WorkspaceGitContextCommits and WorkspaceGitContextCommitFiles
+
+```text
+commit   HistoryId (cascade), Sha (unique in the history), Ordinal (1 = oldest), ParentShas (space separated),
+         AuthorName, AuthoredAtUtc, CommittedAtUtc, Subject, SpineIndex, MergedBySha,
+         Flags (IsMerge = 1, IsIntegration = 2, IsShallowBoundary = 4), FileCount
+file     CommitId (cascade), Seq, Kind, Path, OriginalPath, Similarity, OldMode, NewMode, OldBlob, NewBlob
+```
+
+`SpineIndex` is the place on the first-parent chain from HEAD; a commit that came in through a merge has `MergedBySha` instead.
+
+### Cleanup
+
+- Remove Feature deletes a repository's history in the transaction that marks its Feature row `Removed`, and the Feature's histories with its other projections. `WorkspaceRepositoryLinkCleanup` deletes them when a repository is unlinked.
+- When the App starts it deletes histories whose context or link is gone or whose Feature row is `Removed`, and histories that were last viewed more than `BranchHistory:RetentionDays` (90) days ago. Commits are deleted 200 per transaction; the history row is first marked `Missing`. This runs at start only.
 
 ---
 
@@ -921,6 +1010,7 @@ Terminal.ShowByDefault     (default true: GetTerminalShowByDefaultAsync, read by
 Terminal.TransparentBackdrop
 Sidebar.Collapsed
 TopBar.Show
+OpenIn.WindowsApp.{cursor|claude|codex}   (true: the Open-in button opens the Windows app; default false, the command line)
 Security:WorkerSecretSeen   (true once a Worker presented the correct Worker secret; from then on a Worker without one is rejected)
 ```
 
@@ -947,6 +1037,17 @@ AI provider and model choices shared with the team are in the `ai` section of `g
 
 A Workspace-specific persisted value should take precedence over a global default where the domain supports per-Workspace configuration.
 
+### State kept in the browser
+
+The Git Changes page keeps view state in the localStorage of the browser, not in the database:
+
+```text
+graymoon.gitChanges.tree.{workspaceId}.{contextId}        closed and decided folders of the tree
+graymoon.gitChanges.selection.{workspaceId}.{contextId}   selected file
+graymoon.git-changes.md-view                              view of a markdown file
+graymoon.activity.v1.{workspaceId}.{contextId}            Branch Activity (09-branch-activity.md), with an index in graymoon.activity.v1.index
+```
+
 ---
 
 ## 18. Secret storage
@@ -972,9 +1073,13 @@ Runtime operations obtain decrypted credentials through the connector layer; the
 
 The operation journal of AI (MCP) operations, `OperationReceipts` (strict step 29, `OperationJournal`), has one row per operation an agent started: id, intent, Workspace and context, grant, the agent's idempotency key and the SHA-256 fingerprint of its arguments (unique per grant, intent and key), execution state, outcome, a bounded summary (2,000 characters) and per-target results (200 targets, 300 characters each), the cancel request and the times. It never holds a prompt, a secret, a diff or command output. The row is written when the work starts, before it can change anything, and updated when the operation settles, before its lock is released. At App start every row that did not settle becomes RecoveryRequired with outcome Unknown; GrayMoon never runs it again. Settled rows are deleted after 7 days or past 1,000 per Workspace; RecoveryRequired rows stay. `OperationHolds` holds a person's stops on AI work (a context, or the whole Workspace when `ContextId` is null; active while `ReleasedAt` is null). `OperationApprovals` holds one-time approvals of AI operations: grant, intent, scope, argument and evidence fingerprints, state (Pending, Approved, Denied, Expired, Consumed) and expiry. Operations a person starts are not journaled.
 
-The merge workflow's authorizations, `MergeAuthorizations` (strict step 30, renamed from `IntegrationAuthorizations` with its `ReturnToDefault` column by step 32 on a database already past step 30; `MergeAuthorizationStore`), are separate from grants and one-time approvals: one row per authorization an agent requested for a Feature, with the grant, Workspace and context, the frozen repository ids (comma separated), the merge method (`Method`, -1 when each repository has its own) and the method per repository (`Methods`, strict step 35, null on older rows), wave limit, whether each merged level returns to default (`ReturnToDefault`, Workspace context only), whether it authorizes the whole wrap of the context (`Wrap`, strict step 33, default 0), the SHA-256 fingerprint of the plan the person saw and the plan itself, one line per fact (`PlanLines`, strict step 35, null on older rows), so a refused run can say what changed, a bounded summary (4,000 characters), state (Pending, Approved, Denied, Expired, Revoked, Running, Closed) and its times. A request lapses after 30 minutes; an approval lasts 4 hours and starts one run; the row is closed when that run ends. Only GrayMoon's UI approves, denies or revokes one (`HumanOnlyDecisionConventionTests`); a denial places an ApprovalDenied hold on the Feature.
+The context id in `OperationReceipts`, `OperationHolds`, `OperationApprovals`, `MergeAuthorizations` and `WorkAuthorizations` has no foreign key, so these rows outlive their Feature and Workspace. What is still open in the last three is ended by `RemovedContextApprovals` in the transaction that deletes the Feature or Workspace: pending and approved rows become Expired (`OperationApprovals`) or Closed (the two authorization tables), and a Running merge authorization is closed by its run. Receipts stay as history, and holds stay until a person resumes. A new table of requests or approvals with a context id is added there in the same change.
 
-MCP bearer tokens (`McpGrants`) are never stored: a grant keeps only the SHA-256 hash of its token (`McpToken.Hash`), its client id, capabilities, timestamps and the client name and version last seen. The token itself is shown to no one; GrayMoon Desktop writes it into the client's per-user environment variable (02 section 14A).
+The merge workflow's authorizations, `MergeAuthorizations` (strict step 30, renamed from `IntegrationAuthorizations` with its `ReturnToDefault` column by step 32 on a database already past step 30; `MergeAuthorizationStore`), are separate from grants and one-time approvals: one row per authorization an agent requested for a Feature, with the grant, Workspace and context, the frozen repository ids (comma separated), the merge method (`Method`, -1 when each repository has its own) and the method per repository (`Methods`, strict step 35, null on older rows), wave limit, whether each merged level returns to default (`ReturnToDefault`, Workspace context only), whether it authorizes the whole wrap of the context (`Wrap`, strict step 33, default 0), the SHA-256 fingerprint of the plan the person saw and the plan itself, one line per fact (`PlanLines`, strict step 35, null on older rows), so a refused run can say what changed, a bounded summary (4,000 characters), state (Pending, Approved, Denied, Expired, Revoked, Running, Closed) and its times. A request lapses after 30 minutes; an approval lasts 4 hours and starts one run; the row is closed when that run ends, or when its Feature or Workspace is deleted before a run started. Only GrayMoon's UI approves, denies or revokes one (`HumanOnlyDecisionConventionTests`); a denial places an ApprovalDenied hold on the Feature.
+
+Work authorizations, `WorkAuthorizations` (strict step 37; `WorkAuthorizationStore`), let one client commit, or commit and push, in one Feature for a time: id (`AuthorizationId`, primary key), `McpGrantId`, `WorkspaceId`, `ContextId`, `Capabilities` (Commit, or Commit and RemotePush), the agent's `Note`, `RequestedHours` (null: the default), `State` (Pending, Approved, Denied, Expired, Revoked, Closed), `RequestedAt`, `DecidedAt`, `ExpiresAt` and `LastUsedAt`. The unique filtered index `IX_WorkAuthorizations_Open` allows one pending or approved row per grant and context. A request lapses after 30 minutes; an approval lasts 1 hour to 7 days. A row past `ExpiresAt` counts for nothing whatever its state says. Closed means that the agent released it or that its Feature was removed. Changing a grant's `Capabilities` or `MaxCapabilities` marks its open rows that are above the ceiling now, or add nothing to the base any more, as Revoked in the same transaction, and nothing reopens a row. `Note` is stored on one line: a line break or tab becomes a space, other control and format characters are removed, and it ends at 500 characters. Rows are kept as the audit trail and never pruned. `OperationReceipts.AuthorizationId` (step 37, nullable) names the one an operation relied on. Only GrayMoon's UI approves, denies or revokes one; a denial places no hold.
+
+MCP bearer tokens (`McpGrants`) are never stored: a grant keeps only the SHA-256 hash of its token (`McpToken.Hash`), its client id, capabilities, `MaxCapabilities` (strict step 37: what a person allows the client to ask for in one Feature at a time; null: nothing more; kept as chosen when `Capabilities` change), timestamps and the client name and version last seen. The token itself is shown to no one; GrayMoon Desktop writes it into the client's per-user environment variable (02 section 14A).
 
 ASP.NET Core Data Protection (`DataProtection-Keys/` next to the database) is unrelated: it protects antiforgery and circuit state only. The Worker pairing secret `graymoon-worker.secret` also lives next to the database (`WorkerSecretService`, 05 section 33).
 
@@ -1133,6 +1238,7 @@ WorkspaceRepositoryContextPullRequests
 WorkspaceRepositoryContextActions
 WorkspaceGitContextRepositoryStatuses
 WorkspaceGitContextChangeEntries       (non-unique indexes on (context, repo, Path) and (context, Path); migration 13)
+WorkspaceGitContextBranchHistories     (commits and changed paths below it, section 13A)
 WorkspaceFileContextStates
 ```
 
@@ -1142,7 +1248,7 @@ WorkspaceFileContextStates
 
 Seeding (`SeedInitialFeatureProjectionsAsync`) is an idempotent upsert. An existing context row (from an early Sync or an interrupted seed) only gets structure reconciled (branch, tag, projects, type, dependency level, counts, file-line stats), never GitVersion, SyncStatus or commit counts. `DependencyLevel`, `Dependencies` and `UnmatchedDeps` are copied from the Workspace; projects are matched with `ProjectKeyComparer` on (RepositoryId, name); generated packages stay Workspace-global.
 
-`WorkspaceProjects` and `WorkspaceFileLineStatuses` carry a nullable `WorkspaceFeatureContextId` column instead of a separate table. On `WorkspaceProjects` it is a foreign key `ON DELETE CASCADE` (fresh databases and, after strict step 2, upgraded ones); `WorkspaceFileLineStatuses` has no foreign key on either, so the two shapes match. Rows with a null context id belong to the special Workspace only. Remove Feature does not rely on cascades: `DeleteContextScopedProjectDataAsync` explicitly deletes the context's `ProjectDependencies`, `WorkspaceProjects` and `WorkspaceFileLineStatuses` with `ExecuteDeleteAsync`. Writers of Feature-scoped `WorkspaceProjects` / `ProjectDependencies` go through `FeatureFinalizationCoordinator.AcquireProjectionAsync`.
+`WorkspaceProjects` and `WorkspaceFileLineStatuses` carry a nullable `WorkspaceFeatureContextId` column instead of a separate table. On `WorkspaceProjects` it is a foreign key `ON DELETE CASCADE` (fresh databases and, after strict step 2, upgraded ones); `WorkspaceFileLineStatuses` has no foreign key on either, so the two shapes match. Rows with a null context id belong to the special Workspace only. Remove Feature does not rely on cascades: `DeleteContextScopedProjectDataAsync` explicitly deletes the context's `ProjectDependencies`, `WorkspaceProjects` and `WorkspaceFileLineStatuses` with `ExecuteDeleteAsync`. The rows of a Feature are deleted in one transaction (`RemovedContextApprovals.DeleteFeatureAsync`, section 18), all or none. Writers of Feature-scoped `WorkspaceProjects` / `ProjectDependencies` go through `FeatureFinalizationCoordinator.AcquireProjectionAsync`.
 
 Readers have context-scoped overloads: `GetByWorkspaceIdAsync`, dependency edges, lines and graph, `GetPackagesByWorkspaceIdAsync(workspaceId, contextId)` (the context's real packages plus all generated ones), push-plan tag exclusion, and the notification `repoIdsThatNeedPush`.
 

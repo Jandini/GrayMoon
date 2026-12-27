@@ -1,3 +1,5 @@
+using GrayMoon.App.Data;
+
 namespace GrayMoon.App.Services.Features;
 
 /// <summary>
@@ -66,7 +68,22 @@ public sealed class FeatureFinalizationCoordinator
         await wait.WaitAsync(MaxBarrierWait, cancellationToken);
     }
 
-    /// <summary>Takes the context's projection write gate. Not reentrant: do not call a gated writer while holding it.</summary>
+    /// <summary>
+    /// Refuses a request for the projection gate from a caller whose own transaction is open. The gate is taken before
+    /// the database's write lease: a caller that holds the lease and waits for the gate would stop the gate's holder,
+    /// which waits for the lease.
+    /// </summary>
+    internal static void RefuseInsideTransaction(AppDbContext dbContext)
+    {
+        if (dbContext.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException(
+                "The projection gate was requested inside an open database transaction. Take the projection gate first, then open the transaction.");
+    }
+
+    /// <summary>
+    /// Takes the context's projection write gate. Not reentrant: do not call a gated writer while holding it. Call
+    /// <see cref="RefuseInsideTransaction"/> with the DbContext that writes under the gate first.
+    /// </summary>
     public async Task<IDisposable> AcquireProjectionAsync(int contextId, CancellationToken cancellationToken = default)
     {
         SemaphoreSlim gate;

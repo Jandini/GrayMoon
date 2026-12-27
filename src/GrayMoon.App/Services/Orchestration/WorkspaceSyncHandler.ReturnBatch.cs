@@ -132,12 +132,13 @@ public sealed partial class WorkspaceSyncHandler
         if (pending.Count == 0)
             return Finish(results, false, true, null);
 
+        IReadOnlyDictionary<int, PullRequestRefreshOutcome> prOutcomes;
         try
         {
             await using var prScope = serviceScopeFactory.CreateAsyncScope();
             var prService = prScope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>();
             var fetchedIds = pending.Select(index => orderedIds[index]).ToList();
-            await prService.RefreshPullRequestsAsync(workspaceId, fetchedIds, force: true, cancellationToken);
+            prOutcomes = await prService.RefreshPullRequestsAsync(workspaceId, fetchedIds, force: true, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -183,7 +184,7 @@ public sealed partial class WorkspaceSyncHandler
                     continue;
                 }
 
-                var plan = ClassifyRepository(dto);
+                var plan = ClassifyRepository(dto, prOutcomes.GetValueOrDefault(repositoryId) == PullRequestRefreshOutcome.Failed);
                 if (plan.IsAlreadyOnDefault || plan.IsOnTag)
                 {
                     // Already on default, or left out by the policy (on a tag, read only): leave untouched. A repository
@@ -197,6 +198,14 @@ public sealed partial class WorkspaceSyncHandler
 
                     results[index] = Completed(repositoryId, mutationAttempted: false, mutationCompleted: false);
                     ReportSettled(true);
+                    continue;
+                }
+
+                // GitHub did not answer: the stored pull request may be out of date, and this return deletes the branch.
+                if (NeedsPullRequestAnswer(plan))
+                {
+                    results[index] = Failed(repositoryId, PullRequestRefreshFailedMessage, UnattendedReturnFailureStage.PullRequestRefresh, false, false);
+                    ReportSettled(false);
                     continue;
                 }
 
@@ -335,7 +344,7 @@ public sealed partial class WorkspaceSyncHandler
                     plan.RepositoryId,
                     plan.CurrentBranch!,
                     deleteRemoteBranch: plan.HasUpstream,
-                    allowForceDeleteLocalBranch: true,
+                    allowForceDeleteLocalBranch: !plan.PullRequestStateUnknown,
                     cancellationToken);
 
                 results[index] = outcome.Success

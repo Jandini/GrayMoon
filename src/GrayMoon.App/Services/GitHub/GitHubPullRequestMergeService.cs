@@ -161,18 +161,22 @@ public sealed class GitHubPullRequestMergeService(
         var reviewsTask = gitHubService.GetPullRequestReviewsAsync(connector, owner, repo, prNumber, cancellationToken);
         var settingsTask = gitHubService.GetRepositoryMergeSettingsAsync(connector, owner, repo, cancellationToken);
         var checksTask = string.IsNullOrWhiteSpace(headSha)
-            ? Task.FromResult<GitHubCheckRunsResponse?>(null)
+            ? Task.FromResult<List<GitHubCheckRunDto>?>(null)
             : gitHubService.GetCheckRunsForRefAsync(connector, owner, repo, headSha, cancellationToken);
+        var workflowRunsTask = string.IsNullOrWhiteSpace(headSha)
+            ? Task.FromResult<List<GitHubWorkflowRunDto>?>(null)
+            : gitHubService.GetWorkflowRunsForCommitAsync(connector, owner, repo, headSha, cancellationToken);
 
-        await Task.WhenAll(prTask, reviewsTask, settingsTask, checksTask);
+        await Task.WhenAll(prTask, reviewsTask, settingsTask, checksTask, workflowRunsTask);
 
         var pr = prTask.Result;
         var reviews = reviewsTask.Result;
         var settings = settingsTask.Result;
         var checkRuns = checksTask.Result;
+        var workflowRuns = workflowRunsTask.Result;
 
         var (approvedCount, changesRequestedCount, outstandingReviewers, approvedByUsers, hasReviewerComments) = SummarizeReviews(reviews, pr?.RequestedReviewers, pr?.RequestedTeams);
-        var checksSummary = SummarizeChecks(checkRuns, repository.CloneUrl, owner, repo, prNumber, connector.ApiBaseUrl);
+        var checksSummary = SummarizeChecks(checkRuns, workflowRuns, repository.CloneUrl, owner, repo, prNumber, connector.ApiBaseUrl);
         var rulesKey = $"{connector.ConnectorId}|{owner}/{repo}|{pr?.Base?.Ref}";
         var skipRules = _unreadableRules.TryGetValue(rulesKey, out var failedAt) && DateTime.UtcNow - failedAt < UnreadableRulesRetry;
         var methods = await ToOptionsAsync(connector, owner, repo, settings, skipRules ? null : pr?.Base?.Ref, cancellationToken);
@@ -384,37 +388,80 @@ public sealed class GitHubPullRequestMergeService(
         return (approvedByUsers.Count, changesRequested, outstanding, approvedByUsers, hasReviewerComments);
     }
 
+    /// <summary>
+    /// The check runs of a commit that say something about it now. Every check suite counts, so a job that ran for the push
+    /// and for the pull request counts twice, except the suite of a workflow run that a newer run of the same workflow,
+    /// event and branch replaced (a reopened pull request, a run its concurrency group cancelled). GitHub lists a run before
+    /// its jobs, and a job that needs another one only when that one is done: a newest run without check runs, or one that is
+    /// not completed while none of its check runs is open, counts by its own status too, else the commit could read as passed
+    /// while the run goes on. Those runs are <c>ByThemselves</c>. A suite without a workflow run is another app's and counts.
+    /// So every newest run is represented, and nothing is left to count only when GitHub lists neither runs nor check runs.
+    /// </summary>
+    private static (List<GitHubCheckRunDto> CheckRuns, List<GitHubWorkflowRunDto> ByThemselves) CountedRuns(
+        List<GitHubCheckRunDto> checkRuns, List<GitHubWorkflowRunDto> workflowRuns)
+    {
+        var newest = workflowRuns
+            .GroupBy(r => (r.WorkflowId, r.Event, r.HeadBranch))
+            .Select(g => g.OrderByDescending(r => r.RunNumber).ThenByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).First())
+            .ToList();
+        var replaced = workflowRuns.Select(r => r.CheckSuiteId).OfType<long>()
+            .Except(newest.Select(r => r.CheckSuiteId).OfType<long>())
+            .ToHashSet();
+        // Per suite with check runs: whether one of them is open.
+        var open = checkRuns.Where(r => r.CheckSuite?.Id is not null)
+            .GroupBy(r => r.CheckSuite!.Id!.Value)
+            .ToDictionary(g => g.Key, g => g.Any(r => !IsCompleted(r.Status)));
+        var byThemselves = newest
+            .Where(r => r.CheckSuiteId is not { } suite || !open.TryGetValue(suite, out var hasOpen) || (!IsCompleted(r.Status) && !hasOpen))
+            .ToList();
+
+        return (
+            [
+                .. checkRuns.Where(r => r.CheckSuite?.Id is not { } suite || !replaced.Contains(suite)),
+                .. byThemselves.Select(r => new GitHubCheckRunDto { Id = r.Id, Name = r.Name, Status = r.Status, Conclusion = r.Conclusion, HtmlUrl = r.HtmlUrl }),
+            ],
+            byThemselves);
+    }
+
+    private static bool IsCompleted(string? status) => string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase);
     private static ChecksSummary SummarizeChecks(
-        GitHubCheckRunsResponse? response,
+        List<GitHubCheckRunDto>? checkRuns,
+        List<GitHubWorkflowRunDto>? workflowRuns,
         string? cloneUrl,
         string owner,
         string repo,
         int prNumber,
         string? connectorApiBaseUrl)
     {
-        var runs = response?.CheckRuns ?? [];
+        if (checkRuns is null || workflowRuns is null)
+            return new ChecksSummary { State = ChecksState.Unknown };
+        var (runs, byThemselves) = CountedRuns(checkRuns, workflowRuns);
         if (runs.Count == 0)
             return new ChecksSummary { State = ChecksState.None };
 
-        // The check-runs API returns every attempt; GitHub's merge box keeps the latest run per check name.
-        var latestByName = runs
-            .GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g
-                .OrderBy(r => r.CompletedAt ?? r.StartedAt ?? DateTimeOffset.MinValue)
-                .ThenBy(r => r.Id)
-                .Last())
+        // A later attempt replaces an earlier one of the same name only within its check suite. A run without a suite
+        // cannot be told to be an attempt of another, so it counts by itself.
+        var counted = runs
+            .Where(r => r.CheckSuite?.Id is null)
+            .Concat(runs
+                .Where(r => r.CheckSuite?.Id is not null)
+                .GroupBy(r => (Suite: r.CheckSuite!.Id, Name: r.Name.ToUpperInvariant()))
+                .Select(g => g
+                    .OrderBy(r => r.CompletedAt ?? r.StartedAt ?? DateTimeOffset.MinValue)
+                    .ThenBy(r => r.Id)
+                    .Last()))
             .ToList();
 
-        var pending = latestByName.Count(r => !string.Equals(r.Status, "completed", StringComparison.OrdinalIgnoreCase));
-        var failed = latestByName.Count(r => string.Equals(r.Status, "completed", StringComparison.OrdinalIgnoreCase)
+        var pending = counted.Count(r => !string.Equals(r.Status, "completed", StringComparison.OrdinalIgnoreCase));
+        var failed = counted.Count(r => string.Equals(r.Status, "completed", StringComparison.OrdinalIgnoreCase)
             && r.Conclusion is not null
             && !string.Equals(r.Conclusion, "success", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(r.Conclusion, "neutral", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(r.Conclusion, "skipped", StringComparison.OrdinalIgnoreCase));
-        var passed = latestByName.Count - pending - failed;
+        var passed = counted.Count - pending - failed;
 
         var state = failed > 0 ? ChecksState.Failed : pending > 0 ? ChecksState.Pending : ChecksState.Passed;
-        var jobUrls = latestByName
+        var jobUrls = counted
             .Select(r => ResolveCheckJobUrl(r, cloneUrl, owner, repo, prNumber, connectorApiBaseUrl))
             .Where(u => !string.IsNullOrWhiteSpace(u))
             .Select(u => u!)
@@ -426,7 +473,8 @@ public sealed class GitHubPullRequestMergeService(
             Failed = failed,
             Pending = pending,
             State = state,
-            JobUrls = jobUrls
+            JobUrls = jobUrls,
+            WaitingRuns = [.. byThemselves.Where(r => !IsCompleted(r.Status)).Select(r => new ChecksWaitingRun($"{r.Name} #{r.RunNumber}", r.HtmlUrl))]
         };
     }
 

@@ -1,0 +1,5 @@
+/* With both margins as high as the line of text in a .btn-sm, so that these buttons are as high as the others. */
+.branch-activity-timeline__icon {
+    display: block;
+    margin-block: 0.125rem 0.1875rem;
+}

@@ -17,6 +17,10 @@ public sealed class McpDependencyUpdate(McpOperations operations, IServiceScopeF
 {
     public static OperationDescriptor Intent { get; } = new("workspace.update", OperationRisk.Local, Structural: true, "Updating dependencies...");
 
+    /// <summary>It commits each level, so it needs the commit permission in the context it updates.</summary>
+    public static McpOperationStart StartOf(McpToolCall call, McpContextRef context) =>
+        McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent), context, McpCapabilities.Commit);
+
     public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, IReadOnlyList<int>? repositoryIds, CancellationToken cancellationToken)
     {
         // The page warns a person before dependency commits land on a default branch (the repositories on their default
@@ -37,7 +41,7 @@ public sealed class McpDependencyUpdate(McpOperations operations, IServiceScopeF
         }
 
         var commitMessage = call.Arguments.StringOrNull("commitMessage") is { } m && !string.IsNullOrWhiteSpace(m) ? m : null;
-        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, OperationScope.Structural(context.Workspace.WorkspaceId)), async (op, ct) =>
+        return await operations.StartAsync(StartOf(call, context), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var update = scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateOperations>();

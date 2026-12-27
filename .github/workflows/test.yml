@@ -19,7 +19,11 @@ env:
   DOTNET_NOLOGO: 1
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
 
-# The four jobs run side by side; the run takes as long as the slowest one.
+# The unit-test job and aot-plan start together. The three Native AOT jobs wait for aot-plan and skip
+# when none of their inputs changed since the nearest ancestor commit with a successful Test run of a push
+# or a manual run (rules in dev/AotCiPlan.ps1). So a successful run of a push, a tag or a manual run still
+# means that the Native AOT inputs of its commit are proven, and Desktop's wait for this workflow is
+# unchanged: a skipped job counts as passed. Tags and manual runs always run the three jobs.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -72,14 +76,47 @@ jobs:
           path: "**/*.trx"
           retention-days: 7
 
+  # Decides whether the Native AOT jobs run. One Linux job, billed up to the next whole minute.
+  # GitHub skips a job whose needed job failed and counts that as passed, so each of the three jobs below
+  # is skipped only when this one succeeded and its output is "false".
+  # It reads the Test runs of this repository (actions: read) and needs the whole history to find the
+  # nearest ancestor commit that has a successful one.
+  aot-plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      worker: ${{ steps.plan.outputs.worker }}
+      libgit2: ${{ steps.plan.outputs.libgit2 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Check which Native AOT jobs run
+        shell: pwsh
+        run: ./dev/Test-AotCiPlan.ps1
+
+      # The commit before a push is not the base: its own run may have failed the Native AOT jobs.
+      - name: Choose Native AOT jobs
+        id: plan
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./dev/Get-AotCiPlan.ps1 -EventName "${{ github.event_name }}" -RefType "${{ github.ref_type }}" -Repository "${{ github.repository }}"
+
   # The Worker is published as a Native AOT exe. The unit tests above run on the normal runtime and cannot show that
-  # the exe works, so the next two jobs publish it and test it: libgit2-aot compares the in-process Git reads
+  # the exe works, so these jobs publish it and test it: libgit2-aot compares the in-process Git reads
   # (GrayMoon.LibGit2Sharp) between the two runtimes, worker-aot starts the exe against a hub and sends commands.
-  # Native AOT cannot be compiled for another operating system, so both need a Windows runner (MSVC linker).
-  # They are two jobs because each publishes a different project; in one job the second waited for the first.
+  # Native AOT cannot be compiled for another operating system, so both Windows jobs need a Windows runner (MSVC linker).
+  # They are separate jobs because each publishes a different project; in one job the second waited for the first.
   # The probe is built with a fixed version, so its checkout is shallow; the Worker publish runs GitVersion and needs
   # the history. The runner's C: drive is slow for many small files, so the NuGet packages go to the temp drive.
   libgit2-aot:
+    needs:
+      - aot-plan
+    if: ${{ !cancelled() && (needs.aot-plan.result != 'success' || needs.aot-plan.outputs.libgit2 != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -100,6 +137,9 @@ jobs:
         run: ./dev/Test-LibGit2SharpAot.ps1 -WorkDir "${{ runner.temp }}\libgit2-aot"
 
   worker-aot:
+    needs:
+      - aot-plan
+    if: ${{ !cancelled() && (needs.aot-plan.result != 'success' || needs.aot-plan.outputs.worker != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -124,6 +164,9 @@ jobs:
   # The same smoke test for the Linux exe, which the Docker image serves. The Worker writes its log under
   # /usr/share/GrayMoon (it normally runs as a systemd service), so the runner user is given that folder.
   worker-aot-linux:
+    needs:
+      - aot-plan
+    if: ${{ !cancelled() && (needs.aot-plan.result != 'success' || needs.aot-plan.outputs.worker != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

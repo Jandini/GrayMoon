@@ -1,4 +1,6 @@
-﻿using GrayMoon.App.Services.Jobs;
+﻿using System.Collections.Concurrent;
+using System.Reflection;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -479,5 +481,52 @@ public sealed class OperationCoordinatorTests
         Assert.NotEqual(first.Id, own.Id);
         Assert.Equal(OperationOrigin.Ui, own.Actor.Origin);
         Assert.False(runner.IsBusy(WorkspaceId));
+    }
+
+    /// <summary>
+    /// Regression: settling took the operation out of the active ones before it was kept as a settled one. Its lock was
+    /// already released, so a reader in between was told the operation does not exist, and an MCP call that waited for it
+    /// answered with the running receipt, without an outcome. The reader here runs at exactly that moment.
+    /// </summary>
+    [Fact]
+    public async Task An_operation_stays_known_while_it_moves_from_active_to_settled()
+    {
+        var (runner, coordinator, _) = Create();
+        var release = Latch();
+        var id = coordinator.TryAdmit(Request(Commit, OperationScope.Context(WorkspaceId, ContextA)), Blocked(release)).Id!.Value;
+        var operation = runner.GetRunningForContext(ContextA)!;
+        OperationSnapshot? read = null;
+        Task<OperationSnapshot?>? wait = null;
+        var moment = new BeforeFirstUse(() =>
+        {
+            read = coordinator.Get(id);
+            wait = coordinator.WaitAsync(id, long.MaxValue, TimeSpan.FromHours(1), CancellationToken.None);
+        });
+        typeof(OperationCoordinator).GetField("_settled", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(coordinator, new ConcurrentDictionary<OperationId, WorkspaceOperation>(moment));
+
+        release.SetResult();
+        await operation.WhenCompleted;
+
+        Assert.NotNull(wait);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, read?.Outcome);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, (await wait)?.Outcome);
+        Assert.Equal(OperationOutcomeStatus.Succeeded, coordinator.Get(id)?.Outcome);
+        Assert.Empty(coordinator.ListAllActive());
+    }
+
+    /// <summary>Runs an action when a dictionary first looks at a key, which is before it adds that key.</summary>
+    private sealed class BeforeFirstUse(Action action) : IEqualityComparer<OperationId>
+    {
+        private int _used;
+
+        public bool Equals(OperationId x, OperationId y) => x == y;
+
+        public int GetHashCode(OperationId id)
+        {
+            if (Interlocked.Exchange(ref _used, 1) == 0)
+                action();
+            return id.GetHashCode();
+        }
     }
 }

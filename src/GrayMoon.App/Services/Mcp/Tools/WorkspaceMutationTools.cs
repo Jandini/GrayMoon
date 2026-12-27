@@ -35,13 +35,21 @@ internal static class McpMutationStarts
     public const string ContextPublishScopeReason =
         "Pushes, updates and merges only the context's own checkouts and writes that context's state; the shared rows it touches (remote branch rows, package registry matches, last sync time) are written the same way by the lock-free hook sync and Fetch.";
 
-    public static McpOperationStart Start(McpToolCall call, OperationDescriptor descriptor, OperationScope scope) => new(
+    /// <summary>The one place a start is made (<c>McpStartConventionTests</c>).</summary>
+    /// <param name="context">Null only for work that has no context yet; such a start can never commit or push beyond the base.</param>
+    /// <param name="needed">What the caller must be allowed to do for this start.</param>
+    /// <param name="ownApproval">The work waits for its own approval by a person, so it needs no work authorization.</param>
+    public static McpOperationStart Start(
+        McpToolCall call, OperationDescriptor descriptor, OperationScope scope, McpContextRef? context, McpCapabilities needed, bool ownApproval = false) => new(
         call.Caller,
         descriptor,
         scope,
         call.Arguments.StringOrNull("idempotencyKey"),
         McpOperations.Fingerprint(descriptor.Intent, call.Arguments.Raw),
-        McpOperations.WaitOf(call.Arguments));
+        McpOperations.WaitOf(call.Arguments),
+        context?.ContextId,
+        needed,
+        ownApproval);
 
     public static OperationScope ScopeOf(McpContextRef context, OperationDescriptor descriptor) =>
         descriptor.Structural
@@ -93,7 +101,7 @@ public sealed class WorkspaceRefreshTool(
 
         var pull = call.Arguments.BoolOrNull("pull") == true;
         var descriptor = pull ? McpWorkspaceIntents.Pull : McpWorkspaceIntents.Refresh;
-        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, McpCapabilities.LocalMutation), async (op, ct) =>
         {
             var (targets, refreshed) = await RefreshAsync(op, context!, repositoryIds, ct);
             var failed = targets.Count(t => t.Value.Status == OperationOutcomeStatus.Failed);
@@ -177,7 +185,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. Local only.",
+        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. A parent branch missing on GitHub is published by name, without commits.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
@@ -185,7 +193,8 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
         ReadOnly: false,
-        Idempotent: false);
+        Idempotent: false,
+        OpenWorld: true);
 
     public async Task<CallToolResult> CallAsync(McpToolCall call, CancellationToken cancellationToken)
     {
@@ -198,7 +207,7 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureCreate, OperationScope.Structural(workspaceId)), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureCreate, OperationScope.Structural(workspaceId), context: null, McpCapabilities.LocalMutation), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
@@ -208,7 +217,9 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             // become the Workspace's selected context: only a Feature the person creates in the UI does.
             var result = await features.CreateFeatureAsync(
                 workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
-                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false);
+                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false,
+                // The permission to create a Feature covers the name of its parent branch; the receipt says what was published.
+                parentPublicationConsent: ParentPublicationConsent.All);
             return ToReport(result);
         }, cancellationToken);
     }
@@ -217,11 +228,21 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
     {
         var context = result.ContextId is { } id ? $" Context {id.Value}." : string.Empty;
         if (result.Success)
-            return OperationOutcomeReport.Succeeded("Feature created." + context);
+        {
+            var published = result.PublishedParentBranches.Count == 0
+                ? string.Empty
+                : $" Published parent branch {ParentBranchPublication.Describe(result.PublishedParentBranches)}.";
+            var foundThere = result.ParentBranchesFoundOnRemote.Count == 0
+                ? string.Empty
+                : $" On GitHub now (published or already there): {ParentBranchPublication.Describe(result.ParentBranchesFoundOnRemote)}.";
+            return OperationOutcomeReport.Succeeded("Feature created." + context + published + foundThere);
+        }
 
         return result.Condition switch
         {
             CreateFeatureResult.CancelledCondition => new OperationOutcomeReport(OperationOutcomeStatus.Cancelled, result.Error ?? "Cancelled before anything was saved."),
+            CreateFeatureResult.ParentHasUnpushedCommitsCondition or CreateFeatureResult.ParentPublicationRequiredCondition =>
+                new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Error ?? result.Condition),
             "NeedsRepair" => new OperationOutcomeReport(OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created; a person repairs the Feature in GrayMoon.") + context),
             "BranchExists" => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                 "The branch already exists in: " + string.Join(", ", (result.BranchCollisions ?? []).Take(20).Select(c => c.RepositoryName)) + ". Ask the user."),

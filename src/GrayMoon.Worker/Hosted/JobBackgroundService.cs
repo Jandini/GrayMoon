@@ -89,9 +89,11 @@ public abstract class JobBackgroundService(
                     }
                 }
             }
-            catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (!stoppingToken.IsCancellationRequested)
             {
-                // Per-job cancel while running: report cancelled response if still connected.
+                // Per-job cancel while running: report cancelled response if still connected. A folder that is being removed ends a
+                // command the same way, but nobody cancelled it.
+                var error = ex is PathUnderRemovalException ? ex.Message : "Command cancelled.";
                 if (envelope.CommandJob != null)
                 {
                     logger.LogDebug("Command cancelled mid-execution. RequestId={RequestId}, Command={Command}",
@@ -99,7 +101,7 @@ public abstract class JobBackgroundService(
                     try
                     {
                         await SendResponseAsync(envelope.CommandJob.RequestId, envelope.CommandJob.Command,
-                            new WorkerCommandResponse(false, null, "Command cancelled."), CancellationToken.None);
+                            new WorkerCommandResponse(false, null, error), CancellationToken.None);
                     }
                     catch (Exception sendEx)
                     {

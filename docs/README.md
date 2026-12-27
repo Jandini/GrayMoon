@@ -24,13 +24,14 @@ Each document records a code baseline in its header. The baseline is older than 
 | [05 User capability reference](architecture/05-user-capability-reference.md) | Page and operation code in `src/GrayMoon.App`, AI generation in `src/GrayMoon.Common/Ai` and `src/GrayMoon.Worker/Services/GitEvidence` |
 | [06 Developer extension guide](architecture/06-developer-extension-guide.md) | Rules and known gaps; check each gap against code and `todo/` |
 | [07 Git Changes projection and tree](architecture/07-git-changes-projection-and-tree.md) | `GitChangesWorkspaceScanner`, `GitChangesSnapshotPushHandler`, `GitChangesTreeBuilder`, the Changes page |
+| [08 Dependency explorer](architecture/08-dependency-explorer.md) | The Dependencies page (`WorkspaceDependencies`), `WorkspaceProjectRepository` |
 
 Desktop documents live in the sibling repository: `GrayMoon.Desktop/docs/architecture/` (index in its `README.md`). Compare them with `GrayMoon.Desktop/src`.
 
 ## Other documents that make claims about the code
 
-- `README.md`, `CLAUDE.md`, `AGENTS.md` in this repository, and the workspace-level `README`-style files (`CLAUDE.md`, `AGENTS.md`).
-- `GrayMoon.Desktop/README.md` and `GrayMoon.Desktop/HISTORY.md` (`## Recent GrayMoon changes`).
+- `README.md` and `AGENTS.md` in this repository, and the workspace-level `AGENTS.md`. The `CLAUDE.md` next to each `AGENTS.md` only imports it.
+- `GrayMoon.Desktop/README.md`. The entries in `GrayMoon.Desktop/.history/` describe the past and are not kept current.
 - The wiki checkout `GrayMoon.wiki/` (user guide).
 
 ## Keeping it clean

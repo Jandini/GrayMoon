@@ -123,7 +123,7 @@ public sealed class WorkspaceRepositoryDetacher(
 
         // The keeper renews watchers of every context on a timer; while these are paused it cannot put back a watcher
         // the Worker is about to release.
-        var pauses = contexts.Select(c => monitoringPause.Pause(c.ContextId.Value)).ToList();
+        var pauses = contexts.Select(c => monitoringPause.Pause(workspaceId, c.ContextId.Value)).ToList();
         try
         {
             var response = await workerBridge.SendCommandAsync(

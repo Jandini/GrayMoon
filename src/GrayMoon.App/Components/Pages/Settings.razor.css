@@ -101,6 +101,12 @@ html.pointer-idle .settings-page__body {
     color: var(--text-secondary);
 }
 
+.settings-select.form-select {
+    flex: none;
+    width: auto;
+    min-width: 11rem;
+}
+
 .settings-row__field {
     display: flex;
     flex-wrap: wrap;
@@ -172,11 +178,6 @@ html.pointer-idle .settings-page__body {
     align-items: center;
     gap: 0.5rem;
     flex-shrink: 0;
-}
-
-.settings-ai-client__permission.form-select {
-    width: auto;
-    min-width: 11rem;
 }
 
 .settings-ai-client.settings-row--stacked {

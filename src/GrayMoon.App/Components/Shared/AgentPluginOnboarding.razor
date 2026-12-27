@@ -1,0 +1,77 @@
+@* Home: how each AI tool gets the GrayMoon plugin through its own plugin manager. Guidance only: nothing here installs,
+   checks or tracks a plugin. Shown where this App serves MCP (inside GrayMoon Desktop). The browser opens and closes the guides (details with one name: one is open at a time). *@
+@using GrayMoon.App.Components.Features
+@inject IJSRuntime JS
+@inject IToastService Toasts
+@inject IServiceProvider Services
+@if (Services.GetService<GrayMoon.App.Services.Mcp.McpEndpointRegistration>() is null)
+{
+    return;
+}
+
+<section class="card mb-4" aria-labelledby="homeAgentPlugins">
+    <div class="card-body">
+        <h5 class="card-title" id="homeAgentPlugins"><i class="bi bi-puzzle" aria-hidden="true"></i> Plugin for AI tools</h5>
+        <p class="card-text">
+            Teach your AI tool to use GrayMoon well. The plugin is optional, and your AI tool installs and updates it.
+            Connect the tool and choose what it may do in <a class="agent-plugins__link" href="/settings">Settings</a>, AI agents.
+            <a class="agent-plugins__link text-nowrap" href="@AgentPluginGuides.SourceUrl" target="_blank" rel="noopener noreferrer">Plugin source <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+        </p>
+        <div class="agent-plugins__list">
+            @foreach (var guide in AgentPluginGuides.All)
+            {
+                <details class="agent-plugins__guide" name="agent-plugins" @key="guide.Id">
+                    <summary class="agent-plugins__summary">
+                        <img src="@guide.IconSrc" alt="" class="agent-plugins__icon" aria-hidden="true" />
+                        <span class="agent-plugins__name">@guide.Name</span>
+                        <i class="bi bi-chevron-right agent-plugins__chevron" aria-hidden="true"></i>
+                    </summary>
+                    <div class="agent-plugins__content">
+                        <h6 class="agent-plugins__heading">Install</h6>
+                        @Steps(guide.Install)
+                        <h6 class="agent-plugins__heading">Update</h6>
+                        @Steps(guide.Update)
+                        <a class="agent-plugins__link" href="@guide.GuideUrl" target="_blank" rel="noopener noreferrer">Plugins in @guide.Name <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>
+                    </div>
+                </details>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    private RenderFragment Steps(IReadOnlyList<AgentPluginStep> steps) =>
+        @<ol class="agent-plugins__steps">
+            @foreach (var step in steps)
+            {
+                <li>
+                    @step.Text
+                    @if (step.Command is { } command)
+                    {
+                        <div class="agent-plugins__command">
+                            <code class="agent-plugins__code">@command</code>
+                            <button type="button" class="btn btn-secondary btn-sm text-nowrap" title="Copy command" aria-label="Copy: @command"
+                                    @onclick="() => CopyAsync(command)"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                        </div>
+                    }
+                </li>
+            }
+        </ol>;
+
+    private async Task CopyAsync(string command)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", command);
+            Toasts.Show("Command copied to the clipboard");
+        }
+        catch (JSDisconnectedException)
+        {
+            // The tab is gone; there is no one to tell.
+        }
+        catch (JSException)
+        {
+            Toasts.ShowError("Could not copy to clipboard.");
+        }
+    }
+}

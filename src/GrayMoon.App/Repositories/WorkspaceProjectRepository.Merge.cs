@@ -254,11 +254,14 @@ public sealed partial class WorkspaceProjectRepository
         return byKey;
     }
 
-    /// <summary>Serializes project/edge writers of one context with the Feature seed (see <see cref="GrayMoon.App.Services.Features.FeatureFinalizationCoordinator"/>). No-op without a coordinator.</summary>
-    private async Task<IDisposable> AcquireProjectionGateAsync(int workspaceFeatureContextId, CancellationToken cancellationToken) =>
-        finalizationCoordinator is null
+    /// <summary>Serializes project/edge writers of one context with the Feature seed (see <see cref="GrayMoon.App.Services.Features.FeatureFinalizationCoordinator"/>). Refused inside an open transaction. No-op without a coordinator.</summary>
+    private async Task<IDisposable> AcquireProjectionGateAsync(int workspaceFeatureContextId, CancellationToken cancellationToken)
+    {
+        GrayMoon.App.Services.Features.FeatureFinalizationCoordinator.RefuseInsideTransaction(dbContext);
+        return finalizationCoordinator is null
             ? NoopScope.Instance
             : await finalizationCoordinator.AcquireProjectionAsync(workspaceFeatureContextId, cancellationToken);
+    }
 
     private sealed class NoopScope : IDisposable
     {

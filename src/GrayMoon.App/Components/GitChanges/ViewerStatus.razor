@@ -1,0 +1,22 @@
+@namespace GrayMoon.App.Components.GitChanges
+
+@if (State == ViewerState.Failed)
+{
+    <Callout Severity="MessageSeverity.Error" Title="@FailedTitle" Text="Reload the page to try again. The log has the reason." Class="m-2" />
+}
+else if (State == ViewerState.Loading)
+{
+    <div class="git-diff-viewer-loading text-muted" role="status">@LoadingText</div>
+}
+else if (IsDocumentMissing)
+{
+    <Callout Severity="MessageSeverity.Error" Title="@MissingTitle" Text="Select the file again. The log has the reason." Class="m-2" />
+}
+
+@code {
+    [Parameter, EditorRequired] public ViewerState State { get; set; }
+    [Parameter, EditorRequired] public bool IsDocumentMissing { get; set; }
+    [Parameter, EditorRequired] public string LoadingText { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string FailedTitle { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string MissingTitle { get; set; } = string.Empty;
+}

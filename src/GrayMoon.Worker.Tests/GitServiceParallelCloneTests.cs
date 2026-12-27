@@ -74,6 +74,6 @@ public sealed class GitServiceParallelCloneTests : IDisposable
             bool streamStderrAsStdout = false,
             bool mirrorFailureOutputAsStderr = false,
             TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-            => Task.FromResult(new CommandLineResult(0, string.Empty, string.Empty));
+            => RunAsync(fileName, string.Join(' ', arguments), workingDirectory, (string?)null, cancellationToken);
     }
 }

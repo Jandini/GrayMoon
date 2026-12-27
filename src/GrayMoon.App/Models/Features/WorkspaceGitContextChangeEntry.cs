@@ -32,4 +32,8 @@ public sealed class WorkspaceGitContextChangeEntry
     public bool IsTracked { get; set; }
     public bool IsConflicted { get; set; }
     public bool IsSubmodule { get; set; }
+
+    /// <summary>With <see cref="FileLength"/> the <see cref="GitFileStamp"/> of the file; both null when it is not known.</summary>
+    public long? FileWriteTicks { get; set; }
+    public long? FileLength { get; set; }
 }

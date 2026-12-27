@@ -1,42 +1,115 @@
 @page "/workspaces/{WorkspaceId:int}/changes"
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Components.Ai
+@using GrayMoon.App.Components.BranchActivity
 @using GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Components.Modals
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Components.Features
+@using GrayMoon.App.Services.BranchActivity
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
 
 <PageTitle>Changes - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page git-changes-page">
+<div class="container-fluid page-container grid-page git-changes-page @(IsMapExpanded ? "grid-page--expanded" : null)">
     <div class="grid-page-header">
         <GitChangesHeader View="_view"
                            HasChanges="@(ChangedRepositoryCount > 0)"
                            WorkspaceId="WorkspaceId"
                            WorkspaceName="@(_workspace?.Name)"
                            SelectedContextId="_selectedContextId"
-                           SelectedContextIdChanged="OnSelectedContextChangedAsync"
+                           SelectedContextIdChanged="ChooseContextAsync"
                            IsContextSwitchDisabled="@IsOwnPageJobRunning"
-                           FilterQuery="@_filterQuery"
-                           FilterQueryChanged="OnFilterChanged"
-                           IsFilterDisabled="@(_view == null)"
-                           OnRefresh="ManualRefreshAsync"
-                           OnPreviousChange="NavigatePreviousChangeAsync"
-                           OnNextChange="NavigateNextChangeAsync"
-                           IsChangeNavDisabled="@(!CanWalkChanges)"
-                           IsScanRunning="@(IsScanRunning && ChangedRepositoryCount > 0)"
+                           ShownView="_mode.View"
+                           UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
+                           UncommittedFiles="@_activityStatus?.UncommittedFiles"
+                           OnToggleActivity="ToggleModeAsync"
+                           Moment="_moment"
+                           MomentSummary="_momentSummary"
+                           OnWorkingChanges="ShowWorkingChangesAsync"
+                           FilterQuery="@SearchText"
+                           FilterQueryChanged="OnSearchTextChanged"
+                           OnFilterKeyDown="OnSearchKeyDownAsync"
+                           ActivityMatches="_activityMatches"
+                           FocusFilter="@(!_hasViewChanged)"
+                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null) || (IsActivityShown && _hasActivityFailed))"
+                           OnRefresh="RefreshAsync"
+                           OnPreviousChange="GoToPreviousChangeAsync"
+                           OnNextChange="GoToNextChangeAsync"
+                           IsNextDisabled="@(IsActivityShown ? !_activityFileSteps.CanNext : !_mode.IsHistorical && !CanWalkChanges)"
+                           IsPreviousDisabled="@(IsActivityShown ? !_activityFileSteps.CanPrevious : !_mode.IsHistorical && !CanWalkChanges)"
+                           IsScanRunning="@IsScanRunning"
+                           IsScanStatusShown="@(IsScanRunning && !IsEmptyBodyShown)"
                            ScanStatusText="@ScanStatus"
                            OnAbortScan="AbortScan" />
     </div>
 
     <div class="grid-page-body">
-    @if (_errorMessage != null)
+    <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" OnChanged="StateHasChanged" />
+    @if (_errorMessage != null && (!IsMapKept || _missingWorkspaceIdReported))
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
     }
-    @if (_view == null)
+    else if (_errorMessage != null || _hasActivityFailed)
+    {
+        <div class="gm-strips">
+            @if (_errorMessage != null)
+            {
+                <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
+            }
+            @if (_hasActivityFailed)
+            {
+                <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." Strip="true">
+                    <Actions><button type="button" id="@RetryActivityId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
+                </Callout>
+            }
+        </div>
+    }
+    @if (IsMapKept && !_hasActivityFailed && _modeContext is { } activityContext)
+    {
+        <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
+            @if (_activityStatus is { HasCheckFailed: true })
+            {
+                <div class="gm-strips">
+                    <Callout Severity="MessageSeverity.Error" Title="The histories could not be checked." Text="The map shows what was stored before. The log has the reason." Strip="true">
+                        <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="CheckHistoriesAsync">Try again</button></Actions>
+                    </Callout>
+                </div>
+            }
+            <BranchActivityView @ref="_activityView"
+                                WorkspaceId="activityContext.WorkspaceId"
+                                ContextId="activityContext.ContextId"
+                                IsShown="IsActivityShown"
+                                IsExpanded="IsMapExpanded"
+                                OnToggleExpanded="() => _isMapExpanded = !_isMapExpanded"
+                                SearchText="@_activitySearch"
+                                OnSearchChanged="OnActivityMatchesChanged"
+                                OnFileStepsChanged="OnActivityFileStepsChanged"
+                                OnSearchRequested="FocusSearchAsync"
+                                OnReviewRequested="ReviewMomentAsync" />
+        </div>
+    }
+    @if (_moment is { } moment)
+    {
+        <HistoricalChangesView @ref="_historicalView"
+                               Moment="moment"
+                               Comparison="_comparison"
+                               ComparisonChanged="ChangeComparison"
+                               SummaryChanged="OnMomentSummaryChanged"
+                               FilterQuery="@_historicalFilter"
+                               InitialFile="_momentFile"
+                               SelectedFileChanged="OnMomentFileChanged"
+                               InitialFileSha="@_momentFileSha"
+                               FileShaChanged="OnMomentFileShaChanged"
+                               InitialClosed="_momentClosed"
+                               ClosedChanged="OnMomentClosedChanged"
+                               IsNoLongerOnBranch="_isMomentGone"
+                               Newest="@NewestOf(moment)"
+                               OnReviewCommit="ReviewCommitAsync"
+                               OnBackToActivity="BackToActivityAsync" />
+    }
+    else if (_view == null || !IsWorkingShown)
     {
         @* Loading: the BackgroundJobOverlay (mounted in MainLayout) shows LoadingOverlay for the initial-load job. *@
     }
@@ -51,19 +124,27 @@
                 </div>
                 <div class="git-changes-empty__label">@(ScanStatus ?? "Refreshing repositories...")</div>
                 <button type="button"
-                        class="btn btn-outline-secondary btn-sm git-changes-empty__refresh"
+                        class="btn btn-outline-secondary btn-sm git-changes-empty__button"
                         @onclick="AbortScan">
                     Abort
                 </button>
             }
             else
             {
-                <div class="git-changes-empty__label">No changes</div>
-                <button type="button"
-                        class="btn btn-outline-secondary git-changes-empty__refresh"
-                        @onclick="ManualRefreshAsync">
-                    Refresh
-                </button>
+                @* While the folders are created or removed nobody knows whether there are changes; the note above says so. *@
+                @if (!IsShownContextPaused)
+                {
+                    <div class="git-changes-empty__label">No changes</div>
+                }
+                @if (HasCommitsToShow)
+                {
+                    <button type="button"
+                            class="btn btn-outline-secondary text-nowrap git-changes-empty__button"
+                            title="Show the commits in Branch Activity"
+                            @onclick="ShowCommitsAsync">
+                        Commits
+                    </button>
+                }
             }
         </div>
     }
@@ -249,7 +330,7 @@
                 }
                 else
                 {
-                    @if (_isDiffLoading)
+                    @if (IsDiffLoading)
                     {
                         <div class="git-changes-diff-placeholder text-muted">Loading diff…</div>
                     }
@@ -392,6 +473,7 @@
                             <div class="git-diff-markdown-loading text-muted">Loading document…</div>
                         }
                         <MarkdownDiffViewer @ref="_markdownViewerRef"
+                                            IsolateDiagrams="false"
                                             FileName="@System.IO.Path.GetFileName(MarkdownPreviewFilePath)"
                                             FilePath="@MarkdownPreviewFilePath"
                                             SideLabel="@MarkdownSideLabel"

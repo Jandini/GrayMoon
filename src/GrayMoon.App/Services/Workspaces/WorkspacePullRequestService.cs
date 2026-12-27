@@ -23,13 +23,23 @@ public enum PullRequestRefreshOutcome
     /// <summary>The repository cannot have a pull request (no branch checked out) and the row was cleared.</summary>
     Cleared,
 
-    /// <summary>The lookup threw. The persisted row is stale and the caller should treat the PR state as unknown.</summary>
+    /// <summary>
+    /// GitHub did not answer (an error status, a timeout, an unreadable body, a rate-limit pause) or could not be asked (no
+    /// connector or token, a clone URL that is not GitHub's). The persisted row is kept
+    /// as it was, so it may be out of date: the caller must treat the pull request state as unknown.
+    /// </summary>
     Failed,
 }
 
 /// <summary>Review-details phase result (<see cref="GitHubPullRequestMergeService.GetMergeReviewDetailsAsync"/>) plus the workspace's own persisted Git Changes projection (uncommitted changes / unpushed / incoming commits) - a GrayMoon-local, informational-only signal that never blocks the merge itself.</summary>
-/// <summary>Local-only git state for one repository - see <see cref="WorkspacePullRequestService.GetLocalGitStateAsync"/>.</summary>
-public readonly record struct LocalGitState(bool HasLocalWarning, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount);
+/// <summary>
+/// Local-only git state for one repository in one context - see <see cref="WorkspacePullRequestService.GetLocalGitStateAsync"/>.
+/// The default says that nothing is known, which is not the same as nothing to warn about.
+/// </summary>
+public readonly record struct LocalGitState(bool IsKnown, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount)
+{
+    public bool HasLocalWarning => UncommittedChangesCount > 0 || UnpushedCommitsCount > 0 || IncomingCommitsCount > 0;
+}
 
 public sealed record PullRequestMergeReviewDetails(
     int ApprovedCount,
@@ -40,10 +50,7 @@ public sealed record PullRequestMergeReviewDetails(
     ChecksSummary Checks,
     IReadOnlyList<MergeMethod> AllowedMergeMethods,
     MergeMethod? DefaultMergeMethod,
-    bool HasUncommittedChanges,
-    int UncommittedChangesCount,
-    int UnpushedCommitsCount,
-    int IncomingCommitsCount);
+    LocalGitState Local);
 
 /// <summary>Single service for PR persistence and refresh. Fetches via GitHub API and persists via WorkspacePullRequestRepository.</summary>
 public sealed class WorkspacePullRequestService(
@@ -69,15 +76,24 @@ public sealed class WorkspacePullRequestService(
     // background poll of the Repositories page does not use this window: it asks GitHub again only when the
     // row's PullRequestPollSchedule interval has passed (IsFresh).
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(3);
-    private readonly ConcurrentDictionary<(int RepoId, string Branch), (BranchPullRequests Result, DateTime FetchedAt)> _cache = new();
+    // The last answer per branch, with the context whose row it was stored in (null for the Workspace's own rows). A reused
+    // answer is never written: this service lives as long as a browser tab, so another scope (an MCP tool, a merge run, a
+    // sync) can have stored something newer since.
+    private readonly ConcurrentDictionary<(int RepoId, string Branch), (BranchPullRequests? Result, int? ContextId, DateTime FetchedAt)> _cache = new();
 
     private int MaxConcurrency => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
 
-    /// <summary>True when the last answer for a branch is still used instead of asking GitHub again.</summary>
-    private static bool IsFresh((BranchPullRequests Result, DateTime FetchedAt) cached, bool backgroundPoll)
+    /// <summary>
+    /// True when the last answer for a branch is still used instead of asking GitHub again. A failed lookup is remembered as
+    /// a null result, so the poll does not ask a GitHub that is down again on every tick. That holds for every context; an
+    /// answer holds only for the context it was stored in, because a reused one is not written to another context's row.
+    /// </summary>
+    private static bool IsFresh((BranchPullRequests? Result, int? ContextId, DateTime FetchedAt) cached, int? contextId, bool backgroundPoll)
     {
+        if (cached.Result is not null && cached.ContextId != contextId)
+            return false;
         var age = DateTime.UtcNow - cached.FetchedAt;
-        return backgroundPoll ? !PullRequestPollSchedule.IsDue(cached.Result, age) : age < CacheTtl;
+        return backgroundPoll ? !PullRequestPollSchedule.IsDue(cached.Result ?? BranchPullRequests.None, age) : age < CacheTtl;
     }
 
     /// <summary>Returns persisted PR state for the workspace keyed by RepositoryId. Used when building grid from cache.</summary>
@@ -101,6 +117,10 @@ public sealed class WorkspacePullRequestService(
     /// Returns the outcome per repository so callers can tell "there is no PR" apart from "we could not find out".
     /// With <paramref name="backgroundPoll"/> (the Repositories page timer) a repository is asked only when its
     /// <see cref="PullRequestPollSchedule"/> interval has passed since the last answer.
+    /// <paramref name="branchChanged"/> names the repositories that just moved to another branch: what is stored for them is
+    /// the other branch's pull request, so a lookup that failed does not keep it.
+    /// <paramref name="upstreamUnknown"/>, when supplied, receives the repositories (forks) whose outcome is not
+    /// <see cref="PullRequestRefreshOutcome.Failed"/> although their upstream did not answer: the stored upstream pull request is not confirmed.
     /// </summary>
     public async Task<IReadOnlyDictionary<int, PullRequestRefreshOutcome>> RefreshPullRequestsAsync(
         int workspaceId,
@@ -108,7 +128,9 @@ public sealed class WorkspacePullRequestService(
         bool force = false,
         CancellationToken cancellationToken = default,
         bool backgroundPoll = false,
-        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null)
+        IDictionary<int, string?>? mergedHeadShaByRepositoryId = null,
+        IReadOnlySet<int>? branchChanged = null,
+        ISet<int>? upstreamUnknown = null)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (repositoryIds.Count == 0) return outcomes;
@@ -141,14 +163,14 @@ public sealed class WorkspacePullRequestService(
         var fetchTasks = toRefresh.Select(async wr =>
         {
             await semaphore.WaitAsync(cancellationToken);
+            var branch = wr.BranchName!;
+            var cacheKey = (wr.RepositoryId, branch);
             try
             {
-                var branch = wr.BranchName!;
-                var cacheKey = (wr.RepositoryId, branch);
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, contextId: null, backgroundPoll))
                 {
                     logger.LogTrace("PR cache hit for repo {RepositoryId}, branch {Branch}", wr.RepositoryId, branch);
-                    return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.CacheHit);
+                    return (Wr: wr, Prs: BranchPullRequests.None, Outcome: cached.Result is null ? PullRequestRefreshOutcome.Failed : PullRequestRefreshOutcome.CacheHit);
                 }
 
                 // Skip the call entirely while the connector is paused for rate-limit backoff (shared across
@@ -166,11 +188,12 @@ public sealed class WorkspacePullRequestService(
                 // fall back so post-merge return-to-default still sees MergedAt and does not abort as "not safe".
                 var prs = await FindBranchPullRequestsAsync(
                     wr.Repository!, branch, wr.PullRequest?.PullRequestNumber, wr.PullRequest?.ParentPullRequestNumber, cancellationToken);
-                _cache[cacheKey] = (prs, DateTime.UtcNow);
+                _cache[cacheKey] = (prs, null, DateTime.UtcNow);
                 return (Wr: wr, Prs: prs, Outcome: PullRequestRefreshOutcome.Refreshed);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                _cache[cacheKey] = (null, null, DateTime.UtcNow);
                 logger.LogWarning(ex, "RefreshPullRequest failed. WorkspaceId={WorkspaceId}, RepositoryId={RepositoryId}", workspaceId, wr.RepositoryId);
                 return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.Failed);
             }
@@ -184,9 +207,14 @@ public sealed class WorkspacePullRequestService(
         foreach (var result in fetched)
         {
             outcomes[result.Wr.RepositoryId] = result.Outcome;
+            var moved = branchChanged?.Contains(result.Wr.RepositoryId) == true;
+            if (result.Outcome == PullRequestRefreshOutcome.Failed && moved)
+                mutations.Add((result.Wr.WorkspaceRepositoryId, BranchPullRequests.None));
             if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
             {
-                mutations.Add((result.Wr.WorkspaceRepositoryId, result.Prs));
+                mutations.Add((result.Wr.WorkspaceRepositoryId, moved ? result.Prs with { ParentUnknown = false } : result.Prs));
+                if (result.Prs.ParentUnknown)
+                    upstreamUnknown?.Add(result.Wr.RepositoryId);
                 // As for a Feature context: the commit the cloned repository's own merged pull request merged.
                 if (mergedHeadShaByRepositoryId != null
                     && result.Prs.Own?.IsMerged == true
@@ -239,6 +267,7 @@ public sealed class WorkspacePullRequestService(
     /// When <paramref name="mergedHeadShaByRepositoryId"/> is supplied, it receives the merged pull request's
     /// head commit for each repository whose refresh returned one (keyed by RepositoryId). That commit is the
     /// feature tip GitHub merged, including after a squash or rebase.
+    /// <paramref name="branchChanged"/>: as for <see cref="RefreshPullRequestsAsync"/>.
     /// </summary>
     public async Task<IReadOnlyDictionary<int, PullRequestRefreshOutcome>> RefreshContextPullRequestsAsync(
         int workspaceId,
@@ -247,7 +276,8 @@ public sealed class WorkspacePullRequestService(
         bool force = false,
         CancellationToken cancellationToken = default,
         IDictionary<int, string?>? mergedHeadShaByRepositoryId = null,
-        bool backgroundPoll = false)
+        bool backgroundPoll = false,
+        IReadOnlySet<int>? branchChanged = null)
     {
         var outcomes = new Dictionary<int, PullRequestRefreshOutcome>();
         if (branchByRepositoryId.Count == 0) return outcomes;
@@ -278,12 +308,12 @@ public sealed class WorkspacePullRequestService(
         var fetchTasks = toRefresh.Select(async wr =>
         {
             await semaphore.WaitAsync(cancellationToken);
+            var branch = branchByRepositoryId[wr.RepositoryId]!;
+            var cacheKey = (wr.RepositoryId, branch);
             try
             {
-                var branch = branchByRepositoryId[wr.RepositoryId]!;
-                var cacheKey = (wr.RepositoryId, branch);
-                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, backgroundPoll))
-                    return (Wr: wr, Prs: cached.Result, Outcome: PullRequestRefreshOutcome.CacheHit);
+                if (!force && _cache.TryGetValue(cacheKey, out var cached) && IsFresh(cached, contextId, backgroundPoll))
+                    return (Wr: wr, Prs: cached.Result ?? BranchPullRequests.None, Outcome: cached.Result is null ? PullRequestRefreshOutcome.Failed : PullRequestRefreshOutcome.CacheHit);
 
                 var connectorName = wr.Repository!.Connector?.ConnectorName;
                 if (!string.IsNullOrWhiteSpace(connectorName) && rateLimitTracker.GetPausedUntil(connectorName) is { } pausedUntil)
@@ -293,11 +323,12 @@ public sealed class WorkspacePullRequestService(
                 }
 
                 var prs = await FindBranchPullRequestsAsync(wr.Repository!, branch, null, null, cancellationToken);
-                _cache[cacheKey] = (prs, DateTime.UtcNow);
+                _cache[cacheKey] = (prs, contextId, DateTime.UtcNow);
                 return (Wr: wr, Prs: prs, Outcome: PullRequestRefreshOutcome.Refreshed);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                _cache[cacheKey] = (null, contextId, DateTime.UtcNow);
                 logger.LogWarning(ex, "RefreshContextPullRequest failed. WorkspaceId={WorkspaceId}, ContextId={ContextId}, RepositoryId={RepositoryId}", workspaceId, contextId, wr.RepositoryId);
                 return (Wr: wr, Prs: BranchPullRequests.None, Outcome: PullRequestRefreshOutcome.Failed);
             }
@@ -311,12 +342,14 @@ public sealed class WorkspacePullRequestService(
         foreach (var result in fetched)
         {
             outcomes[result.Wr.RepositoryId] = result.Outcome;
-            // Cache hits still persist into this context's own projection (unlike the special
-            // Workspace RefreshPullRequestsAsync above): a cache warmed by one context must still be
-            // written into a different context's row the first time that context asks for it.
+            var moved = branchChanged?.Contains(result.Wr.RepositoryId) == true;
+            if (result.Outcome == PullRequestRefreshOutcome.Failed && moved)
+                mutations.Add((result.Wr.WorkspaceRepositoryId, BranchPullRequests.None));
+            // A reused answer is not written: the row was stored with it, or holds something newer (a pull request opened since).
+            if (result.Outcome == PullRequestRefreshOutcome.Refreshed)
+                mutations.Add((result.Wr.WorkspaceRepositoryId, moved ? result.Prs with { ParentUnknown = false } : result.Prs));
             if (result.Outcome is PullRequestRefreshOutcome.Refreshed or PullRequestRefreshOutcome.CacheHit)
             {
-                mutations.Add((result.Wr.WorkspaceRepositoryId, result.Prs));
                 // The merged head commit comes from the pull request GrayMoon can act on: the cloned repository's own one.
                 if (mergedHeadShaByRepositoryId != null
                     && result.Prs.Own?.IsMerged == true
@@ -333,8 +366,9 @@ public sealed class WorkspacePullRequestService(
 
     /// <summary>
     /// Looks up the pull request for <paramref name="branch"/> in the cloned repository and, for a fork with a known parent, in the parent
-    /// (upstream) repository, concurrently. A provider lookup that fails yields null for that side, never an exception, so one repository
-    /// being unreadable (for example a private upstream) cannot hide the other's pull request.
+    /// (upstream) repository, concurrently. Throws when the cloned repository's own lookup failed: every decision (merged, removable, needs a pull request)
+    /// is made on that one. An upstream that did not answer (for example a private one) cannot hide the own pull request: it comes
+    /// back as <see cref="BranchPullRequests.ParentUnknown"/>, which keeps the stored upstream pull request.
     /// <paramref name="persistedOwnNumber"/> / <paramref name="persistedParentNumber"/> enable the by-number fallback used after a merge
     /// deleted the head branch (the list-by-head lookup is then empty although GET by number still returns the merged pull request).
     /// </summary>
@@ -346,16 +380,30 @@ public sealed class WorkspacePullRequestService(
         CancellationToken cancellationToken)
     {
         if (repository.Connector is not { } connector)
-            return BranchPullRequests.None;
+            throw new InvalidOperationException("The repository has no connector, so its pull requests cannot be looked up.");
 
         var provider = gitProviderResolver.Get(connector.ConnectorType);
         var ownTask = FindOneAsync(repository.CloneUrl, persistedOwnNumber);
         var parentTask = repository.IsFork && !string.IsNullOrWhiteSpace(repository.ParentCloneUrl)
-            ? FindOneAsync(repository.ParentCloneUrl, persistedParentNumber)
-            : Task.FromResult<PullRequestInfo?>(null);
+            ? FindParentAsync(repository.ParentCloneUrl)
+            : Task.FromResult<(PullRequestInfo?, bool)>((null, false));
 
         await Task.WhenAll(ownTask, parentTask);
-        return new BranchPullRequests(await ownTask, await parentTask);
+        var (parent, parentUnknown) = await parentTask;
+        return new BranchPullRequests(await ownTask, parent) { ParentUnknown = parentUnknown };
+
+        async Task<(PullRequestInfo? Pr, bool Unknown)> FindParentAsync(string parentCloneUrl)
+        {
+            try
+            {
+                return (await FindOneAsync(parentCloneUrl, persistedParentNumber), false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "The upstream pull request lookup failed; the stored one is kept. RepositoryId={RepositoryId}", repository.RepositoryId);
+                return (null, true);
+            }
+        }
 
         async Task<PullRequestInfo?> FindOneAsync(string targetCloneUrl, int? persistedNumber)
         {
@@ -411,40 +459,35 @@ public sealed class WorkspacePullRequestService(
     }
 
     /// <summary>Fetches a fresh, on-demand mergeability snapshot (PR, reviews, checks, repo merge settings) for the merge confirmation dialog's periodic silent refresh (no spinner to split around, so one combined call is simplest). Always hits GitHub live (ETag-conditional) - never served from the polled PR cache. Also folds in the workspace's own persisted Git Changes projection (uncommitted changes / unpushed commits), a GrayMoon-local, informational-only signal that never blocks the merge itself.</summary>
-    public async Task<PullRequestMergeDetails?> GetMergeDetailsAsync(int workspaceId, int repositoryId, int prNumber, CancellationToken cancellationToken = default)
+    public async Task<PullRequestMergeDetails?> GetMergeDetailsAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int prNumber, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded?.Link.Repository == null)
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        if (link?.Repository == null)
             return null;
 
-        var link = loaded.Value.Link;
-        var (hasUncommitted, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(link, loaded.Value.UncommittedChangesCount);
-
-        return await gitHubPullRequestMergeService.GetMergeDetailsAsync(
+        var local = await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken);
+        var details = await gitHubPullRequestMergeService.GetMergeDetailsAsync(
             link.Repository,
             link.Repository.Connector,
             prNumber,
-            hasUncommittedChanges: hasUncommitted,
-            uncommittedChangesCount: uncommittedCount,
-            unpushedCommitsCount: unpushedCount,
-            incomingCommitsCount: incomingCount,
+            hasUncommittedChanges: local.UncommittedChangesCount > 0,
+            uncommittedChangesCount: local.UncommittedChangesCount,
+            unpushedCommitsCount: local.UnpushedCommitsCount,
+            incomingCommitsCount: local.IncomingCommitsCount,
             cancellationToken: cancellationToken);
+        return details is null ? null : details with { IsLocalStateKnown = local.IsKnown };
     }
 
     /// <summary>
-    /// Local-only git state (uncommitted changes / unpushed / incoming commits) for one repository - reads the
-    /// already-persisted Git Changes projection, no GitHub call. Used by the bulk-merge row list alongside
+    /// Local-only git state (uncommitted changes / unpushed / incoming commits) of one repository in the checkout of
+    /// <paramref name="contextId"/> - reads the already-persisted Git Changes projection, no GitHub call. Used by the bulk-merge row list alongside
     /// <see cref="GetMergeSnapshotAsync"/> so a row never shows "ready to merge" green while the local clone still
     /// has uncommitted work, without paying for the heavier per-PR review-details GitHub round trip.
     /// </summary>
-    public async Task<LocalGitState> GetLocalGitStateAsync(int workspaceId, int repositoryId, CancellationToken cancellationToken = default)
+    public async Task<LocalGitState> GetLocalGitStateAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded == null)
-            return default;
-
-        var (hasWarning, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(loaded.Value.Link, loaded.Value.UncommittedChangesCount);
-        return new LocalGitState(hasWarning, uncommittedCount, unpushedCount, incomingCount);
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        return link is null ? default : await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken);
     }
 
     /// <summary>
@@ -463,21 +506,18 @@ public sealed class WorkspacePullRequestService(
 
     /// <summary>
     /// Background phase for opening the merge dialog: reviews/checks/allowed-methods (all now ETag-conditional),
-    /// plus the workspace's own persisted local git state for the local-state row. Runs after
+    /// plus the persisted local git state of <paramref name="contextId"/> for the local-state row. Runs after
     /// <see cref="GetMergeSnapshotAsync"/> has already let the dialog render its title/branches/conflicts.
     /// </summary>
-    public async Task<PullRequestMergeReviewDetails?> GetMergeReviewDetailsAsync(int workspaceId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
+    public async Task<PullRequestMergeReviewDetails?> GetMergeReviewDetailsAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded?.Link.Repository == null)
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        if (link?.Repository == null)
             return null;
 
-        var link = loaded.Value.Link;
         var review = await gitHubPullRequestMergeService.GetMergeReviewDetailsAsync(link.Repository, link.Repository.Connector, prNumber, headSha, cancellationToken);
         if (review == null)
             return null;
-
-        var (hasUncommitted, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(link, loaded.Value.UncommittedChangesCount);
 
         return new PullRequestMergeReviewDetails(
             review.ApprovedCount,
@@ -488,40 +528,47 @@ public sealed class WorkspacePullRequestService(
             review.Checks,
             review.AllowedMergeMethods,
             review.DefaultMergeMethod,
-            hasUncommitted,
-            uncommittedCount,
-            unpushedCount,
-            incomingCount);
+            await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken));
     }
 
-    private static (bool HasUncommittedChanges, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount) ComputeLocalGitState(
-        WorkspaceRepositoryLink link, int uncommittedChangesCount)
+    /// <summary>What GitHub says of a pull request's reviews and checks, for a caller that no checkout concerns.</summary>
+    public async Task<PullRequestMergeReviewData?> GetMergeReviewAsync(int workspaceId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
     {
-        var unpushedCommitsCount = link.OutgoingCommits ?? 0;
-        var incomingCommitsCount = link.BranchHasUpstream == false ? 0 : link.IncomingCommits ?? 0;
-        return (uncommittedChangesCount > 0, uncommittedChangesCount, unpushedCommitsCount, incomingCommitsCount);
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        return link?.Repository == null
+            ? null
+            : await gitHubPullRequestMergeService.GetMergeReviewDetailsAsync(link.Repository, link.Repository.Connector, prNumber, headSha, cancellationToken);
     }
 
     /// <summary>
-    /// Loads the link (with repository and connector) plus its uncommitted count. The merge dialog describes the
-    /// Workspace checkout, so the count comes from the special Workspace context's Git Changes status row
+    /// The state of the checkout of one context. The link describes the main checkout only; a Feature has its commits in
+    /// its own row, and without that row nothing is known. The uncommitted count is the Git Changes status of the context
     /// (staged + changed), the same projection the Changes page reads. No status row means nothing was scanned: 0.
     /// </summary>
-    private async Task<(WorkspaceRepositoryLink Link, int UncommittedChangesCount)?> GetLinkWithUncommittedCountAsync(
-        int workspaceId, int repositoryId, CancellationToken cancellationToken)
+    private async Task<LocalGitState> ReadLocalGitStateAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, WorkspaceRepositoryLink link, CancellationToken cancellationToken)
     {
-        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
-        if (link == null)
-            return null;
-
-        var contextId = await featureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        var specialContextId = await featureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (outgoing, incoming, hasUpstream) = (link.OutgoingCommits, link.IncomingCommits, link.BranchHasUpstream);
+        if (contextId != specialContextId)
+        {
+            var state = await dbContext.WorkspaceRepositoryContextStates
+                .AsNoTracking()
+                .Where(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
+                .Select(s => new { s.OutgoingCommits, s.IncomingCommits, s.BranchHasUpstream })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (state is null)
+                return default;
+            (outgoing, incoming, hasUpstream) = (state.OutgoingCommits, state.IncomingCommits, state.BranchHasUpstream);
+        }
+
         var uncommitted = await dbContext.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
             .Select(s => s.StagedCount + s.ChangedCount)
             .FirstOrDefaultAsync(cancellationToken);
-        return (link, uncommitted);
+        return new LocalGitState(IsKnown: true, uncommitted, outgoing ?? 0, hasUpstream == false ? 0 : incoming ?? 0);
     }
 
     /// <summary>Updates only the pull request title on GitHub. Leaves body, state, and base branch unchanged.</summary>

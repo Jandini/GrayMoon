@@ -152,22 +152,39 @@ public sealed class ProjectSnapshotReconciliationTests
         Assert.Contains(batch, s => s.Contains('>'));
     }
 
-    [Fact]
-    public async Task Joins_a_transaction_the_caller_already_opened()
+    /// <summary>
+    /// The projection gate comes before the write lease. A caller that already holds a transaction would wait for the
+    /// gate while the gate's holder waits for the lease, so it is refused before it waits.
+    /// </summary>
+    [Theory]
+    [InlineData("reconcile")]
+    [InlineData("merge projects")]
+    [InlineData("merge dependencies")]
+    [InlineData("generated packages")]
+    public async Task Refuses_the_projection_gate_inside_a_transaction_of_the_caller(string writer)
     {
         await using var ctx = await GeneratedPackageTestContext.CreateAsync();
         await using var scope = ctx.CreateScope();
         var repo = ctx.Repo(scope);
         var db = ctx.Db(scope);
 
-        await using (var outer = await db.Database.BeginTransactionAsync())
+        await using (await db.Database.BeginTransactionAsync())
         {
-            await repo.ReconcileProjectSnapshotAsync(ctx.WorkspaceId, ctx.SpecialContextId,
-                [ProjectScanOutcome.Scanned(ctx.ProducerRepositoryId, [Lib()])], mergeEdges: true, persistDependencyLevel: true);
-            await outer.RollbackAsync();
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => writer switch
+            {
+                "reconcile" => repo.ReconcileProjectSnapshotAsync(ctx.WorkspaceId, ctx.SpecialContextId,
+                    [ProjectScanOutcome.Scanned(ctx.ProducerRepositoryId, [Lib()])], mergeEdges: true, persistDependencyLevel: true),
+                "merge projects" => repo.MergeWorkspaceProjectsBatchAsync(ctx.WorkspaceId,
+                    [(ctx.ProducerRepositoryId, [Lib()])], ctx.SpecialContextId),
+                "merge dependencies" => repo.MergeWorkspaceProjectDependenciesAsync(ctx.WorkspaceId,
+                    [(ctx.ProducerRepositoryId, [Lib()])], ctx.SpecialContextId),
+                "generated packages" => repo.SyncGeneratedPackageDependenciesAsync(ctx.WorkspaceId, []),
+                _ => throw new ArgumentOutOfRangeException(nameof(writer), writer, null),
+            });
+            Assert.Contains("transaction", refused.Message, StringComparison.Ordinal);
+            Assert.Contains("projection gate", refused.Message, StringComparison.Ordinal);
         }
 
-        db.ChangeTracker.Clear();
         Assert.Equal(0, await db.WorkspaceProjects.CountAsync(p => p.RepositoryId == ctx.ProducerRepositoryId));
     }
 }

@@ -12,6 +12,8 @@ internal static class RemoveFeatureQuickDialog
     internal const string SafetyText =
         "A folder with uncommitted changes, a lock or an unfinished merge is kept and listed in the result. Nothing is discarded.";
 
+    internal const string IgnoredFilesNote = UncommittedChanges.IgnoredFilesNote;
+
     internal const string BranchNote =
         "Without a review, a branch is deleted only when its commits are merged. Other branches are kept and listed in the result.";
 

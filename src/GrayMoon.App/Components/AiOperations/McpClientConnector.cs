@@ -32,8 +32,11 @@ public sealed class McpClientConnector(IMcpDesktop desktop, McpGrantStore grants
         var newToken = !current.HasToken;
         if (newToken)
         {
-            // A replaced token keeps what the client was allowed to do.
-            var (grant, token) = await grants.CreateAsync(client.Id, current.Connection.Grant?.Capabilities ?? McpCapabilities.Default, cancellationToken);
+            // A replaced token keeps what the client was allowed to do, and what it may ask for.
+            var replaced = current.Connection.Grant;
+            var preset = McpCapabilityPresets.Recommended;
+            var (grant, token) = await grants.CreateAsync(
+                client.Id, replaced?.Capabilities ?? preset.Capabilities, cancellationToken, replaced is null ? preset.MaxCapabilities : replaced.MaxCapabilities);
             if (await desktop.SetAsync(client.TokenVariable, token) is { } tokenError)
             {
                 // The client can never read this token, so the grant is of no use.

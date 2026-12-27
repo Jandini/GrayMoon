@@ -61,8 +61,8 @@ public enum BulkMergeRowStatus
 
 /// <summary>
 /// One row in <see cref="BulkMergePullRequestsModal"/>. A mutable class, not a record, because rows are
-/// updated live as the batch runs (snapshot load, then merge/sync progress) - per CLAUDE.md's exception for
-/// modal state that mutates mid-display. Mutated only from the page's SafeInvoke/InvokeAsync callbacks.
+/// updated live as the batch runs (snapshot load, then merge/sync progress) - per the exception for
+/// modal state that mutates mid-display (AGENTS.md "Coding conventions"). Mutated only from the page's SafeInvoke/InvokeAsync callbacks.
 /// </summary>
 public sealed class BulkMergePrRow
 {
@@ -76,6 +76,8 @@ public sealed class BulkMergePrRow
     public string? MergeableState { get; set; }
     /// <summary>Local-clone git state - uncommitted changes / unpushed / incoming commits. GrayMoon-local and informational only (GitHub's own mergeability is unaffected), but must still be surfaced so a row never reads "ready to merge" while the local working copy is out of sync.</summary>
     public bool HasLocalWarning { get; set; }
+    /// <summary>True when the local state was asked for and could not be read. The counts say nothing then.</summary>
+    public bool IsLocalStateUnknown { get; set; }
     public int UncommittedChangesCount { get; set; }
     public int UnpushedCommitsCount { get; set; }
     public int IncomingCommitsCount { get; set; }

@@ -12,7 +12,7 @@ public sealed partial class WorkspaceGitChanges
     /// folder or an active text filter never changes what gets copied.</summary>
     private async Task CopyPathAsync(GitChangesTreeRow row)
     {
-        if (_workspace == null || _selectedContextId is null)
+        if (_workspace == null || _treeContextId is not { } contextId)
         {
             return;
         }
@@ -22,7 +22,7 @@ public sealed partial class WorkspaceGitChanges
         string? workspaceRepositoryName;
         try
         {
-            var workerArgs = await PathResolver.GetWorkerArgsAsync(_selectedContextId.Value);
+            var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId);
             root = workerArgs.WorkspaceRoot;
             folderName = workerArgs.WorkspaceFolderName;
             workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
@@ -49,7 +49,7 @@ public sealed partial class WorkspaceGitChanges
         List<(string RepositoryName, string Path)> entries;
         try
         {
-            entries = await GetContainedFileEntriesAsync(row);
+            entries = await GetContainedFileEntriesAsync(row, contextId);
         }
         catch (Exception ex)
         {
@@ -86,11 +86,11 @@ public sealed partial class WorkspaceGitChanges
     /// Full-mode: reads the in-circuit view. Summary mode: the circuit holds no entries, so the paths come from
     /// Layer B (SQLite) for the row's section/repository/folder prefix and are discarded after copying.
     /// </summary>
-    private async Task<List<(string RepositoryName, string Path)>> GetContainedFileEntriesAsync(GitChangesTreeRow row)
+    private async Task<List<(string RepositoryName, string Path)>> GetContainedFileEntriesAsync(GitChangesTreeRow row, WorkspaceFeatureContextId contextId)
     {
         if (_hydrationMode != GitChangesHydrationMode.Summary
             || _view == null
-            || _selectedContextId is not WorkspaceFeatureContextId ctxId)
+            || _treeContextId != contextId)
         {
             return GetContainedFileEntries(row);
         }
@@ -111,7 +111,7 @@ public sealed partial class WorkspaceGitChanges
                 continue;
 
             var paths = await ReadService.GetEntryPathsAsync(
-                WorkspaceId, ctxId, repo.WorkspaceRepositoryId, row.IsStagedSection, prefix, CancellationToken.None);
+                WorkspaceId, contextId, repo.WorkspaceRepositoryId, row.IsStagedSection, prefix, CancellationToken.None);
             foreach (var path in paths)
                 result.Add((repo.RepositoryName, path));
         }

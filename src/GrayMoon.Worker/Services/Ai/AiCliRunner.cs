@@ -329,7 +329,7 @@ public static partial class AiCliErrors
     [GeneratedRegex(@"(?i)(not logged in|log ?in|logged out|unauthori[sz]ed|authenticat|\b401\b|invalid api key|api key|credential|session expired|token expired)", RegexOptions.CultureInvariant)]
     private static partial Regex AuthPattern();
 
-    [GeneratedRegex(@"(?i)model.{0,80}(not found|invalid|unknown|not available|unsupported|not supported|does not exist|may not exist|no access|unrecognized)|unrecognized_model", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)model.{0,80}(not found|invalid|unknown|not available|unsupported|not supported|does not exist|may not exist|no access|unrecognized)|unrecognized_model|cannot use this model", RegexOptions.CultureInvariant)]
     private static partial Regex ModelPattern();
 
     [GeneratedRegex(@"(?i)(unknown option|unexpected argument|unrecognized (option|argument)|invalid value for|unknown feature|unknown command)", RegexOptions.CultureInvariant)]

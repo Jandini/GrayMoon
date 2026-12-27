@@ -87,7 +87,11 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        builder.Services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        builder.Services.AddSingleton<GrayMoon.App.Services.Operations.RemovedContextApprovals>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Jobs.OperationCoordinator>();
+        // The MCP core announces requests to GrayMoon.Desktop through its hub.
+        builder.Services.AddSignalR();
         builder.Services.AddGrayMoonMcpCore();
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
         // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
@@ -210,6 +214,8 @@ internal sealed class McpTestServer : IAsyncDisposable
 /// <summary>Reads a hand-built tool result: the status line and the JSON payload after it.</summary>
 internal static class McpResultReader
 {
+    public static string Text(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+
     public static (string Status, JsonElement Payload) Read(CallToolResult result)
     {
         var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
@@ -266,19 +272,36 @@ internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.I
 
     public Func<int, IReadOnlyCollection<int>?, Task>? OnScan { get; set; }
 
-    public Task ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
+    /// <summary>The repositories whose status cannot be read, with the Worker's error code.</summary>
+    public Dictionary<int, string> Unreadable { get; } = [];
+
+    public GrayMoon.App.Services.GitChanges.GitChangesScanOutcome Outcome { get; set; } =
+        GrayMoon.App.Services.GitChanges.GitChangesScanOutcome.Scanned;
+
+    public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
         Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null, bool includeLineStats = false,
         int? repositoryId = null, bool persistImmediately = false) =>
-        RunAsync(contextId, repositoryId is { } id ? [id] : null);
+        RunAsync(contextId, repositoryId is { } id ? [id] : null, onProgress);
 
-    public Task ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
-        CancellationToken cancellationToken, bool persistImmediately = false) =>
-        RunAsync(contextId, repositoryIds);
+    public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
+        CancellationToken cancellationToken, bool persistImmediately = false,
+        Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null) =>
+        RunAsync(contextId, repositoryIds, onProgress);
 
-    private Task RunAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds)
+    private async Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> RunAsync(
+        WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds,
+        Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress)
     {
         lock (Scans)
             Scans.Add((contextId.Value, repositoryIds));
-        return OnScan?.Invoke(contextId.Value, repositoryIds) ?? Task.CompletedTask;
+        if (OnScan is { } onScan)
+            await onScan(contextId.Value, repositoryIds);
+        foreach (var (id, errorCode) in Unreadable)
+        {
+            if (repositoryIds?.Contains(id) != false)
+                onProgress?.Invoke(new($"repo {id}", Success: false, Completed: 1, Total: 1) { RepositoryId = id, ErrorCode = errorCode });
+        }
+
+        return Outcome;
     }
 }

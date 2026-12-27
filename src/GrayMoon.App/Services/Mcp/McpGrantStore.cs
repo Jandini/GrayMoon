@@ -5,12 +5,35 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>The identity of an authenticated MCP request. Resolved from the database on every request.</summary>
-public sealed record McpCaller(int GrantId, string ClientId, McpCapabilities Capabilities)
+/// <param name="Capabilities">The base: what the client may do everywhere, without asking.</param>
+/// <param name="MaxCapabilities">What a person may add for one Feature at a time, as they chose it; null when they chose nothing. A value the base already includes adds nothing: see <see cref="Extras"/>.</param>
+public sealed record McpCaller(int GrantId, string ClientId, McpCapabilities Capabilities, McpCapabilities? MaxCapabilities = null)
 {
+    /// <summary>The only capabilities a ceiling can add. Never Destructive: a merge has its own approval.</summary>
+    public const McpCapabilities Elevatable = McpCapabilities.Commit | McpCapabilities.RemotePush;
+
+    /// <summary>The base and what a person may add to it. It allows nothing by itself: see <see cref="McpEffectiveAccess"/>.</summary>
+    public McpCapabilities Ceiling => InFeature | ((MaxCapabilities ?? McpCapabilities.None) & Elevatable);
+
+    /// <summary>What the client may do inside a Feature without asking: the base, and Commit when it may commit in Features.</summary>
+    public McpCapabilities InFeature =>
+        (Capabilities & McpCapabilities.CommitInFeatures) != 0 ? Capabilities | McpCapabilities.Commit : Capabilities;
+
+    /// <summary>What the ceiling adds to what the client may do in a Feature anyway. Asking is possible only there.</summary>
+    public McpCapabilities Extras => Ceiling & ~InFeature;
+
+    /// <summary>What the client may do is not the same in every context, so <see cref="McpEffectiveAccess"/> has to be asked for one.</summary>
+    public bool DependsOnContext => Ceiling != Capabilities;
+
+    /// <summary>A person allowed this client to ask for more in one Feature at a time.</summary>
+    public bool IsOptedIn => Extras != McpCapabilities.None;
+
+    /// <summary>True when the base has <paramref name="capability"/>. For a commit or push ask <see cref="McpEffectiveAccess"/>.</summary>
     public bool Has(McpCapabilities capability) => (Capabilities & capability) == capability;
 }
 
 /// <summary>A grant as the UI lists it. Never carries the token or its hash.</summary>
+/// <param name="Name">The client's display name (<see cref="McpClients.NameOf"/>), whatever name is stored.</param>
 public sealed record McpGrantSummary(
     int GrantId,
     string ClientId,
@@ -20,58 +43,109 @@ public sealed record McpGrantSummary(
     DateTime? RevokedAt,
     DateTime? LastSeenAt,
     string? LastClientName,
-    string? LastClientVersion);
+    string? LastClientVersion,
+    McpCapabilities? MaxCapabilities = null);
+
+/// <summary>What changing a grant's permissions or ceiling did. Reads as <paramref name="Changed"/> where only that matters.</summary>
+/// <param name="Changed">False, and nothing changed, when the grant is not active.</param>
+/// <param name="RevokedAuthorizations">How many pending or approved work authorizations ended with the change.</param>
+public readonly record struct McpAccessChange(bool Changed, int RevokedAuthorizations)
+{
+    public static implicit operator bool(McpAccessChange change) => change.Changed;
+}
 
 /// <summary>
 /// Creates, authenticates and revokes MCP grants. One active grant per client on this machine: creating a grant for
 /// a client revokes the client's previous one (Regenerate). Factory contexts only, since requests run concurrently.
 /// </summary>
-public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFactory, TimeProvider timeProvider)
+/// <param name="authorizations">Told when a revoked or narrowed grant takes work authorizations with it, so the Agents page re-reads.</param>
+public sealed class McpGrantStore(
+    IDbContextFactory<AppDbContext> dbContextFactory, TimeProvider timeProvider, Operations.WorkAuthorizationStore? authorizations = null)
 {
     private static readonly TimeSpan SeenWriteInterval = TimeSpan.FromMinutes(1);
 
-    /// <summary>Makes a new grant for <paramref name="clientId"/> and returns it with its token, which is not stored.</summary>
+    /// <summary>
+    /// Makes a new grant for <paramref name="clientId"/> and returns it with its token, which is not stored. The work
+    /// authorizations of the grant it replaces are revoked with it. <paramref name="maxCapabilities"/> is the ceiling, as
+    /// in <see cref="SetAccessAsync"/>.
+    /// </summary>
     public async Task<(McpGrantSummary Grant, string Token)> CreateAsync(
-        string clientId, McpCapabilities capabilities, CancellationToken cancellationToken = default)
+        string clientId, McpCapabilities capabilities, CancellationToken cancellationToken = default, McpCapabilities? maxCapabilities = null)
     {
         var client = McpClients.Find(clientId) ?? throw new ArgumentException($"Unknown MCP client '{clientId}'.", nameof(clientId));
         if ((capabilities & McpCapabilities.Read) == 0)
             throw new ArgumentException("A grant always includes Read.", nameof(capabilities));
 
+        var max = NormalizeCeiling(maxCapabilities, nameof(maxCapabilities));
         var token = McpToken.Create();
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var replaced = await db.McpGrants
+            .Where(g => g.ClientId == client.Id && g.RevokedAt == null)
+            .Select(g => g.McpGrantId)
+            .ToListAsync(cancellationToken);
         await db.McpGrants
             .Where(g => g.ClientId == client.Id && g.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.RevokedAt, now), cancellationToken);
+        var revoked = 0;
+        foreach (var grantId in replaced)
+            revoked += await Operations.WorkAuthorizationStore.RevokeRowsOfGrantAsync(db, grantId, now, cancellationToken);
         var row = new McpGrant
         {
             ClientId = client.Id,
-            Name = $"{client.DisplayName} on this computer",
+            Name = client.DisplayName,
             TokenHash = McpToken.Hash(token),
             Capabilities = (int)capabilities,
+            MaxCapabilities = (int?)max,
             CreatedAt = now,
         };
         db.McpGrants.Add(row);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        if (revoked > 0)
+            authorizations?.NotifyChanged();
         return (ToSummary(row), token);
     }
 
     /// <summary>
-    /// Changes what an active grant may do, keeping its token. Takes effect on the client's next call; a client that
-    /// cached the tool list sees new tools after it restarts.
+    /// Changes what an active grant may do and what it may ask for, keeping its token: the base, and what a person may add
+    /// for one Feature at a time (Commit, or RemotePush, which includes Commit; null for nothing). Takes effect on the
+    /// client's next call; a client that cached the tool list sees new tools after it restarts. A pending or approved work
+    /// authorization that is above the new ceiling, or adds nothing to the new base, is revoked in the same transaction;
+    /// raising the ceiling again never brings it back.
     /// </summary>
-    public async Task<bool> SetCapabilitiesAsync(int grantId, McpCapabilities capabilities, CancellationToken cancellationToken = default)
+    public async Task<McpAccessChange> SetAccessAsync(
+        int grantId, McpCapabilities capabilities, McpCapabilities? maxCapabilities, CancellationToken cancellationToken = default)
     {
         if ((capabilities & McpCapabilities.Read) == 0)
             throw new ArgumentException("A grant always includes Read.", nameof(capabilities));
 
+        var max = (int?)NormalizeCeiling(maxCapabilities, nameof(maxCapabilities));
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await db.McpGrants
-            .Where(g => g.McpGrantId == grantId && g.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(g => g.Capabilities, (int)capabilities), cancellationToken) == 1;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await db.McpGrants.Where(g => g.McpGrantId == grantId && g.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(g => g.Capabilities, (int)capabilities)
+                    .SetProperty(g => g.MaxCapabilities, max), cancellationToken) != 1)
+            return default;
+
+        var row = await db.McpGrants.AsNoTracking().SingleAsync(g => g.McpGrantId == grantId, cancellationToken);
+        var grant = new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities, (McpCapabilities?)row.MaxCapabilities);
+        var revoked = await Operations.WorkAuthorizationStore.RevokeRowsOfGrantAsync(db, grantId, timeProvider.GetUtcNow().UtcDateTime, cancellationToken, grant);
+        await transaction.CommitAsync(cancellationToken);
+        if (revoked > 0)
+            authorizations?.NotifyChanged();
+        return new McpAccessChange(true, revoked);
+    }
+
+    private static McpCapabilities? NormalizeCeiling(McpCapabilities? max, string parameter)
+    {
+        if (max is null or McpCapabilities.None)
+            return null;
+        if ((max & ~McpCaller.Elevatable) != McpCapabilities.None)
+            throw new ArgumentException("Only Commit and RemotePush can be allowed for one Feature at a time.", parameter);
+        return (max & McpCapabilities.RemotePush) != 0 ? McpCaller.Elevatable : max;
     }
 
     /// <summary>The caller for a presented token, or null when no active grant matches.</summary>
@@ -81,11 +155,11 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var row = await db.McpGrants.AsNoTracking()
             .Where(g => g.TokenHash == hash)
-            .Select(g => new { g.McpGrantId, g.ClientId, g.TokenHash, g.Capabilities, g.RevokedAt })
+            .Select(g => new { g.McpGrantId, g.ClientId, g.TokenHash, g.Capabilities, g.MaxCapabilities, g.RevokedAt })
             .FirstOrDefaultAsync(cancellationToken);
         if (row is null || row.RevokedAt is not null || !McpToken.HashesEqual(row.TokenHash, hash) || McpClients.Find(row.ClientId) is null)
             return null;
-        return new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
+        return new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities, (McpCapabilities?)row.MaxCapabilities);
     }
 
     /// <summary>True when <paramref name="tokenHash"/> is the token of the client's active grant.</summary>
@@ -102,16 +176,24 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var row = await db.McpGrants.AsNoTracking()
             .FirstOrDefaultAsync(g => g.McpGrantId == grantId && g.RevokedAt == null, cancellationToken);
-        return row is null || McpClients.Find(row.ClientId) is null ? null : new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities);
+        return row is null || McpClients.Find(row.ClientId) is null ? null
+            : new McpCaller(row.McpGrantId, row.ClientId, (McpCapabilities)row.Capabilities, (McpCapabilities?)row.MaxCapabilities);
     }
 
+    /// <summary>Revokes a grant, and with it its pending and approved work authorizations.</summary>
     public async Task<bool> RevokeAsync(int grantId, CancellationToken cancellationToken = default)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await db.McpGrants
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var revoked = await db.McpGrants
             .Where(g => g.McpGrantId == grantId && g.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.RevokedAt, now), cancellationToken) > 0;
+        var authorizationsRevoked = await Operations.WorkAuthorizationStore.RevokeRowsOfGrantAsync(db, grantId, now, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        if (authorizationsRevoked > 0)
+            authorizations?.NotifyChanged();
+        return revoked;
     }
 
     public async Task<IReadOnlyList<McpGrantSummary>> ListActiveAsync(CancellationToken cancellationToken = default)
@@ -155,7 +237,8 @@ public sealed class McpGrantStore(IDbContextFactory<AppDbContext> dbContextFacto
         return trimmed.Length <= max ? trimmed : trimmed[..max];
     }
 
+    // The name comes from the client, not from the row: a grant made by an earlier version has an older name stored.
     private static McpGrantSummary ToSummary(McpGrant g) => new(
-        g.McpGrantId, g.ClientId, g.Name, (McpCapabilities)g.Capabilities, g.CreatedAt, g.RevokedAt,
-        g.LastSeenAt, g.LastClientName, g.LastClientVersion);
+        g.McpGrantId, g.ClientId, McpClients.NameOf(g.ClientId), (McpCapabilities)g.Capabilities, g.CreatedAt, g.RevokedAt,
+        g.LastSeenAt, g.LastClientName, g.LastClientVersion, (McpCapabilities?)g.MaxCapabilities);
 }

@@ -212,6 +212,27 @@ public sealed class WorkspaceCodeGraphActivationTests
 
     private sealed class RecordingLock : IWorkspaceOperationLock
     {
+        public bool TryStartStructural(
+            int workspaceId,
+            WorkspaceFeatureContextId workingContextId,
+            string operationKind,
+            string overlayKey,
+            string displayMessage,
+            Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IWorkspaceLockedOperation? operation,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out GrayMoon.Application.Operations.AdmissionRefusal? refusal) =>
+            throw new NotSupportedException();
+
+        public bool TryEnterContextUse(
+            WorkspaceFeatureContextId contextId, string what, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IDisposable? use) =>
+            throw new NotSupportedException();
+
+        public bool TryBeginClosing(
+            WorkspaceFeatureContextId contextId, int workspaceId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IContextClosing? closing) =>
+            throw new NotSupportedException();
+
+        public bool IsContextClosing(WorkspaceFeatureContextId contextId) => false;
+
         public List<string> Kinds { get; } = [];
 
         public List<string> OverlayKeys { get; } = [];

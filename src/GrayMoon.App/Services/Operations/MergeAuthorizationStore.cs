@@ -18,7 +18,7 @@ public enum MergeAuthorizationState
     /// <summary>A run started with it; it stays active for that run until it ends, expires or is revoked.</summary>
     Running,
 
-    /// <summary>The run ended. Never used again.</summary>
+    /// <summary>The run ended, or the Feature was removed before one started (<see cref="RemovedContextApprovals"/>). Never used again.</summary>
     Closed,
 }
 
@@ -36,7 +36,14 @@ public sealed record MergeAuthorization(
     MergeAuthorizationState State,
     DateTimeOffset RequestedAt,
     DateTimeOffset ExpiresAt,
-    bool Wrap = false);
+    bool Wrap = false)
+{
+    /// <summary>The plan line of a run that merges nothing and only removes a Feature with nothing left to merge.</summary>
+    public const string OnlyRemovesFeatureLine = "0|the run|only removes the Feature|yes";
+
+    /// <summary>The person authorizes the Feature's removal alone; the Agents page then does not speak of a merge.</summary>
+    public bool OnlyRemovesFeature => PlanLines.Contains(OnlyRemovesFeatureLine);
+}
 
 public enum MergeStartResult
 {
@@ -203,7 +210,7 @@ public sealed class MergeAuthorizationStore(
         var row = await DecideAsync(authorizationId, [MergeAuthorizationState.Pending], MergeAuthorizationState.Denied, cancellationToken);
         if (row is null)
             return false;
-        holds.Place(OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(row.ContextId)), OperationHoldReason.ApprovalDenied, operationId: null, placedBy);
+        await holds.PlaceAsync(OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(row.ContextId)), OperationHoldReason.ApprovalDenied, operationId: null, placedBy);
         return true;
     }
 
@@ -242,6 +249,17 @@ public sealed class MergeAuthorizationStore(
     public async Task<string?> CheckActiveAsync(string authorizationId, CancellationToken cancellationToken = default)
     {
         var current = await GetAsync(authorizationId, cancellationToken);
+        if (current is { OnlyRemovesFeature: true })
+        {
+            return current.State switch
+            {
+                MergeAuthorizationState.Running => null,
+                MergeAuthorizationState.Revoked => "A person revoked the authorization; the Feature was not removed.",
+                MergeAuthorizationState.Expired => "The authorization expired; the Feature was not removed. A person can authorize a new plan.",
+                _ => "The authorization is no longer active; the Feature was not removed.",
+            };
+        }
+
         return current?.State switch
         {
             MergeAuthorizationState.Running => null,
@@ -263,6 +281,23 @@ public sealed class MergeAuthorizationStore(
                 .SetProperty(a => a.ClosedAt, now), cancellationToken);
         Changed?.Invoke();
     }
+
+    /// <summary>
+    /// GrayMoon closes the pending and approved rows of a removed Feature, or of a whole removed Workspace when
+    /// <paramref name="contextId"/> is null, inside the caller's transaction. A running one belongs to its run, which can be
+    /// the one that removes the Feature and closes it at its end (<see cref="CloseAsync"/>). Returns how many. Only for
+    /// <see cref="RemovedContextApprovals"/>.
+    /// </summary>
+    internal static Task<int> CloseRowsOfRemovedAsync(AppDbContext db, int workspaceId, int? contextId, DateTime now, CancellationToken cancellationToken) =>
+        db.MergeAuthorizations
+            .Where(a => a.WorkspaceId == workspaceId && (contextId == null || a.ContextId == contextId)
+                && (a.State == (int)MergeAuthorizationState.Pending || a.State == (int)MergeAuthorizationState.Approved) && a.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.State, (int)MergeAuthorizationState.Closed)
+                .SetProperty(a => a.ClosedAt, now), cancellationToken);
+
+    /// <summary>For <see cref="RemovedContextApprovals"/>, once the transaction of <see cref="CloseRowsOfRemovedAsync"/> is committed.</summary>
+    internal void NotifyChanged() => Changed?.Invoke();
 
     private DateTime Now => timeProvider.GetUtcNow().UtcDateTime;
 

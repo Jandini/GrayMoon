@@ -758,7 +758,7 @@ public sealed class WorkspaceManifestService(
         (await GetCodeGraphSettingAsync(workspaceId, cancellationToken)).Effective.Value;
 
     public async Task<bool?> GetSharedCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
-        (await ReadSharedAsync(workspaceId, cancellationToken))?.CodeGraph;
+        (await ReadSharedAsync(workspaceId, cancellationToken)).Manifest?.CodeGraph;
 
     public async Task<WorkspaceSwitchSetting> GetCodeGraphSettingAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
@@ -768,38 +768,50 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new WorkspaceSwitchSetting(null, null, default) { HasWorkspaceRepository = false };
 
-            var shared = await ReadSharedAsync(workspaceId, cancellationToken);
+            var (shared, sharedProblem) = await ReadSharedAsync(workspaceId, cancellationToken);
             var local = await ReadLocalAsync(workspaceId, cancellationToken);
             return new WorkspaceSwitchSetting(
                 shared?.CodeGraph,
                 local.Trusted?.CodeGraph,
                 WorkspaceEffectiveSettings.CodeGraph(shared, local.Trusted),
-                local.IsTrusted ? null : local.Error);
+                local.IsTrusted ? null : local.Error)
+            {
+                SharedProblem = sharedProblem,
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Reading the codegraph setting failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return new WorkspaceSwitchSetting(null, null, default, ex.Message);
+            return new WorkspaceSwitchSetting(null, null, default, ex.Message) { SharedProblem = ex.Message };
         }
     }
 
-    /// <summary>The shared definition of the target context, or null when it is absent or cannot be read. Never throws.</summary>
-    private async Task<WorkspaceManifest?> ReadSharedAsync(int workspaceId, CancellationToken cancellationToken)
+    /// <summary>
+    /// The shared definition of the target context, or null when it is absent. A definition that is there and cannot be read is null
+    /// with the reason: the caller must not take it for one that leaves everything out. Never throws.
+    /// </summary>
+    private async Task<(WorkspaceManifest? Manifest, string? Problem)> ReadSharedAsync(int workspaceId, CancellationToken cancellationToken)
     {
         try
         {
             var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
             if (args.WorkspaceRepositoryName is null)
-                return null;
+                return (null, null);
 
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(
                 workerBridge, args, manifestFile.FileName, cancellationToken);
-            return read.Found && manifestFile.TryParse(read.Content ?? string.Empty, out var manifest, out _) ? manifest : null;
+            if (read.Error is not null)
+                return (null, $"{manifestFile.FileName} could not be read: {read.Error}");
+            if (!read.Found)
+                return (null, null);
+            return manifestFile.TryParse(read.Content ?? string.Empty, out var manifest, out var parseError)
+                ? (manifest, null)
+                : (null, $"{manifestFile.FileName} could not be read: {parseError}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Reading the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return null;
+            return (null, ex.Message);
         }
     }
 
@@ -1177,49 +1189,6 @@ internal static class WorkspaceRepositoryFileAccess
         if (!data.Success)
             return (false, false, null, data.ErrorMessage ?? $"Could not write {filePath}.");
         return (data.Written, false, data.CurrentSha256, null);
-    }
-
-    /// <summary>
-    /// Compare and delete: deletes the file only while it still has <paramref name="expectedSha256"/>. <c>Deleted</c> is
-    /// false with no conflict when the file was already gone; a conflict deletes nothing and returns the current hash.
-    /// No content is sent, so a Worker without delete support refuses the request instead of emptying the file.
-    /// </summary>
-    public static async Task<(bool Deleted, bool Conflict, string? CurrentSha256, string? Error)> DeleteConditionalAsync(
-        IWorkerBridge workerBridge,
-        WorkerWorkspaceArgs args,
-        string filePath,
-        string expectedSha256,
-        CancellationToken cancellationToken)
-    {
-        var workspaceRepositoryName = args.WorkspaceRepositoryName
-            ?? throw new InvalidOperationException("The Workspace has no Workspace repository.");
-
-        var response = await workerBridge.SendCommandAsync(
-            WorkerHubMethods.WriteRepositoryFile,
-            new
-            {
-                workspaceName = args.WorkspaceFolderName,
-                workspaceRoot = args.WorkspaceRoot,
-                workspaceRepositoryName,
-                repositoryName = workspaceRepositoryName,
-                filePath,
-                expectedSha256,
-                delete = true,
-            },
-            cancellationToken);
-
-        var data = response.Data is null
-            ? null
-            : WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
-        if (data is { Conflict: true })
-            return (false, true, data.CurrentSha256, null);
-        if (!response.Success)
-            return (false, false, null, response.Error ?? $"Could not delete {filePath}.");
-        if (data is null)
-            return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
-        if (!data.Success)
-            return (false, false, null, data.ErrorMessage ?? $"Could not delete {filePath}.");
-        return (data.Written, false, null, null);
     }
 
     internal sealed class WriteRepositoryFileWorkerResponse

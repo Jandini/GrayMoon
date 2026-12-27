@@ -15,6 +15,9 @@ public interface IWorkspaceFeatureOperations
     /// <paramref name="selectAsWorkspaceContext"/> true (the New Feature dialog) stores the new Feature as the
     /// Workspace's selected context, so the next page opened without <c>?context=</c> shows it. <c>gm_feature_create</c>
     /// passes false: a Feature an AI agent creates never changes the context the person has selected.
+    /// <paramref name="parentPublicationConsent"/> says whether a parent branch that is not on the remote may be
+    /// published by name first; without it a later pull request of the Feature would have no base branch. Null refuses
+    /// with <see cref="CreateFeatureResult.ParentPublicationRequiredCondition"/> and the list, before anything changes.
     /// </summary>
     Task<CreateFeatureResult> CreateFeatureAsync(
         int workspaceId,
@@ -24,7 +27,8 @@ public interface IWorkspaceFeatureOperations
         CancellationToken cancellationToken = default,
         bool? createCodeGraphIndex = null,
         bool watchCodeGraphBuild = true,
-        bool selectAsWorkspaceContext = true);
+        bool selectAsWorkspaceContext = true,
+        ParentPublicationConsent? parentPublicationConsent = null);
 
     /// <summary>
     /// What the Remove Feature dialog shows when it opens: stored facts only, with no Worker command and no pull
@@ -86,13 +90,32 @@ public enum WorkspaceFeatureBaseKindApplication
     CurrentWorkspace = 0
 }
 
-public sealed class CreateFeatureResult
+public sealed record CreateFeatureResult
 {
     /// <summary>
     /// <see cref="Condition"/> when the user pressed Abort before the Feature was saved: nothing was created, and
     /// <see cref="Error"/> holds the text to show. An Abort after the Feature was saved is <c>NeedsRepair</c>.
     /// </summary>
     public const string CancelledCondition = "Cancelled";
+
+    /// <summary>
+    /// <see cref="Condition"/> when parent branches have to be published and the call carried no consent for them:
+    /// <see cref="ParentPublications"/> lists them. Nothing was published or created.
+    /// </summary>
+    public const string ParentPublicationRequiredCondition = "ParentPublicationRequired";
+
+    /// <summary>
+    /// <see cref="Condition"/> when a parent branch that is not on the remote has commits no remote branch has:
+    /// <see cref="ParentProblems"/> lists them. Nothing was published or created.
+    /// </summary>
+    public const string ParentHasUnpushedCommitsCondition = "ParentHasUnpushedCommits";
+
+    /// <summary>
+    /// <see cref="Condition"/> when a parent branch could not be checked or published. No Feature was created;
+    /// <see cref="PublishedParentBranches"/> lists what was published before, <see cref="ParentBranchesFoundOnRemote"/>
+    /// what the push found there already. Both stay on the remote.
+    /// </summary>
+    public const string ParentPublicationFailedCondition = "ParentPublicationFailed";
 
     public bool Success { get; init; }
     public string? Error { get; init; }
@@ -106,6 +129,17 @@ public sealed class CreateFeatureResult
     public IReadOnlyList<CreateFeatureBranchCollision>? BranchCollisions { get; init; }
     /// <summary>Total Workspace repositories considered when checking collisions; null when not a BranchExists failure.</summary>
     public int? TotalRepositoryCount { get; init; }
+    /// <summary>The parent branches that wait for consent (<see cref="ParentPublicationRequiredCondition"/>).</summary>
+    public IReadOnlyList<ParentBranchPublication> ParentPublications { get; init; } = [];
+    /// <summary>The parent branches this Create published, whatever its outcome. They are never taken back.</summary>
+    public IReadOnlyList<ParentBranchPublication> PublishedParentBranches { get; init; } = [];
+    /// <summary>
+    /// The parent branches that had to be published and were on the remote, at that commit, when the push arrived: an
+    /// earlier attempt whose answer was lost made them, or somebody else did. They are never taken back either.
+    /// </summary>
+    public IReadOnlyList<ParentBranchPublication> ParentBranchesFoundOnRemote { get; init; } = [];
+    /// <summary>The parent branches that stopped Create, with the reason of each.</summary>
+    public IReadOnlyList<ParentBranchProblem> ParentProblems { get; init; } = [];
 }
 
 /// <summary>One repository where the requested Feature branch name already exists (E5).</summary>
@@ -129,7 +163,8 @@ public sealed class RemoveFeatureOptions
     /// The live details the user reviewed in the Remove dialog, when they did. Remove never analyzes on its own.
     /// Without it nothing is forced: <see cref="AllowDiscardUncommitted"/>, <see cref="AllowUnlockWorktrees"/> and
     /// <see cref="AllowForceDeleteLocalBranches"/> apply only to the repositories this plan showed with that risk,
-    /// at the commit it showed.
+    /// at the commit it showed, and a discard only to the uncommitted changes it showed
+    /// (<see cref="RemoveFeatureRepositoryPlan.WorkingTreeFingerprint"/>).
     /// </summary>
     public RemoveFeaturePlan? AnalyzedPlan { get; init; }
 }
@@ -175,6 +210,31 @@ public sealed class RemoveFeatureRepositoryPlan
     public bool HasStagedChanges { get; init; }
     public bool HasConflicts { get; init; }
     /// <summary>
+    /// The uncommitted changes this review saw, as one opaque value of the Worker. A discard sends it back, and the Worker
+    /// discards nothing when they are others by then. Null when they could not be read: then this review authorizes no
+    /// discard, and <see cref="DiscardUnavailableReason"/> says why.
+    /// </summary>
+    public string? WorkingTreeFingerprint { get; init; }
+    /// <summary>What a discard would delete, by name. Null when the review could not name the changes.</summary>
+    public UncommittedChanges? Changes { get; init; }
+    /// <summary>Why the uncommitted changes of this repository cannot be discarded; null when they can, or when there are none.</summary>
+    public string? DiscardUnavailableReason { get; init; }
+    /// <summary>
+    /// True when a consent to discard can cover this repository: a discard is bound to the commit and the changes that were
+    /// reviewed, so without one of them there is nothing to agree to.
+    /// </summary>
+    public bool CanDiscard => DiscardUnavailableReason is null
+        && !string.IsNullOrWhiteSpace(WorkingTreeFingerprint)
+        && !string.IsNullOrWhiteSpace(HeadCommit);
+    /// <summary>
+    /// True when the folder is there but Git no longer knows it as a worktree of the repository (cloned again, for example).
+    /// Nobody can tell what it holds, so the removal keeps it, unless it <see cref="IsRemovalLeftover"/>.
+    /// <see cref="Warning"/> says what happens to it.
+    /// </summary>
+    public bool IsUnregisteredFolder { get; init; }
+    /// <summary>For such a folder: true when it is the rest of an earlier removal, which the removal deletes.</summary>
+    public bool IsRemovalLeftover { get; init; }
+    /// <summary>
     /// True when a live Feature-worktree status scan succeeded. Unknown or failed status is never
     /// treated as clean for automatic-safe classification.
     /// </summary>
@@ -202,15 +262,32 @@ public sealed class RemoveFeatureRepositoryPlan
     public string? BaseCommitSha { get; init; }
 
     /// <summary>
-    /// True for a read-only snapshot whose HEAD is still the commit it was created at. Nothing was added to it, so
-    /// removing it loses nothing; how far that commit is from the default branch says nothing about that.
-    /// An unknown HEAD is never treated as unchanged.
+    /// True when the Workspace had this repository on a tag, so the Feature holds it detached at
+    /// <see cref="BaseCommitSha"/>, with no Feature branch to delete. A read-only snapshot can be on a tag too.
     /// </summary>
-    public bool IsUnchangedReferenceSnapshot =>
-        IsReferenceSnapshot
+    public bool IsPinnedToTag { get; init; }
+
+    /// <summary>True for a read-only snapshot that is still as it was created (<see cref="IsUnchangedDetachedCheckout"/>).</summary>
+    public bool IsUnchangedReferenceSnapshot => IsReferenceSnapshot && IsUnchangedDetachedCheckout;
+
+    /// <summary>
+    /// True for a repository the Feature holds without a branch (a read-only snapshot or one on a tag) whose HEAD is
+    /// still the commit it was created at. No commit was added to it, so removing it loses none; how far that commit
+    /// is from the default branch says nothing about that. A commit made there moves HEAD, and an unknown HEAD is
+    /// never treated as unchanged.
+    /// </summary>
+    public bool IsUnchangedDetachedCheckout =>
+        (IsReferenceSnapshot || IsPinnedToTag)
         && HeadCommit is { Length: > 0 } head
         && BaseCommitSha is { Length: > 0 } baseCommit
         && string.Equals(head, baseCommit, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when HEAD holds commits of this Feature that are not on the default branch. The history of an
+    /// <see cref="IsUnchangedDetachedCheckout"/> is not the Feature's work, so it never counts. The one rule for
+    /// <see cref="AheadOfDefault"/> as a risk: the Remove dialog and the removal that ends a merge run both ask it.
+    /// </summary>
+    public bool HasOwnCommitsNotOnDefault => AheadOfDefault is > 0 && !IsUnchangedDetachedCheckout;
 
     /// <summary>
     /// The branch Remove actually deletes for this repository: the Feature's own name, or null for a
@@ -288,9 +365,13 @@ public sealed class RemoveFeatureRepositoryPlan
     /// Feature branch for a non-pinned repository (even when the worktree has drifted to another
     /// branch), or this repository's own <see cref="AheadOfDefault"/> when there is no Feature branch
     /// to judge (a tag-pinned repository, or a plan built without setting <see cref="FeatureBranchName"/>).
+    /// Zero for an <see cref="IsUnchangedDetachedCheckout"/>: its history is not work of the Feature.
     /// Null means unknown, never zero (09 SB-2).
     /// </summary>
-    public int? EffectiveAheadOfDefault => FeatureBranchName is null ? AheadOfDefault : FeatureBranchAheadOfDefault;
+    public int? EffectiveAheadOfDefault =>
+        IsUnchangedDetachedCheckout ? 0
+        : FeatureBranchName is null ? AheadOfDefault
+        : FeatureBranchAheadOfDefault;
 
     /// <summary>
     /// Commits not on its upstream for whichever branch Remove will actually delete, with the same

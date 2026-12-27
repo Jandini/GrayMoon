@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.BranchHistory;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Workspaces;
@@ -9,7 +10,12 @@ namespace GrayMoon.App.Services.Workspaces;
 /// <see cref="WorkspaceGitService"/> so <see cref="WorkspaceRepositoryStateWriter"/> can persist
 /// branches without taking a dependency on the service that calls it.
 /// </summary>
-public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<RepositoryBranchWriter> logger)
+/// <remarks>
+/// Every method raises <see cref="IBranchHistoryRefreshSignal"/> also when no row changed: it is called because a fetch, a
+/// push or a branch command ran, and those move branches that are already listed.
+/// </remarks>
+public sealed class RepositoryBranchWriter(
+    AppDbContext dbContext, ILogger<RepositoryBranchWriter> logger, IBranchHistoryRefreshSignal? historySignal = null)
 {
     /// <summary>True when a ref name is one of git's synthetic placeholders that appear in detached HEAD state (e.g. <c>(HEAD detached at v1.0)</c>, <c>(no branch)</c>, <c>origin/(no branch)</c>). These are not real branches and must never be persisted.</summary>
     private static bool IsSyntheticGitRef(string name)
@@ -135,7 +141,11 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
         var changed = toRemove.Count > 0 || fetchedRefs.Count != after.Count(r => fetchedRefs.Contains((r.BranchName, r.IsRemote, r.IsTag))) || !before.SetEquals(after);
 
         if (save)
+        {
             await SaveBranchChangesAsync(cancellationToken);
+            historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
+        }
+
         logger.LogTrace("Persisted {Count} ref(s) for workspace repository {WorkspaceRepositoryId}", fetchedRefs.Count, workspaceRepositoryId);
         return changed;
     }
@@ -153,11 +163,13 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
             .ToListAsync(cancellationToken);
 
         var stale = dbRemotes.Where(rb => !freshRemotes.Contains(rb.BranchName ?? "")).ToList();
-        if (stale.Count == 0)
-            return 0;
+        if (stale.Count > 0)
+        {
+            dbContext.RepositoryBranches.RemoveRange(stale);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
-        dbContext.RepositoryBranches.RemoveRange(stale);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
         return stale.Count;
     }
 
@@ -200,11 +212,15 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
                 IsDefault = false
             })
             .ToList();
-        if (toAdd.Count == 0)
-            return 0;
+        var alreadyStored = 0;
+        if (toAdd.Count > 0)
+        {
+            dbContext.RepositoryBranches.AddRange(toAdd);
+            alreadyStored = await SaveBranchChangesAsync(cancellationToken);
+        }
 
-        dbContext.RepositoryBranches.AddRange(toAdd);
-        return toAdd.Count - await SaveBranchChangesAsync(cancellationToken);
+        historySignal?.RefsMayHaveMoved(linkIds);
+        return toAdd.Count - alreadyStored;
     }
 
     /// <summary>Adds a remote branch row (<c>origin/&lt;name&gt;</c>) when it is not persisted yet. Returns true when a row was added.</summary>
@@ -217,7 +233,10 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
         var exists = await dbContext.RepositoryBranches
             .AnyAsync(rb => rb.WorkspaceRepositoryId == workspaceRepositoryId && rb.IsRemote && !rb.IsTag && rb.BranchName == remoteBranchName, cancellationToken);
         if (exists)
+        {
+            historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
             return false;
+        }
 
         dbContext.RepositoryBranches.Add(new RepositoryBranch
         {
@@ -227,7 +246,9 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
             LastSeenAt = DateTime.UtcNow,
             IsDefault = false
         });
-        return await SaveBranchChangesAsync(cancellationToken) == 0;
+        var added = await SaveBranchChangesAsync(cancellationToken) == 0;
+        historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
+        return added;
     }
 
     /// <summary>
@@ -243,11 +264,13 @@ public sealed class RepositoryBranchWriter(AppDbContext dbContext, ILogger<Repos
         var rows = await dbContext.RepositoryBranches
             .Where(rb => rb.WorkspaceRepositoryId == workspaceRepositoryId && rb.IsRemote == isRemote && !rb.IsTag && rb.BranchName == persistedName)
             .ToListAsync(cancellationToken);
-        if (rows.Count == 0)
-            return 0;
+        if (rows.Count > 0)
+        {
+            dbContext.RepositoryBranches.RemoveRange(rows);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
-        dbContext.RepositoryBranches.RemoveRange(rows);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
         return rows.Count;
     }
 

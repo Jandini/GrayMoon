@@ -1,8 +1,8 @@
 /* GrayMoon messages: one family in three places.
    - Callout (.gm-callout): a card inside a dialog or a page body. Bold summary, gray detail.
    - Page strip (.gm-callout--strip in .gm-strips): one line above a grid, for states that last until fixed.
-   - Corner (.gm-corner): the bottom-right stack of toasts, operation results, Workspace action cards and the
-     Worker card. At most three items show; older results fold into an "N more" line.
+   - Corner (.gm-corner): the bottom-right stack of toasts, operation results, Workspace action cards, agent
+     requests to decide and the Worker card. At most three items show; older results fold into an "N more" line.
    Flat cards without icons: an even tint of the severity colour and its border carry the severity.
    The unavailable-page state (.gm-moon) is the crescent moon empty state. */
 
@@ -76,8 +76,10 @@
     border-color: var(--gm-msg-info-border);
 }
 
+/* flex-basis 0: a wrapping callout keeps the close button on the first row. With auto, a long line's
+   max-content width takes that row and the close button wraps under the text. */
 .gm-callout__body {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     min-width: 0;
 }
 
@@ -301,22 +303,29 @@
 
 /* ---------- Corner stack ---------- */
 
+/* --gm-corner-lift: how high the playback of Branch Activity reaches while it is on the screen, written by
+   BranchActivityTimeline.razor.js. Its buttons stay free below the cards.
+   max-height is what makes an open agent request scroll (AgentDecisionCards.razor.css). Cards do not give way: with
+   more of them than a low window has room for, flex-end lets them go over that height at the top, not at the bottom. */
 .gm-corner {
     position: fixed;
     right: 1.25rem;
-    bottom: 1.25rem;
+    bottom: calc(1.25rem + var(--gm-corner-lift, 0px));
     z-index: 9990;
     display: flex;
     flex-direction: column;
+    justify-content: flex-end;
     gap: 0.5rem;
     width: 28rem;
     max-width: calc(100vw - 2.5rem);
+    max-height: calc(100vh - var(--topbar-height) - 2.5rem - var(--gm-corner-lift, 0px));
     pointer-events: none;
 }
 
 /* The corner's parts are separate interactive components; each renders its items into this column. */
 .gm-corner__part {
     display: flex;
+    flex-shrink: 0;
     flex-direction: column;
     gap: 0.5rem;
 }

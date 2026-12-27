@@ -3,6 +3,7 @@ using GrayMoon.App.Hubs;
 using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Documents;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Documents;
 using GrayMoon.Application.Features;
@@ -442,6 +443,21 @@ public sealed class DocumentTreeTests
         Assert.Empty(DocumentTree.AncestorsOf("top.md"));
     }
 
+    [Fact]
+    public void The_line_of_a_repository_is_known_also_when_it_is_joined_with_another_folder()
+    {
+        DocumentRepositoryRoot At(int id, string prefix) => new(id, id, prefix, prefix, HasStoredStatus: true);
+        var rows = DocumentCatalogMerger.Merge(
+            new[] { "api/docs/a.md", "api/b.md", "group/web/docs/c.md", "notes/d.md", "e.md" }.Select(p => new DocumentCatalogEntry(p, 1)).ToList(),
+            new DocumentGitOverlay([At(1, ""), At(2, "API"), At(3, "group/web")], []));
+
+        var lines = DocumentTree.Build(rows).Flatten(new HashSet<string>(["api"], StringComparer.OrdinalIgnoreCase));
+
+        // The repository at the root of the Workspace is no folder in the tree.
+        Assert.Equal(["api", "group/web/docs"], lines.Where(l => l.IsRepository).Select(l => l.Label));
+        Assert.Equal(["docs", "b.md", "notes", "e.md"], lines.Where(l => !l.IsRepository).Select(l => l.Label));
+    }
+
     /// <summary>Issue 600: a breadcrumb names a folder by its path, and the tree is scrolled to the line that shows it.</summary>
     [Fact]
     public void A_breadcrumb_is_every_folder_of_the_path_and_then_the_document()
@@ -713,8 +729,42 @@ public sealed class WorkspaceDocumentsOperationsTests
     }
 
     private static WorkspaceDocumentsOperations Operations(
-        FakeWorkerBridge bridge, IDbContextFactory<Data.AppDbContext>? factory = null, IWorkspaceContextPathResolver? resolver = null) =>
-        new(bridge, resolver ?? new PathResolver(@"C:\ws-root\ws"), factory!, null!, null!, NullLogger<WorkspaceDocumentsOperations>.Instance);
+        FakeWorkerBridge bridge, IDbContextFactory<Data.AppDbContext>? factory = null, IWorkspaceContextPathResolver? resolver = null,
+        IWorkspaceOperationLock? operationLock = null) =>
+        new(bridge, resolver ?? new PathResolver(@"C:\ws-root\ws"), factory!, null!, null!, operationLock ?? NewLock(), NullLogger<WorkspaceDocumentsOperations>.Instance);
+
+    private static OperationCoordinator NewLock() =>
+        TestCoordinator.Over(new WorkspaceOperationRunner(NullLogger<WorkspaceOperationRunner>.Instance));
+
+    [Fact]
+    public async Task A_removal_waits_for_the_scan_that_writes_into_the_Feature_and_then_no_scan_starts()
+    {
+        var operationLock = NewLock();
+        var bridge = new FakeWorkerBridge();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.RespondAsync(WorkerHubMethods.ReconcileDocumentCatalog, async (_, _) =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            return new WorkerCommandResponse(true, new { outcome = "success", documentCount = 1 }, null);
+        });
+        var operations = Operations(bridge, operationLock: operationLock);
+        var scan = operations.ScanAsync(Context, CancellationToken.None);
+        await entered.Task;
+
+        Assert.True(operationLock.TryBeginClosing(Context, workspaceId: 1, out var closing));
+        Assert.Equal(["Scanning documents"], closing.WaitsFor);
+        Assert.False(closing.WhenQuiet.IsCompleted);
+
+        var refused = await operations.ScanAsync(Context, CancellationToken.None);
+        Assert.Equal((DocumentStates.RemovalInProgress, "This Feature is being removed."), (refused.Outcome, refused.Message));
+        Assert.Single(bridge.Calls);
+
+        release.SetResult();
+        Assert.Equal("success", (await scan).Outcome);
+        await closing.WhenQuiet;
+    }
 
     private static WorkerCommandResponse Page(long generation, string? nextAfter, params string[] paths) =>
         new(true, new

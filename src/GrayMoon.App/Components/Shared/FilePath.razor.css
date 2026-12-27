@@ -1,0 +1,20 @@
+/* A path in a list. A person looks for the file, so the folder gives way. */
+.file-path {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.file-path__folder {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-path__name {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}

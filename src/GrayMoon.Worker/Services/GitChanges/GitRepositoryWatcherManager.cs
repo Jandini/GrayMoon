@@ -70,6 +70,7 @@ public sealed class GitRepositoryWatcherManager(
     private readonly GitChangesOptions _options = options.Value;
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, WatcherEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GitCommonFolderWatchers _commonFolders = new(loggerFactory.CreateLogger<GitCommonFolderWatchers>(), access);
     private readonly object _gate = new();
     private ITimer? _sweeper;
     private bool _disposed;
@@ -79,6 +80,9 @@ public sealed class GitRepositoryWatcherManager(
 
     /// <summary>Number of entries whose OS watchers are actually running.</summary>
     public int HealthyWatcherCount => _entries.Values.Count(entry => entry.IsHealthy);
+
+    /// <summary>Number of git folders shared by watched worktrees that are themselves watched. Used by tests.</summary>
+    internal int CommonFolderCount => _commonFolders.Count;
 
     public TimeSpan IdleGrace => TimeSpan.FromMinutes(Math.Max(1, _options.WatcherIdleGraceMinutes));
 
@@ -154,6 +158,7 @@ public sealed class GitRepositoryWatcherManager(
 
         var key = GitChangesSnapshotCache.NormalizeKey(repoPath);
         WatcherTouchResult result;
+        WatcherEntry? entry;
         lock (_gate)
         {
             if (_disposed)
@@ -161,7 +166,7 @@ public sealed class GitRepositoryWatcherManager(
                 return WatcherTouchResult.Degraded;
             }
 
-            var (entry, outcome) = EnsureEntry_NoLock(repoPath, key);
+            (entry, var outcome) = EnsureEntry_NoLock(repoPath, key);
             if (entry is null)
             {
                 return WatcherTouchResult.UnderRemoval;
@@ -173,7 +178,7 @@ public sealed class GitRepositoryWatcherManager(
 
         if (result is WatcherTouchResult.Created or WatcherTouchResult.Recovered)
         {
-            refreshCoordinator.MarkDirty(repoPath);
+            entry.Refreshes.ScheduleAfterRecovery();
         }
 
         return result;
@@ -257,19 +262,23 @@ public sealed class GitRepositoryWatcherManager(
         if (!_entries.TryGetValue(key, out var entry))
         {
             entry = CreateEntry(repoPath, key, now);
+            _entries[key] = entry;
+            // Asked after it is stored: a release before that did not find the entry, and one from now on does.
             if (entry.IsReleased)
             {
+                OnEntryReleased(key, entry);
                 return (null, WatcherTouchResult.UnderRemoval);
             }
 
-            _entries[key] = entry;
             _sweeper ??= _time.CreateTimer(_ => SweepExpired(_time.GetUtcNow()), null, SweepInterval, SweepInterval);
             return (entry, entry.IsHealthy ? WatcherTouchResult.Created : WatcherTouchResult.Degraded);
         }
 
         if (entry.IsHealthy)
         {
-            return (entry, WatcherTouchResult.Renewed);
+            return (entry, !entry.FollowGitFolder() ? WatcherTouchResult.Renewed
+                : entry.IsHealthy ? WatcherTouchResult.Recovered
+                : WatcherTouchResult.Degraded);
         }
 
         if (now - entry.LastRecoveryAttempt >= RecoveryCooldown)
@@ -289,12 +298,18 @@ public sealed class GitRepositoryWatcherManager(
     {
         var coverage = new GitRepositoryWatcherCoverage { StartedAt = DateTimeOffset.UtcNow };
         var observations = new GitRepositoryWatcherObservationBuffer();
-        var watcher = new GitRepositoryWatcher(repoPath, loggerFactory.CreateLogger<GitRepositoryWatcher>());
-        watcher.Changed += () => refreshCoordinator.MarkDirty(repoPath);
+        var watcher = new GitRepositoryWatcher(repoPath, loggerFactory.CreateLogger<GitRepositoryWatcher>(), _commonFolders);
+        var refreshes = refreshCoordinator.FollowFolder(repoPath, () => watcher.IsWaitingForReturn);
+        watcher.Changed += refreshes.ScheduleDebouncedRefresh;
         watcher.Overflowed += () =>
         {
             coverage.RecordDiscontinuity(DateTimeOffset.UtcNow);
-            refreshCoordinator.MarkDirty(repoPath);
+            refreshes.ScheduleDebouncedRefresh();
+        };
+        watcher.Recovered += () =>
+        {
+            coverage.RecordDiscontinuity(DateTimeOffset.UtcNow);
+            refreshes.ScheduleAfterRecovery();
         };
         watcher.Observed += observation =>
         {
@@ -302,7 +317,7 @@ public sealed class GitRepositoryWatcherManager(
             observations.Add(observation);
         };
         logger.LogInformation("[GCDiag] watcher entry created for {RepoPath} (entries after create={Entries})", repoPath, _entries.Count + 1);
-        var entry = new WatcherEntry(key, watcher, coverage, observations, released => OnEntryReleased(key, released))
+        var entry = new WatcherEntry(key, watcher, refreshes, coverage, observations, released => OnEntryReleased(key, released))
         {
             ExpiresAt = now + IdleGrace,
             LastRecoveryAttempt = now,
@@ -393,6 +408,7 @@ public sealed class GitRepositoryWatcherManager(
     private sealed class WatcherEntry(
         string key,
         GitRepositoryWatcher watcher,
+        RepositoryRefreshTracker refreshes,
         GitRepositoryWatcherCoverage coverage,
         GitRepositoryWatcherObservationBuffer observations,
         Action<WatcherEntry> onReleased) : IDisposable, IReleasable
@@ -403,6 +419,10 @@ public sealed class GitRepositoryWatcherManager(
         public DateTimeOffset LastRecoveryAttempt;
 
         public string Key { get; } = key;
+
+        /// <summary>Schedules the scans of this entry; ended with it.</summary>
+        public RepositoryRefreshTracker Refreshes { get; } = refreshes;
+
         public GitRepositoryWatcherCoverage Coverage { get; } = coverage;
         public GitRepositoryWatcherObservationBuffer Observations { get; } = observations;
         private readonly List<IDisposable> _registrations = [];
@@ -417,6 +437,9 @@ public sealed class GitRepositoryWatcherManager(
         public bool IsHealthy => watcher.IsHealthy;
 
         public bool TryRecover() => watcher.TryRecover();
+
+        /// <summary>True when the git folder was another one than the watcher was started for, and it was restarted.</summary>
+        public bool FollowGitFolder() => watcher.FollowGitFolder();
 
         public void Track(IDisposable registration)
         {

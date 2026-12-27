@@ -8,14 +8,15 @@ public sealed partial class WorkspaceRepositories
 {
     private async Task LoadWorkspaceAsync()
     {
+        var load = ++_gridLoads;
         try
         {
             isInitialLoading = true;
-            errorMessage = null;
+            _loadError = null;
             CancelBackgroundWork();
             _backgroundWorkCts = new CancellationTokenSource();
             await LoadWorkspaceHeaderAsync();
-            if (workspace == null)
+            if (workspace == null || load != _gridLoads)
             {
                 return;
             }
@@ -24,31 +25,45 @@ public sealed partial class WorkspaceRepositories
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error loading workspace {WorkspaceId}", WorkspaceId);
-            SetPageError("Failed to load workspace. Please try again later.");
-            ClearGridState();
+            ShowLoadFailure(ex, load);
         }
         finally
         {
-            isInitialLoading = false;
+            if (load == _gridLoads)
+            {
+                isInitialLoading = false;
+            }
         }
     }
+
+    /// <summary>Counts the loads of the whole grid. An older one says nothing about the grid and does not end the newer one's "loading".</summary>
+    private int _gridLoads;
+
+    private void ShowLoadFailure(Exception ex, int load)
+    {
+        Logger.LogError(ex, "Error loading workspace {WorkspaceId}", WorkspaceId);
+        if (load != _gridLoads)
+        {
+            return;
+        }
+
+        _loadError = "Failed to load workspace. Please try again later.";
+        ClearGridState();
+    }
+
     private async Task LoadWorkspaceHeaderAsync()
     {
-        workspace = await WorkspacePageService.WorkspaceRepository.GetHeaderAsync(WorkspaceId);
+        // Two loads can overlap when the context changes twice, so not through the DbContext of the tab.
+        workspace = await ScopedExecutor.ExecuteAsync<WorkspaceRepository, Workspace?>(
+            repo => repo.GetHeaderAsync(WorkspaceId));
         if (workspace == null)
         {
-            SetPageError("Workspace not found.");
+            _loadError = "Workspace not found.";
             return;
         }
 
         _capabilities = await CapabilitiesResolver.GetAsync(WorkspaceId);
         _presentation = WorkspaceGridPresentation.For(_capabilities);
-    }
-    private async Task LoadHeaderStateAsync(CancellationToken cancellationToken = default)
-    {
-        _headerState = await LinkListQueryService.GetHeaderStateAsync(
-            WorkspaceId, _selectedContextId, !_isFeatureContext, _capabilities, cancellationToken);
     }
     /// <summary>True when a reload may leave the current rows on screen until its result is ready (a search edit on a loaded grid).</summary>
     internal static bool ShouldKeepRowsWhileLoading(bool requested, bool hasLoadedOnce, bool isLoading) =>
@@ -100,9 +115,9 @@ public sealed partial class WorkspaceRepositories
             }
             var token = _queryLoader.BeginQueryCycle(out generation);
             keepRows = ShouldKeepRowsWhileLoading(keepRowsWhileLoading, hasLoadedOnce, isInitialLoading);
-            var contextGeneration = _contextGeneration;
-            var contextId = _selectedContextId;
-            var isWorkspaceContext = !_isFeatureContext;
+            var context = ShownContext;
+            var contextId = context.Id;
+            var isWorkspaceContext = !context.IsFeature;
             var search = _effectiveSearch;
             if (!keepRows)
             {
@@ -116,14 +131,17 @@ public sealed partial class WorkspaceRepositories
                 var filter = new WorkspaceRepositoryLinkListFilter(WorkspaceId, search);
                 if (!keepRows)
                 {
-                    await LoadHeaderStateAsync(token);
-                    totalCount = await LinkListQueryService.CountAsync(filter, token);
+                    var headerState = await LinkListQueryService.GetHeaderStateAsync(
+                        WorkspaceId, contextId, isWorkspaceContext, _capabilities, token);
+                    var count = await LinkListQueryService.CountAsync(filter, token);
                     var index = await LinkListQueryService.GetIndexAsync(
                         filter, contextId, isWorkspaceContext, token);
-                    if (generation != _queryLoader.Generation || _disposed)
+                    if (generation != _queryLoader.Generation || token.IsCancellationRequested || !IsShown(context))
                     {
                         return;
                     }
+                    _headerState = headerState;
+                    totalCount = count;
                     _appliedSearch = search;
                     BuildSlots(index);
                     hasLoadedOnce = true;
@@ -131,7 +149,7 @@ public sealed partial class WorkspaceRepositories
                     var (initialStart, initialEnd) = ComputeInitialRange(restoreScrollTop);
                     UpdateVisibleRange(initialStart, Math.Max(-1, initialEnd));
                     await EnsureSlotsHydratedAsync(initialStart, initialEnd, token);
-                    if (generation != _queryLoader.Generation || _disposed)
+                    if (generation != _queryLoader.Generation || !IsShown(context))
                     {
                         return;
                     }
@@ -157,7 +175,7 @@ public sealed partial class WorkspaceRepositories
                         WorkspaceId, topRowIds, contextId, isWorkspaceContext, token);
                 if (!ShouldApplyKeptReload(
                         _disposed, generation, _queryLoader.Generation,
-                        contextGeneration, _contextGeneration, isInitialLoading))
+                        context.Generation, _contextGeneration, isInitialLoading))
                 {
                     return;
                 }
@@ -181,17 +199,18 @@ public sealed partial class WorkspaceRepositories
             }
             catch (Exception ex)
             {
-                if (generation == _queryLoader.Generation && !_disposed)
+                if (generation == _queryLoader.Generation && IsShown(context))
                 {
                     Logger.LogError(ex, "Error loading repositories for workspace {WorkspaceId}", WorkspaceId);
-                    SetPageError("Failed to load workspace. Please try again later.");
+                    _loadError = "Failed to load workspace. Please try again later.";
                     ClearGridState();
                 }
             }
             finally
             {
                 // A reload that kept the rows never raised the flag, so it must not lower one a clearing reload raised.
-                if (!keepRows && generation == _queryLoader.Generation && !_disposed)
+                // Nor may one that was cancelled or whose context was left: another load is on its way.
+                if (!keepRows && generation == _queryLoader.Generation && !token.IsCancellationRequested && IsShown(context))
                 {
                     isInitialLoading = false;
                 }
@@ -246,11 +265,12 @@ public sealed partial class WorkspaceRepositories
         {
             return false;
         }
+        var context = ShownContext;
         var slotsVersion = _slotsVersion;
         var dtos = await LinkListQueryService.GetByIdsAsync(
-            WorkspaceId, missingIds, _selectedContextId, !_isFeatureContext, cancellationToken);
+            WorkspaceId, missingIds, context.Id, !context.IsFeature, cancellationToken);
         // Rows read for a slot list that was replaced meanwhile (a search result swapped in) are not in the new grid.
-        if (cancellationToken.IsCancellationRequested || _disposed || slotsVersion != _slotsVersion)
+        if (cancellationToken.IsCancellationRequested || !IsShown(context) || slotsVersion != _slotsVersion)
         {
             return false;
         }
@@ -415,29 +435,27 @@ public sealed partial class WorkspaceRepositories
         }
         _virtualScrollAttached = false;
     }
+    /// <summary>Reads the rows on screen again, with the count and the header state. Dropped when the grid was rebuilt or changed its context meanwhile. Dispatcher only.</summary>
     private async Task RefreshVisibleRowsAsync(CancellationToken cancellationToken = default)
     {
-        await LoadHeaderStateAsync(cancellationToken);
-        totalCount = await LinkListQueryService.CountAsync(
-            new WorkspaceRepositoryLinkListFilter(WorkspaceId, _appliedSearch),
-            cancellationToken);
-        if (_visibleEnd >= _visibleStart && _slots.Count > 0)
+        var context = ShownContext;
+        var slotsVersion = _slotsVersion;
+        var filter = new WorkspaceRepositoryLinkListFilter(WorkspaceId, _appliedSearch);
+        var ids = RowIdsInSlotRange(_visibleStart, _visibleEnd);
+        var headerState = await LinkListQueryService.GetHeaderStateAsync(
+            WorkspaceId, context.Id, !context.IsFeature, _capabilities, cancellationToken);
+        var count = await LinkListQueryService.CountAsync(filter, cancellationToken);
+        IReadOnlyList<WorkspaceRepositoryLinkListItemDto> rows = ids.Count == 0
+            ? []
+            : await LinkListQueryService.GetByIdsAsync(WorkspaceId, ids, context.Id, !context.IsFeature, cancellationToken);
+        if (!IsShown(context) || slotsVersion != _slotsVersion)
         {
-            var ids = new List<int>();
-            for (var i = _visibleStart; i <= _visibleEnd && i < _slots.Count; i++)
-            {
-                if (_slots[i].Kind == VirtualSlotKind.Row)
-                {
-                    ids.Add(_slots[i].WorkspaceRepositoryId);
-                }
-            }
-            if (ids.Count > 0)
-            {
-                var dtos = await LinkListQueryService.GetByIdsAsync(
-                    WorkspaceId, ids, _selectedContextId, !_isFeatureContext, cancellationToken);
-                ApplyItemsFromDtos(dtos, replace: false);
-            }
+            return;
         }
+
+        _headerState = headerState;
+        totalCount = count;
+        ApplyItemsFromDtos(rows, replace: false);
     }
     private async Task RefreshBranchesForRepositoryAsync(int repositoryId)
     {
@@ -487,15 +505,18 @@ public sealed partial class WorkspaceRepositories
         IReadOnlyList<WorkspaceRepositoryLinkIndexEntry> Index,
         WorkspaceRepositoryHeaderStateDto? HeaderState,
         string Search,
-        int ContextGeneration,
-        CancellationToken QueryToken);
+        ContextView Context,
+        CancellationToken QueryToken)
+    {
+        public int ContextGeneration => Context.Generation;
+    }
 
     /// <summary>Load step: reads the header, index and header state. Assigns no page field, so it may run on a job thread.</summary>
     private async Task<WorkspaceReloadSnapshot> LoadWorkspaceReloadSnapshotAsync()
     {
-        var contextGeneration = _contextGeneration;
-        var contextId = _selectedContextId;
-        var isWorkspaceContext = !_isFeatureContext;
+        var context = ShownContext;
+        var contextId = context.Id;
+        var isWorkspaceContext = !context.IsFeature;
         var capabilities = _capabilities;
         var search = _effectiveSearch;
         var token = _queryLoader.GetQueryToken();
@@ -503,14 +524,14 @@ public sealed partial class WorkspaceRepositories
             repo => repo.GetHeaderAsync(WorkspaceId));
         if (w == null)
         {
-            return new WorkspaceReloadSnapshot(null, [], null, search, contextGeneration, token);
+            return new WorkspaceReloadSnapshot(null, [], null, search, context, token);
         }
         // Rebuild index when levels/order may have changed.
         var filter = new WorkspaceRepositoryLinkListFilter(WorkspaceId, search);
         var index = await LinkListQueryService.GetIndexAsync(filter, contextId, isWorkspaceContext, token);
         var headerState = await LinkListQueryService.GetHeaderStateAsync(
             WorkspaceId, contextId, isWorkspaceContext, capabilities, token);
-        return new WorkspaceReloadSnapshot(w, index, headerState, search, contextGeneration, token);
+        return new WorkspaceReloadSnapshot(w, index, headerState, search, context, token);
     }
 
     /// <summary>Apply step: swaps the page collections. Must run on the dispatcher (the markup reads these fields).
@@ -523,7 +544,7 @@ public sealed partial class WorkspaceRepositories
         }
         if (snapshot.Workspace == null)
         {
-            SetPageError("Workspace not found.");
+            _loadError = "Workspace not found.";
             ClearGridState();
             StateHasChanged();
             return;
@@ -545,7 +566,7 @@ public sealed partial class WorkspaceRepositories
         // Awaited on the dispatcher: the continuation (and the row swap) stays there.
         var slotsVersion = _slotsVersion;
         var rows = await LinkListQueryService.GetByIdsAsync(
-            WorkspaceId, RowIdsInSlotRange(_visibleStart, _visibleEnd), _selectedContextId, !_isFeatureContext, snapshot.QueryToken);
+            WorkspaceId, RowIdsInSlotRange(_visibleStart, _visibleEnd), snapshot.Context.Id, !snapshot.Context.IsFeature, snapshot.QueryToken);
         if (!PageStateApplyGuard.ShouldApply(_disposed, snapshot.ContextGeneration, _contextGeneration)
             || snapshot.QueryToken.IsCancellationRequested
             || slotsVersion != _slotsVersion)
@@ -570,7 +591,8 @@ public sealed partial class WorkspaceRepositories
 
     /// <summary>Called when WorkspaceSynced is received (or after an operation): refresh header + visible rows only.
     /// Callable from any thread: the load step runs where it is called, the apply step always on the dispatcher.</summary>
-    private async Task RefreshFromSync()
+    /// <param name="onFailed">Runs when the repositories could not be read again. Not for a page that was left: it shows nothing any more.</param>
+    private async Task RefreshFromSync(Action? onFailed = null)
     {
         if (_disposed) return;
         await _reloadGate.WaitAsync();
@@ -596,7 +618,9 @@ public sealed partial class WorkspaceRepositories
             }
             catch (Exception ex)
             {
-                Logger.LogDebug(ex, "RefreshFromSync failed for workspace {WorkspaceId}", WorkspaceId);
+                Logger.LogWarning(ex, "RefreshFromSync failed for workspace {WorkspaceId}", WorkspaceId);
+                if (!_disposed)
+                    onFailed?.Invoke();
             }
         }
         finally

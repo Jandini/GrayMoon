@@ -21,7 +21,7 @@ public sealed class WriteRepositoryFileCommandTests : IDisposable
         var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
         var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
         var git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, reader, new LibGit2SharpGitIgnoreService());
-        _command = new WriteRepositoryFileCommand();
+        _command = new WriteRepositoryFileCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
 
         // The repository is the Workspace repository, so its working tree is the workspace folder itself.
         Directory.CreateDirectory(RootPath);
@@ -174,55 +174,6 @@ public sealed class WriteRepositoryFileCommandTests : IDisposable
         Assert.False(response.Written);
         Assert.Equal(Sha("wanted\n"), response.CurrentSha256);
         Assert.Equal(before, File.GetLastWriteTimeUtc(path));
-    }
-
-    [Fact]
-    public async Task A_delete_happens_only_while_the_file_still_has_the_expected_hash_and_removes_the_folders_it_empties()
-    {
-        var folder = Path.Combine(RootPath, ".claude", "skills", "graymoon-x");
-        Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, "SKILL.md");
-        File.WriteAllText(path, "a person's edit\n");
-        File.WriteAllText(Path.Combine(RootPath, ".claude", "settings.json"), "{}\n");
-
-        var stale = DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("GrayMoon's version\n"));
-        var refused = await _command.ExecuteAsync(stale);
-        Assert.True(refused.Conflict);
-        Assert.False(refused.Success);
-        Assert.Equal(Sha("a person's edit\n"), refused.CurrentSha256);
-        Assert.Equal("a person's edit\n", File.ReadAllText(path));
-
-        var deleted = await _command.ExecuteAsync(DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("a person's edit\n")));
-        Assert.True(deleted.Success, deleted.ErrorMessage);
-        Assert.True(deleted.Written);
-        Assert.False(File.Exists(path));
-        Assert.False(Directory.Exists(Path.Combine(RootPath, ".claude", "skills")));
-        Assert.True(File.Exists(Path.Combine(RootPath, ".claude", "settings.json")));
-        Assert.True(Directory.Exists(RootPath));
-
-        var gone = await _command.ExecuteAsync(DeleteRequest(".claude/skills/graymoon-x/SKILL.md", Sha("a person's edit\n")));
-        Assert.True(gone.Success, gone.ErrorMessage);
-        Assert.False(gone.Written);
-        Assert.False(gone.Conflict);
-    }
-
-    [Fact]
-    public async Task A_delete_without_an_expected_hash_is_refused()
-    {
-        var path = Path.Combine(RootPath, "skill.md");
-        File.WriteAllText(path, "kept\n");
-        var request = DeleteRequest("skill.md", expectedSha256: null);
-
-        await Assert.ThrowsAsync<ArgumentException>(() => _command.ExecuteAsync(request));
-        Assert.Equal("kept\n", File.ReadAllText(path));
-    }
-
-    private WriteRepositoryFileRequest DeleteRequest(string filePath, string? expectedSha256)
-    {
-        var request = NewRequest(filePath, content: null!);
-        request.Delete = true;
-        request.ExpectedSha256 = expectedSha256;
-        return request;
     }
 
     private string RootPath => Path.Combine(_workspaceRoot, "ws");

@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using GrayMoon.App.Services;
+using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.Application.Features;
@@ -17,6 +19,100 @@ public sealed partial class WorkspaceGitChanges
         /// <summary>Called with the exception on a general Exception catch. Null means no callback.</summary>
         public Action<Exception>? OnError { get; init; }
     }
+
+    /// <summary>Also said by the Repositories page.</summary>
+    internal const string NothingChangedInRemovedFeature = "This Feature was removed, so nothing was changed.";
+
+    /// <summary>
+    /// A click that changes a checkout, with the context it was made in. Every step up to the Worker call and the stored result
+    /// takes the context from here: the page can show another one by then, also without a person who chose it.
+    /// </summary>
+    private sealed record PageMutation(ChangesMutationStart Start, int WorkspaceId, WorkspaceFeatureContextId ContextId)
+    {
+        public MutationProgress Progress { get; } = new();
+    }
+
+    /// <summary>How far a mutation came, for the one message that is said when its context goes away. Used by several repositories at once.</summary>
+    private sealed class MutationProgress
+    {
+        private readonly ConcurrentDictionary<int, (string Name, bool IsDone)> _repositories = new();
+        private volatile bool _isContextGone;
+        private volatile IReadOnlyDictionary<int, string> _pushes = new Dictionary<int, string>();
+
+        public bool IsContextGone => _isContextGone;
+
+        public void ContextIsGone() => _isContextGone = true;
+
+        /// <summary>Its Worker call follows. Until it is <see cref="Done"/> nobody knows how far it came.</summary>
+        public void Sent(MutationCheckout checkout) => _repositories[checkout.RepositoryId] = (checkout.RepositoryName, false);
+
+        public void Done(MutationCheckout checkout) => _repositories[checkout.RepositoryId] = (checkout.RepositoryName, true);
+
+        /// <summary>The push of these follows. Until <see cref="Pushed"/> nobody knows how far it came.</summary>
+        public void PushSent(IEnumerable<int> repositoryIds) => _pushes = repositoryIds.ToDictionary(id => id, _ => PushUnknown);
+
+        public void NotPushed(IEnumerable<int> repositoryIds) => _pushes = repositoryIds.ToDictionary(id => id, _ => PushNotStarted);
+
+        /// <summary>
+        /// A repository is only called pushed when the Worker confirmed it. One without an error and without a confirmation was
+        /// left out when the push reports a success, and is not known when it stopped.
+        /// </summary>
+        public void Pushed(OperationResult result) => _pushes = _pushes.Keys.ToDictionary(id => id, id =>
+            result.PushedRepositoryIds?.Contains(id) == true ? PushDone
+            : result.RepoErrors?.GetValueOrDefault(id) is { } error ? error
+            : result is { Success: true, PushedRepositoryIds: not null } ? PushNotStarted
+            : PushUnknown);
+
+        public bool IsPushIncomplete => _pushes.Values.Any(state => state != PushDone);
+
+        private const string PushUnknown = "?", PushNotStarted = "-", PushDone = "+";
+
+        public string ContextGoneText() => WorkText() + PushText();
+
+        private string PushText()
+        {
+            string Listed(string state) => string.Join(", ", _pushes.Where(p => p.Value == state).Select(p => NameOf(p.Key)).Order(StringComparer.OrdinalIgnoreCase));
+            var failed = _pushes.Where(p => p.Value is not (PushUnknown or PushNotStarted or PushDone))
+                .Select(p => $"{NameOf(p.Key)} ({p.Value.TrimEnd('.')})").Order(StringComparer.OrdinalIgnoreCase).ToList();
+            var text = Listed(PushDone) is { Length: > 0 } done ? $" Pushed: {done}." : "";
+            if (Listed(PushNotStarted) is { Length: > 0 } left)
+                text += $" Not pushed: {left}.";
+            if (failed.Count > 0)
+                text += $" The push failed in {string.Join(", ", failed)}.";
+            if (Listed(PushUnknown) is { Length: > 0 } unknown)
+                text += $" It is not known whether {unknown} {(unknown.Contains(',') ? "were" : "was")} pushed.";
+            return text;
+        }
+
+        private string NameOf(int repositoryId) => _repositories.TryGetValue(repositoryId, out var repository) ? repository.Name : repositoryId.ToString();
+
+        private string WorkText()
+        {
+            var (done, open) = (Names(true), Names(false));
+            return (done, open) switch
+            {
+                ("", "") => NothingChangedInRemovedFeature,
+                ("", _) => "This Feature was removed while the work was running. Some files may have been changed.",
+                (_, "") => $"This Feature was removed before the work was finished. Already done in {done}.",
+                _ => $"This Feature was removed before the work was finished. Already done in {done}. Some files may have been changed in {open}.",
+            };
+        }
+
+        private string Names(bool isDone) =>
+            string.Join(", ", _repositories.Values.Where(r => r.IsDone == isDone).Select(r => r.Name).Order(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Ends a job whose context went away. <see cref="SayContextGoneAsync"/> has said it.</summary>
+    private sealed class ContextGoneException(string message) : InvalidOperationException(message);
+
+    /// <summary>
+    /// The first thing such a click does, before any question, message or await. Null when nothing may be started: only Working
+    /// Changes start a mutation, and only for the context whose files the tree shows.
+    /// </summary>
+    private PageMutation? StartMutation() =>
+        _modeContext is { } context && _treeContextId == context.ContextId && _mode.StartMutation() is { IsAllowed: true } start
+            ? new PageMutation(start, context.WorkspaceId, context.ContextId)
+            : null;
 
     /// <summary>The page path plus the URL's <c>?context=</c> (<see cref="WorkspaceJobKeys.ContextPageKey"/>), as BackgroundJobOverlay builds it.</summary>
     private string PageJobKey => WorkspaceJobKeys.ContextPageKey(new Uri(NavigationManager.Uri));
@@ -38,6 +134,9 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private bool IsOwnPageJobRunning =>
         JobService.GetJob(PageJobKey) is { State: BackgroundJobState.Running };
+
+    /// <summary>Something this page started still changes a checkout: a job, or a file or folder action, which has none.</summary>
+    private bool IsOwnWorkRunning => IsOwnPageJobRunning || _mutatingRepositoryIds.Count > 0;
 
     /// <summary>
     /// True when any process-wide workspace mutation is in flight for this workspace: this page's own
@@ -84,29 +183,28 @@ public sealed partial class WorkspaceGitChanges
     /// refresh) - single-file/folder stage/unstage stay on the lightweight inline indicator instead.
     /// </summary>
     /// <remarks>
-    /// The job takes the lock of the context selected when it is queued (<paramref name="descriptor"/> is a
+    /// The job takes the lock of the context of the click (<paramref name="descriptor"/> is a
     /// per-context intent), so Git Changes work in two contexts of one Workspace runs at the same time. The key stays
     /// the page path, so the overlay finds the job from the page's URL.
     /// </remarks>
     private void StartPageJob(
+        PageMutation mutation,
         string label,
         OperationDescriptor descriptor,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
         PageJobOptions? options = null)
     {
-        // Captured when the job is queued - never re-read inside the job.
-        var lockedContextId = RequireSelectedContextId();
-        StartPageJobFor(PageJobKey, lockedContextId, label, descriptor, work, options);
+        StartPageJobFor(mutation, PageJobKey, label, descriptor, work, options);
     }
 
     /// <summary>
-    /// <see cref="StartPageJob"/> with the key and context the caller captured earlier: a commit whose message the AI
+    /// <see cref="StartPageJob"/> with the key the caller captured earlier: a commit whose message the AI
     /// wrote first starts when the message is ready, maybe after the user switched context or left the page, and it
     /// still commits in the context, and shows under the key, of the click.
     /// </summary>
     private void StartPageJobFor(
+        PageMutation mutation,
         string jobKey,
-        WorkspaceFeatureContextId lockedContextId,
         string label,
         OperationDescriptor descriptor,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
@@ -114,13 +212,17 @@ public sealed partial class WorkspaceGitChanges
     {
         options ??= new PageJobOptions();
         var scope = descriptor.Structural
-            ? OperationScope.Structural(WorkspaceId)
-            : OperationScope.Context(WorkspaceId, lockedContextId);
+            ? OperationScope.Structural(mutation.WorkspaceId)
+            : OperationScope.Context(mutation.WorkspaceId, mutation.ContextId);
         JobService.StartWorkspaceJob(jobKey, label, descriptor, scope, async (job, ct) =>
         {
             try
             {
-                await work(job, ct);
+                // Before the first repository: a job for several must not decide what to do from the empty state of a
+                // context that is gone.
+                if (!await IsContextGoneAsync(mutation))
+                    await work(job, ct);
+                await SayContextGoneAsync(mutation);
                 if (options.ReloadOnSuccess)
                 {
                     await InvokeAsync(async () =>
@@ -133,9 +235,18 @@ public sealed partial class WorkspaceGitChanges
                         await LoadAsync();
                     });
                 }
+
+                // It did nothing, or only a part, or nobody knows: that is stored as a failure. The person has read why.
+                if (mutation.Progress.IsContextGone)
+                    throw new ContextGoneException(mutation.Progress.ContextGoneText());
+            }
+            catch (ContextGoneException)
+            {
+                throw;
             }
             catch (OperationCanceledException)
             {
+                await SayContextGoneAsync(mutation);
                 if (options.CancelToast != null)
                 {
                     SafeInvoke(() => ToastService.Show(options.CancelToast));
@@ -146,10 +257,14 @@ public sealed partial class WorkspaceGitChanges
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Git Changes background job failed");
-                options.OnError?.Invoke(ex);
+                if (await IsFoundGoneAsync(mutation))
+                    await SayContextGoneAsync(mutation);
+                else
+                    options.OnError?.Invoke(ex);
+
                 throw;
             }
-        });
+        }, workingContextId: mutation.ContextId);
     }
 
     /// <summary>
@@ -195,7 +310,28 @@ public sealed partial class WorkspaceGitChanges
         });
     }
 
-    private void AbortScan() => JobService.GetJob(ScanJobKey)?.Abort();
+    private void AbortScan()
+    {
+        _isScanAsked = false;
+        JobService.GetJob(ScanJobKey)?.Abort();
+    }
+
+    /// <summary>
+    /// Refresh was pressed in Activity while other work of this page ran. A scan that runs may have read a repository before
+    /// it changed, so one more scan follows when the work ends. Only used on the dispatcher.
+    /// </summary>
+    private bool _isScanAsked;
+
+    /// <summary>Called whenever a job changes, also after its end.</summary>
+    private void StartAskedScan()
+    {
+        if (!_isScanAsked || _disposed || IsLocalGitChangesWorkRunning)
+            return;
+
+        _isScanAsked = false;
+        if (!IsShownContextPaused && !_mode.IsContextRemoved && WorkerBridge.IsWorkerConnected)
+            StartScanJob("Refreshing repositories...");
+    }
 
     private void SafeInvoke(Action callback)
     {

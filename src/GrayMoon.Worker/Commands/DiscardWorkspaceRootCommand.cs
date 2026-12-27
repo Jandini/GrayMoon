@@ -39,8 +39,9 @@ public sealed class DiscardWorkspaceRootCommand(GitProcessRunner runner, IGitRep
             if (string.IsNullOrWhiteSpace(origin) || !RepositoryUrlIdentity.RepositoryUrlsEqual(origin, cloneUrl))
                 return Kept(DifferentRepositoryReason);
 
+            // Both options are given because the person's configuration can hide new files and what is in a submodule.
             var (exitCode, stdout, _) = await runner.RunAsync(
-                "git", "--no-optional-locks status --porcelain --untracked-files=all", path, cancellationToken, intent: GitLockIntent.Read);
+                "git", "--no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=none", path, cancellationToken, intent: GitLockIntent.Read);
             if (exitCode != 0)
                 return Kept(StatusFailedReason);
             if (!string.IsNullOrWhiteSpace(stdout))

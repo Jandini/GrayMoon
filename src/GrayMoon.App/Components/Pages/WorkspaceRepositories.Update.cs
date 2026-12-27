@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.Abstractions.Exceptions;
 using GrayMoon.App.Models;
@@ -21,16 +22,21 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || !HasRepositories || IsJobRunning)
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         if (allLinks.All(wr => !Allows(wr, RepositoryOperation.UpdateDependencies)))
         {
             ToastService.Show("All repositories are on tags; checkout a branch first.");
             return;
         }
 
-        var jobContextId = RequireSelectedContextId();
         var (updatePlan, _) = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, (IReadOnlyList<SyncDependenciesRepoPayload> Payload, bool IsMultiLevel)>(
             svc => svc.GetUpdatePlanAsync(WorkspaceId, jobContextId));
+        if (!IsStillShown(clicked))
+            return;
         var repoIdsWithUpdates = updatePlan.Select(p => p.RepoId).ToHashSet();
 
         var reposOnDefault = allLinks
@@ -60,6 +66,7 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
+        var jobContextId = RequireSelectedContextId();
         try
         {
             _updateModal = _updateModal with
@@ -71,7 +78,7 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error getting update plan for workspace {WorkspaceId}", WorkspaceId);
-            SetLevelError(0, ex.Message);
+            SetLevelError(jobContextId, 0, ex.Message);
             StateHasChanged();
         }
     }
@@ -84,6 +91,10 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OnUpdateProceedAsync((string? CommitMessage, bool IncludeDeps, bool RestorePackages) args)
     {
+        // Another context closed it while the click was on its way.
+        if (!_updateModal.IsVisible)
+            return;
+
         _updateModal = _updateModal with
         {
             IsVisible = false,
@@ -100,22 +111,22 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(UpdateJobTitle, async (job, ct) =>
+        StartPageJob(UpdateJobTitle, jobContextId, async (job, ct) =>
         {
             var updateResult = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, DependencyUpdateRunResult>(svc =>
                 svc.UpdateAsync(
                     WorkspaceId, jobContextId,
                     ct,
                     job.ToOperationProgress(),
-                    (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
-                    (level, msg) => SafeInvoke(() => SetLevelError(level, msg)),
+                    (repoId, msg) => SafeInvoke(() => SetRepositoryError(jobContextId, repoId, msg)),
+                    (level, msg) => SafeInvoke(() => SetLevelError(jobContextId, level, msg)),
                     repoIdsToUpdate: null,
                     commitMessage: commitMessage,
                     includeDepsInCommitMessage: includeDepsInCommitMessage));
 
             if (updateResult.Success)
             {
-                SafeInvoke(() => ClearRepositoryErrorsFor(updateResult.SyncedRepoIds));
+                SafeInvoke(() => ClearRepositoryErrorsFor(jobContextId, updateResult.SyncedRepoIds));
                 ShowSkippedRepositories(updateResult.Skipped);
             }
         }, new PageJobOptions
@@ -124,7 +135,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating dependencies for workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetLevelError(0, ex.Message));
+                SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
             }
         });
 
@@ -138,16 +149,21 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || !HasRepositories || IsJobRunning)
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         if (allLinks.All(wr => !Allows(wr, RepositoryOperation.UpdateDependencies)))
         {
             ToastService.Show("All repositories are on tags; checkout a branch first.");
             return;
         }
 
-        var jobContextId = RequireSelectedContextId();
         var (updatePlan, _) = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, (IReadOnlyList<SyncDependenciesRepoPayload> Payload, bool IsMultiLevel)>(
             svc => svc.GetUpdatePlanAsync(WorkspaceId, jobContextId));
+        if (!IsStillShown(clicked))
+            return;
         var repoIdsWithUpdates = updatePlan.Select(p => p.RepoId).ToHashSet();
 
         _reviewedDefaultBranchRepoIds = allLinks
@@ -196,6 +212,10 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OnUpdateAndPushProceedAsync((string? CommitMessage, bool IncludeDeps, bool RestorePackages) args)
     {
+        // Another context closed it while the click was on its way.
+        if (!_updateAndPushModal.IsVisible)
+            return;
+
         _updateAndPushModal = _updateAndPushModal with
         {
             IsVisible = false,
@@ -217,16 +237,21 @@ public sealed partial class WorkspaceRepositories
             return;
         }
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         if (allLinks.Where(wr => Allows(wr, RepositoryOperation.UpdateDependencies) && (wr.DependencyLevel ?? 0) <= level).All(wr => !Allows(wr, RepositoryOperation.UpdateDependencies)))
         {
             ToastService.Show("All repositories at this level are on tags; checkout a branch first.");
             return;
         }
 
-        var jobContextId = RequireSelectedContextId();
         var (updatePlan, _) = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateOperations, (IReadOnlyList<SyncDependenciesRepoPayload> Payload, bool IsMultiLevel)>(
             svc => svc.GetUpdatePlanAsync(WorkspaceId, jobContextId));
+        if (!IsStillShown(clicked))
+            return;
         var repoIdsWithUpdates = updatePlan.Select(p => p.RepoId).ToHashSet();
 
         _reviewedDefaultBranchRepoIds = allLinks
@@ -277,6 +302,10 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OnLevelOnlyUpdateAndPushProceedAsync((string? CommitMessage, bool IncludeDeps, bool RestorePackages) args)
     {
+        // Another context closed it while the click was on its way.
+        if (!_levelOnlyUpdateAndPushModal.IsVisible)
+            return;
+
         var level = _levelOnlyUpdateAndPushModal.Level;
         _levelOnlyUpdateAndPushModal = _levelOnlyUpdateAndPushModal with
         {
@@ -317,7 +346,7 @@ public sealed partial class WorkspaceRepositories
             restorePackages,
             Origin: "RepositoriesPage",
             ReviewedDefaultBranchRepoIds: reviewedDefaultBranchRepoIds);
-        JobService.StartJob(PageJobKey, title, (job, ct) => RunUpdateAndPushCommandAsync(job, ct, command));
+        StartStructuralJob(title, command.ContextId, (job, ct) => RunUpdateAndPushCommandAsync(job, ct, command));
         return Task.CompletedTask;
     }
 
@@ -339,11 +368,12 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
-        JobService.StartJob(PageJobKey, "Preparing push...", (j, c) => RunUpdateAndPushCommandAsync(j, c, approval));
+        StartStructuralJob("Preparing push...", approval.ContextId, (j, c) => RunUpdateAndPushCommandAsync(j, c, approval));
     }
 
     private async Task RunUpdateAndPushCommandAsync(BackgroundJobHandle job, CancellationToken ct, UpdateAndPushCommand command)
     {
+        var jobContextId = command.ContextId;
         try
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceUpdateAndPushOperations, UpdateAndPushExecutionResult>(
@@ -351,14 +381,14 @@ public sealed partial class WorkspaceRepositories
                     command,
                     new UpdateAndPushObserver(
                         job.ReportProgress,
-                        (repoId, msg) => SafeInvoke(() => SetRepositoryError(repoId, msg)),
-                        (errorLevel, msg) => SafeInvoke(() => SetLevelError(errorLevel, msg)),
+                        (repoId, msg) => SafeInvoke(() => SetRepositoryError(jobContextId, repoId, msg)),
+                        (errorLevel, msg) => SafeInvoke(() => SetLevelError(jobContextId, errorLevel, msg)),
                         Report: job.ReportProgress),
                     ct));
 
-            await ApplyUpdateAndPushExecutionResultAsync(result);
+            await ApplyUpdateAndPushExecutionResultAsync(jobContextId, result);
 
-            PresentUpdateAndPushNotice(result);
+            await PresentUpdateAndPushNoticeAsync(jobContextId, result);
         }
         catch (OperationCanceledException)
         {
@@ -369,7 +399,7 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex)
         {
             Logger.LogError(ex, "Update & Push failed for workspace {WorkspaceId}", WorkspaceId);
-            SafeInvoke(() => SetLevelError(0, ex.Message));
+            SafeInvoke(() => SetLevelError(jobContextId, 0, ex.Message));
             throw;
         }
         finally
@@ -380,9 +410,16 @@ public sealed partial class WorkspaceRepositories
 
 
     /// <summary>Tells the user how a combined run ended: a toast, or the "Continue with normal push?" prompt.</summary>
-    private void PresentUpdateAndPushNotice(UpdateAndPushExecutionResult result)
+    private async Task PresentUpdateAndPushNoticeAsync(WorkspaceFeatureContextId jobContextId, UpdateAndPushExecutionResult result)
     {
         var notice = UpdateAndPushResultPresenter.Present(result, errorsShownOnGrid: true);
+        if (notice.Kind == UpdateAndPushNoticeKind.Approval)
+        {
+            var approval = notice.Approval!;
+            await ShowConfirmForAsync(jobContextId, notice.Message, () => StartApprovedContinuationAsync(approval), confirmButtonText: "Continue");
+            return;
+        }
+
         SafeInvoke(() =>
         {
             switch (notice.Kind)
@@ -396,15 +433,11 @@ public sealed partial class WorkspaceRepositories
                 case UpdateAndPushNoticeKind.Error:
                     ToastService.ShowError(notice.Message);
                     break;
-                case UpdateAndPushNoticeKind.Approval:
-                    var approval = notice.Approval!;
-                    ShowConfirm(notice.Message, () => StartApprovedContinuationAsync(approval), confirmButtonText: "Continue");
-                    break;
             }
         });
     }
     /// <summary>Reloads the grid after a combined run, shows what the run reports and clears the errors of repositories it updated cleanly.</summary>
-    private async Task ApplyUpdateAndPushExecutionResultAsync(UpdateAndPushExecutionResult result)
+    private async Task ApplyUpdateAndPushExecutionResultAsync(WorkspaceFeatureContextId jobContextId, UpdateAndPushExecutionResult result)
     {
         await ReloadWorkspaceDataFromFreshScopeAsync();
         _ = InvokeAsync(() => { if (!_disposed) { ApplySyncStateFromLoadedItems(); StateHasChanged(); } });
@@ -420,8 +453,8 @@ public sealed partial class WorkspaceRepositories
         {
             SafeInvoke(() =>
             {
-                ApplyRepositoryErrors(pushFailure.RepoErrors);
-                ApplyLevelErrors(pushFailure.LevelErrors);
+                ApplyRepositoryErrors(jobContextId, pushFailure.RepoErrors);
+                ApplyLevelErrors(jobContextId, pushFailure.LevelErrors);
             });
         }
 
@@ -429,7 +462,7 @@ public sealed partial class WorkspaceRepositories
         {
             // Errors the push lane reported while the update was still running must survive this clean-up.
             var pushFailedRepoIds = result.Push?.RepoErrors?.Keys.ToHashSet() ?? new HashSet<int>();
-            SafeInvoke(() => ClearRepositoryErrorsFor(update.SyncedRepoIds.Where(id => !pushFailedRepoIds.Contains(id)).ToHashSet()));
+            SafeInvoke(() => ClearRepositoryErrorsFor(jobContextId, update.SyncedRepoIds.Where(id => !pushFailedRepoIds.Contains(id)).ToHashSet()));
         }
     }
 

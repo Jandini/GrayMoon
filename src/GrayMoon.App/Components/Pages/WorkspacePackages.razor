@@ -1,4 +1,5 @@
 @page "/workspaces/{WorkspaceId:int}/packages"
+@attribute [KeepsInstanceOnQueryChange]
 @rendermode InteractiveServer
 @using GrayMoon.App.Models
 @using GrayMoon.App.Repositories
@@ -9,9 +10,10 @@
 @using GrayMoon.App.Services.Features
 @using GrayMoon.App.Services.GitHub
 @using Microsoft.AspNetCore.Components.Web
+@implements IDisposable
 @inject WorkspaceRepository WorkspaceRepository
 @inject WorkspaceProjectRepository WorkspaceProjectRepository
-@inject PackageRegistrySyncService PackageRegistrySyncService
+@inject IServiceScopeFactory ServiceScopeFactory
 @inject IJSRuntime JSRuntime
 @inject IToastService ToastService
 @inject ILogger<WorkspacePackages> Logger
@@ -328,11 +330,15 @@
 
     /// <summary>Which <c>?context=</c> value the page shows, and the guard for loads that finish late.</summary>
     private readonly PageContextBinding _contextBinding = new();
+    private bool _disposed;
+
+    public void Dispose() => _disposed = true;
 
     protected override async Task OnInitializedAsync()
     {
         _pageAccess = await PageAccess.LoadIfAvailableAsync(WorkspaceId, WorkspacePage.Packages, async () =>
         {
+            _contextBinding.OpenedWith(ContextQuery);
             var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
             await SelectContextAsync(info);
         });
@@ -344,16 +350,25 @@
         if (!_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             await SelectContextAsync(info);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => await SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
+    }
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        if (_disposed)
+            return;
         _selectedContextId = info.ContextId;
         _packageConsumersResolved = info.LastSyncedAt != null;
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
@@ -362,6 +377,9 @@
 
     private async Task LoadAsync()
     {
+        // It can have waited for its turn. The page that is shown now uses the same DbContext.
+        if (_disposed)
+            return;
         // The context this load is for. What it read for a context that was left meanwhile is not assigned.
         var generation = _contextBinding.Generation;
         var contextId = _selectedContextId;
@@ -370,7 +388,7 @@
             isLoading = true;
             errorMessage = null;
             var loadedWorkspace = await WorkspaceRepository.GetByIdAsync(WorkspaceId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             workspace = loadedWorkspace;
@@ -386,9 +404,13 @@
             var loadedPackages = contextId is WorkspaceFeatureContextId ctx
                 ? await WorkspaceProjectRepository.GetPackagesByWorkspaceIdAsync(WorkspaceId, ctx.Value)
                 : await WorkspaceProjectRepository.GetPackagesByWorkspaceIdAsync(WorkspaceId);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var loadedDependents = await WorkspaceProjectRepository.GetPackageDependentRepositoriesAsync(WorkspaceId, contextId);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var loadedNeeds = await WorkspaceProjectRepository.GetPackageAccessNeedsAsync(WorkspaceId, contextId);
-            if (!_contextBinding.IsCurrent(generation))
+            if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
             packages = loadedPackages;
@@ -398,7 +420,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error loading packages for workspace {WorkspaceId}", WorkspaceId);
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
             {
                 errorMessage = "Failed to load packages. Please try again later.";
                 packages = new List<WorkspaceProject>();
@@ -410,7 +432,7 @@
         finally
         {
             // A load that was overtaken leaves the indicator to the load of the context that is selected now.
-            if (_contextBinding.IsCurrent(generation))
+            if (_contextBinding.IsCurrent(generation, _disposed))
                 isLoading = false;
         }
     }
@@ -471,18 +493,25 @@
     private async Task SyncRegistriesAsync()
     {
         if (_pageAccess != WorkspacePageAccessOutcome.Available || workspace == null || isSyncingRegistries || packages.Count == 0) return;
+        var generation = _contextBinding.Generation;
         try
         {
             isSyncingRegistries = true;
             errorMessage = null;
             await InvokeAsync(StateHasChanged);
-            await PackageRegistrySyncService.SyncWorkspacePackageRegistriesAsync(WorkspaceId, cancellationToken: default);
-            await LoadAsync();
+            // Own scope: another context can be chosen and loaded meanwhile, and both would use the circuit's DbContext.
+            await using (var scope = ServiceScopeFactory.CreateAsyncScope())
+                await scope.ServiceProvider.GetRequiredService<PackageRegistrySyncService>().SyncWorkspacePackageRegistriesAsync(WorkspaceId, cancellationToken: default);
+            await _contextBinding.RunLatestAsync(LoadAsync);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error syncing package registries for workspace {WorkspaceId}", WorkspaceId);
-            errorMessage = "Failed to sync registries. Please try again.";
+            const string failure = "Failed to sync registries. Please try again.";
+            if (_contextBinding.IsCurrent(generation, _disposed))
+                errorMessage = failure;
+            else
+                ToastService.ShowError(failure);
         }
         finally
         {

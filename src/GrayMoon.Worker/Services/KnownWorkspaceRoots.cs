@@ -13,7 +13,9 @@ public sealed class KnownWorkspaceRoots
     /// <summary>The process-wide list, fed by <see cref="WorkerRepositoryPaths.GetWorkspacePath"/>.</summary>
     public static KnownWorkspaceRoots Shared { get; } = new();
 
-    private readonly HashSet<string> _roots = new(PathComparer);
+    // Each root with the place of its last naming in the order of all namings.
+    private readonly Dictionary<string, long> _roots = new(PathComparer);
+    private long _namings;
     private readonly object _gate = new();
 
     private static StringComparer PathComparer =>
@@ -22,7 +24,9 @@ public sealed class KnownWorkspaceRoots
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    /// <summary>Records <paramref name="root"/>. A blank, relative or unreadable path is ignored; so is a root beyond the bound.</summary>
+    /// <summary>Records <paramref name="root"/>. A blank, relative or unreadable path is ignored.</summary>
+    /// <remarks>Beyond the bound the root that was not named for the longest time goes: the App works with the one it names now.
+    /// Until the App names a dropped root again, a hook below it is accepted only from a repository that has the GrayMoon hooks, and never from a network path.</remarks>
     public void Add(string? root)
     {
         var normalized = Normalize(root);
@@ -30,8 +34,9 @@ public sealed class KnownWorkspaceRoots
             return;
         lock (_gate)
         {
-            if (_roots.Count < MaxRoots)
-                _roots.Add(normalized);
+            if (_roots.Count >= MaxRoots && !_roots.ContainsKey(normalized))
+                _roots.Remove(_roots.MinBy(r => r.Value).Key);
+            _roots[normalized] = ++_namings;
         }
     }
 
@@ -43,7 +48,7 @@ public sealed class KnownWorkspaceRoots
             return false;
         lock (_gate)
         {
-            foreach (var root in _roots)
+            foreach (var root in _roots.Keys)
             {
                 if (string.Equals(normalized, root, PathComparison)
                     || normalized.StartsWith(root + Path.DirectorySeparatorChar, PathComparison))

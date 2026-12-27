@@ -1,6 +1,72 @@
 # AGENTS.md
 
-Rules for AI coding agents working in this repository, in addition to `CLAUDE.md`.
+Rules for AI coding agents working in this repository. How the code works today is described in `docs/architecture/`.
+
+## Start here
+
+- **Never run `git commit` or `git push` (or stage, tag, amend, or open a pull request) unless the user explicitly asks for that exact action in the current message.** Requests like "update the README", "fix it" or "let me build it" are not requests to commit or push. Leave the working tree's changes uncommitted.
+- A work authorization the person approved on the Agents page is that request for commit, push and pull requests, through `gm_` tools, in that Feature, until it ends. In a Feature a commit needs no request when `access` in `gm_workspace_status` holds `commit_in_features` or `commit`: commit after each finished step whose tests pass, with one `gm_changes_commit` call for all repositories and one concise message. When several agents work under a lead, only the lead commits, and it leaves out repositories another agent is still writing to. In a Feature a push and its pull requests need no request either when `access` holds `push` and the person asked for the work to be delivered. In the main checkouts every commit, push and pull request still needs the explicit request. Merge keeps its own approval. Raw `git commit`, `git push` and `gh` merges are never used. An explicit request, a work authorization and, in a Feature, that permission decide whether an agent may commit or push; the `gm_` tools are how it is done, in a Feature and in the main checkouts. An explicit request does not allow raw `git commit`, `git push` or a `gh` merge. When no `gm_` tool can do the requested action, stop and say so.
+- No AI attribution: no `Co-Authored-By` line and no "Generated with" line in commits, pull request bodies or squash messages.
+- **No Python.** Do not use Python: never run `python`, `python3`, `py` or `pip`. Use PowerShell 7 (`pwsh`) or Node.js for scripting.
+- GrayMoon ships, installs and checks no agent skills or plugins. They live in GrayMoon.Skills, and each AI tool installs them with its own plugin manager. The one link is `McpToolContract.Version`.
+- Workspace rules (delivery, PLAUSIBLE, layout) are in `../AGENTS.md`; read it when the session started in this folder.
+
+Each section named here holds rules that exist because of a real defect. Read the matching section before touching that area:
+
+| Working on | Section in this file |
+|---|---|
+| Anything that reads or writes the database | "DbContext handling", "Database schema changes", "Migrations" |
+| Feature / worktree data, per-repository state | "Feature-context scoping" (`WorkspaceRepositoryStateWriter` is the only writer of per-context state) |
+| Blazor pages, modals, job bodies, hubs in components | "Blazor page jobs: page state only on the dispatcher" |
+| DI registrations, events, singletons | "Service lifetimes and event subscriptions" |
+| Sync, merge, unlink, remove, rollback, backup | "Destructive and merge operations" |
+| Orchestrators, wait loops, cancellation, queues | "Failures, cancellation and waiting" |
+| Worker commands, hook listener, process launch, git | "Worker: input, processes and git" |
+| Middleware, endpoints, secrets, AI prompts, downloads | "Trust boundaries (App)" |
+| Any `.razor.css`, `wwwroot/app.css` or `wwwroot/css/*.css` | "CSS: scoped and global stylesheets" |
+| Where code runs, Docker and Desktop mode, a new Worker command | "Processes and deployment modes", "App and Worker are version-locked" |
+| Workspace type, versioning mode, CI provider | "Workspace profiles and capabilities" |
+| Update, push and Prepare Workspace order | "Orchestrators" |
+| Callouts, toasts, the message corner, a missing Worker | "Messages and the Worker card" |
+| CodeGraph, GitHub polling, Git Changes, AI text, the filter box, Documents | "Rules of single features" |
+
+## Processes and deployment modes
+
+Two processes, GrayMoon.App and GrayMoon.Worker: `docs/architecture/02-system-architecture.md`.
+
+1. **Never combine the two processes.**
+2. **The App never touches the local filesystem and never runs git
+   directly.** It sends a command to the Worker. In Docker the App cannot see
+   the developer's folders. Its own files (database, key file, Worker secret,
+   backups) are the only exception.
+3. **The App never runs git or an AI CLI for AI text either.** The Worker
+   finds the CLIs, collects the diff evidence and runs the CLI
+   (`GetAiProviders`, `CollectGitEvidence`, `GenerateAiText`).
+4. **There are exactly two ways to deploy the App, and they never mix.**
+   Docker: the App alone in a container, used from a browser; Desktop is not
+   part of it and never connects to a container. Desktop: GrayMoon.Desktop
+   always starts its own App child process. Desktop never attaches to an App
+   it did not start, local or remote.
+5. **Code reachable in Docker mode must not assume that the App and the user
+   share one machine, one user or a loopback address, and must not depend on
+   Desktop being present.** Only Desktop-only code may assume that the App and
+   Desktop share one machine, one user and a loopback address:
+   `/hubs/desktop`, `DesktopNotificationHub`, what `Program.cs` does under
+   `isDesktopMode`, native launch and "Open in". In Docker mode a send through `IHubContext<DesktopNotificationHub>` reaches no
+   one, by design.
+
+## App and Worker are version-locked
+
+While the versions differ, `WorkerBridge` refuses every command except
+`SelfUpdate` and `GetHostInfo` (`WorkerVersionPolicy`).
+
+1. **Never change the `SelfUpdate` payload (`installUrl`).** It is what lets
+   the App update a Worker of any older version.
+2. **Do not add per-feature Worker capability flags.** A new Worker command
+   ships with the matching App.
+3. An operation that must not start without a usable Worker checks
+   `IWorkerBridge.GetUnavailableReason()` and refuses before it changes
+   anything.
 
 ## DbContext handling (do not skip this)
 
@@ -15,7 +81,8 @@ Git Changes page, which then failed to load with
 ### Why this happens
 
 `AppDbContext` is registered as **scoped** (`GrayMoonServiceRegistration.cs`, built from
-`IDbContextFactory<AppDbContext>` - see "DbContext lifetime" in `CLAUDE.md`). In
+`IDbContextFactory<AppDbContext>`, because `AddDbContext` and
+`AddDbContextFactory` together fail on EF Core 10). In
 GrayMoon.App, a Blazor Server **circuit is one browser tab**, and a circuit is one
 DI scope. That means:
 
@@ -64,6 +131,37 @@ DI scope. That means:
    a service that is never fanned out is fine and does not need to change - do not
    rewrite working call sites that do not match rule 2 or 3 just to be thorough.
 
+### One writer at a time
+
+Every write of an `AppDbContext` waits for one write lease
+(`Data/DatabaseWriteGate.cs`, taken by `DatabaseWriteInterceptor`); a
+transaction holds it until it ends, and every other write of the App waits
+meanwhile. Callers do not take it. Do not add a retry or a longer timeout for a
+failed write.
+
+- **Short transactions.** Load, compute and call others (Worker, git, network,
+  hub) outside the transaction; inside it only read what the decision needs, and
+  write. Do not save on a context while a query on it is still being read:
+  SQLite refuses that when another writer committed in between, and no lease
+  helps. Open every explicit transaction with `using`.
+- **Lock order.** Take any other lock first, the lease second, and never open a
+  second context to write while holding the lease: that write waits for itself
+  and fails after 30 seconds. The projection gate comes before the transaction
+  and is refused inside one.
+- **No write around the lease.** After startup SQLite refuses it
+  (`query_only`), so raw ADO.NET writes do not work.
+- **Page code never calls the blocking store forms.**
+  `OperationCoordinator.RequestCancel` and `OperationHoldStore.Place` block
+  their thread until the hold is written. Pages and code a circuit waits on
+  await `RequestCancelAsync` and `PlaceAsync`: blocked on the circuit thread,
+  the wait can be for a transaction of that circuit, which then cannot go on.
+  `HumanOnlyDecisionConventionTests` lists who may call the blocking forms.
+- A test of the lease or of writers waiting uses a WAL database file with the
+  App's options; in-memory test databases have no lease.
+
+Details: `docs/architecture/03-data-model-and-persistence.md`, "Write
+discipline (one write lease)".
+
 ### Read, decide, save: another writer may be first
 
 A second defect of the same family (2026-11-26, Return to Default failed with
@@ -102,8 +200,33 @@ Every schema change needs the `AppDbContext` model update **and** a new guarded,
 idempotent `Migrate*Async` method appended to `Migrations.StrictSteps` with the
 next free version number (tracked in SQLite `PRAGMA user_version`; each step runs
 in its own transaction). Never edit, renumber or delete a shipped step, and never
-add to the legacy baseline. Pre-release is not an exception: everyone's existing
-`graymoon.db` needs it. See "Database schema" in `CLAUDE.md`.
+add to the legacy baseline (`RunLegacyBaselineAsync`). Pre-release is not an exception: everyone's existing
+`graymoon.db` needs it. `EnsureCreated()` only builds a brand-new file and never
+alters an existing one, so a change without a step throws `no such table` or
+`no such column` for everyone who already has a database.
+
+- **A new column is nullable or has a default value.**
+- **EF Core generated migrations are not used.** `Data/Migrations/` holds only
+  a README.
+- **Where it goes:** the model in `Data/AppDbContext.cs`, the step in
+  `Migrations.cs`. Feature context tables go in `Data/AppDbContext.Features.cs`
+  and `Migrations.Features.cs`. A larger step may have its own partial file
+  `Migrations.<Name>.cs`.
+- **Signature:** `public static async Task MigrateXxxAsync(AppDbContext
+  dbContext, ILogger? logger = null)`. **Entry:** for example
+  `(11, "Short name", dbContext => MigrateXxxAsync(dbContext))`, with the next
+  free number.
+- **Guard every statement** with `pragma_table_info` / `sqlite_master` checks or
+  the helpers `AddNullableTextColumnIfMissingAsync` and
+  `AddNullableIntegerColumnIfMissingAsync`. A new database starts at
+  `user_version` 0, so every step also runs on a schema that already has the
+  change.
+- **No try/catch inside a `Migrate*Async`.** The failure must reach
+  `RunStrictStepAsync`, which rolls the step back and stops startup.
+
+The runner, the backup and the list of steps are in
+`docs/architecture/03-data-model-and-persistence.md`, "Database creation and
+migrations".
 
 ## Feature-context scoping (worktree Features)
 
@@ -185,7 +308,13 @@ mixes every context's data into one answer, or persists onto the wrong row.
    also when it fails after the move; the App stores it. Never build a
    snapshot from the readable fields of a response and mark groups as probed by
    guessing: App and Worker are version-locked, and a response without `State`
-   read nothing.
+   read nothing. The file-version check never calls `GetHeadCommits`: a commit
+   that is not stored becomes a "not checked" row, which counts as out of
+   date. Only the update reads the commit from the checkout
+   (`UpdateAllVersionsAsync`; `DependencyUpdateOrchestrator` reads the commits
+   its tokens name once at its start, stores them through
+   `WorkspaceRepositoryStateWriter.WriteHeadCommitsAsync` and stops when one
+   cannot be read).
 9. **Order two reports by evidence, never by arrival.** A snapshot the Worker
    captured first can reach the App last. `RepositoryStateFreshness.Evaluate`
    decides what of a waiting snapshot may be applied (operation start times,
@@ -198,6 +327,21 @@ mixes every context's data into one answer, or persists onto the wrong row.
     Worker is disconnected and do not survive an App restart. Stored commit
     and branch are repaired by `RepositoryStateDriftMonitor` from the Git
     Changes audit; never add a stored fact that only a hook can refresh.
+11. **A new step of the hook sync goes in the right half.** In
+    `SyncCommandHandler` put a per-repository step in `ApplyAsync` and a
+    per-context step in `CompleteAsync`, which runs once for a run of
+    notifications of one context. See "Hook sync batches" in
+    `docs/architecture/04-runtime-communication-and-concurrency.md`.
+12. **Do not read a new Feature's effective versions for a decision without
+    `EffectiveVersionStartCheck`.** Create Feature ends before they are known;
+    `FeatureVersionStage` resolves them in the background, and the start check
+    waits for it.
+13. **Only the Versions page changes `versionFiles` in `graymoon.json`.** It
+    calls `WriteVersionFilesAsync`, which replaces only `versionFiles`, with the
+    hash of the content it compared. When file and database differ, save,
+    removal of a configured file and Update are refused until the user chose
+    one (`CheckVersionFilesAsync`). Every other authoritative write keeps the
+    section of the existing file.
 
 ### Before merging a change that touches Feature/worktree data
 
@@ -309,6 +453,9 @@ runs on the thread pool while the dispatcher may be rendering the page.
 2. **A reload helper that a job awaits must be a load step plus a dispatcher
    apply step.** Do not make it "safe" by catching `InvalidOperationException`
    around a swap done on the job thread; that hides a broken circuit. [4]
+   Copy `RefreshFromSync` (`ReloadWorkspaceDataFromFreshScopeAsync`): "Page
+   jobs and cancellation" in
+   `docs/architecture/04-runtime-communication-and-concurrency.md`.
 3. **Capture the context before the job is queued.** Write
    `var contextId = RequireSelectedContextId();` (and the context generation)
    before `StartJob`, and use the captured values inside. Never call
@@ -316,11 +463,18 @@ runs on the thread pool while the dispatcher may be rendering the page.
    `ScopedExecutor.ExecuteAsync(svc => ...)` lambda that runs in a job: the
    user can change `?context=` mid-job and the job then targets another
    context's branches. Drop the result when the generation changed. [13]
+   `WorkspacePageJobDisciplineTests` checks this.
    The same applies to an event handler that awaits without a job: read the
    context (and `_selectedContextId` / `_isFeatureContext`) before the first
    `await`, never after it.
-4. **A job must never touch page-owned disposables after the page is
-   disposed** (see "Background job system" in `CLAUDE.md`).
+4. **A running job must never touch page-owned disposables.** `Dispose()` of
+   the page runs on navigation while the job goes on, and an
+   `ObjectDisposedException` faults the whole rest of the job (an Update and
+   Push then never pushes). Every page method a job body calls after its git or
+   Worker work checks `_disposed` at entry and tolerates
+   `ObjectDisposedException`; `ReloadWorkspaceDataAfterCancelAsync` is the
+   reference example. The full story is in "Job terminal, queue state and the
+   overlay" in `docs/architecture/04-runtime-communication-and-concurrency.md`.
 5. **Do not gate one-time setup on `firstRender` when it needs loaded data.**
    The first render happens at the first `await` in `OnInitializedAsync`,
    before the data is there, so `if (firstRender && workspace != null)` never
@@ -352,6 +506,26 @@ runs on the thread pool while the dispatcher may be rendering the page.
     same action. [ConnectorModal, SwitchBranchModal]
 11. Start a page's workspace-sync hub through
     `WorkspaceSyncHubConnectionHelper`, not a hand-rolled `StartAsync`.
+12. **Wrap the `Task.Run` body of a job with
+    `using var _ = TerminalSinkContext.Use(handle.Terminal);`.** That is how
+    Worker output reaches the job's terminal. `BackgroundJobService` and
+    `WorkspaceOperationRunner` already do it for the jobs they start.
+13. **Do not lower a dialog's z-index by hand while a job runs, and do not add
+    a full-viewport variant of the overlay.** `LoadingOverlay` covers the page
+    region only (below the top bar, right of the sidebar) and its
+    `--z-loading-overlay` is already above dialogs and below toasts.
+14. **Size dialogs against `var(--modal-vh)`, not `100vh`.** Dialogs that are not
+    centered open below the top bar, so they have less than the viewport.
+15. **`WorkerQueueStateService.HasWorkspaceJobsPending(workspaceId)`** is
+    available for disabling Workspace actions while the Worker queue is busy.
+    No page uses it today.
+16. **`BackgroundJobOverlay` is keyed per exact URL path; that is intentional,
+    do not "fix" it.** See "Job terminal, queue state and the overlay" in
+    `docs/architecture/04-runtime-communication-and-concurrency.md`.
+17. **Do not disable Blazor enhanced navigation (`data-enhance-nav="false"`)
+    to work around a page bug.** It makes the link a full page load, which ends
+    the circuit and every `BackgroundJobService` job in it, whichever page
+    started it. Fix the bug under normal navigation.
 
 ### Service lifetimes and event subscriptions
 
@@ -370,6 +544,10 @@ runs on the thread pool while the dispatcher may be rendering the page.
    lifetime, grep every consumer first.
 4. A fan-out or a job that outlives the page resolves its own scope (see
    "DbContext handling").
+5. **Do not use a toast as the only report of a failure.** `IToastService`,
+   `MessageCornerService` and `WorkerNoticeService` are scoped, one instance per
+   tab: a toast raised from a fresh DI scope, not the circuit's, reaches no
+   one. Never inject them into a singleton or a hosted service.
 
 ### Destructive and merge operations
 
@@ -389,8 +567,9 @@ runs on the thread pool while the dispatcher may be rendering the page.
    saw. If the repository changed between analysis and execution, skip it with
    a message; never carry `force` forward blindly. [18] In Remove Feature a
    consent reaches only the repositories the reviewed details listed with that
-   risk, bound to the commit they showed (`expectedHeadSha`, `expectedSha`); a
-   consent without reviewed details authorizes nothing, and nothing is retried
+   risk, bound to the commit they showed (`expectedHeadSha`, `expectedSha`)
+   and, for a discard, to the uncommitted changes
+   (`expectedWorkingTreeFingerprint`); a consent without reviewed details authorizes nothing, and nothing is retried
    with force. The kinds of refusal that say work is at stake come from the
    Worker's evidence (`WorktreeRemovalErrorCodes`, `BranchDeleteFailureKinds`),
    never from the text of git's message.
@@ -411,6 +590,23 @@ runs on the thread pool while the dispatcher may be rendering the page.
    with the file named. On the Worker only `GitSyncHooks` writes or deletes a
    hook file, and only files with GrayMoon's marker.
    `WorkspaceLinkDeletionConventionTests` lists the files that may delete.
+7. **Pages never call `WorkspaceRepository` to remove or save a Workspace or
+   to disable its Workspace repository.** They call
+   `IWorkspaceRepositoryOperations` (`RemoveWorkspaceAsync`,
+   `SaveWorkspaceAsync`, `DisableWorkspaceRepositoryAsync`), which detaches the
+   folders first (rule 6).
+8. **The Worker never deletes a hook on its own.** A hook of a Workspace the
+   App no longer has (HTTP 404 from the capabilities endpoint) is dropped by
+   `HookSyncDispatcher` before any work, and the hook file stays.
+9. **Add, Import and Restore are three paths.** Add Workspace works only in a
+   folder that is missing or empty (`ExistingWorkspaceFolder.AddBlockedReason`).
+   Import from disk adopts a folder that is there and never deletes or changes
+   its content. Restore from repository clones everything.
+10. **`FeatureFolderCleaner` deletes only under a managed `...\features` root**,
+    and never a folder that holds a `.git` directory, a worktree that is still
+    registered, or a Feature that exists. Without a record (a worktree the
+    removal unregistered, a pending-delete marker) it deletes only GrayMoon's
+    own entries.
 
 ### Failures, cancellation and waiting
 
@@ -463,15 +659,21 @@ runs on the thread pool while the dispatcher may be rendering the page.
    a trusted source of paths. [21, 22] A repository name is resolved only
    through `WorkerRepositoryPaths.Resolve`, which throws for a name that is
    not one folder name (separator, `..`, rooted, wildcard, trailing dot).
-   Before writing a file at a validated path, also call
+   Before opening, measuring or writing a file at a validated path, also call
    `RepositoryPathContainment.GetEscapeReason`: the validator compares text
    and does not see a junction or symlink that leads out of the repository.
+   For many files use one instance of it for the whole look. Before git
+   discards or stages, ask `GitLinkGuard` under the same write lock: Git for
+   Windows goes through a junction.
 2. **Never build a command line by string interpolation.** Use
    `ArgumentList`; put `--` before refs and paths so a name starting with `-`
    is not an option; use `:(literal)` pathspecs. [21, GitCliRepositoryReader]
 3. **Launch every process through `ICommandLineService` /
    `IBoundedProcessRunner`** and take an `IRepositoryAccess` lease for a new
-   LibGit2Sharp handle or file walk.
+   LibGit2Sharp handle or file walk. The decorators of both keep git inside
+   the repository (`RepositoryBoundary`), so start a process in the root of
+   the working tree, never in a folder below it, and pass git another folder
+   only as `-C` in front of the subcommand of an argument list.
 4. **Never assume `.git` is a directory.** In a Feature worktree it is a
    file. Resolve git-internal files with `git rev-parse --git-path <name>`
    (`MERGE_HEAD`, `index.lock`, hooks), never
@@ -515,6 +717,18 @@ runs on the thread pool while the dispatcher may be rendering the page.
    - `dev/Test-WorkerAot.ps1` publishes the exe and runs
      `AotWorkerSmokeTests` against it; run it after a change to commands, the
      hub or startup.
+10. **A non-zero exit is `Success=false`** with the stderr tail; a timeout is
+    reported as a timeout.
+11. **`System.CommandLine` is only for the Worker CLI** (`WorkerCli`). A Worker
+    operation is an `ICommandHandler<TRequest, TResponse>` in
+    `src/GrayMoon.Worker/Commands/`, dispatched by name.
+12. **Follow the `add-worker-command` skill** (`.claude/skills/`) to add a
+    command. It is the step-by-step recipe.
+13. **GrayMoon never inspects or ends the programs that use a Feature.** The
+    only exceptions are CodeGraph's index processes and the processes the
+    Worker itself started, which an exclusive `IRepositoryAccess` claim cancels
+    and, if needed, kills. When files are still in use, the Feature is removed
+    anyway and its folder is marked for later deletion.
 
 ### Trust boundaries (App)
 
@@ -542,6 +756,13 @@ runs on the thread pool while the dispatcher may be rendering the page.
    [MarkdownImageEmbedder]
 6. A version or feature gate must not return before the writes that are
    always required. [GitChangesSnapshotPushHandler]
+7. **Tokens never reach a command line, a log or disk** (`GitRemoteAuth`,
+   `LogSafe`). Every git remote operation (clone, fetch, pull, push,
+   ls-remote) goes through `GitProcessRunner.RunRemoteAsync`, the single entry
+   point, where `GitRemoteAuth` supplies the token at run time. (On git older
+   than 2.31 the token has to go in a `-c` argument.)
+   The old source-derived token key is kept decrypt-only forever, so tokens
+   stored with it still work; never encrypt with it and never remove it.
 
 ### Migrations
 
@@ -571,7 +792,7 @@ In addition to "Database schema changes":
 When a document describes behavior the code does not have (single-instance
 activation, idle polling tier), fix the code or the document in the same
 change and say which. Do not describe intended behavior as current in
-`docs/architecture/` or in `CLAUDE.md`. When an open item in
+`docs/architecture/` or in this file. When an open item in
 `docs/todo/defects/` is fixed, delete its note and update the index there.
 
 ## Buttons and short action labels never word-wrap
@@ -581,8 +802,8 @@ The same applies to short labels paired with buttons (checkbox captions such
 as "Push committed", toolbar action text, and similar). Use Bootstrap
 `text-nowrap` and/or `white-space: nowrap`, and on tight flex rows also
 `flex-shrink: 0` / `flex-wrap: nowrap`, so a narrow column never stacks
-"Commit" / "Commit All" or wraps a checkbox label. See also "CSS conventions
-for buttons and action labels" in `CLAUDE.md`.
+"Commit" / "Commit All" or wraps a checkbox label. Do not rely on Bootstrap's
+default `.btn` wrapping in a constrained layout.
 
 ## CSS: scoped and global stylesheets
 
@@ -655,23 +876,29 @@ before editing.
 ## Desktop history when features change
 
 When you add a user-facing feature or change how an existing one behaves,
-update the sibling `../GrayMoon.Desktop/HISTORY.md` **Recent GrayMoon changes**
-section in the same turn (that file lives in the Desktop repo, not this one).
+add one new file `../GrayMoon.Desktop/.history/<yyyy-mm-dd>-<slug>.md` in the
+same turn (that folder lives in the Desktop repo, not this one).
 
-- **New feature** - add a bullet at the top of the list.
-- **Existing feature** - edit the matching bullet instead of adding a duplicate.
-- Match the existing style: `- **Short title** - one paragraph of what the
+- The file holds one bullet on one line. Never edit the entry of earlier work,
+  also when you change the same feature again.
+- Read or search `.history/` only to find something in the past.
+- Style: `- **Short title** - one paragraph of what the
   user sees and how it works.` The separator is ` - ` (ASCII hyphen), never
   an em or en dash.
 - Skip internal-only refactors, tests, docs-only edits, or plumbing with no
   user-visible behavior change.
-- Do not create a Desktop commit unless the user asks.
+- The entry is committed with the work it describes, under the rule of
+  "Never commit or push without an explicit request".
+
+The full rule is `../GrayMoon.Desktop/AGENTS.md`, "Desktop history". It applies where this section differs: any feature, bug fix or other change to product behavior needs an entry, and the closing sentence is required.
 
 ## Architecture docs stay current
 
-`docs/architecture/` describes the current state. Update the relevant
-architecture doc in the same change as the behavior it describes. Proposals
-and design notes for work not yet built go in `docs/todo/`.
+`docs/architecture/` (numbered documents plus `README.md`) describes the
+current state only. When a change alters behavior, data, a Worker command, a
+concurrency rule or an extension point, update the relevant architecture doc
+in the same change. Proposals and design notes for work not yet built go in
+`docs/todo/`. Cite architecture docs by file name, not by section number.
 
 ## Never commit or push without an explicit request
 
@@ -681,13 +908,19 @@ message.** Requests like "update the README", "fix it" or "let me build it"
 are not requests to commit or push. Leave the working tree's changes
 uncommitted.
 
+This covers this repository and the sibling `../GrayMoon.Desktop`.
+
+A work authorization the person approved on the Agents page is that request for commit, push and pull requests, through `gm_` tools, in that Feature, until it ends. In a Feature a commit needs no request when `access` in `gm_workspace_status` holds `commit_in_features` or `commit`: commit after each finished step whose tests pass, with one `gm_changes_commit` call for all repositories and one concise message. When several agents work under a lead, only the lead commits, and it leaves out repositories another agent is still writing to. In a Feature a push and its pull requests need no request either when `access` holds `push` and the person asked for the work to be delivered. In the main checkouts every commit, push and pull request still needs the explicit request. Merge keeps its own approval. Raw `git commit`, `git push` and `gh` merges are never used. An explicit request, a work authorization and, in a Feature, that permission decide whether an agent may commit or push; the `gm_` tools are how it is done, in a Feature and in the main checkouts. An explicit request does not allow raw `git commit`, `git push` or a `gh` merge. When no `gm_` tool can do the requested action, stop and say so.
+
+No AI attribution: no `Co-Authored-By` line and no "Generated with" line in commits, pull request bodies or squash messages.
+
 ## Scrollbars are gray
 
-Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself: the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`, used by the AI suggestion text and the merge text on Agents. The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
+Every scrollbar, vertical or horizontal, is gray and keeps the system width ("auto") and its arrow buttons, never the browser's default white (see `.cursor/rules/gray-scrollbars.mdc`). `wwwroot/app.css` holds the one default: `html { scrollbar-color: #5a5a5a transparent; }`. `scrollbar-color` is inherited, so it reaches every scroll container and only recolors the browser's own scrollbar; a new scroll container needs no scrollbar CSS. Do not copy scrollbar rules into a component, do not write `::-webkit-scrollbar` rules to make a scrollbar gray (they draw a scrollbar without arrows, and Chromium and WebView2 ignore them on an element whose `scrollbar-color` is not `auto`, inherited or not), and never use a white or light thumb. A container may set its own gray `scrollbar-color` or `scrollbar-width: thin`. Only a container that must draw its scrollbar itself uses `::-webkit-scrollbar` rules and resets `scrollbar-color: auto` on itself: the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`, used by the AI suggestion text, the texts of the agent request tiles, the file trees (Changes, the review of a commit, Documents), the panel and the Outline of Branch Activity, and the folder and tool menus of the Feature selector. The popup of a native `<select>` or `<datalist>` takes no page CSS; give the control `color-scheme: dark`. `GrayScrollbarConventionTests` guards this.
 
 ## Unchecked checkboxes and radios are gray
 
-Every new checkbox or radio gets `class="form-check-input form-check-input-gray"` so it is gray, not Bootstrap white, until checked (see `.cursor/rules/gray-unchecked-checkbox-radio.mdc`). Do not add per-page overrides.
+Every new checkbox or radio gets `class="form-check-input form-check-input-gray"` so it is gray, not Bootstrap white, until checked (see `.cursor/rules/gray-unchecked-checkbox-radio.mdc`). The class is defined in `wwwroot/app.css`. Do not add per-page overrides. Switches (`role="switch"`) are already gray and do not need it.
 
 ## Text parameters need `@`
 
@@ -698,3 +931,152 @@ A string component parameter written `Message="_field"` (no `@`) is a literal, s
 A routable page reads a query-string value with `[Parameter, PageQuery("name")]` (`int?` or `string`). `PageQueryRouteData` (called from `Routes.razor`) passes it with the route values, so the page gets its Workspace id and `?context=` in one parameter update. `[SupplyParameterFromQuery]` on a page is delivered separately and earlier, next to the previous route values: a switch from a Feature of one Workspace to another Workspace made every Workspace page load the first Workspace without its Feature (and store that as its selection) before loading the target. `PageQueryRouteDataTests` fails on a page that uses it.
 
 A change of a `[PageQuery]` value replaces the page instance, because Blazor replaces a root component without a key when its parameters change: a context switch then loads the page twice (once on the old instance, once on the new). A page that applies a changed query value in `OnParametersSet(Async)` is marked `[KeepsInstanceOnQueryChange]`; `PageRouteView` keys it so the instance survives the query change (not a change of a route value). Do not mark a page that loads only in `OnInitializedAsync`: it would keep showing the previous context. On a marked page, select the context first and navigate second (`WorkspaceContextBar.SelectContextAsync`), so the parameter update finds the context already bound and loads nothing.
+
+## Workspace profiles and capabilities
+
+`WorkspaceCapabilities` is the single place where a Workspace profile (`Type`, `VersioningMode`, `CiProvider`) becomes behavior.
+
+1. **Capabilities are derived, never persisted.**
+2. **Gate on a capability** (`UsesDependencyGraph`, `UsesGitVersion`, ...),
+   **never on `workspace.Type ==`.**
+3. **Gate producers at orchestration and UI boundaries**, not in low-level git
+   code.
+4. **Resolve with `IWorkspaceCapabilitiesResolver` by WorkspaceId only.**
+   Features inherit the profile of their Workspace.
+
+More in `docs/architecture/06-developer-extension-guide.md`, "Workspace profile
+capabilities".
+
+## Orchestrators
+
+1. **`DependencyUpdateOrchestrator` never runs `dotnet restore`.** Restore
+   happens only in `PushOrchestrator`, after the push of each level, or from
+   the manual restore actions.
+2. **A failed fetch creates no branch.** `PrepareWorkspaceOrchestrator` fetches
+   the selected repositories first (`IPrepareWorkspacePhases.FetchBasesAsync`)
+   and stops when that fails.
+
+## Messages and the Worker card
+
+All messages share one design: "Messages" in `docs/architecture/02-system-architecture.md`.
+
+1. **In a dialog or panel use the `Callout` component**
+   (`<Callout Severity="MessageSeverity.Error" Title="..." Text="..." />`).
+   Never write `gm-callout` markup or a Bootstrap alert by hand
+   (`MessageMarkupConventionTests`).
+2. **Above a grid use a one-line `Strip` callout in `.gm-strips`.** Only an
+   informational strip gets a Dismiss.
+3. **An operation result that should outlive the page goes to the message
+   corner with `MessageCornerService.Post`** (keyed; it stays until closed).
+4. **An action that needs the Worker starts with
+   `if (WorkerNotice.RefuseIfUnavailable()) return;`.** The click is refused
+   and the Worker card comes back.
+5. **Do not disable a button, and do not show a toast or a dialog error,
+   because the Worker is missing.** The button stays enabled (rule 4).
+6. **A dialog that needs the Worker refuses before it opens.**
+7. **"Worker not connected" is said only by the Worker card.** `Callout`,
+   `ToastService`, `MessageCornerService.Post` and the Repositories page's
+   `SetPageError` / `SetLevelError` drop a message that says it
+   (`MessageText.IsWorkerUnavailable`, `WorkerNoticeService.TakeOver`), and any
+   other error shown while the Worker is away also brings the card back. The
+   per-repository errors in the Repositories grid are the only exception.
+8. **Raise a toast with `IToastService.Show` / `ShowWarning` / `ShowError`**
+   from a component or a circuit-scoped service.
+
+## Rules of single features
+
+These rules matter only when you change that feature. They are in
+`docs/architecture/06-developer-extension-guide.md` and are as binding as the
+rules here. Read the section before you touch the feature:
+
+- **CodeGraph** - "CodeGraph rules"
+- **GitHub polling** - "GitHub polling rules"
+- **Git Changes and Monaco** - "Git Changes and Monaco rules"
+- **AI text generation** - "AI text generation rules"
+- **Filter box** - "Filter box rules"
+- **Documents page** - "Documents page rules"
+
+## Coding conventions
+
+- **Line endings:** Always use **Windows (CRLF)** in every file created or edited. Do not use LF-only.
+- In terminal commands that create or modify files, ensure output uses CRLF if the result is source code (e.g. when writing to a file from a script).
+- **Hyphens only:** Never use em dash (U+2014) or en dash (U+2013) anywhere - user-visible strings, UI markup, comments, XML docs, logs, CSS, Markdown, or internal docs (including `.cursor/plans/`). ASCII hyphen-minus (`-`, U+002D) only, also in numeric spans (`0.1-2`) and compound terms (`workspace-repository link`). Do not introduce smart-quote typography that substitutes hyphens for em/en dashes. Empty table cells may use `-` as a placeholder. Third-party vendored sources (e.g. `bootstrap.min.css`, icon fonts) are excluded from edits unless the project intentionally forks them.
+- **Primary constructors:** Prefer C# 12 primary constructors (`public sealed class MyService(ILogger<MyService> logger)`) for classes that only capture constructor parameters. Keep an explicit constructor only when the body has non-trivial side effects (e.g. mutating injected HttpClient, multi-step setup). For computed values from options, use a private readonly field with an initializer or a static helper. When using primary constructor parameters, reference them directly in the class body.
+- **`sealed` by default:** All service, handler, command, and repository classes are `sealed`. Apply `sealed` to every new concrete class unless inheritance is explicitly required.
+- **Modal state as sealed records:** UI modal state objects in page code-behind files (e.g. `WorkspaceRepositories.razor.cs`) use `private sealed record ModalState` with `init`-only properties and record-level defaults. Use a `sealed class` with mutable properties only when the modal needs to mutate state mid-display (e.g. a progress counter while fetching).
+- **Worker DTOs as sealed classes:** Request and response types under `src/GrayMoon.Worker/Jobs/Requests/` and `src/GrayMoon.Worker/Jobs/Response/` are `sealed class` (not records) with `[JsonPropertyName("camelCase")]` on every property. Nullable fields default to `null`; required string fields use `string?` with a null-guard in the handler.
+
+## Commands
+
+Run the tests of the projects you touched, then the full App and Worker test projects. Record the passed count.
+
+```powershell
+# Build the solution
+dotnet build GrayMoon.slnx
+
+# Run tests (xUnit) - three test projects: GrayMoon.Common.Tests, GrayMoon.Worker.Tests, GrayMoon.App.Tests
+dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj
+dotnet test src/GrayMoon.Worker.Tests/GrayMoon.Worker.Tests.csproj
+dotnet test src/GrayMoon.App.Tests/GrayMoon.App.Tests.csproj
+
+# Run a single test class
+dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj --filter "FullyQualifiedName~FilterSearchExpressionTests"
+
+# Run the App locally (port 8384)
+dotnet run --project src/GrayMoon.App/GrayMoon.App.csproj
+
+# Run the Worker locally
+dotnet run --project src/GrayMoon.Worker/GrayMoon.Worker.csproj
+
+# Restore .NET tools (includes GitVersion)
+dotnet tool restore
+
+# Docker build (version injected via arg, GitVersion disabled inside container)
+docker build --build-arg VERSION=1.0.0 -t graymoon .
+```
+
+## Test setup conventions
+
+Test time is dominated by setup, so shared setup lives in fixtures; do not repeat it per test.
+
+- **Worker git tests**: start from `GitScenarios` (`CommittedRepository`, `ClonedRepository`, `SeededRemote`, `BareRemote`) or `TempGitRepositoryFixture`, never from your own `git init`/`config`/`commit`. They build the scenario once per run and copy it per test (`GitTemplateCache`). Add a scenario when a setup shape appears in a second class.
+- **Worker temp directories**: clean up with `TestDirectory.Delete`, not `Directory.Delete` inside a swallowing `try/catch`. Git's read-only object files and long paths otherwise leak the directory.
+- **App database tests**: call `db.Database.CreateSchemaAsync()` (or `TestDatabaseSchema.CopyInto`) instead of `EnsureCreatedAsync()`; it restores a prebuilt schema in about a millisecond instead of rebuilding it in about 100 ms.
+- **Long tests**: a scale or stress test that takes many seconds gets `[Trait("Category", "Long")]`. CI runs it only for a pull request; run it locally with `--filter "Category=Long"`, or skip it with `--filter "Category!=Long"`.
+- **Time**: a test must never depend on real elapsed time. Inject a `TimeProvider` and drive `ManualClock` (App.Tests) so the outcome is the same on a loaded CI runner. If a service has a poll or timeout setting, shorten it in the test instead of waiting.
+- **Scripts a test starts**: on Linux a test never executes a file its own process wrote. Linux refuses to start a file that is open for writing anywhere ("Text file busy"), and a child forked by a parallel test class holds such a handle for a moment (issue 580). Link the name to a checked-in launcher and write only the file the launcher reads, as `AiCliRunnerTests.FakeCli` does with `TestAssets/fake-ai-cli.sh`.
+- **Regression tests**: a fix ships with a test that fails on the old code, and a failure-path test seeds data the failure could destroy (a fan-out test whose failing side has zero rows proves nothing).
+
+## UI and API use application facades
+
+Pages, modals, and API endpoints gather arguments, start a job or return `IResult`, and show the result. They call `IWorkspace*Operations` (or Queries / `IWorkspaceGitChangesReadService`). They must not resolve `WorkspaceGitService`, orchestrators, or `IGitChangesWorkerClient`. Mutations take `IProgress<OperationProgress>?` and several return `OperationResult`.
+
+`GrayMoon.Application` holds the contracts and does not reference `GrayMoon.App`; the implementations are in `src/GrayMoon.App/Services/Application/`.
+
+`OperationCoordinator` admits every Workspace mutation. A facade takes the lock through `IWorkspaceOperationLock`: `TryStartStructural` for the whole Workspace, `TryStartContext` for one context. Which operation takes which: "App-side operation locking" in `docs/architecture/04-runtime-communication-and-concurrency.md`.
+
+Add a new REST API group as a `Map*Endpoints` extension method called from `ApiEndpointRegistration.MapApiEndpoints`. Do not scatter `app.Map*` calls.
+
+Allowed leftovers until a later pass:
+
+- `IWorkspacePageService` bag properties already injected on the page
+- `WorkspaceBranchHandler` bulk helpers (`FetchBranchesForWorkspaceAsync`, checkout/create helpers)
+- Interactive Return-to-default dialogs on the Repositories page
+- `IGitChangesWorkerClient` on the Changes page for the diff and the text of a linked file only (commit, stage, unstage and discard go through `IWorkspaceGitChangesOperations`)
+
+New user-initiated mutations belong on the matching facade (`IWorkspaceUpdateOperations`, `IWorkspaceSyncOperations`, `IWorkspaceFileOperations`, `IWorkspaceGitChangesOperations`, `IWorkspaceBranchOperations`, and so on). Do not add a page or endpoint call to `WorkspaceGitService` or `IGitChangesWorkerClient` to bypass that.
+
+`Workspace*Handler` services remain the orchestration layer behind the facades. When adding a new user-initiated multi-step operation, add it to the matching `IWorkspace*Operations` method (and existing handler if needed) rather than calling `WorkspaceGitService` from a page or endpoint.
+
+## No default blue links
+
+Default browser or Bootstrap blue link colors must not appear anywhere in GrayMoon unless a link is explicitly designed to be blue (for example an intentional `--accent-blue` style).
+
+Global `.table tbody td a:not(.badge)` in `app.css` forces `--accent-blue` on every non-badge grid cell link. That includes plain text column links (Workflow, repository name, package id, and similar), not only badges and chips. New grid column links must override that rule on purpose; do not leave them on the default blue.
+
+- Every new badge, chip, button-like anchor, icon link, or grid column text link that uses `<a>` must set its own `color` (white / white-ish on dark grids, or white on colored badges) and `text-decoration: none`.
+- The override must win over `.table tbody td a:not(.badge)` (higher specificity, e.g. `.actions-table td a.actions-workflow-link` or `a:not(.badge)`, with `!important` when that global rule uses it).
+- The override must cover `:hover` as well. `.table tbody td a:not(.badge):hover` is a separate global rule with higher specificity than a plain `td a.some-link` override, so a link that is white at rest still turns blue on hover. When the link text sits in a `<strong>` (white through `.table tbody td strong`), only the hover underline turns blue, because the underline takes the color of the `<a>`. Set `color` on the `:hover` rule too (example: `.repositories-table td a.repo-link:hover` in `WorkspaceRepositories.razor.css`).
+- Check hover, not only the resting state: text and underline must both stay white / white-ish.
+- Check a new link visually in Workspace Repositories, Repositories, and Actions grid rows before finishing: badge text and column text links must not be default blue.
+- Do not rely on inherited or default `a` colors.

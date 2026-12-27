@@ -31,6 +31,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"graymoon-ai-ops-{Guid.NewGuid():N}.db");
     private readonly ManualClock _clock = new();
+    private readonly SlowWorkspaceRead _slowRead = new();
     private McpCiWaits _ciWaits = null!;
     private ServiceProvider _provider = null!;
     private IDbContextFactory<AppDbContext> _factory = null!;
@@ -44,7 +45,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         var services = new ServiceCollection();
-        services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}"));
+        services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}").AddInterceptors(_slowRead));
         _provider = services.BuildServiceProvider();
         _factory = _provider.GetRequiredService<IDbContextFactory<AppDbContext>>();
         await using (var db = await _factory.CreateDbContextAsync())
@@ -71,12 +72,55 @@ public sealed class AiOperationsTests : IAsyncLifetime
     }
 
     private AiOperationsControls Controls() =>
-        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _ciWaits, _factory);
+        new(_coordinator, _approvals, _authorizations, _holds, _journal, new McpGrantStore(_factory, _clock), _ciWaits, _factory, timeProvider: _clock);
 
     private static readonly McpCaller Waiter = new(7, "Example agent", McpCapabilities.Read);
 
     private static OperationRepositoryProgress CiRow(string name, int passed = 0, int failed = 0, int running = 0) =>
         OperationRepositoryProgress.Checks(name, null, "aaa", passed, failed, running);
+
+    /// <summary>Regression (2026-12-25): what ran, waited for CI or was held by a client said "claude", its requests "Claude Code on this computer".</summary>
+    [Theory]
+    [InlineData("claude", "Claude Code")]
+    [InlineData("codex", "Codex")]
+    [InlineData("cursor", "Grok Build (Cursor)")]
+    public void A_client_has_its_display_name_in_operations_and_CI_waits(string clientId, string name)
+    {
+        var caller = new McpCaller(7, clientId, McpCapabilities.Read);
+        using var call = _ciWaits.Begin(caller, WorkspaceId, ContextA.Value, [CiRow("web", running: 1)]);
+
+        // The id decides who may cancel: it stays the grant's.
+        Assert.Equal(
+            (name, new OperationActor(OperationOrigin.Mcp, "grant:7", name)),
+            (Assert.Single(_ciWaits.List()).ClientLabel, McpOperations.Actor(caller)));
+    }
+
+    /// <summary>Regression (2026-12-25): a grant made before the change has "... on this computer" stored, and is not migrated.</summary>
+    [Fact]
+    public async Task A_grant_has_the_display_name_of_its_client_also_when_an_older_name_is_stored()
+    {
+        var grants = new McpGrantStore(_factory, _clock);
+        var (old, _) = await grants.CreateAsync("cursor", McpCapabilities.Default);
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.McpGrants.ExecuteUpdateAsync(s => s.SetProperty(g => g.Name, "Cursor on this computer"));
+        using var controls = Controls();
+
+        var view = await controls.LoadAsync();
+        Assert.Equal("Grok Build (Cursor)", view.ClientName(old.GrantId));
+
+        Assert.True(await grants.RevokeAsync(old.GrantId));
+        view = await controls.LoadAsync();
+        Assert.Equal("a client whose access was revoked", view.ClientName(old.GrantId));
+    }
+
+    [Fact]
+    public async Task A_new_grant_is_stored_with_the_display_name_of_its_client()
+    {
+        var (created, _) = await new McpGrantStore(_factory, _clock).CreateAsync("claude", McpCapabilities.Default);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        Assert.Equal(("Claude Code", "Claude Code"), (created.Name, (await db.McpGrants.SingleAsync()).Name));
+    }
 
     /// <summary>
     /// Regression (2026-12-22): an agent waited minutes for CI through gm_ci while GrayMoon showed no activity. The wait
@@ -207,7 +251,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.DoesNotContain("\"", card.Text);
         Assert.Null(_holds.FindHolding(OperationScope.Context(WorkspaceId, ContextA)));
 
-        card.Actions!.Single(a => a.Label == "Abort AI operation").OnClick!();
+        await card.Actions!.Single(a => a.Label == "Abort AI operation").OnClick!();
 
         await operation.WhenCompleted;
         Assert.Equal(OperationOrigin.Ui, _coordinator.Get(operation.Id)!.CancelRequest!.Actor.Origin);
@@ -252,7 +296,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
         Assert.True(await controls.ApproveAsync(approval.ApprovalId));
         Assert.True(await controls.DenyMergeAsync(authorization.AuthorizationId));
-        Assert.Equal(CancelResult.Requested, controls.Abort(operation.Id));
+        Assert.Equal(CancelResult.Requested, await controls.AbortAsync(operation.Id));
         await operation.WhenCompleted;
         view = await controls.LoadAsync();
         Assert.Empty(view.Active);
@@ -411,48 +455,136 @@ public sealed class AiOperationsTests : IAsyncLifetime
         await otherOperation.WhenCompleted;
     }
 
+    /// <summary>
+    /// Changed makes every reader load from the database, so progress never raises it. Progress has its own event, which
+    /// comes at most once per interval, and the snapshots are read again from memory.
+    /// </summary>
     [Fact]
-    public async Task The_controls_raise_Changed_on_state_changes_but_not_on_progress()
+    public async Task The_controls_raise_Changed_on_state_changes_and_only_ProgressChanged_on_progress()
     {
         using var controls = Controls();
         var changes = 0;
+        var progress = 0;
         controls.Changed += () => Interlocked.Increment(ref changes);
+        controls.ProgressChanged += () => Interlocked.Increment(ref progress);
         var release = Latch();
-        var progressed = Latch();
-        var entered = Latch();
-        var reported = Latch();
-        _coordinator.TryAdmit(
-            new OperationRequest(Pull, OperationScope.Context(WorkspaceId, ContextA), Agent),
-            async (op, ct) =>
-            {
-                entered.SetResult();
-                await progressed.Task;
-                op.ReportProgress("Half way");
-                op.ReportProgress("Nearly");
-                reported.SetResult();
-                await release.Task;
-                return OperationOutcomeReport.Succeeded();
-            },
-            out var operation,
-            out _);
-        await entered.Task;
+        var operation = await StartAgentWorkAsync(release);
         await controls.LoadAsync();
         var afterStart = Volatile.Read(ref changes);
 
-        var ticks = 0;
-        _coordinator.Changed += _ => Interlocked.Increment(ref ticks);
-        progressed.SetResult();
-        await reported.Task;
-        Assert.Equal(2, Volatile.Read(ref ticks));
+        operation.ReportProgress("Half way");
+        operation.ReportProgress("Nearly");
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        Assert.Equal(1, Volatile.Read(ref progress));
         Assert.Equal(afterStart, Volatile.Read(ref changes));
 
         release.SetResult();
-        await operation!.WhenCompleted;
+        await operation.WhenCompleted;
         Assert.True(Volatile.Read(ref changes) > afterStart);
 
         var before = Volatile.Read(ref changes);
         await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
         Assert.Equal(before + 1, Volatile.Read(ref changes));
+    }
+
+    /// <summary>
+    /// Regression (2026-12-24): the tile of an authorized merge run said "Waiting for a person to authorize the merge run"
+    /// until the run ended, because progress in the same execution state never reached the page.
+    /// </summary>
+    [Fact]
+    public async Task New_progress_reaches_a_loaded_view_without_a_state_change()
+    {
+        using var controls = Controls();
+        var progress = 0;
+        controls.ProgressChanged += () => progress++;
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+        operation.ReportProgress("Waiting for a person to authorize the merge run");
+        var view = await controls.LoadAsync();
+        Assert.Equal("Waiting for a person to authorize the merge run", Assert.Single(view.Active).Progress);
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        progress = 0;
+
+        operation.ReportProgress("Wave 1: level 1, 2 pull requests");
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+
+        Assert.Equal(1, progress);
+        var current = controls.WithCurrentProgress(view);
+        Assert.Equal("Wave 1: level 1, 2 pull requests", Assert.Single(current.Active).Progress);
+        // Nothing new: the same view, so the page renders nothing.
+        Assert.Same(current, controls.WithCurrentProgress(current));
+
+        // One that settled stays as it was shown until Changed has the page read again.
+        release.SetResult();
+        await operation.WhenCompleted;
+        Assert.Same(current, controls.WithCurrentProgress(current));
+    }
+
+    /// <summary>A load reads the operations first and the database after, so what it returns can already be old.</summary>
+    [Fact]
+    public async Task Progress_reported_during_a_load_is_not_lost_to_the_older_snapshot_of_that_load()
+    {
+        using var controls = Controls();
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+        operation.ReportProgress("Waiting");
+        var (reached, goOn) = _slowRead.HoldNext();
+        var load = controls.LoadAsync();
+        await reached;
+        operation.ReportProgress("Wave 1");
+        goOn();
+
+        var view = await load;
+
+        Assert.Equal("Waiting", Assert.Single(view.Active).Progress);
+        Assert.Equal("Wave 1", Assert.Single(controls.WithCurrentProgress(view).Active).Progress);
+        release.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    [Fact]
+    public async Task A_burst_of_progress_is_announced_once_per_interval_and_never_after_dispose()
+    {
+        var controls = Controls();
+        var progress = 0;
+        controls.ProgressChanged += () => progress++;
+        var release = Latch();
+        var operation = await StartAgentWorkAsync(release);
+
+        // 50 reports, one every 100 ms: 5 seconds.
+        for (var i = 0; i < 50; i++)
+        {
+            operation.ReportProgress($"Step {i}");
+            _clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        Assert.InRange(progress, 4, 5);
+        _clock.Advance(AiOperationsControls.ProgressInterval);
+        var afterBurst = progress;
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(afterBurst, progress);
+
+        operation.ReportProgress("Last");
+        controls.Dispose();
+        Assert.Null(_clock.NextTimerDelay);
+        operation.ReportProgress("After dispose");
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(afterBurst, progress);
+        release.SetResult();
+        await operation.WhenCompleted;
+    }
+
+    /// <summary>The Agents page only: the dot and the corner cards show no progress, so they never listen to it.</summary>
+    [Fact]
+    public void Only_the_Agents_page_listens_to_progress()
+    {
+        var root = GrayMoon.App.Tests.Conventions.ConventionSource.AppDirectory;
+        var listeners = Directory.EnumerateFiles(Path.Combine(root, "Components"), "*.razor*", SearchOption.AllDirectories)
+            .Where(file => File.ReadAllText(file).Contains("ProgressChanged +=", StringComparison.Ordinal))
+            .Select(file => Path.GetFileName(file));
+
+        Assert.Equal(["AiOperations.razor"], listeners);
+        Assert.Contains("Controls.ProgressChanged -= OnProgressChanged;", File.ReadAllText(Path.Combine(root, "Components", "Pages", "AiOperations.razor")));
     }
 
     [Fact]
@@ -468,7 +600,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
 
         var release = Latch();
         var operation = await StartAgentWorkAsync(release);
-        Assert.Equal(CancelResult.Requested, controls.Abort(operation.Id));
+        Assert.Equal(CancelResult.Requested, await controls.AbortAsync(operation.Id));
         Assert.Equal(OperationHoldReason.UserAbort, _holds.FindHolding(scope)?.Reason);
         await operation.WhenCompleted;
         Assert.False(_runner.IsBusy(WorkspaceId));
@@ -493,5 +625,128 @@ public sealed class AiOperationsTests : IAsyncLifetime
         Assert.Equal(OperationOutcomeStatus.Unknown, view.Recent.Single(r => r.Id == receipt.Id).Outcome);
         release.SetResult();
         await operation.WhenCompleted;
+    }
+
+    /// <summary>
+    /// A request that lapses changes no row. Only work authorizations had a timer, so the dot kept counting a one-time
+    /// approval or a merge request that nobody could decide any more, until something else changed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_one_time_approval_or_merge_request_that_lapses_raises_Changed(bool merge)
+    {
+        if (merge)
+            await RequestMergeAsync(WorkspaceId, ContextA);
+        else
+            await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        Assert.Equal(1, (await controls.LoadAsync()).Attention(null).NeedsPerson);
+
+        _clock.Advance(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        Assert.Equal(0, changes);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, changes);
+        Assert.Equal(0, (await controls.LoadAsync()).Attention(null).NeedsPerson);
+    }
+
+    /// <summary>The dot, the cards and the page load at the same time: a load that began before a request must not take away its timer.</summary>
+    [Fact]
+    public async Task A_load_that_began_earlier_and_ends_later_keeps_the_timer_of_the_newer_one()
+    {
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        var (reached, release) = _slowRead.HoldNext();
+        var earlier = controls.LoadAsync();
+        await reached;
+        await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        Assert.Single((await controls.LoadAsync()).Approvals);
+        release();
+        Assert.Empty((await earlier).Approvals);
+        Assert.Equal(1, changes);
+
+        _clock.Advance(OperationApprovalStore.DefaultLifetime);
+
+        Assert.Equal(2, changes);
+    }
+
+    /// <summary>The timer runs once: when the read it leads to fails, the lapsed request must still leave the page and the dot.</summary>
+    [Fact]
+    public async Task A_load_that_fails_after_a_request_lapsed_does_not_lose_the_timer()
+    {
+        await _approvals.RequestAsync(1, "feature.remove", OperationScope.Context(WorkspaceId, ContextA), "a", "e", "Remove");
+        using var controls = Controls();
+        var changes = 0;
+        controls.Changed += () => changes++;
+        await controls.LoadAsync();
+        _clock.Advance(OperationApprovalStore.DefaultLifetime);
+        Assert.Equal(1, changes);
+
+        _slowRead.FailNext = true;
+        await Assert.ThrowsAsync<IOException>(() => controls.LoadAsync());
+        _clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(2, changes);
+        Assert.Empty((await controls.LoadAsync()).Approvals);
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(2, changes);
+
+        // A failed read while no end has passed keeps the timer it has and adds none.
+        _slowRead.FailNext = true;
+        await Assert.ThrowsAsync<IOException>(() => controls.LoadAsync());
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(2, changes);
+    }
+
+    /// <summary>Holds one read of the Workspaces table until the test lets it go on, or fails it.</summary>
+    private sealed class SlowWorkspaceRead : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private TaskCompletionSource? _reached;
+        private TaskCompletionSource? _release;
+
+        public bool FailNext { get; set; }
+
+        public (Task Reached, Action Release) HoldNext()
+        {
+            (_release, _reached) = (Latch(), Latch());
+            return (_reached.Task, _release.SetResult);
+        }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (FailNext && command.CommandText.Contains("FROM \"Workspaces\"", StringComparison.Ordinal))
+            {
+                FailNext = false;
+                throw new IOException("The database could not be read");
+            }
+
+            if (command.CommandText.Contains("FROM \"Workspaces\"", StringComparison.Ordinal) && Interlocked.Exchange(ref _reached, null) is { } reached)
+            {
+                reached.SetResult();
+                await _release!.Task;
+            }
+
+            return result;
+        }
+    }
+
+    private Task<MergeAuthorization> RequestMergeAsync(int workspaceId, WorkspaceFeatureContextId context) =>
+        _authorizations.RequestAsync(1, workspaceId, context, [3], null, TestMergeMethods.Methods([3], GrayMoon.App.Models.MergeMethod.Merge), 10, true, ["3|example-core|head|aaaa"], "Merge");
+
+    /// <summary>What waits for the person is red like the other dots; only running AI work keeps its own (blue, hollow) look.</summary>
+    [Fact]
+    public void The_dot_for_something_that_waits_is_the_plain_red_dot()
+    {
+        Assert.Equal("nav-notification-dot", AiOperationsNotificationDot.Determine(new AiOperationsAttention(1, 1, []), WorkspaceId)?.CssClass);
+        Assert.Equal("nav-notification-dot nav-notification-dot--ai-running", AiOperationsNotificationDot.Determine(new AiOperationsAttention(0, 1, []), WorkspaceId)?.CssClass);
+        var css = File.ReadAllText(Path.Combine(GrayMoon.App.Tests.Conventions.ConventionSource.AppDirectory, "Components", "Layout", "NavMenu.razor.css"));
+        Assert.DoesNotContain("nav-notification-dot--ai {", css);
+        Assert.Contains("nav-notification-dot--ai-running {", css);
     }
 }

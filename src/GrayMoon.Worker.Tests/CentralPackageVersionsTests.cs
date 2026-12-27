@@ -102,5 +102,5 @@ public class CentralPackageVersionsTests : IDisposable
         Assert.Contains("Include=\"Edx1.IO\" Version=\"0.1.0-next.3\"", File.ReadAllText(PropsPath));
     }
 
-    private static CsProjFileService NewService() => new(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), NullLogger<CsProjFileService>.Instance);
+    private static CsProjFileService NewService() => new(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance);
 }

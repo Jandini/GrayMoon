@@ -87,7 +87,7 @@ public sealed class DocumentDiscoveryService(IDocumentFileSystem fileSystem)
 
                     if (!MarkdownFileExtensions.IsMarkdownPath(name))
                         continue;
-                    if (isLink && RepositoryPathContainment.GetEscapeReason(contextRoot, entry.FullName) != null)
+                    if (isLink && RepositoryPathContainment.GetEscapeReason(contextRoot, entry.FullName, hasOtherRepositories: true) != null)
                         continue;
 
                     if (rows.Count >= maxDocuments)

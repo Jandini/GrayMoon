@@ -1,11 +1,13 @@
+using System.Text.RegularExpressions;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Jobs.Response;
 using GrayMoon.Common.FileVersions;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Services;
+using Microsoft.Extensions.Logging;
 namespace GrayMoon.Worker.Commands;
-public sealed class UpdateFileVersionsCommand() : ICommandHandler<UpdateFileVersionsRequest, UpdateFileVersionsResponse>
+public sealed partial class UpdateFileVersionsCommand(IRepositoryAccess access, ILogger<UpdateFileVersionsCommand>? logger = null) : ICommandHandler<UpdateFileVersionsRequest, UpdateFileVersionsResponse>
 {
     public async Task<UpdateFileVersionsResponse> ExecuteAsync(UpdateFileVersionsRequest request, CancellationToken cancellationToken = default)
     {
@@ -18,6 +20,14 @@ public sealed class UpdateFileVersionsCommand() : ICommandHandler<UpdateFileVers
             return new UpdateFileVersionsResponse { UpdatedCount = 0 };
         var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(request.WorkspaceRoot!, workspaceName);
         var repoPath = WorkerRepositoryPaths.Resolve(workspacePath, repositoryName, request.WorkspaceRepositoryName);
+        // The file is read and written back: a removal of this repository waits for that, or refuses it.
+        return await RepositoryAccessGuard.RunAsync(
+            access, repoPath, RepositoryAccessKind.Mutating, cancellationToken,
+            ct => UpdateAsync(repoPath, filePath, versionPattern, tokenValues, ct));
+    }
+    private async Task<UpdateFileVersionsResponse> UpdateAsync(
+        string repoPath, string filePath, string versionPattern, IReadOnlyDictionary<string, string> tokenValues, CancellationToken cancellationToken)
+    {
         // The App is not a trusted source of paths: a rooted or ".." path must never reach the file write below.
         var validation = GitRepositoryPathValidator.Validate(repoPath, filePath);
         if (!validation.IsValid || validation.FullPath is null)
@@ -34,10 +44,12 @@ public sealed class UpdateFileVersionsCommand() : ICommandHandler<UpdateFileVers
         // Never rewrite a binary (or huge) file as text lines - that would corrupt it.
         if (TextFileGuard.GetRejectionReason(fullFilePath) is { } rejection)
             return new UpdateFileVersionsResponse { UpdatedCount = 0, ErrorMessage = $"{rejection} Skipped: {filePath}" };
-        var fileLines = await File.ReadAllLinesAsync(fullFilePath, cancellationToken);
+        var file = await TextFileRewrite.ReadAsync(fullFilePath, cancellationToken);
+        // Every second part is a line end, kept as it is.
+        var fileLines = LineEndRegex().Split(file.Content);
         var updatedCount = 0;
         var modified = false;
-        for (var i = 0; i < fileLines.Length; i++)
+        for (var i = 0; i < fileLines.Length; i += 2)
         {
             var line = fileLines[i];
             var (leadingWhitespace, contentStart) = GetLeadingWhitespace(line);
@@ -62,9 +74,11 @@ public sealed class UpdateFileVersionsCommand() : ICommandHandler<UpdateFileVers
             }
         }
         if (modified)
-            await File.WriteAllLinesAsync(fullFilePath, fileLines, cancellationToken);
+            await file.WriteAsync(string.Concat(fileLines), logger, cancellationToken);
         return new UpdateFileVersionsResponse { UpdatedCount = updatedCount };
     }
+    [GeneratedRegex("(\r\n|\n|\r)")]
+    private static partial Regex LineEndRegex();
     private static (string LeadingWhitespace, int ContentStart) GetLeadingWhitespace(string line)
     {
         var i = 0;

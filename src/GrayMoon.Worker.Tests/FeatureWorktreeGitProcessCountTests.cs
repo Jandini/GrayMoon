@@ -24,11 +24,11 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
 
     public FeatureWorktreeGitProcessCountTests()
     {
-        var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        _recorder = new RecordingCommandLine(inner);
-        var runner = new GitProcessRunner(_recorder, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
+        _recorder = new RecordingCommandLine(WorktreeTestServices.NewCommandLine());
+        var services = new WorktreeTestServices(_recorder);
+        var runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _create = new CreateGitWorktreeCommand(_git, _worktrees);
         _inspect = new InspectWorktreeCommand(_worktrees);
@@ -207,7 +207,7 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
             throw new InvalidOperationException($"git {args} failed: {await p.StandardError.ReadToEndAsync()}");
     }
 
-    private sealed class RecordingCommandLine(ICommandLineService inner) : ICommandLineService
+    private sealed class RecordingCommandLine(ICommandLineLauncher inner) : PassingCommandLine(inner)
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
 
@@ -215,32 +215,10 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
 
         public void Clear() => _calls.Clear();
 
-        public Task<CommandLineResult> RunAsync(
-            string fileName,
-            string arguments,
-            string? workingDirectory = null,
-            string? stdin = null,
-            CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false,
-            bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        protected override Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
         {
-            _calls.Enqueue(arguments);
-            return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
-        }
-
-        public Task<CommandLineResult> RunAsync(
-            string fileName,
-            IReadOnlyList<string> arguments,
-            string? workingDirectory = null,
-            byte[]? stdin = null,
-            CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false,
-            bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-        {
-            _calls.Enqueue(string.Join(' ', arguments));
-            return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
+            _calls.Enqueue(call.Arguments);
+            return run(cancellationToken);
         }
     }
 }

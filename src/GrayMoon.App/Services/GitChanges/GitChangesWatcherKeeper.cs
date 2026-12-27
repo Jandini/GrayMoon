@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Options;
@@ -34,14 +35,19 @@ public sealed class GitChangesWatcherKeeper(
     TimeProvider timeProvider,
     ILogger<GitChangesWatcherKeeper> logger) : BackgroundService
 {
-    /// <summary>A reconnect that follows another reconnect this closely is the same reconnect.</summary>
+    /// <summary>
+    /// An Online that follows a run for the same connection this closely needs no other one. Runs for different connections have at least this
+    /// distance, so a Worker that connects again and again is not asked for everything each time.
+    /// </summary>
     internal static readonly TimeSpan ReconnectCoalesceWindow = TimeSpan.FromSeconds(5);
 
     private readonly ConcurrentDictionary<(int WorkspaceId, int ContextId), string> _seenWorkerInstance = new();
     private readonly object _reconnectGate = new();
-    private int _lastState = -1;
+    private WorkerConnectionState? _lastState;
+    private long _lastConnection;
     private bool _reconnectRunning;
-    private DateTimeOffset _lastReconnectAt;
+    private long _reconnectConnection;
+    private long? _lastReconnectStarted;
     private Task _reconnectTask = Task.CompletedTask;
     private int _warnedGraceSeconds;
     private CancellationToken _stoppingToken;
@@ -70,7 +76,9 @@ public sealed class GitChangesWatcherKeeper(
     {
         _stoppingToken = stoppingToken;
         Action<WorkerConnectionState> handler = HandleWorkerState;
+        Action replaced = () => HandleWorkerState(connectionTracker.State);
         connectionTracker.OnStateChanged(handler);
+        connectionTracker.ConnectionReplaced += replaced;
         try
         {
             var interval = RenewalInterval;
@@ -103,6 +111,7 @@ public sealed class GitChangesWatcherKeeper(
         finally
         {
             connectionTracker.RemoveStateChanged(handler);
+            connectionTracker.ConnectionReplaced -= replaced;
         }
     }
 
@@ -119,50 +128,84 @@ public sealed class GitChangesWatcherKeeper(
     }
 
     /// <summary>
-    /// Worker connection state callback. An <c>Online</c> that follows an <c>Online</c>, or that arrives right after a
-    /// reconnect run started, is ignored, so one reconnect produces exactly one Ensure and one audit per context.
+    /// Worker connection state callback. An <c>Online</c> that follows an <c>Online</c> of the same connection, or that arrives right after
+    /// the run for it started, is ignored, so one reconnect produces exactly one Ensure and one audit per context. Another connection is
+    /// another Worker, or one that lost its answers: it always gets a run that starts after it, <see cref="ReconnectCoalesceWindow"/> after the
+    /// one before. Of several that come until then only the last one is left to ask.
     /// </summary>
     internal void HandleWorkerState(WorkerConnectionState state)
     {
         logger.LogInformation("[GCDiag] Worker connection state changed: {State}", state);
-        var previous = Interlocked.Exchange(ref _lastState, (int)state);
-        if (state != WorkerConnectionState.Online || previous == (int)WorkerConnectionState.Online)
-        {
-            return;
-        }
-
-        var now = timeProvider.GetUtcNow();
+        var connection = connectionTracker.ConnectionNumber;
         lock (_reconnectGate)
         {
-            if (_reconnectRunning || now - _lastReconnectAt < ReconnectCoalesceWindow)
+            var (previous, previousConnection) = (_lastState, _lastConnection);
+            (_lastState, _lastConnection) = (state, connection);
+            if (state != WorkerConnectionState.Online || (previous == WorkerConnectionState.Online && previousConnection == connection))
+            {
+                return;
+            }
+
+            if (connection == _reconnectConnection && (_reconnectRunning || UntilNextReconnect_NoLock() > TimeSpan.Zero))
             {
                 logger.LogDebug("[GCDiag] keeper reconnect run skipped: one is already running or just ran");
                 return;
             }
 
-            _reconnectRunning = true;
-            _lastReconnectAt = now;
-            _reconnectTask = Task.Run(async () =>
+            _reconnectConnection = connection;
+            if (_reconnectRunning)
             {
-                try
+                return; // The run that waits is for this connection too, and the one that is on its way sees it at its end and goes once more.
+            }
+
+            _reconnectRunning = true;
+            _reconnectTask = Task.Run(RunReconnectAsync);
+        }
+    }
+
+    private TimeSpan UntilNextReconnect_NoLock() =>
+        _lastReconnectStarted is { } started ? ReconnectCoalesceWindow - timeProvider.GetElapsedTime(started) : TimeSpan.Zero;
+
+    private async Task RunReconnectAsync()
+    {
+        while (true)
+        {
+            long connection;
+            TimeSpan distance;
+            lock (_reconnectGate)
+            {
+                connection = _reconnectConnection;
+                distance = UntilNextReconnect_NoLock();
+            }
+
+            try
+            {
+                if (distance > TimeSpan.Zero)
+                    await Task.Delay(distance, timeProvider, _stoppingToken);
+                lock (_reconnectGate)
                 {
-                    await RunTickAsync(GitChangesKeeperTickReason.WorkerOnline, plannedAt: null, _stoppingToken);
+                    connection = _reconnectConnection;
+                    _lastReconnectStarted = timeProvider.GetTimestamp();
                 }
-                catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+
+                await RunTickAsync(GitChangesKeeperTickReason.WorkerOnline, plannedAt: null, _stoppingToken);
+            }
+            catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "[GCDiag] keeper reconnect run failed");
+            }
+
+            lock (_reconnectGate)
+            {
+                if (connection == _reconnectConnection || _stoppingToken.IsCancellationRequested)
                 {
+                    _reconnectRunning = false;
+                    return;
                 }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "[GCDiag] keeper reconnect run failed");
-                }
-                finally
-                {
-                    lock (_reconnectGate)
-                    {
-                        _reconnectRunning = false;
-                    }
-                }
-            });
+            }
         }
     }
 

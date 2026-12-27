@@ -13,8 +13,8 @@ public static partial class Migrations
     /// <summary>
     /// Strict step 36: removes the retired Workspace skills switch. Drops <c>Workspaces.AgentSkillsEnabled</c> (added by
     /// a development build as step 31, which no longer exists) and deletes the
-    /// <c>AgentIntegration.ReplacedTargets</c> setting. GrayMoon no longer writes or retires skill copies in a Workspace
-    /// repository; GrayMoon Desktop installs the skills per user. Idempotent: a database that never had them is left
+    /// <c>AgentIntegration.ReplacedTargets</c> setting. GrayMoon installs no skills:
+    /// an AI tool gets them as a plugin, through its own plugin manager. Idempotent: a database that never had them is left
     /// as it is. No try/catch: a failure reaches <see cref="RunStrictStepAsync"/>, which rolls back.
     /// </summary>
     public static async Task MigrateRemovedAgentSkillsSwitchAsync(AppDbContext dbContext, ILogger? logger = null)

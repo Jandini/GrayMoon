@@ -34,17 +34,17 @@ public sealed record AiGenerationWarning(
     string Message,
     string? CorrelationId = null)
 {
-    /// <summary>User-facing copy for a recovered commit message after an abnormal Cursor exit.</summary>
+    /// <summary>User-facing copy for a recovered commit message after an abnormal Grok Build exit.</summary>
     public const string CommitUserMessage =
-        "Message generated, but Cursor reported a problem when exiting. Review the message before committing. See logs for details.";
+        "Message generated, but Grok Build reported a problem when exiting. Review the message before committing. See logs for details.";
 
-    /// <summary>User-facing copy for recovered pull request title and description after an abnormal Cursor exit.</summary>
+    /// <summary>User-facing copy for recovered pull request title and description after an abnormal Grok Build exit.</summary>
     public const string PullRequestUserMessage =
-        "Title and description generated, but Cursor reported a problem when exiting. Review them before creating. See logs for details.";
+        "Title and description generated, but Grok Build reported a problem when exiting. Review them before creating. See logs for details.";
 
     /// <summary>Worker-side placeholder; the App replaces it with the consumer-specific copy after validation.</summary>
     public const string WorkerCandidateMessage =
-        "Cursor exited with an error after returning a successful result. See logs for details.";
+        "Grok Build exited with an error after returning a successful result. See logs for details.";
 
     public static AiGenerationWarning ProviderExitedAfterResult(string? correlationId, string message = WorkerCandidateMessage) =>
         new(AiGenerationWarningCodes.ProviderExitedAfterResult, message, correlationId);

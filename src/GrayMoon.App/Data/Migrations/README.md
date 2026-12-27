@@ -13,4 +13,4 @@ To add a schema change:
 2. Add a guarded, idempotent `public static async Task MigrateXxxAsync(AppDbContext dbContext, ILogger? logger = null)` to `Migrations.cs` (Feature context tables: `Migrations.Features.cs`), using `pragma_table_info` / `sqlite_master` checks or helpers such as `AddNullableTextColumnIfMissingAsync`. No try/catch: let failures roll the step back.
 3. Append `(next version, "Short name", dbContext => MigrateXxxAsync(dbContext))` to `StrictSteps`. Never edit, renumber or delete a shipped step, and never add to the legacy baseline.
 
-See "Database schema" in the repository-root `CLAUDE.md` and `docs/architecture/03-data-model-and-persistence.md`.
+See "Database schema changes" in the repository-root `AGENTS.md` and `docs/architecture/03-data-model-and-persistence.md`.

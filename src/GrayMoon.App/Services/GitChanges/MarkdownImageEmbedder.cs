@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using GrayMoon.App.Models;
-using GrayMoon.App.Models.Api;
 using GrayMoon.App.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -26,14 +25,9 @@ public sealed class MarkdownImageEmbedder(
 {
     private const int MaxImages = 24;
     private const long MaxRemoteBytes = 2 * 1024 * 1024;
-    private const long MaxSvgBytes = 256 * 1024;
 
     private static readonly Regex ImgSrc = new(
         @"<img\b[^>]*?\bsrc\s*=\s*(?:""([^""]+)""|'([^']+)')",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex SvgDangerous = new(
-        @"<script[\s>]|javascript:|\bon[a-z]+\s*=",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public Task<string> EmbedAsync(
@@ -45,10 +39,11 @@ public sealed class MarkdownImageEmbedder(
         string markdownRelativePath,
         string? githubBearerToken = null,
         CancellationToken cancellationToken = default) =>
-        EmbedCoreAsync(
+        EmbedAsync(
             html,
             markdownRelativePath,
-            (path, ct) => TryLoadRepoFileAsync(workspaceRoot, workspaceName, repositoryName, workspaceRepositoryName, path, ct),
+            async (path, ct) => (await new WorkingTreeAssetSource(workerBridge, workspaceRoot, workspaceName, repositoryName, workspaceRepositoryName, logger)
+                .LoadAsync(path, ct)).Image,
             githubBearerToken,
             cancellationToken);
 
@@ -79,9 +74,9 @@ public sealed class MarkdownImageEmbedder(
                     var image = await loadLocalImage(path, ct);
                     return image is null
                         ? null
-                        : TryBuildDataUri(
+                        : MarkdownImageData.TryBuildDataUri(
                             path,
-                            string.IsNullOrWhiteSpace(image.ContentType) ? GuessContentTypeFromPath(path) : image.ContentType,
+                            string.IsNullOrWhiteSpace(image.ContentType) ? MarkdownImageData.GuessContentTypeFromPath(path) : image.ContentType,
                             image.Bytes);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -125,7 +120,7 @@ public sealed class MarkdownImageEmbedder(
                 continue;
             }
 
-            if (IsHttpUrl(src) || (!src.StartsWith('#') && !LooksLikeScheme(src)))
+            if (MarkdownImageData.IsHttpUrl(src) || (!src.StartsWith('#') && !LooksLikeScheme(src)))
             {
                 candidates.Add(src);
             }
@@ -136,7 +131,7 @@ public sealed class MarkdownImageEmbedder(
         async Task<string?> LoadAsync(string src)
         {
             var raw = System.Net.WebUtility.HtmlDecode(src);
-            return IsHttpUrl(raw)
+            return MarkdownImageData.IsHttpUrl(raw)
                 ? await TryDownloadRemoteAsync(raw, githubBearerToken, cancellationToken)
                 : await loadLocalDataUri(ResolveRepoRelativePath(markdownDir, raw), cancellationToken);
         }
@@ -218,58 +213,6 @@ public sealed class MarkdownImageEmbedder(
     private static string HtmlAttributeEncode(string value) =>
         System.Net.WebUtility.HtmlEncode(value).Replace("\"", "&quot;", StringComparison.Ordinal);
 
-    private async Task<string?> TryLoadRepoFileAsync(
-        string workspaceRoot,
-        string workspaceName,
-        string repositoryName,
-        string? workspaceRepositoryName,
-        string? repoRelativePath,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(repoRelativePath))
-        {
-            return null;
-        }
-
-        try
-        {
-            var resp = await workerBridge.SendCommandAsync(
-                "GetFileContents",
-                new
-                {
-                    workspaceName,
-                    workspaceRoot,
-                    workspaceRepositoryName,
-                    repositoryName,
-                    filePath = repoRelativePath,
-                    asBase64 = true,
-                },
-                cancellationToken);
-
-            if (!resp.Success || resp.Data is null)
-            {
-                return null;
-            }
-
-            var result = WorkerResponseJson.DeserializeWorkerResponse<WorkerGetFileContentsResponse>(resp.Data);
-            if (result?.ErrorMessage != null || string.IsNullOrEmpty(result?.ContentBase64))
-            {
-                return null;
-            }
-
-            var bytes = Convert.FromBase64String(result.ContentBase64);
-            var contentType = string.IsNullOrWhiteSpace(result.ContentType)
-                ? GuessContentTypeFromPath(repoRelativePath)
-                : result.ContentType;
-            return TryBuildDataUri(repoRelativePath, contentType, bytes);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "Failed to embed markdown image {Path}", repoRelativePath);
-            return null;
-        }
-    }
-
     private async Task<string?> TryDownloadRemoteAsync(string url, string? githubBearerToken, CancellationToken cancellationToken)
     {
         try
@@ -291,8 +234,8 @@ public sealed class MarkdownImageEmbedder(
                     : null;
             }
 
-            var contentType = GuessContentTypeFromPath(url);
-            return TryBuildDataUri(url, contentType, bytes);
+            var contentType = MarkdownImageData.GuessContentTypeFromPath(url);
+            return MarkdownImageData.TryBuildDataUri(url, contentType, bytes);
         }
         catch (Exception ex)
         {
@@ -404,96 +347,9 @@ public sealed class MarkdownImageEmbedder(
             return null;
         }
 
-        // Prefer server content-type when present; caller still validates via TryBuildDataUri.
+        // Prefer server content-type when present; caller still validates via MarkdownImageData.TryBuildDataUri.
         _ = mediaType;
         return bytes;
-    }
-
-    private static string? TryBuildDataUri(string sourceHint, string? contentType, byte[] bytes)
-    {
-        var resolvedType = ResolveImageContentType(sourceHint, contentType, bytes);
-        if (resolvedType is null)
-        {
-            return null;
-        }
-
-        if (resolvedType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase))
-        {
-            if (bytes.Length > MaxSvgBytes || !IsSafeSvg(bytes))
-            {
-                return null;
-            }
-        }
-
-        return $"data:{resolvedType};base64,{Convert.ToBase64String(bytes)}";
-    }
-
-    private static string? ResolveImageContentType(string sourceHint, string? contentType, byte[] bytes)
-    {
-        var type = contentType?.Split(';')[0].Trim();
-        if (!string.IsNullOrWhiteSpace(type)
-            && type.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-            && !type.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase))
-        {
-            return type;
-        }
-
-        if ((!string.IsNullOrWhiteSpace(type) && type.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase))
-            || sourceHint.Contains(".svg", StringComparison.OrdinalIgnoreCase)
-            || LooksLikeSvg(bytes))
-        {
-            return "image/svg+xml";
-        }
-
-        if (!string.IsNullOrWhiteSpace(type) && type.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-        {
-            return type;
-        }
-
-        return GuessContentTypeFromPath(sourceHint) is { } guessed && guessed.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-            ? guessed
-            : null;
-    }
-
-    private static bool LooksLikeSvg(byte[] bytes)
-    {
-        var probeLen = Math.Min(bytes.Length, 256);
-        var probe = Encoding.UTF8.GetString(bytes, 0, probeLen);
-        return probe.Contains("<svg", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsSafeSvg(byte[] bytes)
-    {
-        var text = Encoding.UTF8.GetString(bytes);
-        if (!text.Contains("<svg", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return !SvgDangerous.IsMatch(text);
-    }
-
-    private static string GuessContentTypeFromPath(string pathOrUrl)
-    {
-        var path = pathOrUrl;
-        var q = path.IndexOf('?', StringComparison.Ordinal);
-        if (q >= 0)
-        {
-            path = path[..q];
-        }
-
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext switch
-        {
-            ".png" => "image/png",
-            ".jpg" or ".jpeg" => "image/jpeg",
-            ".gif" => "image/gif",
-            ".webp" => "image/webp",
-            ".svg" => "image/svg+xml",
-            ".bmp" => "image/bmp",
-            ".ico" => "image/x-icon",
-            _ => "application/octet-stream",
-        };
     }
 
     private static string? ResolveRepoRelativePath(string markdownDir, string src)
@@ -519,10 +375,6 @@ public sealed class MarkdownImageEmbedder(
 
         return MarkdownLinkResolver.CombinePath(markdownDir, cleaned);
     }
-
-    private static bool IsHttpUrl(string src) =>
-        src.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-        || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsGitHubWebUrl(string url)
     {

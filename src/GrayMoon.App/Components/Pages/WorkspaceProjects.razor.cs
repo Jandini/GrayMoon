@@ -38,7 +38,7 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
     private bool _disposed;
     private int _loadedWorkspaceId;
     private WorkspaceFeatureContextId? _selectedContextId;
-    private int? _loadedContextId;
+    private readonly PageContextBinding _contextBinding = new();
 
     private bool HasSearchFilter => !string.IsNullOrWhiteSpace(_effectiveSearch);
 
@@ -93,18 +93,37 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
-        var contextChanged = _loadedContextId != ContextQuery;
-        if (_loadedWorkspaceId == WorkspaceId && workspace != null && !contextChanged)
+        if (_loadedWorkspaceId != WorkspaceId || workspace == null)
         {
+            await OpenAsync();
             return;
         }
 
+        // Browser back and forward change ?context= while the page stays open; the selector is not involved.
+        if (!_contextBinding.QueryChanged(ContextQuery))
+            return;
+
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (info is null || !_contextBinding.IsNewest(asked) || !_contextBinding.QueryChanged(ContextQuery))
+            return;
+
+        Show(info);
+        await ResetAndLoadFromTopAsync();
+    }
+
+    private async Task OpenAsync()
+    {
         _loadedWorkspaceId = WorkspaceId;
-        _loadedContextId = ContextQuery;
+        _contextBinding.OpenedWith(ContextQuery);
+        var asked = _contextBinding.Ask();
         _pageAccess = await PageAccess.LoadIfAvailableAsync(WorkspaceId, WorkspacePage.Projects, async () =>
         {
             var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
-            _selectedContextId = info.ContextId;
+            if (!_contextBinding.IsNewest(asked))
+                return;
+            Show(info);
             await LoadWorkspaceHeaderAsync();
             await ResetAndLoadFromTopAsync();
         });
@@ -112,9 +131,22 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
     {
-        _selectedContextId = contextId;
-        _loadedContextId = contextId.Value;
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (!_contextBinding.IsNewest(asked))
+            return;
+
+        Show(info);
         await ResetAndLoadFromTopAsync();
+    }
+
+    private void Show(WorkspaceFeatureContextInfo info)
+    {
+        // The projects of the context before could not be loaded. Without its header the page has nothing to show for any context.
+        if (workspace != null)
+            errorMessage = null;
+        _selectedContextId = info.ContextId;
+        _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -163,7 +195,9 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
             return;
         }
 
+        // Every choice of a context begins a cycle of its own, so the generation of this one also stands for its context.
         var token = _queryLoader.BeginQueryCycle(out var generation);
+        var filter = new WorkspaceProjectListFilter(WorkspaceId, _effectiveSearch, _selectedContextId?.Value);
         await _virtual.DetachAsync(JSRuntime);
         _virtual.Clear();
         totalCount = null;
@@ -171,8 +205,7 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
 
         try
         {
-            var filter = new WorkspaceProjectListFilter(WorkspaceId, _effectiveSearch, _selectedContextId?.Value);
-            totalCount = await WorkspaceProjectListQueryService.CountAsync(filter, token);
+            var count = await WorkspaceProjectListQueryService.CountAsync(filter, token);
             var ids = await WorkspaceProjectListQueryService.GetIndexAsync(filter, token);
 
             if (generation != _queryLoader.Generation || _disposed)
@@ -180,6 +213,7 @@ public sealed partial class WorkspaceProjects : IAsyncDisposable, IDisposable
                 return;
             }
 
+            totalCount = count;
             _virtual.SetIndex(ids);
             hasLoadedOnce = true;
             await EnsureVisibleHydratedAsync(token);

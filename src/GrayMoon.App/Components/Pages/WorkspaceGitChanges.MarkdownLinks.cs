@@ -139,8 +139,9 @@ public sealed partial class WorkspaceGitChanges
     {
         var diffVersion = _diffRequestVersion;
         var linkVersion = ++_mdLinkRequestVersion;
-        // A file chosen in the tree, or a newer link, wins over this one.
-        bool Superseded() => _disposed || diffVersion != _diffRequestVersion || linkVersion != _mdLinkRequestVersion;
+        var contextId = RequireSelectedContextId();
+        // A file chosen in the tree, a newer link, or another context wins over this one.
+        bool Superseded() => _disposed || !IsTreeOfShownContext || diffVersion != _diffRequestVersion || linkVersion != _mdLinkRequestVersion;
 
         var changeSection = await FindChangeSectionAsync(location);
         if (Superseded())
@@ -151,7 +152,7 @@ public sealed partial class WorkspaceGitChanges
         string? content = null;
         if (changeSection is null || requireOnDisk)
         {
-            var resolved = await ResolveRepositoryAsync(location.WorkspaceRepositoryId);
+            var resolved = await ResolveRepositoryAsync(contextId, location.WorkspaceRepositoryId);
             if (Superseded())
             {
                 return;
@@ -252,7 +253,7 @@ public sealed partial class WorkspaceGitChanges
             return (location.IsStagedSection ? entry.IsChanged : entry.IsStaged) ? !location.IsStagedSection : null;
         }
 
-        if (_selectedContextId is not WorkspaceFeatureContextId contextId)
+        if (_treeContextId is not { } contextId)
         {
             return null;
         }
@@ -333,6 +334,8 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
+        var version = ++_previewVersion;
+        var contextId = _selectedContextId;
         _markdownPreviewError = null;
         _isMarkdownPreviewLoading = true;
         StateHasChanged();
@@ -354,16 +357,17 @@ public sealed partial class WorkspaceGitChanges
             }
 
             var html = await EmbedPreviewImagesAsync(
-                result.Html ?? string.Empty, document.Location.WorkspaceRepositoryId, document.Location.FilePath);
+                contextId, result.Html ?? string.Empty, document.Location.WorkspaceRepositoryId, document.Location.FilePath);
 
-            if (_markdownViewerRef != null && ReferenceEquals(_linkedDocument, document))
+            if (_markdownViewerRef != null && version == _previewVersion && ReferenceEquals(_linkedDocument, document))
             {
                 await _markdownViewerRef.SetHtmlAsync(html, heading);
             }
         }
         finally
         {
-            _isMarkdownPreviewLoading = false;
+            if (version == _previewVersion)
+                _isMarkdownPreviewLoading = false;
             StateHasChanged();
         }
     }

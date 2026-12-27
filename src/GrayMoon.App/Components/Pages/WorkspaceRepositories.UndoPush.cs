@@ -16,7 +16,10 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         var reposWithOutgoing = allLinks
             .Where(wr => Allows(wr, RepositoryOperation.UndoPush) && (wr.OutgoingCommits ?? 0) > 0)
             .ToList();
@@ -46,31 +49,22 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
 
+        var jobContextId = RequireSelectedContextId();
+        var confirmed = ConfirmedIn((jobContextId, ShownContextName), "undo-push", "The push was not undone", branch: null,
+            _undoPushModal.RepositoryLinks.Select(link => (link.RepositoryId, link.Repository?.RepositoryName)));
         CloseUndoPushModal();
 
-        var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, "Reverting outgoing commits...", async (job, ct) =>
+        StartStructuralJob("Reverting outgoing commits...", jobContextId, async (job, ct) =>
         {
+            OperationResult result;
             try
             {
-                var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(svc =>
+                result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(svc =>
                     svc.UndoPushAsync(WorkspaceId, jobContextId, keepChanges, job.ToOperationProgress(), ct));
-                SafeInvoke(() =>
-                {
-                    ApplyRepositoryErrors(result.RepoErrors);
-                    if (result.RepoErrors is not { Count: > 0 }
-                        && !result.Success
-                        && !string.IsNullOrWhiteSpace(result.Error))
-                    {
-                        SetPageError(result.Error);
-                    }
-                });
-
-                await InvokeAsync(async () =>
-                {
-                    if (_disposed) return;
-                    await RefreshFromSync();
-                });
+                if (result.RepoErrors is { Count: > 0 } errors)
+                    SayFailed(confirmed, errors);
+                else if (!result.Success)
+                    SayFailed(confirmed, result.Error ?? "The push was not undone.");
             }
             catch (OperationCanceledException)
             {
@@ -80,9 +74,13 @@ public sealed partial class WorkspaceRepositories
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Undo push failed for workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => ShowOperationError("Undo Push Failed", ex.Message));
+                SayFailed(confirmed, $"Undo Push Failed: {ex.Message}");
                 throw;
             }
+
+            // Only the look at what is there now: a failure of it says nothing about the push.
+            await InvokeAsync(() => RefreshFromSync(() => SayWarnings(confirmed, "Not everything could be read again",
+                [(result.Success ? "The push was undone. " : "") + "The repositories could not be read again."])));
         });
 
         return Task.CompletedTask;

@@ -67,11 +67,11 @@ git --no-optional-locks status --porcelain=v2 -z --branch --untracked-files=all
 Optional (user-visible scans with `includeLineStats: true` only):
 
 ```text
-git --no-optional-locks diff --numstat
+git --no-optional-locks diff --numstat -z
 git --no-optional-locks diff --cached --numstat
 ```
 
-plus line counts for untracked text files under a soft 5 MiB per-file cap (`SoftSizeLimitBytes`). Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
+plus line counts for untracked text files under a soft 5 MiB per-file cap (`SoftSizeLimitBytes`). Files that a link leads to outside of the repository are not counted; `-z` gives their paths unquoted. Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
 
 `GitPorcelainV2Parser.Parse` turns the porcelain output into `IReadOnlyList<GitChangeEntry>`. There is **no path pagination** and **no path truncation** on the Worker; the only cap is `GitChangesOptions.MaxChangesPerSnapshot` (default 15,000), above which the scan fails with `TooManyChanges` instead of producing a snapshot. Nested ignored directories are not listed as individual files; an untracked nested git repository appears as one directory entry ending in `/` (`--untracked-files=all`).
 
@@ -105,8 +105,8 @@ In both cases the payload includes the **entire** `Changes` list for that reposi
 
 | Piece | Role |
 |---|---|
-| `WorkspaceGitChangesWriteQueue` | Single-reader channel; serializes SQLite writes |
-| `GitChangesSnapshotPushHandler` | Version gate, replace entries, broadcast |
+| `WorkspaceGitChangesWriteQueue` | Single reader; stores only the newest waiting snapshot of each checkout |
+| `GitChangesSnapshotPushHandler` | Version gate, store the differences of the entries, broadcast |
 | Context tables | Always written: `WorkspaceGitContextRepositoryStatuses`, `WorkspaceGitContextChangeEntries` |
 | Legacy tables | Only when `GitChangesOptions.WriteLegacyGitChangesTables` and the context is the special Workspace |
 
@@ -114,11 +114,11 @@ Per repository + context, the handler:
 
 1. Rejects `snapshot.Version <=` persisted `SnapshotVersion` of the context row. With dual-write on, a legacy row whose version is already equal or higher skips only the legacy write for that snapshot; the context tables are still written and broadcast.
 2. Updates status counts (`StagedCount` / `ChangedCount` / `ConflictCount` derived from the entry list; line stats when present).
-3. `ExecuteDeleteAsync` all existing change entries for that context+repo.
-4. `AddRange` every entry from `snapshot.Changes`.
+3. Inside its transaction, reads the stored change entries of that context+repo and compares them with `snapshot.Changes` (`GitChangesRowDiff`: whole rows, equal ones counted).
+4. Deletes the entries that are gone and adds the new ones.
 5. Commits, then `IWorkspaceGitChangesNotifier.Publish` and SignalR `ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)`. The handler computes `ContentDigest` (SHA-256 over the sorted entry tuples plus branch, head, state flags, counts and line stats; `GitChangesContentDigest`) and `PathCount`, stores both on the status row, and broadcasts the digest (plus legacy `GitChangesUpdated` when dual-write is on).
 
-There is no incremental path-diff persist: every successful snapshot is a full replace of that repository's entry set.
+The stored entries are always exactly those of the last stored snapshot; only the differing rows are written. An unchanged snapshot writes no entry row but still updates the status row, moves the context's `StateRevision` and publishes. The digest and the new rows are computed before the transaction, which holds the database's write lease (03, "Write discipline (one write lease)").
 
 `Path` / `OriginalPath` are `MaxLength(2000)` on `WorkspaceGitContextChangeEntry`.
 
@@ -131,7 +131,9 @@ There is no incremental path-diff persist: every successful snapshot is a full r
 1. Loads the Workspace name for the header.
 2. Calls `GetContextSummariesAsync` first. When distinct path count is at or below `GitChangesOptions.FullHydrationMaxEntries` (default 1_500), hydrates with `GetContextAsync` (**Full** mode). Above the threshold, keeps summary-only repos (**Summary** mode) and seeds every repository as collapsed; an active filter does not change the mode, it runs as a server-side search overlay.
 3. `RebuildRows()` → `GitChangesTreeBuilder.Build` (Full) or `BuildFromCache` + `GitChangesTreeNodeCache` (Summary).
-4. Optionally restores a remembered file selection. The in-memory `WorkspaceGitChangesSelectionMemory` is per circuit, so it covers SPA navigation only; every selection is also written to browser localStorage (`graymoon.gitChanges.selection.{workspaceId}.{contextId}`, like the tree expand state) and read back when the memory is empty, which is what makes the selection survive F5 / Ctrl+F5. A stored file that no longer exists is dropped. The diff fetch is the only Worker call on open, and it does not gate the tree. In Summary mode, restoring a selection expands ancestors and `GetEntryPageAsync`-hydrates those prefixes.
+4. Optionally restores a remembered file selection. The in-memory `WorkspaceGitChangesSelectionMemory` is per circuit, so it covers SPA navigation only; every selection is also written to browser localStorage (`graymoon.gitChanges.selection.{workspaceId}.{contextId}`, like the tree expand state) and read back when the memory is empty, which is what makes the selection survive F5 / Ctrl+F5. A stored file that no longer exists is dropped. The memory also holds the search texts and the open review per context, and the open folders of the tree are kept per context in `graymoon.gitChanges.tree.{workspaceId}.{contextId}` (`WorkspaceGitChanges.TreeState.cs`). The page starts in the view of `09-branch-activity.md`, so the tree shows when that view is Working Changes. The diff fetch is the only Worker call on open, and it does not gate the tree. In Summary mode, restoring a selection expands ancestors and `GetEntryPageAsync`-hydrates those prefixes.
+
+When a review of an uncommitted file is opened again and the file is not in the list any more, the line above the text says what became of it: it was committed (with "Show the commit"), it was renamed, or it has no uncommitted changes any more. A search text of Working Changes that came along from another context is shown but not stored for this one; it becomes its own when the person types or clears there.
 
 `GetContextAsync` / `LoadContextAsync` still load every entry for the context when Full mode is chosen. Summary mode leaves `Changes` empty until the user expands a repository or folder; children come from `GetEntryPageAsync`. Path indexes: `(context, repo, Path)` and `(context, Path)` (migration 13).
 
@@ -160,7 +162,7 @@ Directory entries (`path` ending in `/`) become `IsDirectoryEntry` Folder rows: 
 
 ### Rendering
 
-`GitChangesTree.razor` renders with Blazor `Virtualize` over the flattened row list (fixed 28px row height, `@key="row.Key"`). Only the viewport (+ overscan) is synced to the browser; lazy child fetch is Summary-mode expand via `GetEntryPageAsync`. Diff content is separate (Monaco / markdown preview) and loads per selected file through `GetGitFileDiff` on the Worker **diff** pool.
+`GitChangesTree.razor` renders with Blazor `Virtualize` over the flattened row list (fixed row height `FileTree.RowHeightPx`, 26px, `@key="row.Key"`). Only the viewport (+ overscan) is synced to the browser; lazy child fetch is Summary-mode expand via `GetEntryPageAsync`. Diff content is separate (Monaco / markdown preview) and loads per selected file through `GetGitFileDiff` on the Worker **diff** pool.
 
 The markdown preview (`MarkdownDiffViewer.razor.js`) has its own zoom. Ctrl+wheel over the document (a touchpad pinch arrives the same way), and Ctrl+plus / Ctrl+minus / Ctrl+0 while focus is in the preview, and the zoom in / zoom out / reset icons left of the expand control in the preview chrome (`MarkdownDiffViewer.ZoomAsync`), set CSS `zoom` on the document element only (50% to 300%) and cancel the browser's page zoom, so the rest of the page keeps its size and the text re-wraps to the pane. The level is shared by every preview in the browser tab and kept in sessionStorage (`graymoon.git-changes.md-preview-zoom`), so it survives a page reload until the tab is closed. A Mermaid diagram scales with the document: it is fitted against its frame as the frame is at 100%, so on screen it grows and shrinks with the text, and the frame grows with it up to the visible pane height; a diagram larger than its frame is clipped around its centre and panned with Alt-drag. The Monaco diff and the Mermaid lightbox are not affected. The vendored Mermaid bundle carries one local patch for label wrapping on fractional display scaling (`MermaidBundleWrapPatchTests`).
 
@@ -174,11 +176,26 @@ A fenced code block that names a language is syntax highlighted in the browser b
 
 A link of the preview is followed inside the preview (`followLink`), from the document and from a Mermaid node with a click target, in the inline diagram and in the expanded one. Mermaid stays at `securityLevel: 'strict'`: it draws such a node inside an SVG link (`xlink:href`), which `linkHref` reads next to `href`. `linkKind` tells three kinds apart. A link with a scheme or a host is opened by the browser in a new tab (`openSafeLinks` sets `target="_blank"` only on these). A link that is only `#heading` scrolls the document to the element with that id; heading ids are the ones GitHub makes (`AutoIdentifierOptions.GitHub` in `MarkdownProseDiffService`), because that is what such links are written for. Every other link is a path and goes to the page (`MarkdownDiffViewer.OnOpenLink`). In the expanded diagram a press starts a pan and captures the pointer, so the link under it is followed when the pointer is released within 4 pixels of where it was pressed (`onLink` of `attachPanZoom`), and the click that may follow a pan is swallowed; a drag never follows a link. A Gantt `click` is not covered: Mermaid draws no link element for it.
 
-The page part is `WorkspaceGitChanges.MarkdownLinks.cs`. `MarkdownLinkResolver.Resolve` turns the link into a repository-relative path against the directory of the file shown (`/path` starts at the repository root); the image embedder joins paths with the same `CombinePath`. A path that climbs above the repository root, and a file whose extension is not markdown (`IsMarkdownPath`, the list Changes uses), do not navigate. Otherwise the Worker reads the file (`IGitChangesWorkerClient.GetFileTextAsync`, the `GetFileContents` command, whose `GitRepositoryPathValidator` is the check that the path stays inside the repository on disk); a file that is not there does not navigate, which includes a file whose change is a deletion. Each case that does not navigate shows a toast with the reason. When the file is a change (`FindChangeSectionAsync`: the section of the file shown first, then the other) its row is selected as a click would (`LoadDiffAsync` with `followedLink`), so Source, Changes, Before and After apply; a change the filter hides gets a row that is not in the tree. When it is not a change, `_linkedDocument` holds its text and the preview renders it as it is on disk, with the Source and mode buttons hidden and the tree selection left where it was. `other.md#heading` scrolls to the heading after the diagrams are drawn (`setHtml` with a heading id).
+The page part is `WorkspaceGitChanges.MarkdownLinks.cs`. `MarkdownLinkResolver.Resolve` turns the link into a repository-relative path against the directory of the file shown (`/path` starts at the repository root); the image embedder joins paths with the same `CombinePath`. A path that climbs above the repository root, and a file whose extension is not markdown (`IsMarkdownPath`, the list Changes uses), do not navigate. Otherwise the Worker reads the file (`IGitChangesWorkerClient.GetFileTextAsync`, the `GetFileContents` command, where `GitRepositoryPathValidator` and `RepositoryPathContainment` check that the path stays inside the repository on disk, links included); a file that is not there does not navigate, which includes a file whose change is a deletion. Each case that does not navigate shows a toast with the reason. When the file is a change (`FindChangeSectionAsync`: the section of the file shown first, then the other) its row is selected as a click would (`LoadDiffAsync` with `followedLink`), so Source, Changes, Before and After apply; a change the filter hides gets a row that is not in the tree. When it is not a change, `_linkedDocument` holds its text and the preview renders it as it is on disk, with the Source and mode buttons hidden and the tree selection left where it was. `other.md#heading` scrolls to the heading after the diagrams are drawn (`setHtml` with a heading id).
 
 Each followed link pushes the file the user came from on `_mdBackStack`; the Back button of the preview header (`MarkdownDiffViewer.CanGoBack`) pops it and shows that file from its top, as a change when it is one (also when it is not on disk). The header names the file shown, with its repository path as tooltip. The header has the same height with and without the Back button, and the button is level with the file name: the header centers its items, and the button, which is taller than one line of the header, has a negative block margin (`.markdown-diff-viewer-header__back` in `wwwroot/css/git-changes.css`). Any other way to a file - the tree, the change walk, the restored selection - clears the linked document and the history (`ResetMarkdownLinkState`). `MarkdownPreviewLinkTests` holds the resolver, the heading ids, the Worker read and the wiring of the script; the script is not run in a browser by a test.
 
 A read only repository (`GitChangesTreeRow.IsReference`) shows a padlock (`ReferenceLockIcon`) after its name. The label of a repository row is its own component, `GitChangesRepositoryLabel`, so it can be rendered in a test outside the virtualized list. The commit planner leaves it out (`WorkspaceCommitTargetPlanner`, `ReferenceReason`) and so does the planner of Undo across all repositories (`WorkspaceDiscardTargetPlanner.PlanAll`); Commit, Stage All, Unstage All and Discard All skip it, while staging, unstaging and discarding that one repository still work. A repository on a tag (`GitChangesTreeRow.IsOnTag`, filled by `WorkspaceGitChangesReadService` from the operation policy) is handled the same way: the same padlock with its own tooltip, left out by both planners (`OnTagReason`; `IsLocked` on the view means read only or on a tag), and a commit there is refused by the policy. The rules are in 05 ("Read only repositories and the operation policy").
+
+### Next change while a file is read or compared
+
+Whether a file has a change to go to is known only when it was read and compared. Until then Next / Previous change stay in the file; "no change here" would take the person to the next file, past one that was never seen.
+
+- **Reading:** the review does nothing while it reads the text (`_isDiffLoading`) and until its viewer has it (`_isContentOwed`, `HistoricalChangesView`), because the viewer still holds the file before and would answer for that one. The page of working changes does the same (`CanWalkChanges`), and waits for the drawn document in the preview (`_isMarkdownPreviewLoading`). A read that ends in an error, a binary file and a missing Worker hold nobody: the next press goes on to the next file.
+- **Comparing:** Monaco compares the two texts in the background. Until that is done, `SimpleDiffNavigator` (`GitDiffViewer.razor.js`) answers "still in this file" (`_keepStep`). Monaco also reports that the comparison of the former file is gone, with `null` for the changes; that is not an answer about the new one.
+
+The press is not repeated afterwards: the diff viewer goes to the first change of the file by itself, or to the last one when the file was reached with Previous change. A press in the other direction is used up too: the person is at the change by which the file was entered, and the next press counts. Only a newer text of the open file, which keeps its place, makes the step when the changes are known.
+
+**Limit:** when Monaco's comparison itself fails, it tells nobody. `onDidUpdateDiff` does not come, and `waitForDiff()` of its view model waits for a finished comparison and never ends (0.52.2). Next / Previous change then stay in that file; choosing another file in the tree goes on.
+
+### Escape in a review
+
+In the review of a commit, Escape goes back also while the keyboard is in the text of the diff (`graymoonGitChangesBindReviewEscape` in `wwwroot/js/git-changes-splitter.js`, `BackFromEscapeAsync`). The keyboard of Monaco is a text field that marks every Escape as used, so the mark says nothing there. A marked Escape counts only when it comes from that text area (`.git-diff-viewer textarea`). Elsewhere in the viewer the mark is respected: the accessible view (F7) closes itself without stopping the key. What Monaco used is told apart because Monaco stops the event when one of its commands handled the key (a selection, a menu); only an Escape that comes out of the editor reaches the page. An open hover closes without stopping the event, so `keepEscapeOfHover` in `GitDiffViewer.razor.js` stops it. A find box that is open is closed by the page with `closeFindWidget`, also when the focus is not in its side of the diff. An update of Monaco has to keep the stopping of the event: `SplitterScriptTests` checks it in the vendored `editor.main.js`, and `GitDiffViewerLoadTests` holds the hover.
 
 ## 5. What lives where (memory and serialization)
 
@@ -186,12 +203,12 @@ A read only repository (`GitChangesTreeRow.IsReference`) shows a padlock (`Refer
 |---|---|
 | Worker process | Full porcelain parse + `GitChangeSnapshot` in coordinator/cache for each watched repo |
 | Worker → App SignalR | Full `GitChangesSnapshotNotification` JSON (all paths). App `MaximumReceiveMessageSize` = **10 MiB** (`Program.cs`) |
-| App SQLite | One row per path per context+repo; full replace on each snapshot |
+| App SQLite | One row per entry per context+repo; a snapshot writes only the differences |
 | App write path | Transient EF entities for the whole entry set of one repo |
 | Blazor circuit | Full mode: `_view` (all entries) + `_rows`. Summary mode: summaries + `TreeNodeCache` for expanded prefixes + virtualized `_rows` |
 | Circuit → browser | Virtualized tree window (+ overscan); not every logical row |
 
-Worker→App snapshots and SQLite replace are still O(paths) per repository (not planned now; see the todo document). Circuit open and live update for large inventories are summary-first and per-repo.
+Worker→App snapshots and the SQLite comparison (writes too, when most rows change) are still O(paths) per repository (not planned now; see the todo document). Circuit open and live update for large inventories are summary-first and per-repo.
 
 `GitChangesOptions` also carries hydration knobs (`FullHydrationMaxEntries`, `TreePageSize`, …) in addition to parallelism, watcher debounce/idle/renewal, and legacy dual-write. There is still **no** product inventory cap.
 
@@ -201,21 +218,21 @@ Worker→App snapshots and SQLite replace are still O(paths) per repository (not
 |---|---|
 | Change-count limit | `GitChangesOptions.MaxChangesPerSnapshot` (default 15,000); a scan above it fails with `TooManyChanges`. `FullHydrationMaxEntries` is an internal hydration switch only |
 | Path pagination / lazy folder children | `GetEntryPageAsync` + expand in Summary mode |
-| Tree virtualization | `Virtualize` with fixed 28px rows |
+| Tree virtualization | `Virtualize` with fixed 26px rows |
 | Client inventory | Full context on Full-mode open; Summary mode holds summaries + expanded prefix pages |
 | Filter | Full client scan of `_view` in Full mode; Summary mode uses paged server-side search (`SearchEntriesAsync`) |
-| Persist strategy | Full delete+insert per repo snapshot |
+| Persist strategy | Compare the stored rows of the repository with the snapshot; write the differences |
 | Worker scan batching | Per-repo coalescing only; parallel across repos via `MaxParallelRepositoryOperations` |
 | Diff | On demand, one file; soft size / binary / encoding states in `GitDiffDocument` |
 | SignalR receive cap | 10 MiB (shared with Sync and other large commands) |
 
-Circuit open, expand, virtualize, search and live-update shape no longer grow with path count. SQLite replace and Worker→App payload size remain O(paths); possible follow-ups are in `docs/todo/ideas/git-changes-large-changeset-scale.md`.
+Circuit open, expand, virtualize, search and live-update shape no longer grow with path count. The SQLite comparison and Worker→App payload size remain O(paths); possible follow-ups are in `docs/todo/ideas/git-changes-large-changeset-scale.md`.
 
 ## 7. Why UX degrades around ~5K+ files
 
 The circuit and DOM cliffs for large inventories are removed (summary open, collapsed repos, virtualize, per-repo live patch, server-side search, digest no-op). Remaining pain follows from hops that are still O(paths):
 
-1. **Full replace persist.** Large snapshots contend on the single-writer write queue and rewrite many SQLite rows.
+1. **Persist.** Every snapshot reads the stored rows of its repository to compare them, and one that changes many rows writes many SQLite rows while other writes wait.
 2. **Worker→App full snapshot JSON.** Near the 10 MiB hub receive cap at ~50K short paths (chunked transfer is a todo item).
 3. **Search cost.** Server-side search is an O(N) streamed scan in SQLite (about 0.5 s to page all 5K matches of a 20K inventory); FTS5 stays an option if larger inventories need it.
 4. **Worker porcelain cost.** `--untracked-files=all` can itself be expensive before any UI work starts.
@@ -245,11 +262,11 @@ Hubs:       WorkerHub.GitChangesSnapshotUpdated; WorkspaceSyncHub ContextGitChan
 The inventory is uncapped and every path stays reachable (scroll, expand, search). What is still O(paths), per repository and per snapshot:
 
 - Worker `git status` scan and the full `GitChangesSnapshotNotification` JSON (about 145 bytes per short path; a 50K-path repository is about 8.9 MiB against the 10 MiB hub receive cap, so very large or long-path snapshots can be rejected).
-- The App's delete-and-insert replace of the repository's entry set on the single write queue (about 3.6 s at 50K paths on the reference laptop).
+- The App's read and comparison of the repository's entry set, and the writes of the rows that differ, on the single write queue. A first snapshot, or one in which most entries changed, still writes them all.
 - Opening Summary mode still computes folder-level numbers on the fly; there is no persisted folder rollup table.
 - Search is an O(N) streamed scan (about 0.5 s to page 5K matches of 20K paths).
 
-Reference timings (Windows laptop, in-memory SQLite, synthetic untracked trees; the benchmark code was removed afterwards): 25K paths: persist 1.2 s, read 62 ms, build tree 54 ms; 50K paths: persist 3.6 s, read 151 ms, build tree 137 ms.
+Reference timings (Windows laptop, in-memory SQLite, synthetic untracked trees, measured when every snapshot rewrote all rows; the benchmark code was removed afterwards): 25K paths: persist 1.2 s, read 62 ms, build tree 54 ms; 50K paths: persist 3.6 s, read 151 ms, build tree 137 ms.
 
 Follow-ups, none scheduled: `docs/todo/ideas/git-changes-large-changeset-scale.md`. Any follow-up must keep every changed path reachable and must not introduce caps or "first N" truncation.
 

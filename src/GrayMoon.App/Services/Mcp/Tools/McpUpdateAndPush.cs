@@ -25,6 +25,9 @@ public sealed class McpUpdateAndPush(McpOperations operations, IServiceScopeFact
     public static OperationDescriptor Intent { get; } = new("workspace.update-push", OperationRisk.Remote, Structural: false, "Updating and pushing...",
         McpMutationStarts.ContextPublishScopeReason);
 
+    public static McpOperationStart StartOf(McpToolCall call, McpContextRef context) =>
+        McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent), context, McpCapabilities.Commit | McpCapabilities.RemotePush);
+
     public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, CancellationToken cancellationToken)
     {
         var workspaceId = context.Workspace.WorkspaceId;
@@ -50,7 +53,7 @@ public sealed class McpUpdateAndPush(McpOperations operations, IServiceScopeFact
         var command = new StartUpdateAndPush(workspaceId, contextId, maxLevel, commitMessage, IncludeDepsInCommitMessage: true, RestorePackages: false,
             Origin: "mcp", ReviewedDefaultBranchRepoIds: review.OnDefaultBranchRepoIds);
         var names = (await reads.LoadAsync(context, null, cancellationToken)).ToDictionary(r => r.RepositoryId, r => r.Name);
-        return await operations.StartAsync(McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent)), async (op, ct) =>
+        return await operations.StartAsync(StartOf(call, context), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var repositoryErrors = new ConcurrentDictionary<int, string>();

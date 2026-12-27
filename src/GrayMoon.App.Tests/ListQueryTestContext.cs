@@ -21,7 +21,7 @@ public sealed class ListQueryTestContext : IAsyncDisposable
         _connection = connection;
         DbContext = dbContext;
         RepositoryQuery = new RepositoryListQueryService(dbContext);
-        ProjectQuery = new WorkspaceProjectListQueryService(dbContext);
+        ProjectQuery = new WorkspaceProjectListQueryService(new TestDbContextFactory(options));
         WorkspaceRepoLinkQuery = new WorkspaceRepositoryLinkListQueryService(new TestDbContextFactory(options));
     }
 
@@ -125,6 +125,13 @@ public sealed class ListQueryTestContext : IAsyncDisposable
 
     /// <summary>A link-list query over the same database whose contexts carry <paramref name="interceptors"/> (for example to record the SQL a call issues).</summary>
     public WorkspaceRepositoryLinkListQueryService CreateWorkspaceRepoLinkQuery(params IInterceptor[] interceptors) =>
+        new(new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(interceptors)
+            .Options));
+
+    /// <summary>A project query over the same database whose commands go through <paramref name="interceptors"/> (for example to hold one while it runs).</summary>
+    public WorkspaceProjectListQueryService CreateProjectQuery(params IInterceptor[] interceptors) =>
         new(new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>()
             .UseSqlite(_connection)
             .AddInterceptors(interceptors)

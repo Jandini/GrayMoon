@@ -67,6 +67,12 @@ public sealed record BranchPullRequests(PullRequestInfo? Own, PullRequestInfo? P
 {
     public static BranchPullRequests None { get; } = new(null, null);
 
+    /// <summary>
+    /// True when the upstream repository did not answer: <see cref="Parent"/> is then null because it is not known, and a
+    /// stored upstream pull request is kept.
+    /// </summary>
+    public bool ParentUnknown { get; init; }
+
     /// <summary>The single value the grid shows; see <see cref="PullRequestInfo.Compose"/>.</summary>
     public PullRequestInfo? Compose() => PullRequestInfo.Compose(Own, Parent);
 }

@@ -16,11 +16,15 @@ public static class McpClients
 
     public static readonly McpClientInfo Claude = new("claude", "Claude Code", "GRAYMOON_MCP_TOKEN_CLAUDE");
     public static readonly McpClientInfo Codex = new("codex", "Codex", "GRAYMOON_MCP_TOKEN_CODEX");
-    public static readonly McpClientInfo Cursor = new("cursor", "Cursor", "GRAYMOON_MCP_TOKEN_CURSOR",
-        SetupNote: "The command-line agent asks before each tool call unless its permissions allow Mcp(graymoon:*).");
+    /// <summary>The Cursor app and the Grok Build CLI, which share one token. The id and the variable keep the earlier name.</summary>
+    public static readonly McpClientInfo Cursor = new("cursor", "Grok Build (Cursor)", "GRAYMOON_MCP_TOKEN_CURSOR",
+        SetupNote: "The command-line agent asks before each tool call unless its permissions allow MCPTool(graymoon__*), or Mcp(graymoon:*) in the older Cursor CLI.");
 
     public static IReadOnlyList<McpClientInfo> All { get; } = [Claude, Codex, Cursor];
 
     public static McpClientInfo? Find(string? id) =>
         All.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.Ordinal));
+
+    /// <summary>The one name a person reads for a client, everywhere; the id itself for a client GrayMoon does not know.</summary>
+    public static string NameOf(string id) => Find(id)?.DisplayName ?? id;
 }

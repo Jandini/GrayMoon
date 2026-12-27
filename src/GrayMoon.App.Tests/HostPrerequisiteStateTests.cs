@@ -64,7 +64,7 @@ public sealed class HostPrerequisiteStateTests
             "irm 'https://chatgpt.com/codex/install.ps1' | iex",
             HostPrerequisiteState.CommandFor(HostPrerequisiteIds.Codex));
         Assert.Equal(
-            "irm 'https://cursor.com/install?win32=true' | iex",
+            "irm 'https://x.ai/cli/unified/install.ps1' | iex",
             HostPrerequisiteState.CommandFor(HostPrerequisiteIds.CursorAgent));
     }
 
@@ -75,7 +75,7 @@ public sealed class HostPrerequisiteStateTests
     [InlineData(HostPrerequisiteIds.CodeGraph, "CodeGraph")]
     [InlineData(HostPrerequisiteIds.Claude, "Claude")]
     [InlineData(HostPrerequisiteIds.Codex, "Codex")]
-    [InlineData(HostPrerequisiteIds.CursorAgent, "Cursor Agent")]
+    [InlineData(HostPrerequisiteIds.CursorAgent, "Grok Build")]
     [InlineData("unknown", "unknown")]
     public void DisplayName_maps_known_ids_and_passes_through_unknown(string id, string expected)
     {
@@ -90,7 +90,7 @@ public sealed class HostPrerequisiteStateTests
         Assert.Equal([HostPrerequisiteIds.CursorAgent], HostPrerequisiteState.GetMissingIds(versions));
         Assert.False(HostPrerequisiteState.AnyRequiredMissing(versions, HostPrerequisiteRequirements.All));
         Assert.Equal(
-            "All required prerequisites are installed. Cursor Agent is optional: it is only needed to write AI text with Cursor.",
+            "All required prerequisites are installed. Grok Build is optional: it is only needed to write AI text with Grok Build.",
             HostPrerequisiteState.Note(versions, HostPrerequisiteRequirements.All));
     }
 

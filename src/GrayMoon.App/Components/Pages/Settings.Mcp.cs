@@ -40,10 +40,14 @@ public sealed partial class Settings
     [Inject]
     private ILogger<Settings> Logger { get; set; } = null!;
 
-    /// <summary>What the client's permission allows, in full; a set of capabilities no preset has is "Custom".</summary>
-    internal static string McpPermissionText(McpCapabilities capabilities) =>
-        McpCapabilityPresets.All.FirstOrDefault(p => p.Capabilities == capabilities)?.Description
-        ?? "Custom: a set of permissions none of the choices has.";
+    /// <summary>The choice a client has. Strict step 40 gave one to every client set up before the three choices.</summary>
+    internal static McpCapabilityPreset? McpPreset(McpGrantSummary grant) => McpCapabilityPresets.Find(grant.Capabilities, grant.MaxCapabilities);
+
+    internal static string McpPresetText(McpCapabilityPreset preset) =>
+        preset == McpCapabilityPresets.Recommended ? preset.Label + " (recommended)" : preset.Label;
+
+    /// <summary>What the client may do, in full.</summary>
+    internal static string McpPermissionText(McpGrantSummary grant) => McpPreset(grant)?.Description ?? string.Empty;
 
     /// <summary>The short status beside a client's name; <c>Kind</c> picks its color in Settings.razor.css.</summary>
     internal static (string Kind, string Text) McpClientStatus(McpClientConnection? connection) => connection switch
@@ -99,9 +103,11 @@ public sealed partial class Settings
         var replacing = mcpGrants.Any(g => g.ClientId == client.Id);
         await RunMcpAsync(client, replacing ? "Replacing token…" : "Creating token…", async () =>
         {
-            // A replaced token keeps what the client was allowed to do.
-            var capabilities = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id)?.Capabilities ?? McpCapabilities.Default;
-            var (grant, token) = await McpGrants.CreateAsync(client.Id, capabilities);
+            // A replaced token keeps what the client was allowed to do, and what it may ask for.
+            var replaced = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id);
+            var preset = McpCapabilityPresets.Recommended;
+            var (grant, token) = await McpGrants.CreateAsync(
+                client.Id, replaced?.Capabilities ?? preset.Capabilities, maxCapabilities: replaced is null ? preset.MaxCapabilities : replaced.MaxCapabilities);
             var error = await McpTokens.SetAsync(client.TokenVariable, token);
             if (error is not null)
             {
@@ -122,11 +128,14 @@ public sealed partial class Settings
 
     private string McpCapabilityKey(McpGrantSummary grant) => $"{grant.GrantId}-{mcpCapabilityAttempt}";
 
-    /// <summary>Changes what a client may do; the token stays. A replaced token keeps the choice.</summary>
-    private async Task OnMcpCapabilitiesChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
+    /// <summary>Follows the result of a changed permission or choice when open work authorizations ended with it.</summary>
+    private static string McpEndedText(McpAccessChange change) =>
+        change.RevokedAuthorizations > 0 ? " Requests you had approved for it in a Feature were ended." : string.Empty;
+
+    /// <summary>Changes what a client may do and ask for; the token stays. A replaced token keeps the choice.</summary>
+    private async Task OnMcpAccessChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
     {
-        if (!int.TryParse(e.Value?.ToString(), out var value)
-            || GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.FirstOrDefault(p => (int)p.Capabilities == value) is not { } preset)
+        if (McpCapabilityPresets.All.FirstOrDefault(p => p.Label == e.Value?.ToString()) is not { } preset)
         {
             mcpCapabilityAttempt++;
             return;
@@ -134,12 +143,12 @@ public sealed partial class Settings
 
         await RunMcpAsync(client, "Changing permissions…", async () =>
         {
-            var changed = await McpGrants.SetCapabilitiesAsync(grant.GrantId, preset.Capabilities);
-            ShowMcp(changed
-                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools."
-                    : $"{client.DisplayName}'s token was revoked; nothing changed.",
-                changed ? MessageSeverity.Info : MessageSeverity.Warning);
+            var changed = await McpGrants.SetAccessAsync(grant.GrantId, preset.Capabilities, preset.MaxCapabilities);
             mcpGrants = await McpGrants.ListActiveAsync();
+            ShowMcp(changed.Changed
+                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}"
+                    : $"{client.DisplayName}'s token was revoked; nothing changed.",
+                changed.Changed ? MessageSeverity.Info : MessageSeverity.Warning);
         });
         mcpCapabilityAttempt++;
     }

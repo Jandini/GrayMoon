@@ -42,6 +42,27 @@ public sealed class ServiceContainerConventionTests
         Assert.True(engine.CanWrap);
     }
 
+    /// <summary>
+    /// The store is an optional argument of these, for their own tests. Without it in the App, a person's cancel would end no
+    /// authorization and the Agents page would not hear of a revoked grant or a lowered ceiling, and nothing would fail.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(GrayMoon.App.Services.Jobs.OperationCoordinator))]
+    [InlineData(typeof(GrayMoon.App.Services.Mcp.McpGrantStore))]
+    [InlineData(typeof(GrayMoon.App.Components.AiOperations.AiOperationsControls))]
+    public async Task The_App_gives_the_work_authorizations_to_what_ends_them(Type service)
+    {
+        var builder = CreateValidatingBuilder();
+        GrayMoon.App.Services.Mcp.McpHosting.AddGrayMoonMcpCore(builder.Services);
+
+        await using var app = builder.Build();
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var store = app.Services.GetRequiredService<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        var captured = Assert.Single(service.GetFields(BindingFlags.Instance | BindingFlags.NonPublic), field => field.FieldType == store.GetType());
+        Assert.Same(store, captured.GetValue(scope.ServiceProvider.GetRequiredService(service)));
+    }
+
     [Fact]
     public void A_singleton_that_injects_a_scoped_service_fails_the_container_build()
     {
@@ -334,8 +355,6 @@ public sealed class BestEffortCatchConventionTests
             "A hub URL that does not parse leaves the App API base URL unset; the token provider logs that when it is needed.",
         ["GrayMoon.Worker/Commands/GetHostInfoCommand.cs: catch { return null; }"] =
             "Probes a tool's version; null is shown as \"not installed\" on the Worker page.",
-        ["GrayMoon.Worker/Commands/WriteRepositoryFileCommand.cs: catch { /* best-effort */ }"] =
-            "Deletes the temp file while the write's own exception is rethrown by the enclosing catch.",
         ["GrayMoon.Worker/Logging/OverlayStreamSerilogSink.cs: catch { }"] =
             "Runs inside a log sink; logging from it would recurse.",
         ["GrayMoon.Worker/Services/Ai/AiCliDiagnostics.cs: catch { return (category, \"unavailable\"); }"] =
@@ -346,12 +365,8 @@ public sealed class BestEffortCatchConventionTests
             "Diagnostics only (two places); null is the value written to the diagnostic log.",
         ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return Task.FromResult<CsProjFileInfo?>(null); }"] =
             "OPEN: a project file that cannot be read or parsed is dropped from the scan with no log line; the class has no logger.",
-        ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return false; }"] =
-            "OPEN: a project file that cannot be read is reported as \"not updated\" with no reason; the class has no logger.",
         ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return null; }"] =
             "OPEN: a project file that cannot be read is reported as \"nothing to update\" with no reason; the class has no logger.",
-        ["GrayMoon.Worker/Services/FeatureFolderCleaner.cs: catch (Exception) { return false; }"] =
-            "A marker whose folder is not a valid path does not name this folder, so the folder is left alone.",
         ["GrayMoon.Worker/Services/FeatureFolderCleaner.cs: catch (Exception) { return true; }"] =
             "An unreadable .git file counts as a registered worktree, so the folder is not deleted.",
         ["GrayMoon.Worker/Services/GitService.cs: catch { /* best-effort */ }"] =

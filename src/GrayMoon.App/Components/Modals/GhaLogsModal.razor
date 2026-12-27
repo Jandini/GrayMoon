@@ -3,6 +3,7 @@
 @inject GitHubService GitHubService
 @inject ConnectorRepository ConnectorRepository
 @inject IJSRuntime JS
+@inject IToastService ToastService
 @inject IOptions<WorkspaceOptions> WorkspaceOptions
 @implements IDisposable
 
@@ -205,12 +206,16 @@
 
     private static string Pluralise(int n, string singular) => n == 1 ? $"1 {singular}" : $"{n} {singular}s";
 
+    /// <summary>Counts the runs the dialog was opened for and its closings.</summary>
+    private int _opening;
+
     protected override void OnParametersSet()
     {
         if (IsVisible && (!_wasVisible || RunId != _loadedRunId))
         {
             _wasVisible = true;
             _loadedRunId = RunId;
+            _opening++;
             _load.Invalidate();
             _focusOnNextRender = true;
             _isLoading = true;
@@ -227,6 +232,7 @@
         else if (!IsVisible && _wasVisible)
         {
             _wasVisible = false;
+            _opening++;
             _loadTriggered = false;
             _load.Invalidate();
         }
@@ -341,7 +347,11 @@
         }
     }
 
-    public void Dispose() => _load.Dispose();
+    public void Dispose()
+    {
+        _opening++;
+        _load.Dispose();
+    }
 
     private void AutoSelectJob()
     {
@@ -364,22 +374,35 @@
     private async Task RerunJobAsync()
     {
         var job = SelectedJob;
-        if (job == null) return;
-        var connector = await ConnectorRepository.GetByNameAsync(ConnectorName);
-        if (connector == null) return;
+        if (job == null || _isRerunning) return;
+        // The dialog can show another run, of another repository, before the answers are there.
+        var (opening, connectorName, owner, repositoryName) = (_opening, ConnectorName, Owner, RepositoryName);
         _isRerunning = true;
         try
         {
-            await GitHubService.RerunJobAsync(connector, Owner, RepositoryName, job.Meta.Id);
-            await OnRerunTriggered.InvokeAsync();
+            var connector = await ConnectorRepository.GetByNameAsync(connectorName);
+            if (opening != _opening) return;
+            if (connector == null)
+            {
+                _errorMessage = $"Connector \"{connectorName}\" not found.";
+                return;
+            }
+
+            await GitHubService.RerunJobAsync(connector, owner, repositoryName, job.Meta.Id);
+            if (opening == _opening)
+                await OnRerunTriggered.InvokeAsync();
         }
         catch (Exception ex)
         {
-            _errorMessage = ex.Message;
+            if (opening == _opening)
+                _errorMessage = ex.Message;
+            else
+                ToastService.ShowError($"{repositoryName}: re-run of {job.Meta.Name} failed. {ex.Message}");
         }
         finally
         {
-            _isRerunning = false;
+            if (opening == _opening)
+                _isRerunning = false;
         }
     }
 

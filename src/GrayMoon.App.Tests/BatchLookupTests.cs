@@ -171,16 +171,20 @@ public sealed class BatchLookupTests
         services.AddSingleton<WorkspaceGitChangesWriteQueue>(new BatchLookupWriteQueue());
         services.AddDbContext<AppDbContext>(o => o.UseSqlite(connectionString));
         await using var provider = services.BuildServiceProvider();
+        var pause = TestMonitoringPause.Create();
         var scanner = new GitChangesWorkspaceScanner(
             provider.GetRequiredService<IServiceScopeFactory>(),
+            pause,
+            new WorkspaceGitChangesListening(new GrayMoon.App.Services.Worker.WorkerConnectionTracker("1.0.0"), pause),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = limit }),
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 
         var requested = repositoryIds.Take(6).ToList();
-        await scanner.ScanRepositoriesAsync(workspaceId, new WorkspaceFeatureContextId(1), requested, CancellationToken.None);
+        var outcome = await scanner.ScanRepositoriesAsync(workspaceId, new WorkspaceFeatureContextId(1), requested, CancellationToken.None);
 
         if (workerUnavailableReason is not null)
         {
+            Assert.Equal(GitChangesScanOutcome.WorkerUnavailable, outcome);
             Assert.Empty(clientProbe.ScannedRepositoryIds);
             return;
         }
@@ -262,7 +266,7 @@ public sealed class BatchLookupTests
             };
         }
 
-        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken)
+        public Task<GitChangesDiffResult> GetDiffAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null)
             => throw new NotSupportedException();
 
         public Task<GitChangesFileTextResult> GetFileTextAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string path, CancellationToken cancellationToken)
@@ -300,9 +304,10 @@ public sealed class BatchLookupTests
         {
         }
 
-        public override bool Enqueue(GitChangesSnapshotNotification notification) => true;
+        public override bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default) => true;
 
-        public override Task EnqueueAndWaitAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default)
+        public override Task EnqueueAndWaitAsync(
+            GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default, ListeningPoint heardAt = default)
             => Task.CompletedTask;
     }
 }

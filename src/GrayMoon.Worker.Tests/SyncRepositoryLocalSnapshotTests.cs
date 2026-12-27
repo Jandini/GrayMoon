@@ -17,8 +17,8 @@ namespace GrayMoon.Worker.Tests;
 
 /// <summary>
 /// How sync uses the in-process local snapshot: it is the read lane; when it cannot read the repository the git CLI
-/// reads answer instead (logged, and with the same response); a folder without its own <c>.git</c> is not answered
-/// for by an enclosing repository; and counts for a branch that is not checked out still come from git against
+/// reads answer instead (logged, and with the same response); the sync of a folder without its own <c>.git</c>
+/// fails and does not touch an enclosing repository; and counts for a branch that is not checked out still come from git against
 /// HEAD. Real git against a bare remote.
 /// </summary>
 public sealed class SyncRepositoryLocalSnapshotTests : IDisposable
@@ -29,10 +29,10 @@ public sealed class SyncRepositoryLocalSnapshotTests : IDisposable
 
     public SyncRepositoryLocalSnapshotTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
+        // Behind the decorator of the Worker: it keeps git inside the folder.
+        var services = new WorktreeTestServices();
+        _reader = services.Reader;
+        _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, services.Runner, _reader, new LibGit2SharpGitIgnoreService());
     }
 
     public void Dispose()
@@ -81,24 +81,26 @@ public sealed class SyncRepositoryLocalSnapshotTests : IDisposable
     }
 
     [Fact]
-    public async Task A_folder_without_its_own_git_is_not_answered_for_by_the_enclosing_repository()
+    public async Task A_sync_of_a_folder_without_its_own_git_fails_and_leaves_the_enclosing_repository_alone()
     {
-        // The workspace folder is itself a clone (as the Workspace repository is), and "repo" is a plain folder in
-        // it: the fetch succeeds against the enclosing repository, and git would report its branch for "repo".
+        // The workspace folder is itself a clone (as the Workspace repository is), and "repo" is a plain folder in it.
+        // This sync used to succeed, because its fetch reached the enclosing repository and updated that one's refs.
+        // Git is held in "repo" now, so there is nothing to fetch and the sync says so.
         var origin = await SeedOriginAsync();
         await GitAsync(_root, $"clone -q \"{origin}\" ws");
         Directory.CreateDirectory(Path.Combine(_root, "ws", "repo"));
+        var fetchHead = Path.Combine(_root, "ws", ".git", "FETCH_HEAD");
+        Assert.False(File.Exists(fetchHead));
 
-        var log = new CapturingLogger();
-        var response = await SyncAsync(NewRequest(), new LibGit2SharpLocalGitSnapshotReader(), log);
+        var response = await SyncAsync(NewRequest(), new LibGit2SharpLocalGitSnapshotReader());
 
-        Assert.True(response.Success, response.ErrorMessage);
-        Assert.Equal("-", response.Branch);
+        Assert.False(response.Success);
+        Assert.False(string.IsNullOrWhiteSpace(response.ErrorMessage));
         Assert.Null(response.LocalBranches);
         Assert.Null(response.RemoteBranches);
         Assert.Null(response.DefaultBranch);
         Assert.Null(response.OutgoingCommits);
-        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("has no .git of its own", StringComparison.Ordinal));
+        Assert.False(File.Exists(fetchHead), "The fetch reached the enclosing repository.");
     }
 
     [Fact]

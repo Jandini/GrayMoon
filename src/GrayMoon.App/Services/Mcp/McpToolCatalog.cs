@@ -6,8 +6,10 @@ namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>
 /// The tools/list and tools/call handlers. The catalog is the fixed, ordered list of registered <see cref="IMcpTool"/>
-/// services, filtered by the caller's grant: a tool the grant lacks the capability for is neither listed nor
-/// run. The list carries <c>ttlMs</c> and <c>cacheScope: private</c> (design section 13.1), because it differs per
+/// services, filtered by the caller's grant (<see cref="McpToolDefinition.IsAvailableTo"/>): a tool the grant lacks the
+/// capability for is neither listed nor run. A tool only for clients that may ask for more is not listed for another client,
+/// but still runs the actions it names for one (<see cref="McpToolDefinition.IsCallableBy"/>). A capability a person may add
+/// for one Feature at a time counts for the list; the tool then checks what the client may do in the context of the call. The list carries <c>ttlMs</c> and <c>cacheScope: private</c> (design section 13.1), because it differs per
 /// grant and changes with a GrayMoon release or when a person changes what the client may do.
 /// </summary>
 public static class McpToolCatalog
@@ -22,7 +24,7 @@ public static class McpToolCatalog
     {
         var caller = RequireCaller(context);
         var tools = Tools(context)
-            .Where(t => caller.Has(t.Definition.Capability))
+            .Where(t => t.Definition.IsAvailableTo(caller))
             .Select(t => t.Definition.ToProtocol())
             .ToList();
         return ValueTask.FromResult(new ListToolsResult
@@ -42,15 +44,22 @@ public static class McpToolCatalog
             throw new McpProtocolException($"Unknown tool: '{name}'.", McpErrorCode.InvalidParams);
 
         // Not listed for this grant, and never run for it. The answer names the missing permission and where a person
-        // changes it, so an agent that knows the tool from elsewhere asks the user instead of guessing.
-        if (!caller.Has(tool.Definition.Capability))
+        // changes it, so an agent that knows the tool from elsewhere asks the user instead of guessing. A client that may no
+        // longer ask for an authorization can still read and give back its own.
+        if (!tool.Definition.IsCallableBy(caller, context.Params!.Arguments))
         {
+            if (tool.Definition.OptedInOnly && caller.Has(tool.Definition.Capability))
+            {
+                return McpResult.Refused("NotElevatable", McpNextAction.AskUser,
+                    $"A person has not allowed this client to ask for more in one Feature at a time. Ask the user; they change it in {McpCapabilityPresets.SettingsPlace}.");
+            }
+
             var missing = McpCapabilityPresets.MissingFor(caller, tool.Definition.Capability);
             return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
                 McpCapabilityPresets.MissingMessage(tool.Definition.Name, missing), new { missing });
         }
 
-        var error = tool.Definition.Input.Validate(context.Params!.Arguments);
+        var error = tool.Definition.Input.Validate(context.Params.Arguments);
         if (error is not null)
             throw new McpProtocolException(error, McpErrorCode.InvalidParams);
 

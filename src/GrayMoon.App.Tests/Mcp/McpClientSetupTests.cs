@@ -98,21 +98,10 @@ public sealed class McpClientSetupTests
                     : new WorkerCommandResponse(true, new { errorMessage = $"File not found: {path}" }, null);
             }
 
-            if (json.TryGetProperty("delete", out var delete) && delete.GetBoolean())
-            {
-                if (!harness.Files.TryGetValue(path, out var current))
-                    return new WorkerCommandResponse(true, new { success = true, written = false }, null);
-                var currentSha = GrayMoon.App.Services.AgentSkills.AgentSkillBundle.Hash(current);
-                if (currentSha != json.GetProperty("expectedSha256").GetString())
-                    return new WorkerCommandResponse(false, new { success = false, conflict = true, written = false, currentSha256 = currentSha }, "Command failed.");
-                harness.Files.Remove(path);
-                return new WorkerCommandResponse(true, new { success = true, written = true }, null);
-            }
-
-            // Compare and swap, as the Worker does for the skill files.
+            // Compare and swap, as the Worker does.
             var newContent = json.GetProperty("content").GetString()!;
             harness.Files.TryGetValue(path, out var existing);
-            var existingSha = existing is null ? null : GrayMoon.App.Services.AgentSkills.AgentSkillBundle.Hash(existing);
+            var existingSha = existing is null ? null : LocalSettingsDisk.Hash(existing);
             var mustNotExist = json.TryGetProperty("mustNotExist", out var m) && m.GetBoolean();
             var expected = json.TryGetProperty("expectedSha256", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
             if ((mustNotExist && existing is not null) || (expected is not null && existingSha != expected))
@@ -125,18 +114,6 @@ public sealed class McpClientSetupTests
             return new WorkerCommandResponse(true, new { success = true, written = true }, null);
         };
         return harness;
-    }
-
-    [Fact]
-    public async Task An_agentSkills_property_left_by_a_development_build_is_ignored_and_dropped_on_rewrite()
-    {
-        await using var h = await CreateAsync();
-        h.Files["graymoon.json"] = h.Files["graymoon.json"].TrimEnd().TrimEnd('}').TrimEnd() + ",\n  \"agentSkills\": false\n}\n";
-        Assert.True(new WorkspaceManifestFile().TryParse(h.Files["graymoon.json"], out _, out var error), error);
-
-        Assert.True((await h.Manifest.WriteAuthoritativeManifestAsync(h.Workspace.WorkspaceId)).Success);
-
-        Assert.DoesNotContain("agentSkills", h.Files["graymoon.json"]);
     }
 
     /// <summary>The harness with this computer's graymoon.local.json, which the plain one does not wire.</summary>
@@ -292,15 +269,18 @@ public sealed class McpClientSetupTests
     }
 
     [Fact]
-    public void Settings_says_in_full_what_each_permission_allows_and_names_a_set_no_choice_has()
+    public void Settings_says_in_full_what_each_permission_allows()
     {
         // The list showed only "Local changes" and the like, and people could not tell what it was for.
-        var texts = McpCapabilityPresets.All.Select(p => GrayMoon.App.Components.Pages.Settings.McpPermissionText(p.Capabilities)).ToList();
+        var texts = McpCapabilityPresets.All.Select(p => GrayMoon.App.Components.Pages.Settings.McpPermissionText(Granted(p.Capabilities, p.MaxCapabilities))).ToList();
 
         Assert.Equal(texts.Count, texts.Distinct().Count());
         Assert.All(texts, t => Assert.DoesNotContain("Also", t, StringComparison.Ordinal));
-        Assert.Contains("Never commits", GrayMoon.App.Components.Pages.Settings.McpPermissionText(McpCapabilities.Default));
-        Assert.StartsWith("Custom", GrayMoon.App.Components.Pages.Settings.McpPermissionText(McpCapabilities.Read | McpCapabilities.Commit));
+        Assert.Contains("Never commits in the main checkouts", GrayMoon.App.Components.Pages.Settings.McpPermissionText(
+            Granted(McpCapabilityPresets.Recommended.Capabilities, McpCapabilityPresets.Recommended.MaxCapabilities)));
         Assert.Equal(3, McpClients.All.Count);
     }
+
+    private static McpGrantSummary Granted(McpCapabilities capabilities, McpCapabilities? max) =>
+        new(1, "claude", "Claude Code", capabilities, default, null, null, null, null, max);
 }

@@ -1,0 +1,13 @@
+/* The one part of the corner that gives way: it takes the height the other parts leave and scrolls, so no request and
+   no button is out of reach. The least it keeps is one closed-up card. */
+.agent-decision-cards {
+    flex-shrink: 1;
+    min-height: 7rem;
+    overflow-y: auto;
+    pointer-events: auto;
+}
+
+.agent-decision-cards__request {
+    flex: 1 0 100%;
+    min-width: 0;
+}

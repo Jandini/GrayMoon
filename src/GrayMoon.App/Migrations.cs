@@ -12,7 +12,7 @@ namespace GrayMoon.App;
 /// <summary>
 /// Schema patches for databases created by an earlier build. EnsureCreated() only builds brand-new databases
 /// from the current model; every change made after GrayMoon's first shipped release (0.1.0) needs a patch here
-/// so existing installed databases come up to date too - see CLAUDE.md "Database schema" for the pattern.
+/// so existing installed databases come up to date too - see AGENTS.md "Database schema changes" for the pattern.
 ///
 /// Patches run in two modes, tracked with SQLite's <c>PRAGMA user_version</c>:
 /// - Step 1 ("legacy baseline", <see cref="LegacyBaselineVersion"/>) bundles every patch written before this
@@ -69,6 +69,10 @@ public static partial class Migrations
         (34, "Shared and local read only projections", dbContext => MigrateLocalSettingsProjectionAsync(dbContext)),
         (35, "Merge authorization plan lines and methods", dbContext => MigrateMergeAuthorizationPlanAsync(dbContext)),
         (36, "Remove the Workspace agent skills switch", dbContext => MigrateRemovedAgentSkillsSwitchAsync(dbContext)),
+        (37, "Work authorizations", dbContext => MigrateWorkAuthorizationsAsync(dbContext)),
+        (38, "Branch history", dbContext => MigrateBranchHistoryAsync(dbContext)),
+        (39, "Git Changes file stamps and content version", dbContext => MigrateGitChangesFileStampsAsync(dbContext)),
+        (40, "AI client permissions to the three choices", dbContext => MigrateMcpPermissionChoicesAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -115,6 +119,8 @@ public static partial class Migrations
             // Strict step 16 loads links through EF, whose model has the shared and local read only columns; strict
             // step 34 repeats this idempotently. The reference columns above exist by now, so the backfill reads them.
             await MigrateLocalSettingsProjectionAsync(dbContext, logger);
+            // Strict step 16 copies Git Changes rows through EF, whose model has these columns; strict step 39 repeats it idempotently.
+            await MigrateGitChangesFileStampsAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

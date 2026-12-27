@@ -80,7 +80,8 @@ public sealed class WorkspaceStatusTool(
     McpDependenciesView dependencies,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IWorkerBridge workerBridge,
-    IDbContextFactory<AppDbContext> dbContextFactory) : IMcpTool
+    IDbContextFactory<AppDbContext> dbContextFactory,
+    McpEffectiveAccess effective) : IMcpTool
 {
     private const int DefaultLimit = 25;
     private const int MaxLimit = 500;
@@ -199,6 +200,7 @@ public sealed class WorkspaceStatusTool(
         var workerUnavailable = workerBridge.GetUnavailableReason();
         return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
         {
+            mcpContract = McpToolContract.Version,
             workspaceId,
             name = context.Workspace.Name,
             contextId = context.ContextId,
@@ -213,7 +215,7 @@ public sealed class WorkspaceStatusTool(
             workspaceRepository,
             worker = workerUnavailable is null ? "available" : "unavailable",
             workerReason = workerUnavailable,
-            access = McpAccessInfo.Of(caller),
+            access = McpAccessInfo.Of(caller).With(await effective.DescribeAsync(caller, context, cancellationToken)),
             contexts,
         });
     }
@@ -270,6 +272,7 @@ public sealed class WorkspaceStatusTool(
         var about = offset == 0 ? await AboutAsync(call.Caller, context, rows, cancellationToken) : null;
         return McpResult.Query(state, McpCoverage.Complete, new
         {
+            mcpContract = about is null ? (int?)null : McpToolContract.Version,
             workspace = about?.Workspace,
             workspaceId = about is null ? (int?)null : context.Workspace.WorkspaceId,
             context = about?.Context,
@@ -278,6 +281,9 @@ public sealed class WorkspaceStatusTool(
             uses = about?.Uses,
             worker = about?.Worker,
             access = about?.Access,
+            // Beside access, which is the list of what is granted here: only for an opted-in client.
+            elevatable = about?.Elevation?.Elevatable,
+            authorization = about?.Elevation?.Authorization,
             contextId = context.ContextId,
             stateRevision = context.StateRevision,
             scopeCount = rows.Count,
@@ -290,7 +296,8 @@ public sealed class WorkspaceStatusTool(
     }
 
     private sealed record About(
-        string Workspace, string Context, string? WorkspaceRepository, int? FeatureCount, IReadOnlyList<string> Uses, string? Worker, IReadOnlyList<string> Access);
+        string Workspace, string Context, string? WorkspaceRepository, int? FeatureCount, IReadOnlyList<string> Uses, string? Worker, IReadOnlyList<string> Access,
+        McpElevation? Elevation);
 
     private async Task<About> AboutAsync(McpCaller caller, McpContextRef context, IReadOnlyList<McpRepositoryRow> rows, CancellationToken cancellationToken)
     {
@@ -305,7 +312,8 @@ public sealed class WorkspaceStatusTool(
             features == 0 ? null : features,
             McpAccessInfo.Uses(profile),
             workerBridge.GetUnavailableReason() is null ? null : "unavailable",
-            McpAccessInfo.Of(caller).Granted);
+            McpAccessInfo.Of(caller).Granted,
+            await effective.DescribeAsync(caller, context, cancellationToken));
     }
 
     /// <summary>

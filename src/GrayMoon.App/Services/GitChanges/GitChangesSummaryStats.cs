@@ -60,17 +60,7 @@ public sealed record GitChangesSummaryStats(
             }
         }
 
-        var kinds = new List<GitChangesKindChip>(DisplayOrder.Length);
-        foreach (var kind in DisplayOrder)
-        {
-            if (!counts.TryGetValue(kind, out var count) || count <= 0)
-            {
-                continue;
-            }
-
-            kinds.Add(new GitChangesKindChip(LetterOf(kind), StatusClassOf(kind), count, LabelOf(kind)));
-        }
-
+        var kinds = ChipsOf(counts);
         var insertions = 0;
         var deletions = 0;
         var hasUnstagedFiles = false;
@@ -107,36 +97,16 @@ public sealed record GitChangesSummaryStats(
         return kind == GitChangeKind.Untracked ? GitChangeKind.Added : kind;
     }
 
-    private static string LetterOf(GitChangeKind kind) => kind switch
-    {
-        GitChangeKind.Added => "A",
-        GitChangeKind.Modified => "M",
-        GitChangeKind.Deleted => "D",
-        GitChangeKind.Renamed => "R",
-        GitChangeKind.Copied => "C",
-        GitChangeKind.TypeChanged => "T",
-        GitChangeKind.Unmerged => "U",
-        _ => "",
-    };
-
-    private static string StatusClassOf(GitChangeKind kind) => kind switch
-    {
-        GitChangeKind.Added => "added",
-        GitChangeKind.Deleted => "deleted",
-        GitChangeKind.Renamed => "renamed",
-        GitChangeKind.Unmerged => "conflict",
-        _ => "modified",
-    };
-
-    private static string LabelOf(GitChangeKind kind) => kind switch
-    {
-        GitChangeKind.Added => "Added",
-        GitChangeKind.Modified => "Modified",
-        GitChangeKind.Deleted => "Deleted",
-        GitChangeKind.Renamed => "Renamed",
-        GitChangeKind.Copied => "Copied",
-        GitChangeKind.TypeChanged => "Type changed",
-        GitChangeKind.Unmerged => "Conflict",
-        _ => "Unchanged",
-    };
+    /// <summary>The kinds that occur, in the order of the header. Letter, text and color come from <see cref="GitChangeStatusPresentation"/>.</summary>
+    public static List<GitChangesKindChip> ChipsOf(IReadOnlyDictionary<GitChangeKind, int> counts) =>
+        DisplayOrder
+            .Where(kind => counts.GetValueOrDefault(kind) > 0)
+            .Select(kind =>
+            {
+                var isConflict = kind == GitChangeKind.Unmerged;
+                return new GitChangesKindChip(
+                    GitChangeStatusPresentation.Letter(kind, isConflict), GitChangeStatusPresentation.CssClass(kind, isConflict),
+                    counts[kind], GitChangeStatusPresentation.Label(kind, isConflict));
+            })
+            .ToList();
 }

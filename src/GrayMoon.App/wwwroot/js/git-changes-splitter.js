@@ -8,28 +8,43 @@
  * The saved width is a percentage, so it naturally stays proportional as the window/container is
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
+ *
+ * Splitters with the same "data-width-of" have one width: it is kept under that name in place of the id, and a drag of one
+ * reaches the others that are in the page.
+ *
+ * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
  */
 (function () {
     const STORAGE_PREFIX = 'graymoon-splitter-width-';
-    const MIN_WIDTH_PERCENT = 20;
+    const DEFAULT_MIN_WIDTH_PERCENT = 20;
     const MAX_WIDTH_PERCENT = 70;
 
     function getStorageKey(container) {
         const workspaceId = container.dataset.workspaceId;
-        const baseId = container.id || 'default';
+        const baseId = container.dataset.widthOf || container.id || 'default';
         return STORAGE_PREFIX + baseId + (workspaceId ? '-workspace-' + workspaceId : '');
     }
 
-    function readSavedPercent(key) {
+    function clampPercent(container, percent) {
+        const min = parseFloat(container.dataset.minWidthPercent) || DEFAULT_MIN_WIDTH_PERCENT;
+        return Math.max(min, Math.min(MAX_WIDTH_PERCENT, percent));
+    }
+
+    function readSavedPercent(container, key) {
         try {
             const raw = localStorage.getItem(key);
             if (!raw) return null;
             const parsed = parseFloat(raw);
             if (!Number.isFinite(parsed)) return null;
-            return Math.max(MIN_WIDTH_PERCENT, Math.min(MAX_WIDTH_PERCENT, parsed));
+            return clampPercent(container, parsed);
         } catch (_) {
             return null;
         }
+    }
+
+    /** What a percentage in the style is a part of: the width without the frame. */
+    function innerWidthOf(container) {
+        return container.getBoundingClientRect().width - (container.offsetWidth - container.clientWidth);
     }
 
     function applyWidth(left, percent) {
@@ -39,7 +54,7 @@
 
     function applySavedOrDefaultWidth(container, left) {
         const key = getStorageKey(container);
-        const savedPercent = readSavedPercent(key);
+        const savedPercent = readSavedPercent(container, key);
         if (savedPercent !== null) {
             applyWidth(left, savedPercent);
         } else {
@@ -70,31 +85,41 @@
         if (container.dataset.splitterDragBound === '1') return;
         container.dataset.splitterDragBound = '1';
 
-        let dragging = false;
+        // The document outlives the splitter, so it is listened to only during a drag. The listener of the handle goes with the handle.
+        function endDrag() {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            document.body.style.userSelect = '';
+        }
+
+        function onMove(e) {
+            if (!container.isConnected) { endDrag(); return; } // the page was left under the hand
+            const rect = container.getBoundingClientRect();
+            applyWidth(left, clampPercent(container, ((e.clientX - rect.left) / innerWidthOf(container)) * 100));
+        }
+
+        function onUp() {
+            endDrag();
+            if (!container.isConnected) return;
+            try {
+                const percent = (left.getBoundingClientRect().width / innerWidthOf(container)) * 100;
+                const key = getStorageKey(container);
+                if (container.dataset.widthOf) {
+                    document.querySelectorAll('.graymoon-splitter').forEach(function (other) {
+                        const side = other !== container && getStorageKey(other) === key ? other.querySelector('.graymoon-splitter__left') : null;
+                        if (side) applyWidth(side, clampPercent(other, percent));
+                    });
+                }
+                localStorage.setItem(key, String(percent));
+            } catch (_) { /* ignore */ }
+        }
 
         handle.addEventListener('mousedown', function (e) {
-            dragging = true;
+            endDrag(); // a button that was let go outside of the window was not heard
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
             document.body.style.userSelect = 'none';
             e.preventDefault();
-        });
-
-        document.addEventListener('mousemove', function (e) {
-            if (!dragging) return;
-            const rect = container.getBoundingClientRect();
-            let percent = ((e.clientX - rect.left) / rect.width) * 100;
-            percent = Math.max(MIN_WIDTH_PERCENT, Math.min(MAX_WIDTH_PERCENT, percent));
-            applyWidth(left, percent);
-        });
-
-        document.addEventListener('mouseup', function () {
-            if (!dragging) return;
-            dragging = false;
-            document.body.style.userSelect = '';
-            try {
-                const rect = container.getBoundingClientRect();
-                const percent = (left.getBoundingClientRect().width / rect.width) * 100;
-                localStorage.setItem(getStorageKey(container), String(percent));
-            } catch (_) { /* ignore */ }
         });
     }
 
@@ -135,7 +160,10 @@
     observer.observe(document.body, { childList: true, subtree: true });
 })();
 
-/* Esc restores the Git Changes file tree when review-expand has hidden it. */
+/*
+ * Esc on the Changes page, one listener at a time: it restores the file tree of the working changes when review-expand has hidden it, and it goes back from
+ * the review of a commit and gives the page header back while the map has the whole page.
+ */
 (function () {
     let handler = null;
 
@@ -168,9 +196,58 @@
         document.addEventListener('keydown', handler, true);
     };
 
+    // What the App lays over the page: dialogs, menus, the overlay of a job. A closed one can stay in the page, hidden by its style.
+    const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"], .markdown-find-widget:not([hidden])';
+
+    function firstVisible(selector) {
+        return Array.from(document.querySelectorAll(selector)).find(function (one) {
+            return one.getClientRects().length > 0 && window.getComputedStyle(one).visibility === 'visible';
+        });
+    }
+
+    function within(e, selector) {
+        return e.target && typeof e.target.closest === 'function' ? e.target.closest(selector) : null;
+    }
+
+    function editorOf(widget) {
+        return widget && window.monaco ? window.monaco.editor.getEditors().find(function (one) {
+            const node = one.getDomNode();
+            return node && node.contains(widget);
+        }) : undefined;
+    }
+
+    /**
+     * Heard last, from anywhere in the page: a widget of the editor, the find box of a document, a diagram in full size and an open menu take the key for
+     * themselves and stop it or mark it as used. The dialogs do not, so the page is asked for them. The text area of the editor marks
+     * every Escape, used or not; what a command of the editor used is stopped, so one that comes from there was not used. The other parts of the editor mark
+     * only what they used. A field in which a text is being composed uses the key, and the search box while it has a text to clear.
+     */
+    window.graymoonGitChangesBindReviewEscape = function (dotNetRef) {
+        window.graymoonGitChangesUnbindDiffReviewEscape();
+        handler = function (e) {
+            if (e.key !== 'Escape' || e.repeat || (e.defaultPrevented && !within(e, '.git-diff-viewer textarea')) || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
+                return;
+            }
+            const search = within(e, '.filter-search-input');
+            if (firstVisible(OVER_THE_PAGE) || within(e, 'select') || (search && search.value !== '')) {
+                return;
+            }
+            e.preventDefault();
+            // The find box of the editor hears the key only while the focus is in its own side of the diff.
+            const editor = editorOf(firstVisible('.monaco-editor .find-widget.visible'));
+            if (editor) {
+                editor.trigger('graymoon', 'closeFindWidget', null);
+                return;
+            }
+            dotNetRef.invokeMethodAsync('BackFromEscapeAsync');
+        };
+        document.addEventListener('keydown', handler);
+    };
+
     window.graymoonGitChangesUnbindDiffReviewEscape = function () {
         if (handler) {
             document.removeEventListener('keydown', handler, true);
+            document.removeEventListener('keydown', handler);
             handler = null;
         }
     };

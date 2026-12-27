@@ -2,7 +2,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrayMoon.App.Models;
-using GrayMoon.App.Services.AgentSkills;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.Application;
@@ -47,6 +46,9 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
         public Task<GitChangesMutationResult> UnstageAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
             Task.FromResult(new GitChangesMutationResult { Success = true });
+
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed record Seed(int WorkspaceId, int ContextId, int[] RepositoryIds, int[] Changed);
@@ -57,7 +59,10 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         public int RequestBytes { get; private set; }
         public int ResponseBytes { get; private set; }
 
-        public async Task<JsonElement> CallAsync(McpClient client, string tool, object arguments)
+        public async Task<JsonElement> CallAsync(McpClient client, string tool, object arguments) =>
+            McpResultReader.Read(await RunAsync(client, tool, arguments)).Payload;
+
+        public async Task<CallToolResult> RunAsync(McpClient client, string tool, object arguments)
         {
             var json = JsonSerializer.Serialize(new { name = tool, arguments });
             RequestBytes += Encoding.UTF8.GetByteCount(json);
@@ -66,7 +71,7 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
             ResponseBytes += Encoding.UTF8.GetByteCount(text);
             Calls.Add(tool);
             Assert.NotEqual(true, result.IsError);
-            return McpResultReader.Read(result).Payload;
+            return result;
         }
     }
 
@@ -142,12 +147,15 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static async Task CommitAndFindFailuresAsync(Transcript t, McpClient client, Seed seed)
     {
-        var receipt = await t.CallAsync(client, "gm_changes_commit", new
+        var result = await t.RunAsync(client, "gm_changes_commit", new
         {
             workspaceId = seed.WorkspaceId, contextId = seed.ContextId, message = "Update the service",
-            repositories = seed.Changed.Select(id => new { repositoryId = id }), waitMs = 15000,
+            repositories = seed.Changed.Select(id => new { repositoryId = id }),
         });
-        var operationId = receipt.GetProperty("operationId").GetString();
+        // A complete success is one line and leaves nothing to ask for.
+        if (McpResultReader.Text(result).StartsWith("Committed.", StringComparison.Ordinal))
+            return;
+        var operationId = McpResultReader.Read(result).Payload.GetProperty("operationId").GetString();
         await t.CallAsync(client, "gm_operation", new { operationId, targets = "problems" });
     }
 
@@ -169,7 +177,8 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         {
             foreach (var preset in McpCapabilityPresets.All)
             {
-                await using var client = await server.ConnectAsync(await server.GrantAsync("claude", preset.Capabilities));
+                var (_, token) = await server.Grants.CreateAsync("claude", preset.Capabilities, maxCapabilities: preset.MaxCapabilities);
+                await using var client = await server.ConnectAsync(token);
                 var tools = await client.ListToolsAsync();
                 var json = JsonSerializer.Serialize(tools.Select(t => t.ProtocolTool).ToList(), McpJsonUtilities.DefaultOptions);
                 catalog[preset.Label] = new JsonObject
@@ -183,8 +192,6 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
         root["catalog"] = catalog;
         root["instructionsBytes"] = Encoding.UTF8.GetByteCount(McpServerInstructions.Text);
-        root["skillsBytes"] = AgentSkillBundle.Templates.Sum(t => Encoding.UTF8.GetByteCount(t.Content));
-        root["skillsDisabledBytes"] = 0;
 
         var transcripts = new JsonObject();
         foreach (var size in Sizes)
@@ -218,16 +225,16 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
     private static readonly string[] Reads = ["gm_workspace_status", "gm_ci", "gm_operation"];
 
-    /// <summary>The whole catalogue by grant (2026-12-20), in its order, next to the number of tools of variants A and B.</summary>
-    private static readonly (string Label, int Before, string[] After)[] Expected =
+    /// <summary>
+    /// The whole catalogue by grant, in its order, next to the preset of variants A and B it is compared with and its
+    /// number of tools there. The choices of Settings were six when those snapshots were made and are three since 2026-12-27.
+    /// </summary>
+    private static readonly (string Label, string Snapshot, int Before, string[] After)[] Expected =
     [
-        ("Read only", 17, Reads),
-        ("Change local files", 28, ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
-        ("Change and commit", 30,
-            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
-        ("Commit and push", 34,
-            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
-        ("Commit, push and ask to merge", 39,
+        ("Look only", "Read only", 17, Reads),
+        ("Work in Features", "Commit, push and ask to merge", 39,
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation", "gm_authorization"]),
+        ("Work everywhere on its own", "Commit, push and ask to merge", 39,
             ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
     ];
 
@@ -246,14 +253,14 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
         var a = Snapshot("a");
         var b = Snapshot("b");
         Assert.Equal(McpCapabilityPresets.All.Select(p => p.Label), Expected.Select(e => e.Label));
-        foreach (var (label, before, after) in Expected)
+        foreach (var (label, snapshot, before, after) in Expected)
         {
             var now = measured["catalog"]![label]!;
-            Assert.Equal(before, a["catalog"]![label]!["tools"]!.GetValue<int>());
-            Assert.Equal(before, b["catalog"]![label]!["tools"]!.GetValue<int>());
             Assert.Equal(after, now["names"]!.AsArray().Select(n => n!.GetValue<string>()));
-            Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![label]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
-            output.WriteLine($"{label}: tools {before} -> {after.Length}; tools/list bytes A {a["catalog"]![label]!["toolsListBytes"]} B {b["catalog"]![label]!["toolsListBytes"]} C {now["toolsListBytes"]}");
+            Assert.Equal(before, a["catalog"]![snapshot]!["tools"]!.GetValue<int>());
+            Assert.Equal(before, b["catalog"]![snapshot]!["tools"]!.GetValue<int>());
+            Assert.True(now["toolsListBytes"]!.GetValue<int>() < a["catalog"]![snapshot]!["toolsListBytes"]!.GetValue<int>(), $"{label}: tools/list grew");
+            output.WriteLine($"{label}: tools {before} -> {after.Length}; tools/list bytes A {a["catalog"]![snapshot]!["toolsListBytes"]} B {b["catalog"]![snapshot]!["toolsListBytes"]} C {now["toolsListBytes"]}");
         }
 
         foreach (var size in Sizes)

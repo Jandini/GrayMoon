@@ -4,6 +4,7 @@ using GrayMoon.Worker.Jobs.Response;
 using GrayMoon.Common.FileVersions;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Services;
+using Microsoft.Extensions.Logging;
 namespace GrayMoon.Worker.Commands;
 /// <summary>
 /// For a configured .csproj version file, resolves which PackageReference (Include name) each version-pattern
@@ -11,7 +12,7 @@ namespace GrayMoon.Worker.Commands;
 /// so multiline attributes, attribute ordering, and whitespace variations are handled the same way as normal
 /// PackageReference parsing/updating.
 /// </summary>
-public sealed class ResolveGeneratedPackageReferencesCommand(ICsProjFileParser csProjFileParser)
+public sealed class ResolveGeneratedPackageReferencesCommand(ICsProjFileParser csProjFileParser, ILogger<ResolveGeneratedPackageReferencesCommand> logger)
     : ICommandHandler<ResolveGeneratedPackageReferencesRequest, ResolveGeneratedPackageReferencesResponse>
 {
     public async Task<ResolveGeneratedPackageReferencesResponse> ExecuteAsync(ResolveGeneratedPackageReferencesRequest request, CancellationToken cancellationToken = default)
@@ -42,6 +43,14 @@ public sealed class ResolveGeneratedPackageReferencesCommand(ICsProjFileParser c
             var fullFilePath = validation.FullPath;
             if (!validation.IsValid || fullFilePath is null || !File.Exists(fullFilePath))
             {
+                results.Add(fileResult);
+                continue;
+            }
+
+            if (RepositoryPathContainment.GetEscapeReason(repoPath, fullFilePath) is { } escape)
+            {
+                // The App asks CheckFileVersions about the same file right after this, and that answer has the reason.
+                logger.LogWarning("ResolveGeneratedPackageReferences did not read {FilePath}: {Reason}", filePath, escape);
                 results.Add(fileResult);
                 continue;
             }

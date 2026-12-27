@@ -41,6 +41,12 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: resolve current HEAD commit SHAs for named repositories (read-only, <c>git rev-parse HEAD</c> only).</summary>
     public const string GetHeadCommits = "GetHeadCommits";
 
+    /// <summary>
+    /// App → Worker: check whether a local branch has to be published on <c>origin</c>, and publish its name there at a
+    /// commit <c>origin</c> already has. Answers with one of <see cref="PublishBranchNameVerdicts"/>.
+    /// </summary>
+    public const string PublishBranchName = "PublishBranchName";
+
     /// <summary>App → Worker: for configured .csproj version files, resolve which PackageReference Include name each version-pattern line refers to (read-only, no file writes).</summary>
     public const string ResolveGeneratedPackageReferences = "ResolveGeneratedPackageReferences";
 
@@ -86,6 +92,24 @@ public static class WorkerHubMethods
     /// <summary>App → Worker: list the repository folders the Worker holds file watchers on, for one Workspace or for all.</summary>
     public const string GetGitChangesMonitoring = "GetGitChangesMonitoring";
 
+    /// <summary>App -&gt; Worker, read only: commits of the checked-out branch that its parent does not have, with their files, in pages.</summary>
+    public const string GetGitBranchHistory = "GetGitBranchHistory";
+
+    /// <summary>App -&gt; Worker, read only: the files that differ between two commits, in pages.</summary>
+    public const string CompareGitRevisions = "CompareGitRevisions";
+
+    /// <summary>App -&gt; Worker, read only: both sides of one file between two commits.</summary>
+    public const string GetGitRevisionFileDiff = "GetGitRevisionFileDiff";
+
+    /// <summary>App -&gt; Worker, read only: the direct children of a folder in the tree of a commit.</summary>
+    public const string GetGitRevisionTree = "GetGitRevisionTree";
+
+    /// <summary>App -&gt; Worker, read only: the bytes of one file as a commit has it; never the file on disk.</summary>
+    public const string GetGitRevisionFile = "GetGitRevisionFile";
+
+    /// <summary>App -&gt; Worker, read only: finds symbols of the current code by name in an existing CodeGraph index; never builds one.</summary>
+    public const string QueryCodeSymbols = "QueryCodeSymbols";
+
     /// <summary>App → Worker: list the folders directly under the workspace root (candidates for Import from disk).</summary>
     public const string ListWorkspaceRootFolders = "ListWorkspaceRootFolders";
 
@@ -120,7 +144,7 @@ public static class WorkerHubMethods
     public const string CollectGitEvidence = "CollectGitEvidence";
 
     /// <summary>
-    /// App → Worker: which AI CLIs (Claude, Codex, Cursor Agent) the Worker's account can run.
+    /// App → Worker: which AI CLIs (Claude, Codex, Grok Build) the Worker's account can run.
     /// The App reads the same probe from <see cref="GetHostInfo"/>; Commit and New Pull Request do not call this.
     /// </summary>
     public const string GetAiProviders = "GetAiProviders";

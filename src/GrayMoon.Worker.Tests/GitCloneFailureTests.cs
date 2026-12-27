@@ -112,6 +112,6 @@ public sealed class GitCloneFailureTests : IDisposable
 
         public Task<CommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null,
             CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-            => Task.FromResult(result ?? new CommandLineResult(0, "", ""));
+            => RunAsync(fileName, string.Join(' ', arguments), workingDirectory, (string?)null, cancellationToken);
     }
 }

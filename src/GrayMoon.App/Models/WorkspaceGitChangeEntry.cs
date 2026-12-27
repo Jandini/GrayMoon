@@ -4,8 +4,8 @@ using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Models;
 
-/// <summary>One changed path from the most recent persisted Git Changes snapshot for a repository. Cleared
-/// and rebuilt in full on every snapshot update - never partially patched.</summary>
+/// <summary>One changed path from the most recent persisted Git Changes snapshot for a repository. A snapshot
+/// update writes only the rows that differ; together they are always exactly the rows of that snapshot.</summary>
 [Table("WorkspaceGitChangeEntries")]
 public sealed class WorkspaceGitChangeEntry
 {

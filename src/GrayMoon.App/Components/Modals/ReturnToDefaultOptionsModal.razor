@@ -1,4 +1,5 @@
 @using Microsoft.AspNetCore.Components.Web
+@implements IDisposable
 
 @if (IsVisible)
 {
@@ -42,9 +43,13 @@
                                         {
                                             <span class="badge bg-secondary ms-1 sync-default-pr-badge">PR closed</span>
                                         }
-                                        @if (item.CommitsAhead > 0 && item.PrState is not "merged" and not "closed")
+                                        @if (item.PrStateUnknown)
                                         {
-                                            <span class="text-danger ms-2">@item.CommitsAhead commit@(item.CommitsAhead == 1 ? "" : "s") will be lost</span>
+                                            <span class="text-muted ms-2">GitHub did not answer about its PR</span>
+                                        }
+                                        @if (item.MayLoseCommits)
+                                        {
+                                            <span class="text-danger ms-2">@(item.CommitsAhead is { } count ? $"{count} commit{(count == 1 ? "" : "s")} will be lost" : "commits may be lost")</span>
                                         }
                                     </li>
                                 }
@@ -110,15 +115,19 @@
     private int _countdownSecondsLeft;
     private CancellationTokenSource? _countdownCts;
     private bool _isCountingDown => _countdownSecondsLeft > 0;
+    /// <summary>The repositories the countdown was started for: it is the consent to lose the commits listed for them.</summary>
+    private IReadOnlyList<ReturnToDefaultRepoItem> _countdownItems = [];
 
     private bool AnyCommitsWillBeLost =>
-        RepoItems.Any(r => r.CommitsAhead > 0 && r.PrState is not "merged" and not "closed");
+        RepoItems.Any(r => r.MayLoseCommits);
 
     protected override void OnParametersSet()
     {
-        if (!IsVisible)
+        if (!IsVisible || (_isCountingDown && !_countdownItems.SequenceEqual(RepoItems)))
             CancelCountdown();
     }
+
+    public void Dispose() => CancelCountdown();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -137,9 +146,10 @@
         if (_isCountingDown)
             return;
 
-        _countdownCts?.Dispose();
+        CancelCountdown();
         _countdownCts = new CancellationTokenSource();
         var ct = _countdownCts.Token;
+        _countdownItems = [.. RepoItems];
         _countdownSecondsLeft = 5;
         StateHasChanged();
 
@@ -153,10 +163,9 @@
             }
             await OnProceed.InvokeAsync();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _countdownSecondsLeft = 0;
-            StateHasChanged();
+            // CancelCountdown reset the counter; another countdown may already run.
         }
     }
 

@@ -8,7 +8,7 @@ namespace GrayMoon.Worker.Tests;
 /// git processes an operation costs and which ones. It is the shared form of the recorder in
 /// <c>FeatureWorktreeGitProcessCountTests</c>; the command-count gates of the reactive work use it.
 /// </summary>
-internal sealed class GitProcessCounter(ICommandLineService inner) : ICommandLineService
+internal sealed class GitProcessCounter(ICommandLineLauncher inner) : PassingCommandLine(inner)
 {
     private readonly ConcurrentQueue<GitProcessCall> _calls = new();
 
@@ -16,6 +16,9 @@ internal sealed class GitProcessCounter(ICommandLineService inner) : ICommandLin
     public IReadOnlyList<GitProcessCall> Calls => [.. _calls];
 
     public int Count => _calls.Count;
+
+    /// <summary>Runs before each process is started, for something that happens in the middle of an operation.</summary>
+    public Action<string>? BeforeRun { get; set; }
 
     public void Clear() => _calls.Clear();
 
@@ -34,34 +37,12 @@ internal sealed class GitProcessCounter(ICommandLineService inner) : ICommandLin
     /// <summary>One line per process, for an assertion message.</summary>
     public string Describe() => string.Join(Environment.NewLine, _calls.Select(c => c.Arguments));
 
-    public Task<CommandLineResult> RunAsync(
-        string fileName,
-        string arguments,
-        string? workingDirectory = null,
-        string? stdin = null,
-        CancellationToken cancellationToken = default,
-        bool streamStderrAsStdout = false,
-        bool mirrorFailureOutputAsStderr = false,
-        TimeSpan? timeout = null,
-        TimeSpan? idleTimeout = null)
+    protected override Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
     {
-        _calls.Enqueue(new GitProcessCall(fileName, arguments, workingDirectory));
-        return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
-    }
-
-    public Task<CommandLineResult> RunAsync(
-        string fileName,
-        IReadOnlyList<string> arguments,
-        string? workingDirectory = null,
-        byte[]? stdin = null,
-        CancellationToken cancellationToken = default,
-        bool streamStderrAsStdout = false,
-        bool mirrorFailureOutputAsStderr = false,
-        TimeSpan? timeout = null,
-        TimeSpan? idleTimeout = null)
-    {
-        _calls.Enqueue(new GitProcessCall(fileName, string.Join(' ', arguments), workingDirectory));
-        return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+        _calls.Enqueue(new GitProcessCall(call.FileName, call.Arguments, call.WorkingDirectory));
+        if (call.List is not null)
+            BeforeRun?.Invoke(call.Arguments);
+        return run(cancellationToken);
     }
 
     private static string Normalize(string path)

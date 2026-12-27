@@ -14,10 +14,12 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// names repositories;</item>
 /// <item>update: Update dependencies without a push (<see cref="McpDependencyUpdate"/>).</item>
 /// </list>
-/// The tool is listed for a client that may commit; a mode that pushes checks the push permission too.
+/// The tool is listed for a client that may commit, or may ask to in one Feature at a time; what the mode needs in the
+/// context of the call is checked here.
 /// </summary>
 public sealed class PublishTool(
-    McpWorkspaceAccess access, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities, McpUpdateAndPush updateAndPush, McpPush push, McpDependencyUpdate update) : IMcpTool
+    McpWorkspaceAccess access, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities, McpUpdateAndPush updateAndPush, McpPush push, McpDependencyUpdate update,
+    McpOperations operations) : IMcpTool
 {
     private const string UpdateAndPush = "update_and_push";
     private const string Push = "push";
@@ -67,11 +69,14 @@ public sealed class PublishTool(
         var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
         if (repositoryIds is { Count: 0 })
             return McpResult.Refused("EmptySelection", McpNextAction.FixArguments, "repositoryIds is empty: name at least one repository, or omit it for all. Nothing was changed.");
-        if (mode != Update && !call.Caller.Has(McpCapabilities.RemotePush))
+        var start = mode switch
         {
-            var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.RemotePush);
-            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessage("Pushing", missing), new { missing });
-        }
+            UpdateAndPush => McpUpdateAndPush.StartOf(call, context),
+            Update => McpDependencyUpdate.StartOf(call, context),
+            _ => McpPush.StartOf(call, context),
+        };
+        if (await operations.RefuseUnlessAllowedAsync(start, start.Needed, mode == Update ? "Updating dependencies (it commits)" : "Pushing", MissingPush, cancellationToken) is { } notAllowed)
+            return notAllowed;
 
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
@@ -81,5 +86,11 @@ public sealed class PublishTool(
             Update => await update.RunAsync(call, context, repositoryIds, cancellationToken),
             _ => await push.RunAsync(call, context, repositoryIds, cancellationToken),
         };
+
+        CallToolResult MissingPush()
+        {
+            var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.RemotePush);
+            return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool("Pushing", missing), new { missing });
+        }
     }
 }

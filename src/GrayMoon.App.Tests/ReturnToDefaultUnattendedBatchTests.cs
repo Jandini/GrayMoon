@@ -22,7 +22,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Independent_repositories_overlap_and_recompute_once()
     {
-        await using var single = await SyncStateTestContext.CreateAsync();
+        await using var single = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(single, single.RepositoryId);
         RespondReturn(single);
         var singleHandler = CreateHandler(single);
@@ -30,7 +30,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
             single.WorkspaceId, await single.GetSpecialContextIdAsync(), [single.RepositoryId], null, CancellationToken.None);
         var singleBroadcasts = WorkspaceSyncedCount(single);
 
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var ids = await SeedEligibleAsync(ctx, 3);
         var active = 0;
         var maxActive = 0;
@@ -80,7 +80,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Setting_one_never_runs_two_returns_at_once()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var ids = await SeedEligibleAsync(ctx, 1);
         var active = 0;
         var maxActive = 0;
@@ -119,7 +119,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Duplicate_repository_ids_run_once_and_keep_first_seen_order()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var second = await AddRepositoryAsync(ctx, "second-repo", ahead: 0, hasUpstream: true);
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturn(ctx);
@@ -139,7 +139,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task One_blocked_repository_does_not_stop_the_others()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var safe = await AddRepositoryAsync(ctx, "safe-repo", ahead: 0, hasUpstream: true);
         await ctx.MutateLinkAsync(link =>
         {
@@ -173,7 +173,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Fetch_failure_is_attributed_and_the_other_repository_still_returns()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var other = await AddRepositoryAsync(ctx, "other-repo", ahead: 0, hasUpstream: false);
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         ctx.WorkerBridge.Respond("RefreshBranches", args =>
@@ -199,7 +199,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Result_order_follows_input_when_a_later_repository_finishes_first()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var fast = await AddRepositoryAsync(ctx, "fast-repo", ahead: 0, hasUpstream: true);
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         var releaseSlow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -229,7 +229,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Cancellation_keeps_an_in_flight_success_and_does_not_start_the_next()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var second = await AddRepositoryAsync(ctx, "second-repo", ahead: 0, hasUpstream: true);
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -273,7 +273,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task A_slot_freed_as_the_batch_is_cancelled_does_not_count_as_an_attempted_return()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var second = await AddRepositoryAsync(ctx, "second-repo", ahead: 0, hasUpstream: true);
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         ctx.WorkerBridge.Respond("RefreshBranches", RefreshBranchesOk());
@@ -354,7 +354,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Feature_context_fails_every_repository_without_mutating()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturn(ctx);
         var featureId = await SeedFeatureContextAsync(ctx);
@@ -373,7 +373,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Recompute_failure_does_not_mark_a_finished_return_as_unperformed()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync(services =>
         {
             services.AddSingleton<IHubContext<WorkspaceSyncHub>>(new ThrowingHubContext());
         });
@@ -395,7 +395,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Single_repository_progress_does_not_say_one_of_one()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturn(ctx);
         var progress = new ListProgress();
@@ -411,7 +411,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Tag_checkout_is_left_untouched()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await ctx.MutateLinkAsync(link =>
         {
             link.CheckedOutTag = "v1.0.0";
@@ -447,7 +447,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Batch_progress_omits_failed_counts_when_a_repository_fails()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var ids = await SeedEligibleAsync(ctx, 1);
         ctx.WorkerBridge.Respond("RefreshBranches", _ => new WorkerCommandResponse(true, RefreshBranchesOk(), null));
         var call = 0;
@@ -478,7 +478,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task A_branch_that_could_not_be_deleted_is_a_warning_on_a_completed_return()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturnWithFailedRemoteDelete(ctx);
 
@@ -497,7 +497,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task Return_to_default_with_options_reports_the_branch_that_could_not_be_deleted_as_a_warning()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturnWithFailedRemoteDelete(ctx);
 
@@ -516,10 +516,87 @@ public sealed class ReturnToDefaultUnattendedBatchTests
         Assert.Equal("main", (await ctx.ReadLinkAsync()).BranchName);
     }
 
+    /// <summary>The agent was told that the branch of "api" could not be deleted, because the warning of "web-api" holds its name.</summary>
+    [Fact]
+    public async Task The_agent_hears_a_warning_only_for_the_repository_it_is_about()
+    {
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
+        var (api, webApi) = (await AddRepositoryAsync(ctx, "api", ahead: 0, hasUpstream: true), await AddRepositoryAsync(ctx, "web-api", ahead: 0, hasUpstream: true));
+        ctx.WorkerBridge.Respond("RefreshBranches", _ => new WorkerCommandResponse(true, RefreshBranchesOk(), null));
+        ctx.WorkerBridge.Respond("ReturnToDefaultBranch", args =>
+        {
+            var response = ReturnResponse();
+            if (NameOf(args) == "web-api")
+                response.RemoteBranchDeleteError = "remote: Permission denied.";
+            return new WorkerCommandResponse(true, response, null);
+        });
+        var handler = CreateHandler(ctx);
+        var (sync, _) = Mcp.McpFake<GrayMoon.Application.IWorkspaceSyncOperations>.Create(new()
+        {
+            ["ExecuteReturnToDefaultAsync"] = a => handler.ExecuteReturnToDefaultAsync(
+                (int)a[0]!, (WorkspaceFeatureContextId)a[1]!, (IReadOnlyList<int>)a[2]!, (ReturnToDefaultOptions)a[3]!, null, CancellationToken.None),
+        });
+
+        var targets = await GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.ExecuteAsync(
+            sync, ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync(), [EntryOf(api, "api"), EntryOf(webApi, "web-api")], null, CancellationToken.None);
+
+        Assert.Equal("On main; branch feature/x deleted locally.", targets.Single(t => t.RepositoryId == api).Result.Message);
+        Assert.Contains("Permission denied", targets.Single(t => t.RepositoryId == webApi).Result.Message);
+
+        static GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.Entry EntryOf(int id, string name) =>
+            new(new(id, name, "feature/x", "main", IsAlreadyOnDefault: false, IsOnTag: false, CommitsAheadOfDefault: 0, HasUpstream: true,
+                PullRequestState: null, PullRequestNumber: null, CanDiscardLocalBranchSafely: true, RemoteBranchCanBeDeleted: true,
+                RequiresExplicitDiscardConfirmation: false, BlockingReason: null),
+                GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.Kind.Safe, PullRequestMerged: false, DeleteRemote: true, Force: false, []);
+    }
+
+    /// <summary>One repository was not returned. That a branch of the other one is still there was only in the log.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_return_that_failed_in_part_still_says_which_branch_could_not_be_deleted(bool isUnattended)
+    {
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
+        var ids = await SeedEligibleAsync(ctx, 1);
+        ctx.WorkerBridge.Respond("RefreshBranches", _ => new WorkerCommandResponse(true, RefreshBranchesOk(), null));
+        var call = 0;
+        ctx.WorkerBridge.Respond("ReturnToDefaultBranch", _ =>
+        {
+            if (Interlocked.Increment(ref call) > 1)
+                return new WorkerCommandResponse(false, null, "boom");
+            var response = ReturnResponse();
+            response.RemoteBranchDeleteError = "remote: Permission denied.";
+            return new WorkerCommandResponse(true, response, null);
+        });
+        var handler = CreateHandler(ctx);
+        var context = await ctx.GetSpecialContextIdAsync();
+
+        IReadOnlyList<string>? warnings;
+        if (isUnattended)
+        {
+            var result = await handler.ReturnToDefaultUnattendedAsync(ctx.WorkspaceId, context, ids, null, CancellationToken.None);
+            Assert.False(result.Completed);
+            warnings = result.Warnings;
+        }
+        else
+        {
+            var result = await handler.ExecuteReturnToDefaultAsync(ctx.WorkspaceId, context, ids,
+                new ReturnToDefaultOptions(DeleteRemoteBranch: true, AllowForceDeleteLocalBranch: true, CloseOpenPullRequest: false), null, CancellationToken.None);
+            Assert.False(result.Success);
+            Assert.Single(result.RepoErrors!);
+            // A failure is not "done with a warning".
+            Assert.False(result.HasWarnings);
+            Assert.Equal(result.Warnings?.Single(), result.WarningSummary);
+            warnings = result.Warnings;
+        }
+
+        Assert.Contains("Permission denied", Assert.Single(warnings!));
+    }
+
     [Fact]
     public async Task Unattended_return_to_default_reports_the_branch_that_could_not_be_deleted_as_a_warning()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturnWithFailedRemoteDelete(ctx);
 
@@ -533,7 +610,7 @@ public sealed class ReturnToDefaultUnattendedBatchTests
     [Fact]
     public async Task A_return_whose_deletes_worked_has_no_warning()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         await PrepareEligibleAsync(ctx, ctx.RepositoryId);
         RespondReturn(ctx);
 

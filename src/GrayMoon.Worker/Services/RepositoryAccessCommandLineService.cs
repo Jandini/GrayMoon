@@ -8,9 +8,9 @@ namespace GrayMoon.Worker.Services;
 /// whole life, so it runs under a shared <see cref="IRepositoryAccess"/> lease on that directory. A folder being removed
 /// refuses new processes (<see cref="PathUnderRemovalException"/>) and evicts running ones: the lease's yield token
 /// cancels the call, and <see cref="CommandLineService"/> kills the process tree on cancellation. Only processes started
-/// here are ever terminated.
+/// here are ever terminated. <see cref="RepositoryBoundary"/> keeps each of them inside the repository it is started in.
 /// </summary>
-public sealed class RepositoryAccessCommandLineService(ICommandLineService inner, IRepositoryAccess access) : ICommandLineService
+public sealed class RepositoryAccessCommandLineService(ICommandLineLauncher inner, IRepositoryAccess access) : ICommandLineService
 {
     public Task<CommandLineResult> RunAsync(
         string fileName,
@@ -26,7 +26,13 @@ public sealed class RepositoryAccessCommandLineService(ICommandLineService inner
             workingDirectory,
             GitAccessClassifier.Classify(fileName, arguments),
             cancellationToken,
-            ct => inner.RunAsync(fileName, arguments, workingDirectory, stdin, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout));
+            async ct =>
+            {
+                var boundary = RepositoryBoundary.Decide(fileName, arguments, workingDirectory);
+                return boundary.Refusal is { } refusal
+                    ? NotStarted(refusal, mirrorFailureOutputAsStderr)
+                    : await inner.LaunchAsync(fileName, arguments, boundary.Environment, workingDirectory, stdin, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+            });
 
     public Task<CommandLineResult> RunAsync(
         string fileName,
@@ -42,12 +48,27 @@ public sealed class RepositoryAccessCommandLineService(ICommandLineService inner
             workingDirectory,
             GitAccessClassifier.Classify(fileName, arguments),
             cancellationToken,
-            ct => inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout));
+            async ct =>
+            {
+                var boundary = RepositoryBoundary.Decide(fileName, arguments, workingDirectory);
+                return boundary.Refusal is { } refusal
+                    ? NotStarted(refusal, mirrorFailureOutputAsStderr)
+                    : await inner.LaunchAsync(fileName, arguments, boundary.Environment, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+            });
+
+    /// <summary>The answer of a process that did not run, as for a program that is missing.</summary>
+    private static CommandLineResult NotStarted(string refusal, bool mirrorFailureOutputAsStderr)
+    {
+        if (mirrorFailureOutputAsStderr)
+            CommandLineService.MirrorCombinedOutputAsStderr(null, refusal);
+        return new CommandLineResult(-1, null, refusal);
+    }
 }
 
 /// <summary>
 /// The bounded runner behind the same lease as <see cref="RepositoryAccessCommandLineService"/>: a process started in a
-/// folder holds a shared lease on it for its whole life, and a folder being removed refuses or evicts it.
+/// folder holds a shared lease on it for its whole life, and a folder being removed refuses or evicts it. The same
+/// <see cref="RepositoryBoundary"/> holds here.
 /// </summary>
 public sealed class RepositoryAccessBoundedProcessRunner(IBoundedProcessRunner inner, IRepositoryAccess access) : IBoundedProcessRunner
 {
@@ -57,7 +78,13 @@ public sealed class RepositoryAccessBoundedProcessRunner(IBoundedProcessRunner i
             request.WorkingDirectory,
             GitAccessClassifier.Classify(request.FileName, request.Arguments),
             cancellationToken,
-            ct => inner.RunAsync(request, ct));
+            async ct =>
+            {
+                var boundary = RepositoryBoundary.Decide(request.FileName, request.Arguments, request.WorkingDirectory, request.Environment);
+                return boundary.Refusal is { } refusal
+                    ? new BoundedProcessResult(-1, [], false, string.Empty, false, refusal)
+                    : await inner.RunAsync(request with { Environment = boundary.Environment }, ct);
+            });
 }
 
 /// <summary>Runs a process launch under a shared <see cref="IRepositoryAccess"/> lease on its working directory.</summary>
@@ -123,8 +150,7 @@ public static class GitAccessClassifier
 
     public static RepositoryAccessKind Classify(string fileName, IReadOnlyList<string>? arguments)
     {
-        var name = Path.GetFileNameWithoutExtension(fileName);
-        if (!string.Equals(name, "git", StringComparison.OrdinalIgnoreCase) || arguments is null)
+        if (!IsGit(fileName) || arguments is null)
         {
             return RepositoryAccessKind.Mutating;
         }
@@ -168,7 +194,21 @@ public static class GitAccessClassifier
         };
     }
 
-    private static IReadOnlyList<string> Tokenize(string? arguments) =>
+    internal static bool IsGit(string fileName) =>
+        string.Equals(Path.GetFileNameWithoutExtension(fileName), "git", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The folders of the <c>-C</c> options in front of the subcommand, in order.</summary>
+    internal static IEnumerable<string> FolderOptions(IReadOnlyList<string> arguments)
+    {
+        for (var index = 0; index < arguments.Count && arguments[index].StartsWith('-'); index += OptionsWithValue.Contains(arguments[index]) ? 2 : 1)
+        {
+            if (arguments[index] == "-C" && index + 1 < arguments.Count)
+                yield return arguments[index + 1];
+        }
+    }
+
+    /// <summary>Splits at every space and knows no quotes, so a path cannot be read from it.</summary>
+    internal static IReadOnlyList<string> Tokenize(string? arguments) =>
         string.IsNullOrWhiteSpace(arguments)
             ? []
             : arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

@@ -1,6 +1,8 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
@@ -14,13 +16,16 @@ namespace GrayMoon.App.Services.Application;
 /// <c>WorkspaceRepository</c> owns a single context, which EF Core does not allow two overlapping queries on; using it here
 /// made parallel commits throw "A second operation was started on this context instance", and the repository whose call lost
 /// the race was never sent to the Worker.
+/// Each change opens a use of its context (<see cref="IWorkspaceOperationLock.TryEnterContextUse"/>), because a file click
+/// takes no lock: Remove Feature waits for the changes in flight and lets no new one in.
 /// </summary>
 public sealed class WorkspaceGitChangesOperations(
     IWorkspaceGitChangesReadService readService,
     IGitChangesWorkerClient workerClient,
     IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkspaceContextPathResolver pathResolver,
-    IWorkspaceRepositoryOperationPolicy operationPolicy) : IWorkspaceGitChangesOperations
+    IWorkspaceRepositoryOperationPolicy operationPolicy,
+    IWorkspaceOperationLock operationLock) : IWorkspaceGitChangesOperations
 {
     public async Task<WorkspaceGitChangesView?> GetAsync(
         int workspaceId,
@@ -55,7 +60,7 @@ public sealed class WorkspaceGitChangesOperations(
         if (!decision.IsAllowed)
             return Fail<GitChangesCommitResult>(decision.Message ?? "The repository cannot be committed.");
 
-        return await WithResolvedRepo(workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
+        return await WithResolvedRepo(OperationDescriptors.ChangesCommit, workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
             workerClient.CommitAsync(root, workspaceName, repoName, workspaceRepositoryName, commitMessage, stageAllFirst, cancellationToken));
     }
 
@@ -66,7 +71,7 @@ public sealed class WorkspaceGitChangesOperations(
         GitChangeOperationScope scope,
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken)
-        => WithResolvedRepo(workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
+        => WithResolvedRepo(OperationDescriptors.ChangesStage, workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
             workerClient.StageAsync(root, workspaceName, repoName, workspaceRepositoryName, scope, paths, cancellationToken));
 
     public Task<GitChangesMutationResult> UnstageAsync(
@@ -76,10 +81,22 @@ public sealed class WorkspaceGitChangesOperations(
         GitChangeOperationScope scope,
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken)
-        => WithResolvedRepo(workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
+        => WithResolvedRepo(OperationDescriptors.ChangesUnstage, workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
             workerClient.UnstageAsync(root, workspaceName, repoName, workspaceRepositoryName, scope, paths, cancellationToken));
 
+    /// <summary>Undoes unstaged changes. Possible in a read-only repository too, like staging: it changes nothing that is shared.</summary>
+    public Task<GitChangesMutationResult> DiscardAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int repositoryId,
+        GitChangeOperationScope scope,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+        => WithResolvedRepo(OperationDescriptors.ChangesDiscard, workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
+            workerClient.DiscardAsync(root, workspaceName, repoName, workspaceRepositoryName, scope, paths, cancellationToken));
+
     private async Task<T> WithResolvedRepo<T>(
+        OperationDescriptor change,
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,
@@ -87,6 +104,10 @@ public sealed class WorkspaceGitChangesOperations(
         Func<string, string, string, string?, Task<T>> action)
         where T : new()
     {
+        if (!operationLock.TryEnterContextUse(contextId, change.DisplayText, out var use))
+            return Fail<T>(AdmissionRefusals.ContextRemovingText);
+
+        using var _ = use;
         bool workspaceExists;
         string? repoName;
         await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))

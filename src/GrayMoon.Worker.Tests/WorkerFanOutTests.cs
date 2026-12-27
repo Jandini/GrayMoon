@@ -134,7 +134,7 @@ public sealed class WorkerFanOutTests : IDisposable
     }
 
     private static CsProjFileService CreateService(ICsProjFileParser parser) =>
-        new(parser, new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), NullLogger<CsProjFileService>.Instance);
+        new(parser, new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance);
 
     private static void WriteFile(string root, string relativePath)
     {

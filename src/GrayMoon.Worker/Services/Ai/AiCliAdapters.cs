@@ -142,27 +142,39 @@ public sealed class ClaudeCliAdapter : IAiCliAdapter
         }
     }
 
+    /// <summary>
+    /// Reads the JSON object that ends a CLI's output. It starts on a line of its own, because some versions print
+    /// diagnostic lines or earlier objects first, and may span lines (Grok Build indents it, the other CLIs print one line).
+    /// </summary>
     internal static bool TryParseObject(string text, out JsonDocument? document)
     {
         document = null;
-        var trimmed = text.Trim();
-        // Some versions print a diagnostic line before the result object; the result is the last line.
-        var lastLine = trimmed.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim();
-        if (string.IsNullOrEmpty(lastLine) || !lastLine.StartsWith('{'))
+        var output = text.TrimEnd();
+        if (!output.EndsWith('}'))
             return false;
-        try
+
+        // From the last line back: an object inside the result leaves its parent's closing brackets behind and does not
+        // parse, so the first start that does is the last whole object.
+        for (var lineEnd = output.Length; lineEnd >= 0;)
         {
-            document = JsonDocument.Parse(lastLine);
-            if (document.RootElement.ValueKind == JsonValueKind.Object)
-                return true;
-            document.Dispose();
-            document = null;
-            return false;
+            var lineStart = lineEnd == 0 ? 0 : output.LastIndexOf('\n', lineEnd - 1) + 1;
+            var candidate = output.AsMemory(lineStart).TrimStart();
+            if (candidate.Span.StartsWith("{"))
+            {
+                try
+                {
+                    document = JsonDocument.Parse(candidate);
+                    return true;
+                }
+                catch (JsonException)
+                {
+                }
+            }
+
+            lineEnd = lineStart - 1;
         }
-        catch (JsonException)
-        {
-            return false;
-        }
+
+        return false;
     }
 }
 
@@ -247,12 +259,15 @@ public sealed class CodexCliAdapter : IAiCliAdapter
 }
 
 /// <summary>
-/// Cursor Agent CLI (<c>agent</c>, also installed as <c>cursor-agent</c>; the Cursor editor's <c>cursor</c> command is not
-/// it). Per Cursor's CLI reference: print mode with JSON output, <c>--mode ask</c> (read-only: no edits, no commands),
+/// Grok Build CLI 2.x, which replaced Cursor Agent, and Cursor Agent itself, which teams keep until an admin moves them.
+/// Both answer to <c>agent</c>; Cursor Agent is also <c>cursor-agent</c> and Grok Build <c>grok</c> (the Cursor editor's
+/// <c>cursor</c> command is neither). Both take the same options, verified on Grok Build 2.0.25, whose help does not list
+/// <c>--mode</c>, <c>--trust</c> and <c>--workspace</c>: print mode with JSON output, <c>--mode ask</c> (read-only: no edits, no commands),
 /// the command sandbox on macOS and Linux (the only platforms that have it), MCP servers not approved, commands never auto-approved (no <c>--force</c>), and an empty folder as the
-/// workspace. The CLI has no option to remove its read tools, so <see cref="HasNoTools"/> is false and the request is a
-/// file in that empty folder (the CLI documents the prompt only as an argument, which cannot carry the evidence safely
-/// through a <c>.cmd</c> shim).
+/// workspace. Neither can remove its read tools (Grok Build still reads files with <c>--tools ""</c>), so
+/// <see cref="HasNoTools"/> is false. The request is a file in that empty folder (Cursor Agent takes the prompt only as an
+/// argument, which cannot carry the evidence safely through a <c>.cmd</c> shim) and holds the schema: Grok Build refuses
+/// <c>--json-schema</c> for an account signed in through Cursor.
 /// </summary>
 public sealed partial class CursorCliAdapter : IAiCliAdapter
 {
@@ -261,12 +276,12 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
     internal const string Instruction =
         "Read the file request.md in the workspace root and follow its instructions exactly. Reply with only the JSON object it asks for, with no other text before or after it.";
 
-    /// <summary>Platforms where Cursor Agent CLI has its command sandbox ("Sandbox requires macOS or Linux").</summary>
+    /// <summary>Platforms where the CLI has its command sandbox ("Sandbox requires macOS or Linux").</summary>
     internal static bool SupportsSandbox => OperatingSystem.IsMacOS() || OperatingSystem.IsLinux();
 
     public string ProviderId => AiProviderIds.Cursor;
 
-    public IReadOnlyList<string> ExecutableNames { get; } = ["agent", "cursor-agent"];
+    public IReadOnlyList<string> ExecutableNames { get; } = ["agent", "cursor-agent", "grok"];
 
     public bool HasNoTools => false;
 
@@ -275,7 +290,8 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
     /// list. Behind a TLS-inspecting company proxy (seen on an enterprise Windows VDI) the proxy's root certificate is
     /// only in that store, and every request fails with "unable to get local issuer certificate". Verified on the
     /// bundled Node 24.5: <c>NODE_OPTIONS=--use-system-ca</c> loads the store, while <c>NODE_USE_SYSTEM_CA=1</c> is
-    /// only read from Node 24.6 on and changes nothing there. Certificate checking stays on.
+    /// only read from Node 24.6 on and changes nothing there. Certificate checking stays on. Not yet verified behind such
+    /// a proxy with Grok Build 2.x.
     /// </summary>
     internal static readonly AgentEnvironmentFix SystemCertificateStoreFix = new("NODE_OPTIONS", "--use-system-ca", AppendToExisting: true);
 
@@ -351,7 +367,7 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
     /// <summary>
     /// A Cursor top-level result envelope that claims success: <c>type=result</c>, <c>subtype=success</c>, and
     /// explicit <c>is_error=false</c>, with a string <c>result</c>. Used only to recover a nonzero process exit; a
-    /// normal zero-exit answer still uses the looser last-line parse so ordinary Cursor output stays unchanged.
+    /// normal zero-exit answer needs only the object that ends the output.
     /// </summary>
     internal static bool TryParseSuccessEnvelope(string text, out JsonDocument? document, out string? resultText)
     {
@@ -402,7 +418,7 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
         if (result.ExitCode != 0)
             return InterpretAbnormalExit(result);
 
-        // On failure Cursor prints no JSON and writes the error to stderr.
+        // On failure Cursor Agent prints no JSON and writes the error to stderr; Grok Build does both and exits nonzero.
         if (!ClaudeCliAdapter.TryParseObject(result.StdoutText, out var root))
             return AiCliErrors.FromProcess(result);
 
@@ -417,7 +433,7 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
 
             return ExtractAnswer(text) is { } json
                 ? AiCliOutcome.Success(json)
-                : AiCliOutcome.Failure(AiGenerationErrorKind.InvalidOutput, "Cursor did not answer with the expected JSON.");
+                : AiCliOutcome.Failure(AiGenerationErrorKind.InvalidOutput, "Grok Build did not answer with the expected JSON.");
         }
     }
 
@@ -433,7 +449,7 @@ public sealed partial class CursorCliAdapter : IAiCliAdapter
         using (root)
         {
             if (ExtractAnswer(text) is not { } json)
-                return AiCliOutcome.Failure(AiGenerationErrorKind.InvalidOutput, "Cursor did not answer with the expected JSON.");
+                return AiCliOutcome.Failure(AiGenerationErrorKind.InvalidOutput, "Grok Build did not answer with the expected JSON.");
 
             return AiCliOutcome.Success(json, AiGenerationWarning.ProviderExitedAfterResult(correlationId: null));
         }

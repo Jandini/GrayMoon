@@ -180,7 +180,8 @@ WorkspaceFeatureOperations (two-phase Feature create, Sources-first removal)
 ```text
 root has .git with a matching origin    adopt (AdoptedExisting). When HEAD is unborn and the remote has a default
                                         branch (an earlier attach stopped before its checkout), the checkout is
-                                        finished and the result is a fresh attach, not an adopt
+                                        finished and the result is a fresh attach, not an adopt.
+                                        Refused before the fetch when HEAD cannot be read
 root has .git with another origin       refused: "Root already has a different Git repository"
 root is empty or missing                clone into it
 root not empty, no .git                 git init, add origin, fetch tags, check out the tracking default branch
@@ -188,7 +189,7 @@ root not empty, no .git                 git init, add origin, fetch tags, check 
 then                                    safe.directory, long paths, hooks
 ```
 
-The default-branch checkout never overwrites a file that is already in the folder. `git checkout -b <branch> --track origin/<branch>` runs first; when git refuses (an untracked file would be overwritten), `GitService.CheckoutTrackingKeepingFilesAsync` sets the branch, its upstream and the index without touching the working tree (`update-ref`, `symbolic-ref`, `branch --set-upstream-to`, `reset`), writes only the missing files (`checkout-index -a`) and returns the existing files that differ (`ls-files --modified`). The response carries them as `keptFiles` (at most 20 names) and `keptFileCount`; the App reports them as a warning on the successful `OperationResult` (`WorkspaceRepositoryOperations.KeptFilesMessage`), which both dialogs show as a toast.
+The default-branch checkout never overwrites a file that is already in the folder, never moves a branch that exists and never drops staged files. "No commits" needs git's own answer (`IGitRepositoryReader.ReadHeadCommitAsync`): a timeout, a damaged ref or commit, or a branch that is gone but still has a reflog is "not readable" and refuses the attach. The branch to check out is read in the same way: at another commit than origin's, or not readable, is refused. `git checkout --no-overwrite-ignore -b <branch> --track origin/<branch>` runs first; when git itself refuses (exit code 1: an untracked or ignored file would be overwritten), or when an earlier attach stopped with the branch already at origin's commit, `GitService.CheckoutTrackingKeepingFilesAsync` takes over. A checkout that was stopped or failed in any other way ends the attach, because what it left behind is not known. The method refuses a repository with commits or with staged files, and an existing branch at another commit; its result says why (`KeepFilesCheckoutFailure`), and the command shows that reason. Its `update-ref` names the expected old value, so git itself refuses a branch that appeared in between. It sets the branch, its upstream and the index without touching the working tree (`read-tree --empty`, which finds a left `index.lock` before anything is changed, then `update-ref`, `symbolic-ref`, `branch --set-upstream-to`, `reset`), writes only the missing files (`checkout-index -a`) and returns the existing files that differ (`ls-files --modified`). The response carries them as `keptFiles` (at most 20 names) and `keptFileCount`; the App reports them as a warning on the successful `OperationResult` (`WorkspaceRepositoryOperations.KeptFilesMessage`), which both dialogs show as a toast.
 
 A Source repository of the Workspace can be chosen (`WorkspaceModal.BuildWorkspaceRepositoryChoices` lists it with the **Source** badge and the Repo tab shows `SourceRepositoryHint`). `LinkAndAttachAsync` then changes the existing link's role to Workspace instead of adding a link, so nothing is deleted before the attach has succeeded: a failed or cancelled attach sets the role back to Source and the link keeps its state. After a successful attach the link and its dependent rows (`WorkspaceRepositoryLinkCleanup.DeleteDependentsAsync`) are replaced by a new Workspace-role link in one transaction, because the old state described the Source checkout. That checkout is never deleted; the result carries `MovedFromSourceMessage` as a warning.
 
@@ -312,11 +313,11 @@ Host tab          only while Online or VersionMismatch; Worker version, .NET SDK
                   command when the Worker found Node.js (nodeVersion), else CodeGraph's Windows installer),
                   Claude (claudeVersion; listed with its install command, never required),
                   Codex (codexVersion; listed with its install command, never required),
-                  Cursor Agent (cursorAgentVersion; listed with its install command, never required)
+                  Grok Build (cursorAgentVersion; listed with its install command, never required)
                   footer in Desktop: "Install Now" for missing prerequisites, and "Restart"
                   (restarts the Worker service so an AI agent installed afterwards is on its PATH)
 Environment tab   always shown; a grid of the environment variables GrayMoon sets when it starts an AI agent:
-                  Scope (All, or an installed agent: Claude, Codex, Cursor; every agent while the Worker is
+                  Scope (All, or an installed agent: Claude, Codex, Grok Build; every agent while the Worker is
                   offline; a row keeps a scope whose agent is "(not installed)"), Name, Value, and a remove
                   button (x in a circle). The Scope box shows the icon of the chosen scope: the agent's
                   own icon, or the AI glyph (stars) for All; the open list is the browser's and is text only.
@@ -330,7 +331,7 @@ Environment tab   always shown; a grid of the environment variables GrayMoon set
                   stored until Save. A list GrayMoon changed meanwhile reloads when the grid has no edits,
                   else a note says so.
                   At startup (the first host check of the App) a known variable that is already set on the
-                  Worker host (NODE_OPTIONS for Cursor, CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP for Claude)
+                  Worker host (NODE_OPTIONS for Grok Build, CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP for Claude)
                   is listed for its agent with the value found there, when that CLI is installed and the
                   agent does not already get the name from the list (its own row or an All row). A row
                   removed afterwards stays removed until the App starts again.
@@ -340,16 +341,16 @@ Environment tab   always shown; a grid of the environment variables GrayMoon set
 
 ### Environment variables for AI agents
 
-The Environment tab accepts any variable. Only two are offered as name suggestions (they come from the agent adapters, `IAiCliAdapter.KnownEnvironmentVariables`): `NODE_OPTIONS` for Cursor and `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP` for Claude. The tables below list other variables the agents' own documentation describes and that are useful for how GrayMoon runs them; type them by hand. They were read from the vendor pages on 2026-11-20 and are not checked by GrayMoon, so confirm a variable against the installed CLI version before relying on it. "(path)", "(URL)", "(key)" and "(number)" mean you supply the value.
+The Environment tab accepts any variable. Only two are offered as name suggestions (they come from the agent adapters, `IAiCliAdapter.KnownEnvironmentVariables`): `NODE_OPTIONS` for Grok Build and `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP` for Claude. The tables below list other variables the agents' own documentation describes and that are useful for how GrayMoon runs them; type them by hand. They were read from the vendor pages on 2026-11-20 and are not checked by GrayMoon, so confirm a variable against the installed CLI version before relying on it. "(path)", "(URL)", "(key)" and "(number)" mean you supply the value.
 
-Commit message and pull request text runs start the CLI without tools, so variables about commands, shells and terminals only matter for Open in Claude CLI, Codex CLI and Cursor.
+Commit message and pull request text runs start the CLI without tools, so variables about commands, shells and terminals only matter for Open in Cursor, Grok Build CLI, Claude CLI and Codex CLI. The Claude and Codex Windows apps do not get any.
 
-Cursor (Cursor Agent CLI; source: cursor.com/docs/cli/reference/configuration, authentication):
+Grok Build (provider id `cursor`). The table was read and verified for its predecessor, Cursor Agent (source: cursor.com/docs/cli/reference/configuration, authentication); none of it has been confirmed for Grok Build 2.x behind a proxy. Grok Build's own pages name `XAI_API_KEY` for an API key and `GROK_HOME` for the configuration folder:
 
 ```text
 NODE_OPTIONS            --use-system-ca   trusts the Windows certificate store as well as the bundled list; fixes
                                           "unable to get local issuer certificate" behind a TLS-inspecting proxy.
-                                          GrayMoon adds it for Cursor by itself on that error,
+                                          GrayMoon adds it for Grok Build by itself on that error,
                                           after the options already listed (or found on the host at startup). Not on Cursor's pages;
                                           verified on the Node 24.5 the CLI bundles (NODE_USE_SYSTEM_CA=1 is ignored
                                           there, it is read from Node 24.6 on)
@@ -605,7 +606,7 @@ When a local branch of that name is already in a repository, nothing is created 
 
 A repository without commits has no base to branch from (git answers "'main' is not a commit"). When HEAD is unborn and the base does not exist either, the Worker runs `git checkout -b <new>` without a start point: the new branch takes the place of the unborn one, and the index and the files stay. The base is not used. Git runs no post-checkout hook there, so New Branch for one repository (`WorkspaceBranchOperations.CreateBranchAsync`) records the branch the Worker reports checked out itself, as a checkout does. A checkout in such a repository (`GitService.CheckoutBranchAsync`) is a success for the branch it is already on and moves the unborn HEAD for any other name.
 
-GitVersion cannot compute a version for such a repository. The Version cell shows "unresolved" and the row shows one sentence, "Repository has no commits yet, so it has no version.", instead of GitVersion's output. For any other GitVersion failure the row shows the message of the exception GitVersion printed ("GitVersion: ..."), without the log lines and the stack trace (`GitVersionFailureText`); the full output is in the Worker log.
+GitVersion cannot compute a version for such a repository. The Version cell shows "unresolved" and the row shows one sentence, "Repository has no commits yet, so it has no version.", instead of GitVersion's output. For any other GitVersion failure the row shows the message of the exception GitVersion printed ("GitVersion: ..."), without the log lines and the stack trace (`GitVersionFailureText`); the full output is in the Worker log. GitVersion is not started for a repository without commits, nor when git cannot read the commit; the row then shows what git said.
 
 ### Switch Branch
 
@@ -940,7 +941,7 @@ WorkspaceUndoPushHandler
 Worker undo/reset command path
 ```
 
-The Worker (`UndoPushCommand`, `GitService.ResetToRemoteAsync`) first reads which branch is checked out. The branch name of the request comes from stored state, and `git reset` moves whatever is checked out: when the checkout is on another branch (switched outside GrayMoon and not stored yet) or on no branch, the undo is refused with "The repository is on branch 'x', not 'y'. Sync it and try again. Nothing was changed." and git changes nothing. Otherwise it runs `git reset --mixed` (keep changes) or `--hard` to `origin/<branch>`. When that ref does not exist because the branch was never pushed, the target is `git merge-base <compare ref> HEAD`, where the compare ref is the one the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefAsync`: the Feature divergence base as a local branch, otherwise the default origin branch). With no compare ref or no common commit the undo fails and changes nothing. The command never pushes or fetches, so the request carries no connector token and `ResetToRemoteAsync` takes none. The state it reports afterwards includes the projects only after a discarding undo in a Workspace that discovers projects: the reset put the project files of the remote commit back and no git hook reports a reset. After "keep changes" the files are as they were, so nothing is scanned and the stored projects stay. The Undo Push Commits dialog says the same: a branch that is on the remote goes back to its `origin` branch, a branch that was never pushed goes back to where it left its base branch, and nothing is pushed.
+The Worker (`UndoPushCommand`, `GitService.ResetToRemoteAsync`) first reads which branch is checked out. The branch name of the request comes from stored state, and `git reset` moves whatever is checked out: when the checkout is on another branch (switched outside GrayMoon and not stored yet) or on no branch, the undo is refused with "The repository is on branch 'x', not 'y'. Sync it and try again. Nothing was changed." and git changes nothing. Otherwise it runs `git reset --mixed` (keep changes) or `--hard` to `origin/<branch>`. The `--hard` one is refused before the branch moves when a link is in the way (see the paragraph that starts with "Git for Windows takes a junction for a plain folder"). When that ref does not exist because the branch was never pushed, the target is `git merge-base <compare ref> HEAD`, where the compare ref is the one the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefAsync`: the Feature divergence base as a local branch, otherwise the default origin branch). With no compare ref or no common commit the undo fails and changes nothing. The command never pushes or fetches, so the request carries no connector token and `ResetToRemoteAsync` takes none. The state it reports afterwards includes the projects only after a discarding undo in a Workspace that discovers projects: the reset put the project files of the remote commit back and no git hook reports a reset. After "keep changes" the files are as they were, so nothing is scanned and the stored projects stay. The Undo Push Commits dialog says the same: a branch that is on the remote goes back to its `origin` branch, a branch that was never pushed goes back to where it left its base branch, and nothing is pushed.
 
 ---
 
@@ -995,7 +996,7 @@ Single-repository (the yellow Return to {branch} button in the Branch dialog), l
 
 ### Unattended policy
 
-REST/post-merge flows call the same analysis first and abort safely when analysis/PR refresh is insufficient. The unattended policy deletes the remote branch only when there is an upstream, force-deletes the local branch and never closes PRs. Bulk merge uses the batch form (section 6); single-repository callers keep abort-all behavior (`ReturnToDefaultUnattendedAsync`). Both results name the repositories the policy left out (on a tag, read only) in `Skipped`, as `ExecuteReturnToDefaultAsync` does; the page shows them as information when there is no error and no warning to show.
+REST/post-merge flows call the same analysis first and abort safely when analysis/PR refresh is insufficient. The unattended policy deletes the remote branch only when there is an upstream, force-deletes the local branch and never closes PRs. When GitHub did not answer about the pull request, only a repository with nothing to lose returns, without force ("No answer is not 'no pull request'" in `04-runtime-communication-and-concurrency.md`). Bulk merge uses the batch form (section 6); single-repository callers keep abort-all behavior (`ReturnToDefaultUnattendedAsync`). Both results name the repositories the policy left out (on a tag, read only) in `Skipped`, as `ExecuteReturnToDefaultAsync` does; the page shows them as information when there is no error and no warning to show.
 
 ---
 
@@ -1099,11 +1100,13 @@ custom edges editable
 
 `WorkspaceRepositoryCustomDependencies`
 
+Edited in `CustomDependenciesModal`, stored through `WorkspaceRepositoryCustomDependencyRepository`. The edges are merged with those of projects, packages and version files before the dependency levels are calculated (03, section 9).
+
 ---
 
 ## 19. Versions page
 
-Available in every profile.
+Available in every profile. The page is the component `WorkspaceVersions` at `/workspaces/{id}/versions`. It was called Files before; the old address `/workspaces/{id}/files` still opens it (`WorkspaceVersionsRouteTests`).
 
 ### User can
 
@@ -1116,7 +1119,7 @@ configure version patterns
 update versions
 ```
 
-Tokens `{@Repo:branch}` and `{@Repo:commit}` apply in every Workspace. The out-of-date check compares a `{@Repo:commit}` line with the commit GrayMoon has recorded for that repository in the current context (from the last sync, hook or operation); when none is recorded the badge counts the token and its tooltip says "not checked: No commit is recorded for Repo. Sync the repository." instead of showing the file as up to date. Update, Update and Push and Prepare Workspace read the commits those tokens name from the checkouts once at their start and store them, so a `git reset` or rebase GrayMoon never heard of cannot make them decide from an old commit; when such a commit cannot be read the operation stops before it changes anything and names the repository. Update writes the commit it reads from the checkout at that moment. A `{@Repo}` line of a repository whose version could not be calculated is shown the same way ("not checked: No version is known for Repo. Sync the repository."). A `{@Repo:branch}` line of a repository without a branch (pinned to a tag, or read only in a Feature) is not compared and not reported. `{@Repo}` (the GitVersion version) needs repository versioning: the dialog rejects it with "requires repository versioning (GitVersion) to be enabled for this workspace", and existing `{@Repo}` lines are skipped while versioning is off.
+Tokens `{@Repo:branch}` and `{@Repo:commit}` apply in every Workspace. The out-of-date check compares a `{@Repo:commit}` line with the commit GrayMoon has recorded for that repository in the current context (from the last sync, hook or operation); when none is recorded the badge counts the token and its tooltip says "not checked: No commit is recorded for Repo. Sync the repository." instead of showing the file as up to date. Update, Update and Push and Prepare Workspace read the commits those tokens name from the checkouts once at their start and store them, so a `git reset` or rebase GrayMoon never heard of cannot make them decide from an old commit; when such a commit cannot be read the operation stops before it changes anything and names the repository. Update writes the commit it reads from the checkout at that moment. A `{@Repo}` line of a repository whose version could not be calculated is shown the same way ("not checked: No version is known for Repo. Sync the repository."), and so is every line of a file that a link leads to outside of its repository ("not checked: The path leaves the repository through a link."); such a file is not read. A `{@Repo:branch}` line of a repository without a branch (pinned to a tag, or read only in a Feature) is not compared and not reported. `{@Repo}` (the GitVersion version) needs repository versioning: the dialog rejects it with "requires repository versioning (GitVersion) to be enabled for this workspace", and existing `{@Repo}` lines are skipped while versioning is off.
 
 ### Version files in graymoon.json
 
@@ -1143,7 +1146,7 @@ Drift detection ignores them.
 ### Implementation
 
 ```text
-WorkspaceFiles
+WorkspaceVersions page
 IWorkspaceFileOperations
 WorkspaceFileSearchService
 WorkspaceFileVersionService
@@ -1184,6 +1187,7 @@ navigate previous/next diff
 stage
 unstage
 discard
+show the Activity map of the commits and uncommitted files, and review a commit (09-branch-activity.md)
 commit with the adaptive Commit button (Commit Staged / Commit All)
 generate a commit message with an AI provider (section 34)
 optionally Push committed / Generate commit message on commit (Commit menu, "On Commit")
@@ -1191,6 +1195,10 @@ copy path
 resize splitter
 use Ctrl/Cmd+Enter commit shortcut
 ```
+
+### Views and what is kept
+
+The page shows the Activity map, Working Changes (the tree and diff described here) or the read-only review of a commit; a context opens on the map (`09-branch-activity.md`). The commit box and the Stage and Undo actions belong to Working Changes. The selected file, the search text and an open review are there again after going to another page or context and back.
 
 ### Commit control
 
@@ -1228,6 +1236,7 @@ Preview images are embedded by the App as data URIs (`MarkdownImageEmbedder`), b
 WorkspaceGitChanges.razor + partials (WorkspaceGitChanges.Ai.cs for generation)
 GitChangesTree / GitChangesTreeBuilder
 WorkspaceCommitModeHelper
+ChangesPageMode, Components/BranchActivity, Components/GitChanges/HistoricalChangesView
 IWorkspaceGitChangesOperations
 GitChangesWorkerClient
 WorkspaceGitChangesWriteQueue
@@ -1236,9 +1245,31 @@ Worker Git Changes commands
 Monaco integration
 ```
 
+A file that a link (symbolic link or junction) leads to outside of its repository stays in the list, because the list is Git's, but GrayMoon does not open it: in place of the difference stands "The path leaves the repository through a link." The file view says the same, a picture in a markdown preview is not shown, and the texts for an AI provider name the file without its content. A link to a place inside the same repository works like any file; one from the Workspace repository into another repository in its folder leaves it. The Documents page shows the whole Workspace folder: it does not list what is in a linked folder, but opens such a document by its path or from a link in another document when it is inside the Workspace folder. A file that is itself a link and is not staged shows the path it leads to as its text on the map of the branch, as Git stores it.
+
+Git for Windows takes a junction for a plain folder. Discard, stage, and a commit that stages files therefore refuse before anything changes when a file is behind a junction that leaves the repository, also when it is one of many: "src/link/x.txt: The path leaves the repository through a link. Nothing was staged. Remove the link, or add it to .gitignore if its folder was never committed." The files that are not behind it can still be staged, discarded or committed by themselves. Discard of everything removes a junction that Git does not track, as a link, and the files it leads to stay; when one cannot be removed, the message names it and those that are gone already. It restores only the files that Git lists as changed. An undo in several repositories names the one that refused. When a link to a folder is in the place of a committed file, or in a folder there, discard refuses wherever the link leads, because Git would delete that folder with all that is in it. During a conflict the discard of everything is refused before anything changes. When it fails later, the message says which links and new files are deleted already. Undo Push Commits without "Keep changes" is refused in the same cases, also when Changes shows nothing for the folder, before the branch moves: "lib/x.txt: The path leaves the repository through a link. Nothing was undone. Remove the link and try again, or undo with "Keep changes"." The message has the name of the repository, and the other repositories are undone. With "Keep changes" no file is touched and nothing is refused. On Linux Git has a link as one entry and nothing is refused. Pull, merge, switching a branch and adding a repository to a folder that has files are Git's own and can still write behind such a junction (`06-developer-extension-guide.md`, "Links inside a repository").
+
+### Monaco diff viewer
+
+Monaco is vendored under `src/GrayMoon.App/wwwroot/monaco/`. `App.razor` loads only its AMD loader (`monaco/vs/loader.js`); the editor itself is loaded by the first diff viewer. `GitDiffViewer.razor` with `GitDiffViewer.razor.js` holds one editor per component instance through its own JavaScript module (`IJSObjectReference`), so each editor is created, updated and disposed on its own; `MarkdownDiffViewer` and the Documents page use the same module pattern, the rest of the App uses global `window.*` scripts. `MonacoLanguageMapper` (Common, called by the Worker's diff) maps a file name to Monaco's language id.
+
+**Its CSS and enhanced navigation.** Monaco adds its own `<link>` and `<style>` tags to `<head>` at run time (`editor.main.css`, theme colors, token colors of each language). No server response contains them, and Blazor's enhanced navigation makes `<head>` equal to the server's markup on every navigation, so it deletes them. `data-permanent` does not help: it only stops two different nodes from being matched, and these nodes have no counterpart at all. Without the CSS the syntax colors are gone, scrolling and layout break, and Monaco's hidden `textarea.inputarea` shows as a small resizable box. Monaco does not add the CSS again, because `ensureMonacoLoaded()` loads it only once.
+
+The fix is in `GitDiffViewer.razor.js`:
+
+- `trackHeadInjections` records, with a `MutationObserver`, every node in `<head>` that carries Monaco's signature (not those of other libraries);
+- `restoreHeadInjectionsIfMissing` appends the recorded nodes that are no longer connected; `init()` calls it on every mount;
+- `ensureEnhancedLoadListenerAttached` also calls it on Blazor's `enhancedload` event, once for the module and not per editor. This covers a click on the link of the page that is already open: that is an enhanced navigation too and removes the CSS, but the component is not created again, so `init()` does not run.
+
 ### Inventory and tree (current behavior)
 
 Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadService`) - never `GetGitChangeStatus` for the initial paint. Small inventories hydrate fully and open expanded; larger ones (above `FullHydrationMaxEntries`) open summary-first with repositories collapsed and load folder children on expand via `GetEntryPageAsync`. `GitChangesTree.razor` uses `Virtualize`. Live `ContextGitChangesUpdated` patches the affected repository only, and does nothing when the content digest is unchanged. The filter runs in-circuit in Full mode and as a paged server-side search in Summary mode ("N matches", more pages load on scroll). End-to-end detail: `07-git-changes-projection-and-tree.md`.
+
+---
+
+### While GrayMoon creates or removes a Feature's folders
+
+While the shown Feature is being created, repaired, removed or rolled back, Git Changes and Documents show the note "GrayMoon is creating or removing these folders; status appears when it is done". It appears and disappears without a reload. Git Changes does not say "No changes" then, but the Commits button at that place stays when the Feature has commits to show. Its Refresh button does nothing, and the stored state stays on the page. Documents' Refresh still refreshes the list of documents. Git status is read once when the work ends. The note is never shown for the Workspace context.
 
 ---
 
@@ -1431,7 +1462,7 @@ navigate to repository Actions
 bulk merge through Merge PRs... (section 6)
 ```
 
-PR check runs in the merge dialog come from source control, independent of the Workspace CI setting.
+PR check runs in the merge dialog come from source control, independent of the Workspace CI setting. A job that runs for the push and for the pull request counts as two checks; a re-run replaces the run it repeats, and when a workflow ran again for the same event and branch on the same commit (for example after the pull request was closed and reopened) only its newest run counts. When GitHub does not answer, the dialog says "Checks status unknown".
 
 ---
 
@@ -1491,6 +1522,10 @@ Adaptive by page/browser activity.
 
 Repository hook sync can trigger targeted refresh.
 
+### Logs of a run
+
+"Open logs" (`GhaLogsModal`) reads the logs when the dialog opens and does not poll: one `GetWorkflowRunJobsAsync` call for the jobs, then one `GetJobLogsAsync` call per job for its full text, in parallel up to `MaxParallelOperations`. The first job shows as soon as its log arrives; the others follow in job order. Reopening the dialog drops a load that is still running.
+
 ---
 
 ## 27. Pending action notifications
@@ -1515,11 +1550,15 @@ The popup lists at most 100 repositories, but its actions (Update, Push, Pull, U
 
 Long-running jobs display progress through the GrayMoon loading overlay.
 
-The overlay shows the job's progress message with the spinner: "Level n" as the caption above the spinner, the time left of a wait (mm:ss) under it, then the message, such as "Waiting for 3 packages..." or "Found 1 of 3 packages" during a synchronized push. A structured report (`OperationProgress` with a stage, a wait or repository rows; see `04-runtime-communication-and-concurrency.md`) is shown in this same layout (`OperationProgressView.OverlayMessage`), and the time left moves every second without a new report. The labeled fields (Level, Left, CI) are shown on the Agents tile only, not in the overlay.
+The overlay shows the job's progress message with the spinner: "Level n" as the caption above the spinner, the time left of a wait (mm:ss) under it, then the message, such as "Waiting for 3 packages..." or "Found 1 of 3 packages" during a synchronized push, or "Waiting for CI in 2 repositories" during a CI wait. A structured report (`OperationProgress` with a stage, a wait or repository rows; see `04-runtime-communication-and-concurrency.md`) is shown in this same layout (`OperationProgressView.OverlayMessage`), and the time left moves every second without a new report. The labeled fields (Level, Left, CI) are shown on the Agents tile only, not in the overlay.
 
 Worker command output can be streamed into a terminal-style area. Commands are gray, output is yellow and errors are red; there is one color scheme (the green one and its setting were removed, strict step 25). The Settings page sets whether the log shows when an overlay opens (`Terminal.ShowByDefault`, default on) and whether the backdrop is transparent.
 
 Operations remain process-wide even if the initiating page is disposed.
+
+### Terminal styles
+
+The global terminal styles are in `wwwroot/css/loading-overlay.css`; a line's color comes from its class: `--out` (yellow), `--err` (red), `--cmd` (gray). The live terminal in an Actions row (`GhaWorkflowLiveTerminal`) is a fixed board of 8 lines without scrolling, under a header with the caption and a progress bar (`actions-gha-terminal__caption`, `actions-gha-terminal__progress`, `actions-gha-terminal__scroll` in `GhaWorkflowLiveTerminal.razor.css`). Its colors are set in `loading-overlay.css` with long selectors and `!important`, because the running row's own `td { color }` rule would win otherwise.
 
 ---
 
@@ -1540,11 +1579,13 @@ field filters such as repo:
 
 Pages may layer domain-specific predicates over the shared parser.
 
+`and` binds tighter than `or`, and a space means `and`: `a b or c` is `(a and b) or c`. A query with a syntax error is not refused: it falls back to matching every word (split at spaces, all must match), so the user still sees results. Each grid has its own static matcher class (`WorkspacePackageSearchMatcher`, `ConnectorSearchMatcher`, `DocumentSearchMatcher`, ...) that says which fields exist and how a term matches a row.
+
 Limits: a query is at most 1000 characters (`FilterSearchExpression.MaxQueryLength`, the box's `maxlength`) and parentheses nest at most 64 deep (`MaxNestingDepth`); deeper nesting is a syntax error, like a missing `)`.
 
 ### The filter box
 
-`FilterSearchInput` is the one search box of every grid. The browser owns it while the user types: `wwwroot/js/filterSearchInput.js` colors `and`, `or`, parentheses and `field:value`, turns the text red when the syntax is invalid, shows the clear button and follows the horizontal scroll, all in the same task as the keystroke. No keystroke is sent to the server. The typed text reaches the server (`ValueChanged`) after 150 ms without a keystroke, and at once for Escape, Enter (`OnCommandKeyDown`, raised for these two keys only, after the text on screen was committed) and the clear button.
+`FilterSearchInput` is the one search box of every grid. The browser owns it while the user types: `wwwroot/js/filterSearchInput.js` colors `and`, `or`, parentheses and `field:value`, turns the text red when the syntax is invalid, shows the clear button and follows the horizontal scroll, all in the same task as the keystroke. No keystroke is sent to the server. The typed text reaches the server (`ValueChanged`) after 150 ms without a keystroke, and at once for Escape, Enter (`OnCommandKeyDown`, raised for these two keys only, after the text on screen was committed), the clear button and when the box loses the focus.
 
 The component's markup is constant: it renders the input's `value` once and never renders the colored copy or `data-filter-state` (`empty`, `valid`, `invalid`, set by the script on the wrapper and read by the stylesheet). A value changed by the page (Escape clears the filter) is handed to the script, not rendered. A render that arrives late can therefore never overwrite what was typed since.
 
@@ -1556,7 +1597,7 @@ The script has its own copy of the grammar (one pass, no allocation per token) b
 
 When running in Desktop mode, GrayMoon may provide native actions such as opening a repository folder or external URL.
 
-The context selector also shows an **Open in...** flyout for the selected context: Cursor, Claude CLI, Codex CLI, VS Code and Visual Studio (each only when Desktop detects it), Terminal and Explorer, with a per-repository sub-flyout. Each tool can be added to or removed from the button row next to the selector (persisted per Workspace); using a tool does not add it. The button row stays usable while the selector itself is disabled (a running job of this page in this context or a Workspace-wide one, or a page load; on Repositories a job in another context does not disable it): the selector trigger and New Feature follow that block, but launching a tool only posts a path to Desktop and takes no Workspace lock, so only the tool just clicked locks itself until its "Starting..." toast closes. The Open in... flyout lives inside the dropdown, so it is reachable only while the selector is enabled; pin a tool to keep it available during a job. The App resolves the paths (`IWorkspaceNativeLaunchService`); Desktop only launches the tool. Cursor, Claude CLI and Codex CLI (`OpenInTool.AgentScope`) are also posted with the environment variables listed for that agent and for All on the Worker page (Environment tab); VS Code, Visual Studio, Terminal and Explorer start with an unchanged environment, and so does an AI tool with nothing listed. The tools render only when this client's WebView bridge (window.graymoonDesktop) answers; Desktop:PipeName is process-wide and only triggers the installed-tool scan, so a browser tab on the Desktop-launched App never shows them.
+The context selector also shows an **Open in...** flyout for the selected context: Cursor, Claude and Codex (one entry each, as command line or Windows app), VS Code and Visual Studio (each only when Desktop detects it), Terminal and Explorer, with a per-repository sub-flyout. That folder list, and the same list on a pinned tool button, grows with the app window up to one third of its height and then scrolls with a thin vertical scrollbar. Each tool can be added to or removed from the button row next to the selector (persisted per Workspace); using a tool does not add it. The button row stays usable while the selector itself is disabled (a running job of this page in this context or a Workspace-wide one, or a page load; on Repositories a job in another context does not disable it): the selector trigger and New Feature follow that block, but launching a tool only posts a path to Desktop and takes no Workspace lock, so only the tool just clicked locks itself until its "Starting..." toast closes. The Open in... flyout lives inside the dropdown, so it is reachable only while the selector is enabled; pin a tool to keep it available during a job. The App resolves the paths (`IWorkspaceNativeLaunchService`); Desktop only launches the tool. Settings, **Open in...** chooses for each agent (`FeatureOpenInTools.Agents`) between the command line (the default) and the Windows app; when only one of the two is installed, the button opens that one, and its label says which (Claude CLI or Claude). The button on the row is the agent, so it stays when the choice changes. Cursor CLI, Cursor, Claude CLI and Codex CLI (`OpenInTool.AgentScope`) are also posted with the environment variables listed for that agent and for All on the Worker page (Environment tab); VS Code, Visual Studio, Terminal and Explorer start with an unchanged environment, and so does an AI tool with nothing listed. The Claude and Codex apps get no variables: Windows starts them from a link (`claude://`, `codex://`), which cannot carry any. The tools render only when this client's WebView bridge (window.graymoonDesktop) answers; Desktop:PipeName is process-wide and only triggers the installed-tool scan, so a browser tab on the Desktop-launched App never shows them.
 
 The web/container application remains fully functional without Desktop.
 
@@ -1564,7 +1605,7 @@ The web/container application remains fully functional without Desktop.
 
 ## 31. Current intentional limitations
 
-The MCP server (section 35) reads only; AI agents cannot change anything through it yet.
+AI agents change something only through the tools of the MCP server (section 35), within the permissions you give each client.
 
 Feature limitations in the current code:
 
@@ -1584,7 +1625,7 @@ Those are future architecture projects and must not be described as current prod
 
 ```text
 "Versions from default" (section 32) needs the local default branch to contain the origin/<default> tip:
-  GitVersion versions the local branch, so a default branch that is behind fails with "Pull <default>"
+  GitVersion versions the local branch, so a default branch that is behind fails with the advice to pull it
 bulk New Branch / Switch Branch (BranchModal) has no worktree-occupancy awareness; a bulk switch can hit
   "already checked out" for a branch held by a Feature
 the context selector has no type-to-filter
@@ -1642,6 +1683,10 @@ synchronize the repositories whose checkout is not where the Workspace's stored 
   reset made outside GrayMoon); the overlay says "Synchronizing N repositories that changed outside GrayMoon..."
   then "Synchronized X of Y repositories" and does not name them; when one cannot be synchronized, stop with the
   repository named and create nothing
+publish the parent branch of each repository where it is not on the remote yet, by name only: no commits are uploaded.
+  New Feature checks on the first click; when something has to be published it lists the branches and repositories, and
+  the button becomes "Publish and create". Refused, with nothing published anywhere, when such a branch has commits that
+  are on no remote branch (ParentHasUnpushedCommits: repository, branch and count) or cannot be checked
 commit the intent in one transaction: Feature Creating + context + one Pending row per repository
 git worktree add, Workspace repository first (its worktree is the Feature root
   {ManagedFeatureStorageRoot}\{FeatureName}), then the Sources in parallel to
@@ -1654,15 +1699,17 @@ seed the new context from the Workspace: checkout structure, projects, dependenc
 select the new Feature (New Feature only; gm_feature_create leaves the selection as it is)
 CodeGraph: start the index build by default (FeatureCodeGraphService.ShouldIndexByDefaultAsync: the CodeGraph CLI
   is installed, including with no Workspace repository and no graymoon.json, and graymoon.json does not say
-  "codegraph": false). New Feature shows that default as "Create CodeGraph index", ticked, and the user may untick
+  "codegraph": false; one that is there and cannot be read counts as off unless this computer has its own choice). New Feature shows that default as "Create CodeGraph index", ticked, and the user may untick
   it; the checkbox is hidden when the default is off. The overlay follows the build and offers Background
   instead of Abort
 after Create (FeatureVersionStage): the effective versions, then the dependency badges recomputed against them
 ```
 
-`gm_feature_create` (MCP) runs the same Create with the dialog's defaults: it has no CodeGraph argument, so the index is started exactly when New Feature would tick its checkbox. It does not follow the build in the overlay terminal, so its operation ends when the Feature is ready; the build goes on in the Worker. It does not select the new Feature: the Workspace's remembered selection (the context a page opens without `?context=`) changes only when a person creates a Feature in the UI (`selectAsWorkspaceContext`, decided 2026-12-17).
+`gm_feature_create` (MCP) runs the same Create with the dialog's defaults: it has no CodeGraph argument, so the index is started exactly when New Feature would tick its checkbox. It does not follow the build in the overlay terminal, so its operation ends when the Feature is ready; the build goes on in the Worker. It publishes parent branches without asking (the permission to create a Feature covers it) and its receipt names them. It does not select the new Feature: the Workspace's remembered selection (the context a page opens without `?context=`) changes only when a person creates a Feature in the UI (`selectAsWorkspaceContext`, decided 2026-12-17).
 
 A Feature repository on its branch point whose parent branch was never pushed (or whose branch point is not on `origin/<parent>`) uses the version the Workspace inherited for the same commit (reason `ParentContext`, see `03-data-model-and-persistence.md`), so right after Create its dependency badges equal the Workspace's instead of turning red. Gray "? of N" stays for the states that are not known yet: the version stage still running, a GitVersion still pending without such an inheritance, `Unresolved`, `ParentVersionProbeFailed`.
+
+A parent branch that is on the remote and only has newer commits here is left as it is, and so is a repository without `origin`, on a tag, read only or archived. When publishing fails in one repository, no Feature is created and the message names what was published (it stays on the remote) and what was not. An Abort that comes after a branch was published says so in the same way.
 
 Uncommitted Workspace changes are not copied. If any repository fails, or the create is aborted after the intent is committed, the Feature is kept in **NeedsRepair** with the error. An Abort before that creates nothing: the New feature dialog stays open and a "New feature was cancelled." toast is shown, not an error.
 
@@ -1671,15 +1718,17 @@ Uncommitted Workspace changes are not copied. If any repository fails, or the cr
 `FeatureStatusPanel` ("Feature Status" dialog) shows each repository's state and error and offers:
 
 ```text
-Retry              RepairFeatureAsync (structural repair-feature): re-creates only Pending / NeedsRepair
-                   worktrees (idempotent), keeps Ready ones, then re-seeds idempotently
-Roll back          RollbackFeatureAsync (structural rollback-feature): refuses dirty repositories, removes
-                   created worktrees and branches non-force, Sources first and root last
+Repair             RepairFeatureAsync (structural repair-feature): re-creates Pending / NeedsRepair
+                   worktrees and Ready ones that are no longer finished (idempotent), skips finished
+                   ones, then re-seeds idempotently
+Roll back          RollbackFeatureAsync (structural rollback-feature): refuses a folder with uncommitted
+                   changes or one that was not finished, removes created worktrees and branches
+                   non-force, Sources first and root last
 Remove             opens Remove Feature
-Continue removal   when a removal stopped part-way (IsRemoveIncomplete); replaces Retry / Roll back
+Continue removal   when a removal stopped part-way (IsRemoveIncomplete); replaces Repair / Roll back
 ```
 
-`WorkspaceFeatureReconciler` (on every Worker connect, throttled) marks Features stuck in Creating or Removing as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks a Ready Feature whose worktree is confirmed missing as NeedsRepair ("Worktree is missing"), and returns a repaired row to Ready when its worktree is registered. It never deletes worktrees.
+`WorkspaceFeatureReconciler` (on every Worker connect, throttled) marks Features stuck in Creating or Removing as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks a Ready Feature whose worktree is not ready (missing folder, unknown to git, unfinished, unreadable) as NeedsRepair with that reason, and returns a row to Ready when its worktree is finished. It never deletes worktrees.
 
 ### Remove Feature
 
@@ -1701,16 +1750,22 @@ after Review details (live: one InspectWorktree per repository and one pull requ
   Remove Feature is enabled when every shown confirmation is ticked; green only when the live details are safe
 ```
 
-`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
+`InspectWorktree` reads HEAD, the branch, its upstream with the ahead and behind counts and the changes from one `git status --porcelain=v2 --branch`, reuses those answers for the Feature branch when the worktree is on it, and reports an unfinished merge, rebase or cherry-pick (`hasOperationInProgress`, shown as a conflict). The details list the uncommitted files of each repository whose changes a discard would delete (at most 20 entries for each, 5 shown before "Show more"), and say which of them exist nowhere else. Ignored files, and files git was told not to check, go with the folder and are not listed; the dialog says so. Cancel stops waiting for a review. A consent is only honoured for the repositories the reviewed details (`RemoveFeatureOptions.AnalyzedPlan`) showed with that risk: a discard for the ones listed as changed (and only while the worktree is still on the reviewed commit with the reviewed changes), an unlock for the ones listed as locked, a forced branch delete for the ones listed with commits that are not merged (and only while the branch tip is the reviewed one). A consent without reviewed details authorizes nothing.
 
-Confirming (`FeatureRemovalDeparture`) queues the removal in `FeatureRemovalQueue` (up to 4 removals at once, the rest in order), selects the special Workspace and navigates to the same page without `?context=`. Before the removal the queue fetches the Workspace's repositories (`IWorkspaceRemoteRefresh`, no Sync). Removal takes no Workspace lock, so Sync and other operations keep running. The outcome is a toast on whatever page is open, with a per-repository report.
+An AI agent can remove a Feature only through `gm_merge`, and only after a person authorized it on the Agents page: at the end of a complete merge or wrap, or, when no pull request is open and pushed, as a run that only removes the Feature (the card says Remove Feature and whether pushed branches are deleted on the remote). It never discards, unlocks or forces anything: a Feature whose removal could lose work is kept, the agent gets each repository with its risks, and a person removes it here.
+
+A repository the Feature holds without a branch (a read only snapshot, or one on a tag) is often on a commit that is not on the default branch, such as a release tag. That history is not work of the Feature: while the live HEAD is still the commit the repository was created at (`RemoveFeatureRepositoryPlan.IsUnchangedDetachedCheckout`), it is no risk, in the dialog and in the removal that ends an agent's merge run (`gm_merge`, `FeatureRemoval.Risks`). A commit made there moves HEAD, so its commits not on the default branch count again, a HEAD the Worker did not report never counts as unchanged, and a count that is missing for a changed one keeps the Feature in a merge run. A tag-pinned repository checked out on another tag inside the Feature still counts its commits, so a merge run keeps the Feature and a person removes it. Commits made on a detached checkout and then abandoned by checking the original commit out again are not seen (git warned when they were left). Uncommitted changes, conflicts, a lock, unpushed commits and an unknown status count as in every other repository, and the Worker still keeps a folder whose commit no branch or tag holds.
+
+Confirming (`FeatureRemovalDeparture`) queues the removal in `FeatureRemovalQueue` (up to 4 removals at once, the rest in order), selects the special Workspace and navigates to the same page without `?context=`. Before the removal the queue fetches the Workspace's repositories (`IWorkspaceRemoteRefresh`, no Sync). Removal takes no Workspace lock, so Sync and other operations keep running. A removal waits until the work already running in the Feature has ended; the message corner shows a card that names what it waits for. The outcome is shown on whatever page is open, with a per-repository report; a Feature folder that was kept is a warning card in the corner.
 
 Per repository, Sources side by side and the root last, each with its own outcome:
 
 ```text
 Worktree       git worktree remove without --force. Kept and reported, with the reason, when it has uncommitted
                changes, is locked, is in the middle of a merge / rebase / cherry-pick, is on a commit no branch or
-               tag holds, or contains another Git repository. --force only with the reviewed discard consent for
+               tag holds, contains another Git repository, lost its
+               connection to the repository, was moved, is on a drive that is not connected, or cannot
+               be read by git. --force only with the reviewed discard consent for
                that repository. Files in use: the folder is unregistered and marked for later deletion
 Local branch   only when requested, and only after the worktree is gone. Deleted when git calls it merged, or when
                a merged pull request merged exactly its tip (looked up only for repositories whose branch git
@@ -1725,11 +1780,13 @@ CodeGraph is stopped and uninitialized before the first worktree goes. Remove ju
 
 The Feature is finished when every worktree is removed and no branch delete is left unresolved. A branch that was kept for a reason (not requested, not merged, a refused lease) is resolved and reported; a branch delete that failed (for example no connection) is not. Until then the Feature is NeedsRepair with a text such as "Feature removal is incomplete: 37 of 40 repositories removed. ...", every repository keeps its state and its reason (Feature Status shows them), and removing again runs only what is not resolved: repositories that are already removed are never sent to the Worker again, and a failed branch delete is retried without touching anything else. When the Worker gives no answer to a removal (a timeout, a dropped connection), GrayMoon reads the repository's worktree list instead of sending the removal again: unregistered means removed, still registered means failed, and a list that cannot be read is reported as not known. The result also carries the typed outcome (`OperationResult.Outcome`: per repository the Worktree, LocalBranch, RemoteBranch and Residue steps with a status, a reason code and the consent a blocked step would need).
 
-GrayMoon never looks for or ends the programs using a Feature (other than CodeGraph's own index processes). When files are still in use, the Feature is removed anyway and its folder is left with a `GRAYMOON-PENDING-DELETE.md` marker (readable by a person or an AI agent working there); the dialog result shows this as information, not a warning. The folder is deleted silently later: when the Worker connects (every GrayMoon start), when the Workspace is opened (at most every 15 minutes, skipped while the Workspace is structurally busy), or before a new Feature reuses the name. While a folder is still in use, GrayMoon also retries it every 30 minutes; this timer only runs after a removal left a folder behind and stops once nothing is left. Only marked folders under the Workspace's managed Feature storage root are deleted, never one that holds a Git repository, a still-registered worktree, or a Feature that exists.
+When the Feature is gone, everything an AI agent asked for or was allowed in it ends too, for example an approved commit and push: it leaves the Agents page at once. While the removal is incomplete it stays. A hold on AI work in the Feature stays on the Agents page until a person resumes it. Roll back and removing a Workspace do the same.
+
+GrayMoon never looks for or ends the programs using a Feature (other than CodeGraph's own index processes). When files are still in use, the Feature is removed anyway and its folder is left with a `GRAYMOON-PENDING-DELETE.md` marker (readable by a person or an AI agent working there); the dialog result shows this as information, not a warning. The folder is deleted silently later: when the Worker connects (every GrayMoon start), when the Workspace is opened (at most every 15 minutes, skipped while the Workspace is structurally busy), or before a new Feature reuses the name. While a folder is still in use, GrayMoon also retries it every 30 minutes; this timer only runs after a removal left a folder behind and stops once nothing is left. Only marked folders under the Workspace's managed Feature storage root are deleted, never one that holds a Git repository, a still-registered worktree, content GrayMoon cannot account for, or a Feature that exists.
 
 ### Versions from default
 
-Inside a Feature, merge the deepest PRs first, then Sync: for repositories whose Feature PR is merged, `WorkspaceGitService.ApplyDefaultTipVersionsForMergedFeatureReposAsync` runs Worker `GetGitVersionAtDefaultTip` (GitVersion at the tip of `origin/<base>`, no checkout, where the base is the branch the pull request merged into: the parent branch the Feature was created from (`branch` in the request), else the default branch) with `/b <base> /c <sha> /nocache`; the answer counts only when GitVersion versioned that branch at that commit, so a local branch that is behind `origin/<base>` gives a failure with "Pull <base> and try again" instead of another version) and replaces the context GitVersion, so Update Dependencies writes the merged versions into higher levels. The wrap of a Feature (`gm_merge` `wrap`) pulls the main checkouts on that base after each wave for this reason. Only when the profile uses repository versioning. This is why per-level Return to Default is not needed in a Feature (see the known gap in section 31).
+Inside a Feature, merge the deepest PRs first, then Sync: for repositories whose Feature PR is merged, `WorkspaceGitService.ApplyDefaultTipVersionsForMergedFeatureReposAsync` runs Worker `GetGitVersionAtDefaultTip` (GitVersion at the tip of `origin/<base>`, no checkout, where the base is the branch the pull request merged into: the parent branch the Feature was created from (`branch` in the request), else the default branch) with `/b <base> /c <sha> /nocache`; the answer counts only when GitVersion versioned that branch at that commit, so a local branch that is behind `origin/<base>` gives a failure that names both commits and says to pull `<base>` when it does not contain the commit, instead of another version) and replaces the context GitVersion, so Update Dependencies writes the merged versions into higher levels. The wrap of a Feature (`gm_merge` `wrap`) pulls the main checkouts on that base after each wave for this reason. Only when the profile uses repository versioning. This is why per-level Return to Default is not needed in a Feature (see the known gap in section 31).
 
 ### Branch ownership
 
@@ -1737,7 +1794,7 @@ Switch Branch marks branches that are checked out by a Feature, the Workspace or
 
 ### Settings
 
-The Settings page (`/settings`) keeps its title fixed; the sections below it scroll. Sections, in order: **Desktop** (only inside GrayMoon Desktop, detected by the WebView bridge), **Workspace** (workspace root and Feature storage root; each path saves with Save or Enter) and **Loading overlay** (Show command log, Transparent background, and a sample of the log colors). Switches save as they change.
+The Settings page (`/settings`) keeps its title fixed; the sections below it scroll. Sections, in order: **Desktop** (only inside GrayMoon Desktop, detected by the WebView bridge), **Open in...** (Desktop only: command line or Windows app for Cursor, Claude and Codex; an option that is not installed is shown but cannot be chosen, `AgentOpenInPreferences`), **AI agents** (Desktop only), **Workspace** (workspace root and Feature storage root; each path saves with Save or Enter), **Loading overlay** (Show command log, Transparent background, and a sample of the log colors) and **Branch Activity** (Sound theme, kept by the browser; see `09-branch-activity.md`, "Sound"). Switches save as they change.
 
 **Start GrayMoon when I sign in** (Desktop section) asks Desktop over the bridge (`DesktopSignInStartupClient`, commands `GetSignInStartup` / `SetSignInStartup`, 15 second answer limit). Desktop starts hidden in the tray at sign-in. The switch is disabled while a request runs and in a copy Desktop did not install ("Available in the installed GrayMoon Desktop."). When Task Manager turned GrayMoon off, the switch shows off and says so; turning it on here turns it back on in Windows. A refused change shows the reason under the section and the switch shows the state Windows kept. The registry handling is in `GrayMoon.Desktop/docs/architecture/01-product-and-host-behavior.md`, section 5a.
 
@@ -1760,7 +1817,7 @@ IWorkspaceFeatureContextResolver
 WorkspaceService.ResolveFeatureStorageRootPathAsync
 WorkspaceBranchOccupancyService
 IWorkspaceExternalWorktreeOperations
-Worker GetHeadCommits / CreateGitWorktree / RemoveGitWorktree / ListGitWorktrees / InspectWorktree
+Worker GetHeadCommits / PublishBranchName / CreateGitWorktree / RemoveGitWorktree / ListGitWorktrees / InspectWorktree
 Worker GetGitVersionAtDefaultTip / InitCodeGraph / WatchCodeGraphInit / UninitCodeGraph
 FeatureFolderCleanupService -> Worker CleanupFeatureFolder / SweepPendingFeatureFolders (FeatureFolderCleaner)
 ```
@@ -1919,7 +1976,7 @@ both              pick an available provider in the menu (pins it for the Worksp
                   available" and links to the Worker page, or gives the reason an installed CLI cannot be used
 ```
 
-Providers are Claude (`claude`), Codex (`codex`) and Cursor Agent (`agent`, then `cursor-agent`; the editor's `cursor` command is not the agent). Each CLI must be installed and signed in for the Worker's user. Credentials never go in `graymoon.json`.
+Providers are Claude (`claude`), Codex (`codex`) and Grok Build (`agent`, then `cursor-agent`, then `grok`; the editor's `cursor` command is not the agent). Grok Build 2.x replaced Cursor Agent and takes the same options; Cursor Agent keeps working for teams that have not been moved. The provider id stays `cursor`. Each CLI must be installed and signed in for the Worker's user. Credentials never go in `graymoon.json`.
 
 ### Behavior
 
@@ -1953,18 +2010,18 @@ all-or-nothing       if any repository cannot be compared (missing target ref, n
                      conflicts), nothing is generated and the message names the repositories
 failures             stay inside the AI control as one redacted red callout (not signed in, unsupported model,
                      unsupported CLI, timeout, invalid output); Commit and Create still work
-recovered Cursor     when Cursor returns a verified success result but the Windows CLI exits nonzero, and the
+recovered Grok       when Grok Build returns a verified success result but the Windows CLI exits nonzero, and the
 exit                 App validates the commit/PR shape, the text is kept and an amber dismissible warning
                      callout appears instead of the red failure (role=status); dismiss clears only the
                      warning, not the text; Commit / Create are not blocked; a later normal generation for
                      that context clears the warning. Invalid or incomplete text still fails red with nothing
-                     applied. Claude and Codex are unchanged. The Cursor launcher root cause is unproven
+                     applied. Claude and Codex are unchanged. The launcher root cause is unproven
                      (installer/update state is a hypothesis only).
 ```
 
 ### Configuration
 
-`graymoon.json` may hold `"ai": { "providers": [ { "provider": "claude|codex|cursor", "model": "..." } ] }`; it is file-owned (kept on every rewrite, ignored by drift) and Feature contexts read it from the special Workspace. Unknown providers are kept and shown as a notice; a duplicate or an unsafe model disables that provider. Default models: Claude `haiku`, Cursor `composer-2.5`, Codex its CLI default; an explicit model wins. The pinned provider is `Workspaces.PinnedAiProviderId`, local only.
+`graymoon.json` may hold `"ai": { "providers": [ { "provider": "claude|codex|cursor", "model": "..." } ] }`; it is file-owned (kept on every rewrite, ignored by drift) and Feature contexts read it from the special Workspace. Unknown providers are kept and shown as a notice; a duplicate or an unsafe model disables that provider. Default models: Claude `haiku`, Grok Build `composer-2.5`, Codex its CLI default; an explicit model wins. The pinned provider is `Workspaces.PinnedAiProviderId`, local only.
 
 `graymoon.local.json` may hold the same `ai.providers` list for this computer; an entry there replaces the shared entry of the same provider (03, section 4B), and a local file that cannot be read stops the run with its reason. A run writes the provider and the model it sent into this computer's file, never into `graymoon.json` (`IWorkspaceManifestService.RecordAiProviderInUseAsync`, `AiProviderConfiguration.WithProviderInUse`), once the request has gone to the provider and whatever the provider answered: a provider that is not listed gets an entry at the end, an entry without a model gets the model, and an entry that names a model stays as written. Codex, which is sent no model, is written as `{ "provider": "codex" }`. A provider that was not used stays out of the file, and a run that stops before the provider is called (configuration error, CLI not installed, nothing to describe, failed evidence) writes nothing. The file is the special Workspace's `graymoon.json`, also for a run in a Feature; it changes in the working tree only when its text changes, and the user commits the Workspace repository. Without a Workspace repository or a definition file nothing is written. When the write fails, the generated text is kept and a warning says that graymoon.json could not be updated (`AiGenerationWarningCodes.DefinitionNotUpdated`); when the run already carries another warning or failed, the failed write is in the log only. With Commit All, the commit message of the run that adds the entry does not mention it, because the changes are read before the provider is called.
 
@@ -2014,14 +2071,14 @@ AiPromptBuilder             one prompt under a hard budget (commit 4,000 / PR 8,
                             part's ids; an invalid ledger fails the run, InvalidOutput), then one final call
                             writes the text from the shared units and the ledgers, which it is told are
                             summaries, not independent evidence. One click is at most 9 provider calls
-Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Cursor: read-only ask mode),
-                            timeout AiGeneration:TimeoutSeconds (default 120); Cursor may return success=true
+Worker GenerateAiText       one CLI process in its own empty temp folder, no tools (Grok Build: read-only ask mode),
+                            timeout AiGeneration:TimeoutSeconds (default 120); Grok Build may return success=true
                             with optional warning metadata (ProviderExitedAfterResult) when a verified success
                             envelope was recovered after a nonzero exit - never on timeout, cancel, start
                             failure or truncated stdout; the process gets the environment variables
                             listed for the provider and for All (Worker page, Environment tab)
-App: known failure          when Cursor fails with "unable to get local issuer certificate" the Worker names
-                            NODE_OPTIONS=--use-system-ca; the App stores it for Cursor (added to a
+App: known failure          when Grok Build fails with "unable to get local issuer certificate" the Worker names
+                            NODE_OPTIONS=--use-system-ca; the App stores it for Grok Build (added to a
                             NODE_OPTIONS already listed, never a second row), reports "Added the environment
                             variable ... Trying again..." and sends GenerateAiText once more. The text then
                             shows a notice naming the variable; a second failure is the error, with the
@@ -2030,7 +2087,7 @@ AiGeneratedTextParser       strict JSON check in the App; the result is never pa
                             attached to AiGenerationResult only after this validation succeeds
 ```
 
-All three Worker commands run on the main pool. The App never runs git or an AI CLI.
+All three Worker commands run on the AI pool (04, section 2). The App never runs git or an AI CLI.
 
 ### Implementation
 
@@ -2052,23 +2109,22 @@ Worker: GitEvidenceCollector, AiCliRunner, AiCliAdapters, AiCliDiagnostics (corr
 
 ## 35. AI agents (MCP, Desktop only)
 
-GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex and Cursor) use Workspaces through the Model Context Protocol. Nothing is open by default. Two places:
+GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex, and Grok Build with the Cursor app) use Workspaces through the Model Context Protocol. Nothing is open by default. Two places:
 
 - Settings, **AI agents**, **Let AI agents connect to GrayMoon** - the switch for this installation. Off refuses every agent.
 - Edit Workspace, **AI agents** tab, **Let AI agents use GrayMoon in this Workspace** - one switch per Workspace, for this computer, off until you turn it on; it needs a Workspace repository. The tab is there only in GrayMoon Desktop and applies at once. Turning it on also turns the switch above on and connects each AI tool found on this computer, so there is nothing else to set up. The tab lists each tool: **Ready**, or why it is not, with **Connect** or **Try again**. The choice is stored in `graymoon.local.json`, and no file in Git changes. Turning it off closes only this Workspace; the tools stay connected for your other Workspaces. An agent finds its Workspace and context from the folder it was opened in (`gm_workspace_status` with `path`); in the folder of a Workspace that is off it is told so and to ask you, never to use another Workspace that is on.
-- Settings, **AI agents**, **one row per client** - **Connect** adds GrayMoon to that client's own settings for your Windows user (`claude mcp add --scope user`, `~/.codex/config.toml`, `~/.cursor/mcp.json`; other servers and settings stay), makes a token and puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`); the token is never shown. **Permissions** chooses what the client may do (Read only; Change local files, the default; Change and commit; Commit and push; Commit, push and ask to merge), and the row says what the choice allows. **Replace token** revokes the old one. **Disconnect** (gray until pointed at) stops it at once and removes the token and the entry. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted; a tool opened with GrayMoon Desktop's **Open in** always gets the current token.
+- Settings, **AI agents**, **one row per client** - **Connect** adds GrayMoon to that client's own settings for your Windows user (`claude mcp add --scope user`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, and `~/.grok/config.toml` where Grok Build is installed; other servers and settings stay), makes a token and puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`); the token is never shown. Grok Build and the Cursor app are one row, **Grok Build (Cursor)**, with one token; when Grok Build is installed later, the row asks for **Connect** again, because until then Grok Build uses the entry of Claude Code and would act as Claude Code. One list chooses what the client may do, and the row says it in full: **Look only** reads and changes nothing through GrayMoon; **Work in Features** (recommended, and what a new client starts with) pulls, creates Features and branches and commits in Features without asking, asks you once per Feature before it pushes or opens pull requests and before every merge or risky removal, and never commits in the main checkouts; **Work everywhere on its own** also commits, pushes and opens pull requests in the main checkouts without asking, and still asks before every merge or risky removal. Creating a Feature can publish the name of its parent branch on GitHub, and returning to the default branch can delete a branch there that holds nothing to lose. A client set up before these three choices got the nearest one with the update: only reading stays **Look only**, committing and pushing everywhere is **Work everywhere on its own**, and everything else is **Work in Features**. The list limits GrayMoon's tools, not what an agent runs in its own terminal. The client must be restarted to see its new list of tools. **Replace token** revokes the old one and keeps the choice. **Disconnect** (gray until pointed at) stops it at once and removes the token and the entry. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted; a tool opened with GrayMoon Desktop's **Open in** always gets the current token.
 
-An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, dependency levels and impact, Git Changes (stored state), and pull requests. What it may change depends on the client's **Permissions** in Settings (Change local files by default): it can refresh, pull, commit, update dependencies, push, prepare a Workspace, create and repair Features and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **Agents**. No tool runs git or a raw Worker command, or takes a file path. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
+An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, dependency levels and impact, Git Changes (stored state), and pull requests. What it may change depends on the client's choice in Settings (Work in Features for a new client): it can refresh, pull, commit, update dependencies, push, prepare a Workspace, create and repair Features and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **Agents**. A client with **Work in Features** commits there by itself after each finished step, one message for all repositories; the push it requests for one Feature, and may do it there only after you approved it on **Agents** and until the time you chose runs out. No tool runs git or a raw Worker command, or takes a file path. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
 
-### GrayMoon skills
+### GrayMoon plugin for AI tools
 
-GrayMoon Desktop installs seven short skills for your Windows user: Settings, **GrayMoon skills**. Each is a short guide for one kind of work (workspace, changes, publish, feature, merge, CI, operation recovery): which GrayMoon tool does the whole job across repositories, what needs you, and what never to do with git instead. The skills are optional: the MCP server itself tells every connected agent the basic rules, and they are guidance only, so a skill never lets an agent do more than its token's **Permissions** allow.
+The GrayMoon plugin holds seven short skills, each a guide for one kind of work (workspace, changes, publish, feature, merge, CI, operation recovery): which GrayMoon tool does the whole job across repositories, what needs you, and what never to do with git instead. It is optional. The MCP server itself tells every connected agent the basic rules, and a skill never lets an agent do more than you chose for it in Settings, AI agents.
 
-- **Install for all found** installs the skills in the folders the AI clients found on this computer read: `%USERPROFILE%\.claude\skills` (Claude Code; Cursor and VS Code read it too) and `%USERPROFILE%\.agents\skills` (Codex, Cursor, GitHub Copilot, Gemini CLI). Each folder also has its own **Install** and **Remove**. The row lists the clients that read it and which were found.
-- The status says whether the folder is installed and current, has an update, was changed outside GrayMoon, is not compatible (installed by a newer GrayMoon) or failed, with a note for each skill folder GrayMoon left alone. **Repair** puts back GrayMoon's version of a skill you changed, after saving your copy under `%LocalAppData%\GrayMoon\AgentIntegration\backups`; nothing else ever replaces a changed skill.
-- Once installed, a GrayMoon update brings the skills up to date when it starts. A skill you deleted stays deleted, a skill you changed is kept, folders and skills that are not GrayMoon's are never touched, and an older GrayMoon never replaces a newer one's skills. Claude Code and Codex pick up changes at once; Cursor, GitHub Copilot and Gemini CLI after a restart, which the status says.
-- With both folders installed, Cursor and VS Code may list each skill twice; install only the folder your client needs.
-- GrayMoon writes no skill into a Workspace repository and leaves alone any copy there (development builds wrote some to `.agents/skills` and `.claude/skills`); delete those yourself.
+Home, **Plugin for AI tools** (only inside GrayMoon Desktop), has a guide for Claude Code, Codex, Grok Build and Cursor. Open one to see the commands to install and update the plugin, each with a copy button, and a link to that tool's own page about plugins. **Plugin source** opens the plugin on GitHub.
+
+- Your AI tool installs, updates and removes the plugin. GrayMoon runs none of these commands, does not check whether the plugin is installed, and a GrayMoon update does not change it.
+- When the plugin was written for another version of GrayMoon's tools, the agent tells you whether to update the plugin or GrayMoon. Nothing is blocked.
 
 ### Limits and troubleshooting
 
@@ -2078,17 +2134,26 @@ GrayMoon Desktop installs seven short skills for your Windows user: Settings, **
 - GrayMoon controls only what an agent asks GrayMoon to do. An agent that can run a shell can still run git or edit files directly; that work does not appear on Agents and no hold stops it. Use the client's own permission settings for that.
 - GrayMoon answers agents; it cannot make an idle agent act or speak. A hold or an abort is seen by the agent the next time it calls GrayMoon.
 - A client that reports 401: the token variable was not in its environment. Terminals and editors started before **Connect** made the token do not see it; start them again. **Replace token** and **Disconnect** take effect at once.
-- Cursor's command-line agent asks before each tool call unless its permissions allow `Mcp(graymoon:*)`; Settings shows this note for Cursor until it has connected. Cursor shows no progress during a long wait.
+- Grok Build asks before each tool call unless its permissions allow `MCPTool(graymoon__*)` (`Mcp(graymoon:*)` in the older Cursor CLI); Settings shows this note until the client has connected. Cursor shows no progress during a long wait.
 - Reads answer from GrayMoon's stored state and work without the Worker (they say how fresh it is); every change, and the reads that look into files (Git evidence), need it, and without it they answer that the Worker is unavailable and change nothing.
-- Turning the installation switch off refuses every agent at once and keeps the grants; operations agents already started keep running until they finish or a person aborts them on Agents. **Disconnect** removes a client's access for good and also stops what it was allowed to do: its running operations are asked to stop (as **Abort** does, so AI work in their scopes is held) and its approved or running merge authorizations are revoked. A running merge run also checks before every wave that its client still has its access with every capability merge run needs and that the Workspace is still on.
+- Turning the installation switch off refuses every agent at once and keeps the grants; operations agents already started keep running until they finish or a person aborts them on Agents. **Disconnect** removes a client's access for good and also stops what it was allowed to do: its running operations are asked to stop (as **Abort** does, so AI work in their scopes is held) and what you had approved for it (commit and push in a Feature, merges) is revoked. A running merge run also checks before every wave that its client still has its access with every capability merge run needs and that the Workspace is still on.
 - A Workspace's AI agents switch is stored in `graymoon.json`, which is repository content: anyone who can change that file in the Workspace repository (a pull, a restore, a collaborator's commit) can turn agent access to the Workspace on or off on this computer the next time someone opens that Workspace's **AI agents** tab, which reads it. The installation switch and a client's token are still required.
 
 ### Agents
 
-The **Agents** page (in the navigation right after Repositories, in both menus; `/ai-operations`, or `/workspaces/{id}/ai-operations` when opened from a Workspace's navigation, which then stays on that Workspace; in the left navigation while **Let AI agents connect to GrayMoon** is on) shows only what GrayMoon did for agents, never an agent's own thinking or edits. In a Workspace's navigation the item shows a solid blue dot while something in that Workspace needs a person (a request to approve, a merge authorization, a hold or an operation to review after a restart), and a hollow blue ring while AI work in that Workspace only runs or an agent waits there for CI; work in other Workspaces does not light it. In the main navigation the item shows only the solid dot, for every Workspace, and its tooltip names those Workspaces. While an AI agent's operation runs the Worker badge in the top bar turns blue and reads "running". Opened from a Workspace it has the Workspace page header: the Feature selector and its tools, and a search box. Opened from a Workspace, **Recent** shows only that Workspace: the operations of the selected Workspace or Feature and the Workspace-wide ones, without a **Where** column; opened from the left navigation it shows every Workspace with **Where**. The tiles are scoped the same way to the Workspace (all its Features) and name only the Feature, not the Workspace. The search filters only **Recent** (plain words match the client, operation, place, result and details; `client:`, `op:`, `where:` and `result:` match one of them). What needs a person and what runs are tiles in a panel that opens to the left of **Recent** (above it on a narrow window); the grid slides right to make room and takes the width back when nothing is left. Each **Recent** row starts with a colored dot for its result (the result is its tooltip; a running one pulses), and an operation that finishes while the page is open flashes once as one stripe across its row. The page lists:
+The **Agents** page (in the navigation right after Repositories, in both menus; `/ai-operations`, or `/workspaces/{id}/ai-operations` when opened from a Workspace's navigation, which then stays on that Workspace; in the left navigation while **Let AI agents connect to GrayMoon** is on) shows only what GrayMoon did for agents, never an agent's own thinking or edits. In a Workspace's navigation the item shows a solid red dot while something in that Workspace needs a person (a request to approve, a merge authorization, a request to commit or push in a Feature, a hold or an operation to review after a restart), and a hollow blue ring while AI work in that Workspace only runs or an agent waits there for CI; work in other Workspaces does not light it. In the main navigation the item shows only the solid dot, for every Workspace, and its tooltip names those Workspaces. While an AI agent's operation runs the Worker badge in the top bar turns blue and reads "running". Opened from a Workspace it has the Workspace page header: the Feature selector and its tools, and a search box. Opened from a Workspace, **Recent** shows only that Workspace: the operations of the selected Workspace or Feature and the Workspace-wide ones, without a **Where** column; opened from the left navigation it shows every Workspace with **Where**. The tiles are scoped the same way to the Workspace (all its Features) and name only the Feature, not the Workspace. The search filters only **Recent** (plain words match the client, operation, place, result and details; `client:`, `op:`, `where:` and `result:` match one of them). What needs a person and what runs are tiles in a panel that opens to the left of **Recent** (above it on a narrow window); the grid slides right to make room and takes the width back when nothing is left. Each **Recent** row starts with a colored dot for its result (the result is its tooltip; a running one pulses), and an operation that finishes while the page is open flashes once as one stripe across its row.
+
+A request that waits for your decision also shows as a card in the bottom-right corner of every page, whatever Workspace it is for: what is asked, the Workspace and Feature, the client on the next line and the time left. The close button stays in the top-right corner, closed up and opened. **Review request** opens the full request, the same as on the Agents page, and you approve or deny it there without leaving the page; **Show less** closes it up again. The **x** hides the card in that tab until the tab is reloaded; the request stays on the Agents page and the red dot stays. On an Agents page that lists the request its card is hidden, because the request itself is there, and it shows again when you leave: the **Agents** page of the left navigation lists every Workspace, a Workspace's page only its own, so requests of other Workspaces still show as cards there. A card goes when its request is decided, here or on the Agents page, or when its time runs out. Holds and operations to review have no card.
+
+In GrayMoon.Desktop each new request also shows a Windows notification while GrayMoon is in the tray: what is asked, the Workspace and Feature, and the client. While the window is open, also minimized or behind another window, no notification shows, also not later; the card is in the window, and the red dot stays. The same rule holds for the notifications about the Worker. Clicking it brings GrayMoon to the front on the page it was on, where the request card is; you approve in GrayMoon, not in the notification. A request that was waiting when GrayMoon started is announced once. In Docker there are no Windows notifications.
+
+The tiles stand in three groups, top to bottom: what waits for you (requests, stopped AI work, operations to review), what runs (operations, also while they are cancelled, and agents waiting for CI), and what you allowed (**Revoke**). In each group the newest is on top, whatever its type: by when it was asked, stopped or started, and an approved commit and push by when you approved it. A group without tiles takes no space, and the page never scrolls by itself. After **Approve...**, while the red **Yes, approve** shows, a new tile does not move that tile: it shows directly under it until you confirm or cancel, and then the normal order returns. A tile above it that is decided elsewhere or runs out still moves it up.
+
+The page lists:
 
 - **Waiting for your decision** - a request to remove a Feature or merge a pull request (**Approve...** then **Yes, approve**, or **Deny**), and a merge authorization (**Approve...** / **Deny** while it waits, **Revoke** while it is approved or running). An approval allows that exact request once; if what it showed changed before it runs, nothing runs. A merge authorization allows one run for 4 hours; once approved its text folds to one line, **What you approved**, under the **Revoke** button. Deny holds AI work in that scope. An agent cannot ask for a merge run while a repository on the merged branch has uncommitted changes: it is told to ask you what to do with them first. In the main checkouts a merge run returns the repositories still on the branch with no pull request and no commits of their own to the default branch level by level, before the next level is updated and pushed; with no pull request open at all, the merge run you authorize only returns the branch to the default branch, lowest level first. A repository with commits but no pull request still blocks it until a pull request is opened.
-- **Running** - AI operations with client, scope (a link to it), start time and progress. The tile has one fixed height: the current step's message in up to two lines, then one row of labeled fields (**Level** 5 of 7, **Left** 4:12, **CI** 3 of 10 done with ", 1 failed" in red); **CI** counts only repositories that have CI, and a merge in a Workspace without dependency levels shows no **Level**; a package wait says its count in the message ("Found 3 of 8 packages"), and the time the operation has been running is next to its start time. The row stays empty for a step without them. No repository rows and no SHAs are on the tile: hover the message for the full text and one line per repository (name, pull request, CI state and counts, full SHA), or the **CI** field for the same list. A plain text message that starts with a repository name ("Repo: ...") shows that name in bold. **Abort** asks that exact operation to stop; it shows Cancelling until its work returns, and AI work in its scope is held for every client.
+- **Commit in a Feature** or **Commit and push in a Feature** - a client asks to work in one Feature on its own for a time. The tile shows what GrayMoon knows: the operations, the Workspace, the Feature and its branch, and the repositories GrayMoon may commit to (never a read only one or one on a tag). The agent's note stands below, labelled as written by the agent and not checked. **Allow for** offers 1 hour to 7 days (8 hours unless the agent asked for less), then **Approve...** and **Yes, approve**, or **Deny**, which refuses only this request and holds nothing. A request nobody answers lapses after 30 minutes. An approved one shows until when it is allowed and when it was last used, with **Revoke**; it leaves the page when its time ends. It covers any number of commits, and with push also pushes, pull requests and dependency updates, in that Feature only; it never allows a merge. **Abort** of one of that client's operations in the Feature ends it too, and so does choosing less for the client in Settings; choosing more again does not bring it back. **Revoke** stops nothing that already runs; **Abort** does. It limits and records what is done through GrayMoon; it does not stop an agent that runs git itself.
+- **Running** - AI operations with client, scope (a link to it), start time and progress. The tile has one fixed height: the current step's message in up to two lines, then one row of labeled fields (**Level** 5 of 7, **Left** 4:12, **CI** 3 passed, 1 failed, with the failed part in red); a CI wait says in the message how many repositories it still waits for ("Waiting for CI in 2 repositories"), and **CI** appears once a repository has a result; both count only repositories that have CI, and a merge in a Workspace without dependency levels shows no **Level**; a package wait says its count in the message ("Found 3 of 8 packages"), and the time the operation has been running is next to its start time. The row stays empty for a step without them. No repository rows and no SHAs are on the tile: hover the message for the full text and one line per repository (name, pull request, CI state and counts, full SHA), or the **CI** field for the same list. A plain text message that starts with a repository name ("Repo: ...") shows that name in bold. **Abort** asks that exact operation to stop; it shows Cancelling until its work returns, and AI work in its scope is held for every client.
   An agent waiting for CI (`gm_ci` with `wait`) has a **Check CI** tile here too, with the client, the scope, how long it has waited and the **CI** count. It only reads, so the tile has no **Abort**, locks nothing and leaves no row in **Recent**. One agent's repeated or parallel calls for the same Workspace or Feature share one tile, which goes when CI finished or failed, or 30 seconds after the agent stopped asking.
 - **Held** - scopes where AI work is stopped, why and by whom. **Resume AI** releases the hold and starts nothing; agents had been told to ask you.
 - **To review after a restart** - operations that were running when GrayMoon stopped. Their result is unknown and they were not run again; **Mark reviewed** clears them.

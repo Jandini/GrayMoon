@@ -161,25 +161,26 @@ internal static class NotificationPanelRepoSets
 
 /// <summary>
 /// At most one run per key at a time. A request that arrives while a run for its key is going on does not start a
-/// second run next to it: it asks for one more run after the current one, however many requests arrive meanwhile.
+/// second run next to it: it asks for one more run after the current one, however many requests arrive meanwhile. That run
+/// does the work of the last request.
 /// For a refresh loop that an event starts (the Actions page polls GitHub after a hook sync of a repository).
 /// </summary>
 internal sealed class KeyedRerunGuard<TKey> where TKey : notnull
 {
-    private readonly Dictionary<TKey, bool> _rerunRequestedByKey = [];
+    private readonly Dictionary<TKey, Func<Task>?> _nextByKey = [];
 
-    /// <summary>Runs <paramref name="work"/> unless a run for <paramref name="key"/> is going on; then that run repeats once it ends.</summary>
+    /// <summary>Runs <paramref name="work"/> unless a run for <paramref name="key"/> is going on; then <paramref name="work"/> runs once after it, in place of any other that waits.</summary>
     public async Task RunAsync(TKey key, Func<Task> work)
     {
-        lock (_rerunRequestedByKey)
+        lock (_nextByKey)
         {
-            if (_rerunRequestedByKey.ContainsKey(key))
+            if (_nextByKey.ContainsKey(key))
             {
-                _rerunRequestedByKey[key] = true;
+                _nextByKey[key] = work;
                 return;
             }
 
-            _rerunRequestedByKey[key] = false;
+            _nextByKey[key] = null;
         }
 
         try
@@ -187,18 +188,19 @@ internal sealed class KeyedRerunGuard<TKey> where TKey : notnull
             while (true)
             {
                 await work();
-                lock (_rerunRequestedByKey)
+                lock (_nextByKey)
                 {
-                    if (!_rerunRequestedByKey[key])
+                    if (_nextByKey[key] is not { } next)
                         return;
-                    _rerunRequestedByKey[key] = false;
+                    work = next;
+                    _nextByKey[key] = null;
                 }
             }
         }
         finally
         {
-            lock (_rerunRequestedByKey)
-                _rerunRequestedByKey.Remove(key);
+            lock (_nextByKey)
+                _nextByKey.Remove(key);
         }
     }
 }

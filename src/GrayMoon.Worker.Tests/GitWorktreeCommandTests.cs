@@ -20,10 +20,10 @@ public sealed class GitWorktreeCommandTests : IDisposable
 
     public GitWorktreeCommandTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new GrayMoon.Worker.Services.RepositoryAccess(NullLogger<GrayMoon.Worker.Services.RepositoryAccess>.Instance));
+        var services = new WorktreeTestServices();
+        var runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _list = new ListGitWorktreesCommand(_worktrees);
         _create = new CreateGitWorktreeCommand(_git, _worktrees);
@@ -233,6 +233,8 @@ public sealed class GitWorktreeCommandTests : IDisposable
             MainRepositoryPath = mainPath,
             WorktreePath = worktreePath,
             Force = true,
+            ExpectedHeadSha = head,
+            ExpectedWorkingTreeFingerprint = await WorkingTreeReview.FingerprintAsync(_worktrees, mainPath, worktreePath),
         });
         Assert.True(forceRemove.Success, forceRemove.ErrorMessage);
     }

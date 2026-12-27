@@ -1,0 +1,100 @@
+@inject IJSRuntime Js
+@implements IDisposable
+@* A button that shows the chosen entry and an arrow, and opens a menu to choose another one. The menu opens upwards, because the playback stands at the bottom of the page. *@
+<div class="dropup d-flex position-relative flex-shrink-0" @onkeydown="OnKeyDownAsync">
+    <button type="button" class="branch-activity-menu__button btn-group text-nowrap" title="@Name" aria-label="@($"{Name} {Chosen}")"
+            aria-haspopup="menu" aria-expanded="@AriaBool(_isOpen)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="Toggle" @ref="_toggle">
+        <span class="btn btn-sm btn-outline-secondary branch-activity-menu__value">@Chosen</span>
+        <span class="btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split gm-split-toggle"></span>
+    </button>
+    @if (_isOpen)
+    {
+        <ul class="dropdown-menu show shadow gm-split-menu gm-split-menu--up" role="menu" aria-label="@Name" tabindex="-1" @ref="_menu">
+            @foreach (var entry in Entries)
+            {
+                <li role="none" @key="entry">
+                    <button type="button" class="dropdown-item text-nowrap" role="menuitemradio" aria-checked="@AriaBool(entry == Chosen)" @onclick="() => ChooseAsync(entry)">
+                        <i class="bi bi-check-lg me-1 @(entry == Chosen ? "" : "invisible")" aria-hidden="true"></i>@entry
+                    </button>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    /// <summary>What is chosen here, for the title and the screen reader.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<string> Entries { get; set; } = [];
+
+    /// <summary>One of <see cref="Entries"/>.</summary>
+    [Parameter] public string Chosen { get; set; } = "";
+    [Parameter] public bool IsDisabled { get; set; }
+
+    /// <summary>There is no playback yet. Not disabled: who has the focus on a button keeps it.</summary>
+    [Parameter] public bool IsWaiting { get; set; }
+    [Parameter] public EventCallback<string> OnChosen { get; set; }
+
+    private bool _isOpen;
+    private bool _isWatched;
+    private ElementReference _menu;
+    private ElementReference _toggle;
+    private DotNetObjectReference<BranchActivityMenu>? _self;
+
+    private void Toggle() => _isOpen = !_isOpen && !IsWaiting;
+
+    private async Task ChooseAsync(string entry)
+    {
+        var answered = OnChosen.InvokeAsync(entry); // before the browser is asked for the focus: that can take long or fail
+        await CloseAsync();
+        await answered;
+    }
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => _isOpen && e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+
+    /// <summary>The focus goes back to the button: the entry that had it is gone.</summary>
+    private Task CloseAsync()
+    {
+        _isOpen = false;
+        return InBrowserAsync(async () => await _toggle.FocusAsync());
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_isOpen == _isWatched)
+            return;
+        _isWatched = _isOpen;
+        if (!_isOpen)
+            return;
+        await InBrowserAsync(async () =>
+        {
+            await _menu.FocusAsync();
+            // The map is a CSS container, so .gm-split-backdrop would not cover the page around it.
+            await Js.InvokeVoidAsync("gmAiMenu.watch", _menu, _self ??= DotNetObjectReference.Create(this));
+        });
+    }
+
+    /// <summary>The person went on elsewhere: pressed or focused something outside of the control (gm-ai-menu.js).</summary>
+    [JSInvokable]
+    public void CloseMenuFromOutside()
+    {
+        _isOpen = false;
+        StateHasChanged();
+    }
+
+    /// <summary>The menu closed, or the page went away, before the browser was asked.</summary>
+    private static async Task InBrowserAsync(Func<Task> act)
+    {
+        try
+        {
+            await act();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    public void Dispose() => _self?.Dispose();
+
+    private static string AriaBool(bool value) => value ? "true" : "false";
+}

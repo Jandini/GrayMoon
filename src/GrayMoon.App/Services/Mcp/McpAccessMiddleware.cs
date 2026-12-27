@@ -25,6 +25,9 @@ public sealed class McpAccessMiddleware(
     public const string ClientIdClaim = "graymoon:mcp-client";
     public const string CapabilitiesClaim = "graymoon:mcp-capabilities";
 
+    /// <summary>Present only when a person allowed the client more for one Feature at a time.</summary>
+    public const string MaxCapabilitiesClaim = "graymoon:mcp-max-capabilities";
+
     public async Task InvokeAsync(HttpContext context)
     {
         if (!context.Request.Path.StartsWithSegments(McpHosting.Path))
@@ -83,6 +86,7 @@ public sealed class McpAccessMiddleware(
             new Claim(GrantIdClaim, caller.GrantId.ToString(CultureInfo.InvariantCulture)),
             new Claim(ClientIdClaim, caller.ClientId),
             new Claim(CapabilitiesClaim, ((int)caller.Capabilities).ToString(CultureInfo.InvariantCulture)),
+            .. caller.MaxCapabilities is { } max ? [new Claim(MaxCapabilitiesClaim, ((int)max).ToString(CultureInfo.InvariantCulture))] : Array.Empty<Claim>(),
         ], AuthenticationType));
 
     /// <summary>The caller a principal made by <see cref="ToPrincipal"/> carries, or null for any other principal.</summary>
@@ -94,6 +98,10 @@ public sealed class McpAccessMiddleware(
             !int.TryParse(identity.FindFirst(CapabilitiesClaim)?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var capabilities) ||
             identity.FindFirst(ClientIdClaim)?.Value is not { Length: > 0 } clientId)
             return null;
-        return new McpCaller(grantId, clientId, (McpCapabilities)capabilities);
+        // An unreadable ceiling adds nothing.
+        var max = int.TryParse(identity.FindFirst(MaxCapabilitiesClaim)?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            ? (McpCapabilities?)value
+            : null;
+        return new McpCaller(grantId, clientId, (McpCapabilities)capabilities, max);
     }
 }

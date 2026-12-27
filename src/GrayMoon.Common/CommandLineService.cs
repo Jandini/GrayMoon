@@ -11,7 +11,7 @@ namespace GrayMoon.Common;
 /// <summary>
 /// Single place for process execution and DEBUG logging (safe parameters, elapsed ms, exit code).
 /// </summary>
-public sealed class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService
+public sealed class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService, ICommandLineLauncher
 {
     private const int MaxLoggedStreamLength = 8_000;
 
@@ -19,7 +19,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
 
     private readonly TimeSpan _defaultTimeout = TimeSpan.FromSeconds(Math.Max(1, options.Value.DefaultTimeoutSeconds));
 
-    public async Task<CommandLineResult> RunAsync(
+    public Task<CommandLineResult> RunAsync(
         string fileName,
         string arguments,
         string? workingDirectory = null,
@@ -28,6 +28,19 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         bool streamStderrAsStdout = false,
         bool mirrorFailureOutputAsStderr = false,
         TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        => LaunchAsync(fileName, arguments, environment: null, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+
+    public async Task<CommandLineResult> LaunchAsync(
+        string fileName,
+        string arguments,
+        IReadOnlyDictionary<string, string?>? environment,
+        string? workingDirectory,
+        string? stdin,
+        CancellationToken cancellationToken,
+        bool streamStderrAsStdout,
+        bool mirrorFailureOutputAsStderr,
+        TimeSpan? timeout,
+        TimeSpan? idleTimeout)
     {
         arguments ??= "";
         var sw = Stopwatch.StartNew();
@@ -42,7 +55,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         ReportAmbient(new CommandLineStreamEvent(WorkerCommandStreamKind.CommandLine, $"$ {fileName} {LogSafe.ForLog(arguments)}"));
 
         var suppressStreamLogging = ShouldSuppressStreamLogging(fileName, arguments);
-        var suppressOverlayStdout = IsGitStatusCommand(fileName, arguments);
+        var suppressOverlayStdout = IsGitDataCommand(fileName, arguments);
         var stderrStreamKind = streamStderrAsStdout ? WorkerCommandStreamKind.Stdout : WorkerCommandStreamKind.Stderr;
 
         var startInfo = new ProcessStartInfo
@@ -61,6 +74,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        ApplyEnvironment(startInfo, environment);
         ApplyNonInteractiveGitEnvironment(startInfo, fileName);
 
         using var process = StartOrNull(startInfo, out var startFailure);
@@ -124,7 +138,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         return new CommandLineResult(process.ExitCode, stdout, stderr);
     }
 
-    public async Task<CommandLineResult> RunAsync(
+    public Task<CommandLineResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         string? workingDirectory = null,
@@ -133,6 +147,19 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         bool streamStderrAsStdout = false,
         bool mirrorFailureOutputAsStderr = false,
         TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        => LaunchAsync(fileName, arguments, environment: null, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+
+    public async Task<CommandLineResult> LaunchAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string?>? environment,
+        string? workingDirectory,
+        byte[]? stdinBytes,
+        CancellationToken cancellationToken,
+        bool streamStderrAsStdout,
+        bool mirrorFailureOutputAsStderr,
+        TimeSpan? timeout,
+        TimeSpan? idleTimeout)
     {
         arguments ??= [];
         var sw = Stopwatch.StartNew();
@@ -148,7 +175,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         ReportAmbient(new CommandLineStreamEvent(WorkerCommandStreamKind.CommandLine, $"$ {fileName} {loggedArguments}"));
 
         var suppressStreamLogging = ShouldSuppressStreamLogging(fileName, arguments);
-        var suppressOverlayStdout = IsGitStatusCommand(fileName, arguments);
+        var suppressOverlayStdout = IsGitDataCommand(fileName, arguments);
         var stderrStreamKind = streamStderrAsStdout ? WorkerCommandStreamKind.Stdout : WorkerCommandStreamKind.Stderr;
 
         var startInfo = new ProcessStartInfo
@@ -165,6 +192,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        ApplyEnvironment(startInfo, environment);
         ApplyNonInteractiveGitEnvironment(startInfo, fileName);
 
         foreach (var argument in arguments)
@@ -327,6 +355,20 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         {
             // Best-effort: the process may have exited between the check and the kill call, or the OS
             // may refuse the kill (already exiting) - either way there is nothing further to clean up.
+        }
+    }
+
+    /// <summary>Changes for one process: a value sets the variable, null removes it.</summary>
+    internal static void ApplyEnvironment(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string?>? environment)
+    {
+        if (environment is null)
+            return;
+        foreach (var (key, value) in environment)
+        {
+            if (value is null)
+                startInfo.Environment.Remove(key);
+            else
+                startInfo.Environment[key] = value;
         }
     }
 
@@ -548,6 +590,9 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' '))
             return true;
 
+        if (IsListingForParser(subcommandAndRest))
+            return true;
+
         if (!subcommandAndRest.StartsWith("show ", StringComparison.Ordinal))
             return false;
 
@@ -564,8 +609,11 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return false;
 
         var subcommand = arguments[subIdx];
-        if (string.Equals(subcommand, "diff", StringComparison.Ordinal)
-            || string.Equals(subcommand, "status", StringComparison.Ordinal))
+        if (subcommand is "diff" or "diff-tree" or "status")
+            return true;
+
+        // NUL-delimited output is data for a parser: commits with every path they changed, or every file of the repository.
+        if (subcommand is "log" or "ls-files" or "ls-tree" && arguments.Contains("-z"))
             return true;
 
         if (!string.Equals(subcommand, "show", StringComparison.Ordinal))
@@ -585,9 +633,10 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
     /// format) is not useful to a human reading the live overlay terminal, and Git Changes may run it for
     /// every repository in a workspace during a single refresh - so its stdout is kept out of the overlay
     /// entirely, not just out of the DEBUG log. The command-line echo (what was scanned) still shows;
-    /// only the raw payload is hidden. stderr is never suppressed here so scan errors stay visible.
+    /// only the raw payload is hidden. The same goes for <c>git ls-files -z</c> and <c>git ls-tree -z</c>, which name every file of a repository
+    /// in one line; without <c>-z</c> it is a list a person can read, and shown. stderr is never suppressed here so scan errors stay visible.
     /// </summary>
-    private static bool IsGitStatusCommand(string fileName, string arguments)
+    private static bool IsGitDataCommand(string fileName, string arguments)
     {
         if (!string.Equals(fileName, "git", StringComparison.OrdinalIgnoreCase))
             return false;
@@ -595,17 +644,21 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         if (!TryGetGitSubcommand(arguments, out var subcommandAndRest))
             return false;
 
-        return subcommandAndRest.StartsWith("status", StringComparison.Ordinal)
-            && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' ');
+        return (subcommandAndRest.StartsWith("status", StringComparison.Ordinal)
+                && (subcommandAndRest.Length == 6 || subcommandAndRest[6] == ' '))
+            || IsListingForParser(subcommandAndRest);
     }
 
-    private static bool IsGitStatusCommand(string fileName, IReadOnlyList<string> arguments)
+    private static bool IsListingForParser(string subcommandAndRest)
+        => subcommandAndRest.Split(' ') is ["ls-files" or "ls-tree", .. var rest] && rest.Contains("-z");
+
+    private static bool IsGitDataCommand(string fileName, IReadOnlyList<string> arguments)
     {
         if (!string.Equals(fileName, "git", StringComparison.OrdinalIgnoreCase))
             return false;
 
         var subIdx = FindGitSubcommandIndex(arguments);
-        return subIdx >= 0 && string.Equals(arguments[subIdx], "status", StringComparison.Ordinal);
+        return subIdx >= 0 && (arguments[subIdx] == "status" || (arguments[subIdx] is "ls-files" or "ls-tree" && arguments.Contains("-z")));
     }
 
     /// <summary>

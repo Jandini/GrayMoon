@@ -1,6 +1,9 @@
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Hubs;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Worker;
+using GrayMoon.Application.GitChanges;
+using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -48,6 +51,30 @@ public sealed class WorkerBridgeActivityTimeoutTests
 
         Assert.False(response.Success);
         Assert.Contains("no response or output", response.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_silent_command_gives_its_place_to_the_next_comparison()
+    {
+        var hub = new CapturingHub();
+        var clock = new ManualClock();
+        var bridge = CreateBridge(hub, timeoutSeconds: 1, clock);
+        var comparisons = new RevisionComparisonCache();
+        async Task<HistoricalAnswer<List<GitRevisionFileChange>>> SilentAsync(CancellationToken ct) =>
+            new(HistoricalOutcome.Failed, Error: (await bridge.SendCommandAsync(WorkerHubMethods.CompareGitRevisions, new { }, ct)).Error);
+        Task<HistoricalAnswer<IReadOnlyList<GitRevisionFileChange>>> ReadAsync(int repository, Func<CancellationToken, Task<HistoricalAnswer<List<GitRevisionFileChange>>>> read) =>
+            comparisons.GetAsync(new(1), new HistoricalRange(repository, "r", null, "x"), RevisionComparisonCache.TurnsOfOneView(), read, CancellationToken.None);
+
+        // Every place of the App is taken by a read that gets no answer, and another view waits.
+        var silent = Enumerable.Range(0, RevisionComparisonCache.MaxParallelReads).Select(i => ReadAsync(i, SilentAsync)).ToList();
+        await hub.RequestIdAsync();
+        var next = ReadAsync(99, _ => Task.FromResult(new HistoricalAnswer<List<GitRevisionFileChange>>(HistoricalOutcome.Ok, [])));
+        Assert.False(next.IsCompleted);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(HistoricalOutcome.Ok, (await next.WaitAsync(TimeSpan.FromSeconds(20))).Outcome);
+        Assert.All(await Task.WhenAll(silent), a => Assert.Contains("no response or output", a.Error, StringComparison.Ordinal));
     }
 
     private static WorkerBridge CreateBridge(CapturingHub hub, int timeoutSeconds, TimeProvider clock)

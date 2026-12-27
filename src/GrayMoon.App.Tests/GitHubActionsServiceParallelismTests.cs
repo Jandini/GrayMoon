@@ -361,6 +361,7 @@ public sealed class GitHubActionsServiceParallelismTests
                 NullLogger<GitHubRepositoryService>.Instance);
             Service = new GitHubActionsService(
                 connectorRepository,
+                new GitChangesTestDbContext.TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options),
                 RepositoryService,
                 gitHub,
                 _memoryCache,

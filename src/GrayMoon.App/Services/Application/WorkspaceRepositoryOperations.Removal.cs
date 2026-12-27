@@ -102,6 +102,7 @@ public sealed partial class WorkspaceRepositoryOperations
                     stateFreshness?.ForgetContext(id);
                     stateDriftMonitor?.ForgetContext(id);
                     recomputeCoalescer?.Forget($"{workspaceId}:{contextId}");
+                    gitChangesListening?.ForgetContext(contextId);
                 }
 
                 stateFreshness?.ForgetWorkspace(workspaceId);
@@ -334,7 +335,7 @@ public sealed partial class WorkspaceRepositoryOperations
             return;
 
         db.Workspaces.Remove(workspace);
-        await db.SaveChangesAsync();
+        await removedContextApprovals.DeleteWorkspaceAsync(db, workspaceId, () => db.SaveChangesAsync());
     }
 
     /// <summary>

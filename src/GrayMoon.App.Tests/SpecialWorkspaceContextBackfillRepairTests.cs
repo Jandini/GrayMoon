@@ -47,6 +47,43 @@ public class SpecialWorkspaceContextBackfillRepairTests
         }
     }
 
+    /// <summary>Step 16 copies the rows with a model that has the columns of step 39, so those have to be there before it runs.</summary>
+    [Fact]
+    public async Task The_copied_lists_count_as_new_at_their_last_scan_and_one_never_scanned_has_no_version()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"backfill-repair-{Guid.NewGuid():N}.db");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "graymoon-0.1.0.db"), path, overwrite: true);
+        try
+        {
+            await SeedTwoWorkspacesWithGitChangesAsync(path, firstVersion: 700, secondVersion: 0);
+
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={path}").Options;
+            await using var db = new AppDbContext(options);
+            await Migrations.RunAllAsync(db);
+
+            var statuses = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+                .Where(s => s.WorkspaceRepositoryId == FirstWorkspaceId || s.WorkspaceRepositoryId == SecondWorkspaceId)
+                .OrderBy(s => s.WorkspaceRepositoryId)
+                .Select(s => new { s.WorkspaceRepositoryId, s.SnapshotVersion, s.ContentVersion, s.ChangedCount })
+                .ToListAsync();
+            Assert.Equal(
+                [(FirstWorkspaceId, 700L, 700L, 2), (SecondWorkspaceId, 0L, null, 2)],
+                statuses.Select(s => (s.WorkspaceRepositoryId, s.SnapshotVersion, s.ContentVersion, s.ChangedCount)));
+            foreach (var linkId in new[] { FirstWorkspaceId, SecondWorkspaceId })
+            {
+                var entries = await db.WorkspaceGitContextChangeEntries.AsNoTracking()
+                    .Where(e => e.WorkspaceRepositoryId == linkId).OrderBy(e => e.Path).ToListAsync();
+                Assert.Equal(["src/f0.cs", "src/f1.cs", "src/f2.cs"], entries.Select(e => e.Path));
+                Assert.All(entries, e => Assert.Equal((null, null), (e.FileWriteTicks, e.FileLength)));
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            TryDelete(path);
+        }
+    }
+
     [Fact]
     public async Task Running_the_repair_again_does_not_duplicate_anything()
     {
@@ -74,7 +111,7 @@ public class SpecialWorkspaceContextBackfillRepairTests
         }
     }
 
-    private static async Task SeedTwoWorkspacesWithGitChangesAsync(string path)
+    private static async Task SeedTwoWorkspacesWithGitChangesAsync(string path, long firstVersion = 1, long secondVersion = 1)
     {
         await using var connection = new SqliteConnection($"Data Source={path}");
         await connection.OpenAsync();
@@ -91,7 +128,7 @@ public class SpecialWorkspaceContextBackfillRepairTests
             VALUES (9000,'gh',0,'https://api.github.com','ok',1,1)
             """);
 
-        foreach (var (workspaceId, index) in new[] { (FirstWorkspaceId, 0), (SecondWorkspaceId, 1) })
+        foreach (var (workspaceId, index, version) in new[] { (FirstWorkspaceId, 0, firstVersion), (SecondWorkspaceId, 1, secondVersion) })
         {
             var linkId = workspaceId;
             await Execute($"""
@@ -110,7 +147,7 @@ public class SpecialWorkspaceContextBackfillRepairTests
                 INSERT INTO "WorkspaceGitRepositoryStatus"
                     ("WorkspaceRepositoryId","SnapshotVersion","BranchName","IsDetachedHead","IsUnbornBranch","IsMerging","IsRebasing",
                      "IsCherryPicking","StagedCount","ChangedCount","ConflictCount","AgentScannedAt","PersistedAt")
-                VALUES ({linkId},1,'main',0,0,0,0,0,1,2,0,'2026-01-01T00:00:00','2026-01-01T00:00:00')
+                VALUES ({linkId},{version},'main',0,0,0,0,0,1,2,0,'2026-01-01T00:00:00','2026-01-01T00:00:00')
                 """);
             for (var i = 0; i < 3; i++)
             {

@@ -10,7 +10,7 @@ namespace GrayMoon.Worker.Commands;
 /// The parent branch's version at a branch point: whether the commit is on <c>origin/&lt;parent&gt;</c>
 /// (<c>git merge-base --is-ancestor</c>) and what GitVersion reports for the parent at that commit
 /// (<c>/b &lt;parent&gt; /c &lt;sha&gt; /nocache</c>). A version counts only when GitVersion's output names the parent
-/// branch and the commit. Never fetches, never changes the checkout.
+/// branch; <see cref="GitService"/> has compared the commit. Never fetches, never changes the checkout.
 /// A parent branch without <c>refs/remotes/origin/&lt;parent&gt;</c> (never pushed, or never fetched) is an answer of its
 /// own (<see cref="GetGitVersionAtBranchPointResponse.ParentOnRemote"/> false): there is no published parent version,
 /// and neither check runs.
@@ -97,7 +97,7 @@ public sealed class GetGitVersionAtBranchPointCommand(
         if (versionResult.Result is null)
             return Fail(versionResult.Error ?? "GitVersion returned no version.", onRemoteParent);
 
-        var mismatch = GitVersionBranchPoint.DescribeMismatch(versionResult.Result, parentBranch!, commitSha!);
+        var mismatch = GitVersionBranchPoint.DescribeOtherBranch(versionResult.Result, parentBranch!);
         if (mismatch != null)
         {
             logger.LogInformation("Parent version not used for {RepoPath} ({Parent} at {Commit}): {Reason}", repoPath, parentBranch, commitSha, mismatch);

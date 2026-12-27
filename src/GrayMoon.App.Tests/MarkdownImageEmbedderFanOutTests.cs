@@ -32,6 +32,21 @@ public sealed class MarkdownImageEmbedderFanOutTests
         }
     }
 
+    /// <summary>The Worker refuses a picture that a link leads to outside of the repository; the document and its other pictures stay.</summary>
+    [Fact]
+    public async Task A_picture_the_Worker_refuses_leaves_the_others_and_the_document_as_they_are()
+    {
+        var bridge = new FakeWorkerBridge { IsWorkerConnected = true };
+        bridge.Respond("GetFileContents", args => System.Text.Json.JsonSerializer.Serialize(args).Contains("shared/logo.png", StringComparison.Ordinal)
+            ? new WorkerCommandResponse(true, new { errorMessage = "The path leaves the repository through a link." }, null)
+            : new WorkerCommandResponse(true, new { contentBase64 = PngBase64, contentType = "image/png" }, null));
+        var embedder = new MarkdownImageEmbedder(bridge, null!, NullLogger<MarkdownImageEmbedder>.Instance, Options.Create(new WorkspaceOptions()));
+
+        var result = await EmbedAsync(embedder, """<p>Text <img src="shared/logo.png" alt="Logo"> and <img src="own.png"></p>""");
+
+        Assert.Equal($"""<p>Text <img src="shared/logo.png" alt="Logo"> and <img src="data:image/png;base64,{PngBase64}"></p>""", result);
+    }
+
     [Fact]
     public async Task Limit_of_one_loads_sequentially()
     {

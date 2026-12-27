@@ -1,6 +1,6 @@
 # MCP: workspace-level tools
 
-Status: superseded (2026-12-20) by the 11 tools in `docs/architecture/02-system-architecture.md`; the rule below still holds, the tool names are the old ones.
+Status: superseded (2026-12-20) by the 11 tools in `docs/architecture/02-system-architecture.md`; the rule below still holds, except that an agent no longer commits with `git` itself (2026-12-23, `McpServerInstructions.Text`); the tool names are the old ones.
 
 Earlier status: partly built. Built: seven tools are removed (see "Review of the other tools"), and the server instructions and skills state the rule below. `gm_pull_request_create` selects the repositories and, without a title and body, the pinned AI provider writes the text (2026-12-18), so "GrayMoon calls no AI CLI for an MCP client" below no longer holds. Not built: the rest of "Changes needed" 1 to 6 and the other changes proposed in the tool review.
 
@@ -11,7 +11,7 @@ The MCP server is for GrayMoon's batch operations: when GrayMoon can do a job wi
 | The user names | Who does the work |
 |---|---|
 | A workspace, a Feature, "all repositories", "workspace PR" | GrayMoon. One orchestrator call for the whole context. The agent does not pick repositories, order them or loop. |
-| One repository, or a question `git` answers there (status, log, diff, show, blame) | The agent may use `git` in that folder. It may commit there only after the read-only check below. |
+| One repository, or a question `git` answers there (status, log, diff, show, blame) | The agent may use `git` in that folder to read. It never runs `git commit` or `git push` itself. |
 
 The agent writes text (titles, descriptions, commit messages). GrayMoon collects the data for it, selects the repositories, and does the operation. GrayMoon calls no AI CLI for an MCP client.
 
@@ -19,12 +19,7 @@ The agent writes text (titles, descriptions, commit messages). GrayMoon collects
 
 ## Commit in a single repository
 
-The agent may run `git commit` in one repository after asking GrayMoon about it:
-
-1. `gm_workspace_status` with `repositoryIds` returns its state, including `readOnly`.
-2. When it is read only, the agent does not commit and warns the user.
-
-GrayMoon can only report this. It cannot stop a plain `git commit`, so the check is an instruction to the agent (server instructions and skills), not protection. `gm_changes_commit` does enforce it.
+The agent commits through `gm_changes_commit`, in one repository too; it refuses a read only repository. GrayMoon cannot stop a plain `git commit`, so not running one is an instruction to the agent, not protection. Until 2026-12-23 the agent was allowed to run it after checking `readOnly`.
 
 ## Uncommitted changes
 
@@ -115,7 +110,7 @@ Removed: documents (2), stage, unstage, pull request list, repository search and
 
 ## Decided
 
-- A single-repository `git commit` is allowed, never in a read only repository.
+- An agent never runs `git commit` itself, in a single repository either (2026-12-23; before, it was allowed outside read only repositories).
 - Uncommitted changes are reported to the user, nothing more.
 - The tools that are not needed are removed, not switched off.
 

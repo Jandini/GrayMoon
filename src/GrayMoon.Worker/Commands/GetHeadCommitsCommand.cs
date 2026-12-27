@@ -10,7 +10,8 @@ namespace GrayMoon.Worker.Commands;
 /// Batch read of HEAD (commit, branch, checked-out tag) for the requested repository names under a workspace: one
 /// git process per repository, two when it is detached.
 /// When <see cref="GetHeadCommitsRequest.CollisionBranchName"/> is set, also reports existing local/remote-tracking refs with that name
-/// for repositories that are not on a tag.
+/// for repositories that are not on a tag, and for those on a branch whether the repository has an origin and origin has that branch.
+/// The refs come from one listing, and origin is read from the configuration in-process.
 /// </summary>
 public sealed class GetHeadCommitsCommand(IGitRepositoryReader reader, ILogger<GetHeadCommitsCommand> logger)
     : ICommandHandler<GetHeadCommitsRequest, GetHeadCommitsResponse>
@@ -42,6 +43,8 @@ public sealed class GetHeadCommitsCommand(IGitRepositoryReader reader, ILogger<G
         var branches = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var tags = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var collisions = new System.Collections.Concurrent.ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var hasOrigin = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var trackedOnOrigin = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         using var semaphore = new SemaphoreSlim(DefaultMaxConcurrent);
         var totalStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         var slowestMs = 0L;
@@ -76,9 +79,15 @@ public sealed class GetHeadCommitsCommand(IGitRepositoryReader reader, ILogger<G
 
                 if (collisionBranch != null && tag == null)
                 {
-                    var refs = await reader.FindBranchCollisionsAsync(repoPath, collisionBranch, cancellationToken);
-                    if (refs.Count > 0)
-                        collisions[repoName] = refs.ToList();
+                    var refs = await reader.ReadFeatureStartRefsAsync(repoPath, collisionBranch, head.Branch, cancellationToken);
+                    if (refs.Collisions.Count > 0)
+                        collisions[repoName] = refs.Collisions.ToList();
+                    if (head.Branch != null)
+                    {
+                        trackedOnOrigin[repoName] = refs.CurrentBranchTrackedOnOrigin;
+                        hasOrigin[repoName] = refs.CurrentBranchTrackedOnOrigin
+                            || !string.IsNullOrWhiteSpace(await reader.GetRemoteOriginUrlAsync(repoPath, cancellationToken));
+                    }
                     Interlocked.Add(ref collisionMs, ElapsedMs(ref stepStartedAt));
                 }
             }
@@ -110,6 +119,8 @@ public sealed class GetHeadCommitsCommand(IGitRepositoryReader reader, ILogger<G
             Branches = new Dictionary<string, string>(branches, StringComparer.OrdinalIgnoreCase),
             Tags = new Dictionary<string, string>(tags, StringComparer.OrdinalIgnoreCase),
             BranchCollisions = new Dictionary<string, List<string>>(collisions, StringComparer.OrdinalIgnoreCase),
+            HasOrigin = new Dictionary<string, bool>(hasOrigin, StringComparer.OrdinalIgnoreCase),
+            BranchTrackedOnOrigin = new Dictionary<string, bool>(trackedOnOrigin, StringComparer.OrdinalIgnoreCase),
         };
     }
 

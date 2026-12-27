@@ -25,11 +25,13 @@ public static class McpHosting
         services.AddSingleton(new McpApprovalWait());
         services.AddSingleton(new McpCiWait());
         services.AddSingleton<McpCiWaits>();
-        // Per circuit: asks GrayMoon Desktop about the user-level GrayMoon skills (Settings).
-        services.AddScoped<GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();
+        services.AddScoped<GrayMoon.App.Components.AiOperations.ClosedAgentDecisionCards>();
+        // Desktop: one Windows notification per new request that waits for a person (the hub reports the connection).
+        services.AddSingleton<GrayMoon.App.Services.Operations.AgentDecisionDesktopNotifier>();
+        services.AddHostedService(static provider => provider.GetRequiredService<GrayMoon.App.Services.Operations.AgentDecisionDesktopNotifier>());
         services.AddSingleton<McpFailedAttemptLimiter>();
         services.AddScoped<McpWorkspaceAccess>();
         services.AddScoped<McpPathContexts>();
@@ -66,6 +68,8 @@ public static class McpHosting
         services.AddScoped<IMcpTool, ReturnToDefaultTool>();
         services.AddScoped<IMcpTool, FeatureCreateTool>();
         services.AddScoped<IMcpTool, OperationTool>();
+        services.AddScoped<IMcpTool, AuthorizationTool>();
+        services.AddSingleton<McpEffectiveAccess>();
         services.AddSingleton<McpOperations>();
         return services;
     }

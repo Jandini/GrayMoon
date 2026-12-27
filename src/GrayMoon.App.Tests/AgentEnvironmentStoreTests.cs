@@ -364,14 +364,11 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     [Fact]
     public void Only_the_ai_open_in_tools_take_environment_variables()
     {
-        Assert.Equal(AiProviderIds.Cursor, FeatureOpenInTools.Find(FeatureOpenInTools.Cursor)!.AgentScope);
-        Assert.Equal(AiProviderIds.Claude, FeatureOpenInTools.Find(FeatureOpenInTools.ClaudeCli)!.AgentScope);
-        Assert.Equal(AiProviderIds.Codex, FeatureOpenInTools.Find(FeatureOpenInTools.CodexCli)!.AgentScope);
-        Assert.Null(FeatureOpenInTools.Find(FeatureOpenInTools.VsCode)!.AgentScope);
-        Assert.Null(FeatureOpenInTools.Find(FeatureOpenInTools.VisualStudio)!.AgentScope);
-        Assert.Null(FeatureOpenInTools.Find(FeatureOpenInTools.Terminal)!.AgentScope);
-        Assert.Null(FeatureOpenInTools.Find(FeatureOpenInTools.Explorer)!.AgentScope);
-        Assert.All(FeatureOpenInTools.All.Where(t => t.AgentScope is not null), t => Assert.True(AiProviderIds.IsKnown(t.AgentScope)));
+        Assert.All(FeatureOpenInTools.Agents, a => Assert.Equal(a.ProviderId, a.Cli.AgentScope));
+        Assert.All(FeatureOpenInTools.Others, t => Assert.Null(t.AgentScope));
+
+        // Desktop starts Cursor itself; Windows starts the Claude and Codex apps from a link, which carries no variables.
+        Assert.Equal(["cursor"], FeatureOpenInTools.Agents.Where(a => a.App.AgentScope is not null).Select(a => a.App.AgentScope!));
     }
 
     [Fact]

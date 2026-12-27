@@ -158,6 +158,16 @@ internal sealed class ManualClock : TimeProvider
     }
 }
 
+internal static class TestMonitoringPause
+{
+    /// <summary>The real pause. Its audits go to <paramref name="audits"/>; without one they are not looked at.</summary>
+    public static WorkspaceGitChangesMonitoringPause Create(IGitChangesAuditScheduler? audits = null)
+    {
+        audits ??= new RecordingAuditScheduler();
+        return new(() => audits, Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkspaceGitChangesMonitoringPause>.Instance);
+    }
+}
+
 internal sealed class RecordingAuditScheduler : IGitChangesAuditScheduler
 {
     private readonly List<(int WorkspaceId, int ContextId, GitChangesAuditReason Reason)> _requests = [];
@@ -212,6 +222,8 @@ internal sealed class FakeContextCatalog : IServiceScopeFactory
         });
         return this;
     }
+
+    public void Remove(int workspaceId, int contextId) => _contexts[workspaceId].RemoveAll(c => c.ContextId.Value == contextId);
 
     public IServiceScope CreateScope() => new Scope(this);
 

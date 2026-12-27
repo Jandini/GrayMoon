@@ -33,7 +33,11 @@ public sealed class GitChangesLineStatsRefresh(
 {
     private readonly object _gate = new();
     private readonly Dictionary<int, int> _interest = [];
-    private readonly HashSet<int> _workspaceInFlight = [];
+    /// <summary>
+    /// The running Workspace refreshes, with the repository requests that came meanwhile. When a refresh ends, the
+    /// requests of contexts it could not scan are made again; it covered the others.
+    /// </summary>
+    private readonly Dictionary<int, HashSet<RepoKey>> _workspaceInFlight = [];
     private readonly ConcurrentDictionary<RepoKey, CancellationTokenSource> _repoDebounce = new();
 
     public IDisposable Subscribe(int workspaceId)
@@ -55,7 +59,7 @@ public sealed class GitChangesLineStatsRefresh(
 
         lock (_gate)
         {
-            if (!_workspaceInFlight.Add(workspaceId))
+            if (!_workspaceInFlight.TryAdd(workspaceId, []))
             {
                 return;
             }
@@ -72,15 +76,16 @@ public sealed class GitChangesLineStatsRefresh(
             return;
         }
 
+        var key = new RepoKey(workspaceId, repositoryId, contextId?.Value);
         lock (_gate)
         {
-            if (_workspaceInFlight.Contains(workspaceId))
+            if (_workspaceInFlight.TryGetValue(workspaceId, out var requestedMeanwhile))
             {
+                requestedMeanwhile.Add(key);
                 return;
             }
         }
 
-        var key = new RepoKey(workspaceId, repositoryId, contextId?.Value);
         var cts = new CancellationTokenSource();
         SwapDebounce(key, cts);
         _ = RunRepositoryDebouncedAsync(key, cts);
@@ -120,13 +125,21 @@ public sealed class GitChangesLineStatsRefresh(
 
     private async Task RunWorkspaceAsync(int workspaceId)
     {
+        var scanned = new HashSet<int>();
+        var scannedAll = false;
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var contextResolver = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>();
             var contexts = await contextResolver.ListForWorkspaceAsync(workspaceId);
             foreach (var ctx in contexts)
-                await scanner.ScanWorkspaceAsync(workspaceId, ctx.ContextId, CancellationToken.None, includeLineStats: true);
+            {
+                var outcome = await scanner.ScanWorkspaceAsync(workspaceId, ctx.ContextId, CancellationToken.None, includeLineStats: true);
+                if (outcome == GitChangesScanOutcome.Scanned)
+                    scanned.Add(ctx.ContextId.Value);
+            }
+
+            scannedAll = scanned.Count == contexts.Count;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -134,9 +147,17 @@ public sealed class GitChangesLineStatsRefresh(
         }
         finally
         {
+            HashSet<RepoKey>? requestedMeanwhile;
             lock (_gate)
             {
-                _workspaceInFlight.Remove(workspaceId);
+                _workspaceInFlight.Remove(workspaceId, out requestedMeanwhile);
+            }
+
+            foreach (var key in requestedMeanwhile ?? [])
+            {
+                var covered = key.ContextId is { } contextId ? scanned.Contains(contextId) : scannedAll;
+                if (!covered)
+                    RequestRepository(key.WorkspaceId, key.RepositoryId, key.ContextId is { } id ? new WorkspaceFeatureContextId(id) : null);
             }
         }
     }

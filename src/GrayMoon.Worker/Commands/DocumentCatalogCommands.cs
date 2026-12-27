@@ -100,7 +100,7 @@ public sealed class ReadDocumentFileCommand(DocumentCatalogCoordinator coordinat
             return Fail("rootMissing", $"The folder {root} does not exist or is offline.");
 
         // The text check does not see a junction or symlink on the way; this one follows them.
-        if (RepositoryPathContainment.GetEscapeReason(root, fullPath) is { } escape)
+        if (RepositoryPathContainment.GetEscapeReason(root, fullPath, hasOtherRepositories: true) is { } escape)
             return Fail("outsideRoot", escape);
 
         var isDocument = MarkdownFileExtensions.IsMarkdownPath(relativePath);

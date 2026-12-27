@@ -26,12 +26,11 @@ public sealed class WorktreeRemovalReleasesHandlesTests : IDisposable
     [Fact]
     public async Task Remove_releases_watcher_and_kills_worker_started_process_so_the_folder_is_deleted()
     {
-        var access = new RepositoryAccess(NullLogger<RepositoryAccess>.Instance);
-        var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var commandLine = new RepositoryAccessCommandLineService(inner, access);
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var worktrees = new GitWorktreeService(runner, reader, NullLogger<GitWorktreeService>.Instance, access);
+        var services = new WorktreeTestServices();
+        var access = services.Access;
+        var commandLine = services.CommandLine;
+        var reader = services.Reader;
+        var worktrees = services.Worktrees;
 
         var mainPath = Path.Combine(_root, "main");
         GitScenarios.CommittedRepository(mainPath);
@@ -55,8 +54,11 @@ public sealed class WorktreeRemovalReleasesHandlesTests : IDisposable
         await Task.Delay(500);
         Assert.False(sleeper.IsCompleted);
 
+        var fingerprint = await WorkingTreeReview.FingerprintAsync(worktrees, mainPath, worktreePath);
         var sw = Stopwatch.StartNew();
-        var removed = await worktrees.RemoveWorktreeAsync(mainPath, worktreePath, force: true, CancellationToken.None);
+        var removed = await worktrees.RemoveWorktreeAsync(
+            mainPath, worktreePath, force: true, CancellationToken.None,
+            expectedHeadSha: head, expectedWorkingTreeFingerprint: fingerprint);
         sw.Stop();
 
         Assert.True(removed.Success, removed.ErrorMessage);

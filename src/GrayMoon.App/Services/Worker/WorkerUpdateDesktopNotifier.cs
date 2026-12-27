@@ -9,7 +9,8 @@ namespace GrayMoon.App.Services.Worker;
 
 /// <summary>
 /// Pushes Windows desktop notifications for worker lifecycle events that the in-app badge
-/// alone can miss (window unfocused, user on another page). Version mismatch, an in-progress
+/// alone can miss while GrayMoon is in the tray: Desktop shows a notification only then, and
+/// drops it while the window is open, also unfocused or minimized. Version mismatch, an in-progress
 /// self-update disconnect, and a genuine offline are distinct events - the policy decides
 /// which one to send so an upgrade never looks like a surprise failure.
 /// The first mismatch of this process, before any matching Worker has connected, is a dialog

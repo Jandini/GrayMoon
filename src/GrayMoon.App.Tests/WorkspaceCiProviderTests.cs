@@ -269,6 +269,7 @@ public sealed class WorkspaceCiProviderTests
             var connectorRepository = new ConnectorRepository(dbContext, NullLogger<ConnectorRepository>.Instance);
             var gitHubActions = new GitHubActionsService(
                 connectorRepository,
+                new TestDbContextFactory(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options),
                 new GitHubRepositoryService(
                     connectorRepository,
                     new GitHubRepositoryRepository(dbContext, NullLogger<GitHubRepositoryRepository>.Instance),

@@ -93,6 +93,26 @@ public sealed class WorkspacePushStrategyTests
         Assert.Empty(nuget.Requests);
     }
 
+    /// <summary>Who has to say what became of a push needs to know which repositories the Worker confirmed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_parallel_push_names_the_repositories_that_were_pushed(bool isDotNet)
+    {
+        await using var ctx = await CreateContextAsync(new RecordingNuGetHandler());
+        if (isDotNet)
+            await ctx.UseDotNetDependencyProfileAsync();
+        var graph = await SeedDependencyGraphAsync(ctx, matchConnector: false);
+        RespondPushCommands(ctx);
+        ctx.WorkerBridge.Respond("PushRepository", args => new WorkerCommandResponse(true, new { success = Args(args).GetProperty("repositoryId").GetInt32() == graph.ProducerId, errorMessage = "rejected" }, null));
+
+        var result = await PushAsync(ctx, new HashSet<int> { graph.ProducerId, graph.ConsumerId }, synchronizedPush: false, new HashSet<string>());
+
+        Assert.False(result.Success);
+        Assert.Equal([graph.ProducerId], result.PushedRepositoryIds!);
+        Assert.Equal([graph.ConsumerId], result.RepoErrors!.Keys);
+    }
+
     [Fact]
     public async Task DotNet_plan_requires_the_producer_package()
     {

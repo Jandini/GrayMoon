@@ -41,12 +41,14 @@ public sealed partial class WorkspaceRepositoryOperations(
     WorkspaceService workspaceService,
     IGitChangesWorkspaceScanner gitChangesScanner,
     WorkspaceRepositoryDetacher detacher,
+    GrayMoon.App.Services.Operations.RemovedContextApprovals removedContextApprovals,
     ILogger<WorkspaceRepositoryOperations> logger,
     GrayMoon.App.Services.Policy.ReferenceImportGuard? referenceImportGuard = null,
     RepositoryStateFreshness? stateFreshness = null,
     IRepositoryStateDriftMonitor? stateDriftMonitor = null,
     SyncRecomputeCoalescer? recomputeCoalescer = null,
-    WorkspaceLocalSettings? localSettings = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
+    WorkspaceLocalSettings? localSettings = null,
+    WorkspaceGitChangesListening? gitChangesListening = null) : IWorkspaceRepositoryOperations, IWorkspaceImportOperations
 {
     internal const string NonEmptyFolderMessage =
         "This folder already contains files. Choose another Workspace name or move the existing files.";
@@ -906,13 +908,16 @@ public sealed partial class WorkspaceRepositoryOperations(
             .Where(l => l.WorkspaceId == workspaceId)
             .Select(l => new { l.WorkspaceRepositoryId, l.RepositoryId })
             .ToListAsync();
-        await WorkspaceRepositoryLinkCleanup.DeleteDependentsAsync(
-            db,
-            links.Select(l => l.WorkspaceRepositoryId).ToList(),
-            links.Select(l => l.RepositoryId).ToList(),
-            workspaceId);
-        await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).ExecuteDeleteAsync();
-        await db.Workspaces.Where(w => w.WorkspaceId == workspaceId).ExecuteDeleteAsync();
+        await removedContextApprovals.DeleteWorkspaceAsync(db, workspaceId, async () =>
+        {
+            await WorkspaceRepositoryLinkCleanup.DeleteDependentsAsync(
+                db,
+                links.Select(l => l.WorkspaceRepositoryId).ToList(),
+                links.Select(l => l.RepositoryId).ToList(),
+                workspaceId);
+            await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).ExecuteDeleteAsync();
+            await db.Workspaces.Where(w => w.WorkspaceId == workspaceId).ExecuteDeleteAsync();
+        });
     }
 
     /// <summary>The profile was validated by <see cref="RestoreDefinitionEvaluator"/>; unknown values never get here.</summary>

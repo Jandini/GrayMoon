@@ -111,7 +111,7 @@ public static class McpReturnToDefault
     }
 
     public static IReadOnlyList<Entry> Classify(ReturnToDefaultPlan plan, bool deleteRemoteBranches) =>
-        plan.Repositories.Select(r => Classify(r, deleteRemoteBranches, plan.PullRequestRefreshFailed)).ToList();
+        plan.Repositories.Select(r => Classify(r, deleteRemoteBranches, r.PullRequestStateUnknown)).ToList();
 
     public static Entry Classify(ReturnToDefaultRepositoryPlan r, bool deleteRemoteBranches, bool pullRequestRefreshFailed)
     {
@@ -237,7 +237,7 @@ public static class McpReturnToDefault
                 cancellationToken);
             var errors = result.RepoErrors ?? new Dictionary<int, string>();
             var skipped = result.Skipped.ToDictionary(s => s.RepositoryId);
-            var warnings = result.Warnings ?? [];
+            var warnings = result.RepoWarnings ?? new Dictionary<int, string>();
             foreach (var e in entries)
             {
                 var name = e.Repository.RepositoryName;
@@ -250,7 +250,7 @@ public static class McpReturnToDefault
                     targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Failed, result.Error ?? "Return to default failed.")));
                 else
                 {
-                    var warning = warnings.FirstOrDefault(w => w.Contains(name, StringComparison.OrdinalIgnoreCase));
+                    var warning = warnings.GetValueOrDefault(id);
                     var kept = !e.DeleteRemote && e.Repository.HasUpstream ? " The remote branch was kept." : "";
                     targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Succeeded,
                         (warning ?? $"On {e.Repository.DefaultBranch ?? "the default branch"}; branch {e.Repository.CurrentBranch} deleted locally.") + kept)));
@@ -302,7 +302,7 @@ public sealed class ReturnToDefaultTool(
             {
                 var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.Destructive);
                 return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                    McpCapabilityPresets.MissingMessage("Returning repositories that need review", missing), new { missing });
+                    McpCapabilityPresets.MissingMessageOfListedTool("Returning repositories that need review", missing), new { missing });
             }
 
             if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, McpReturnToDefault.Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
@@ -315,7 +315,8 @@ public sealed class ReturnToDefaultTool(
         var deleteRemote = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         var scope = McpReturnToDefault.ScopeOf(context!);
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope), async (op, ct) =>
+        return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope, context,
+            approvalId is null ? McpCapabilities.LocalMutation : McpCapabilities.LocalMutation | McpCapabilities.Destructive, ownApproval: approvalId is not null), async (op, ct) =>
         {
             if (ids.Count == 0)
                 return OperationReportNoChange();

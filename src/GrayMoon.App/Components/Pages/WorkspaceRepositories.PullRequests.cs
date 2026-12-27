@@ -20,29 +20,33 @@ public sealed partial class WorkspaceRepositories
 
     private async Task OpenPullRequestDialogForAllRepositoriesAsync()
     {
-        var links = await GetAllLinksForOperationAsync();
-        await OpenPullRequestDialogCoreAsync(links);
+        var clicked = ShownContext;
+        var links = await GetAllLinksForOperationAsync(clicked);
+        await OpenPullRequestDialogCoreAsync(links, clicked);
     }
 
-    private async Task OpenPullRequestDialogForLevelAsync(int? levelKey) =>
-        await OpenPullRequestDialogForIdsAsync(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task OpenPullRequestDialogForLevelAsync(int? levelKey) => ForLevelAsync(levelKey, OpenPullRequestDialogForIdsAsync);
 
     /// <summary>Header-menu "Create PR" over an explicit repository id set (Workspace / Repositories headers of a flat grid).</summary>
     private async Task OpenPullRequestDialogForIdsAsync(IReadOnlyList<int> repositoryIds)
     {
+        var clicked = ShownContext;
         var ids = repositoryIds.ToHashSet();
-        var links = (await GetAllLinksForOperationAsync()).Where(wr => ids.Contains(wr.RepositoryId)).ToList();
-        await OpenPullRequestDialogCoreAsync(links);
+        var links = (await GetAllLinksForOperationAsync(clicked)).Where(wr => ids.Contains(wr.RepositoryId)).ToList();
+        await OpenPullRequestDialogCoreAsync(links, clicked);
     }
 
     private Task OpenPullRequestDialogForRepositoryAsync(WorkspaceRepositoryLink link)
-        => OpenPullRequestDialogCoreAsync(new[] { link });
+        => OpenPullRequestDialogCoreAsync(new[] { link }, ShownContext);
 
     private Task OpenPullRequestDialogForRepositoriesAsync(IReadOnlyList<WorkspaceRepositoryLink> links)
-        => OpenPullRequestDialogCoreAsync(links);
+        => OpenPullRequestDialogCoreAsync(links, ShownContext);
 
-    private async Task OpenPullRequestDialogCoreAsync(IEnumerable<WorkspaceRepositoryLink> links)
+    private async Task OpenPullRequestDialogCoreAsync(IEnumerable<WorkspaceRepositoryLink> links, ContextView clicked)
     {
+        if (!IsStillShown(clicked))
+            return;
+
         // The same eligibility rule gm_pull_request_create uses (PullRequestEligibility).
         var eligible = new List<(WorkspaceRepositoryLink Link, string Owner, string RepositoryName)>();
         foreach (var wr in links)
@@ -73,7 +77,7 @@ public sealed partial class WorkspaceRepositories
         // The parent branch the PR targets: the Feature's parent, or in the Workspace context the branch baseline
         // (PullRequestBaseResolver, shared with gm_pull_request_create).
         IReadOnlyDictionary<int, string> parentByRepoId = new Dictionary<int, string>();
-        if (_selectedContextId is { } contextId)
+        if (clicked.Id is { } contextId)
         {
             try
             {
@@ -98,6 +102,8 @@ public sealed partial class WorkspaceRepositories
                 CloneUrl: e.Link.Repository!.CloneUrl))
             .ToList();
 
+        if (!IsStillShown(clicked))
+            return;
         _newPrModal = new NewPullRequestModalState
         {
             IsVisible = true,
@@ -114,17 +120,17 @@ public sealed partial class WorkspaceRepositories
     }
 
     /// <summary>
-    /// Refreshes PR state for the given repositories from GitHub, branching on the currently selected context
+    /// Refreshes PR state for the given repositories from GitHub, branching on the given context
     /// (§3.2/item 6): a Feature context writes into its own <see cref="WorkspaceRepositoryContextPullRequest"/>
     /// projection via <see cref="WorkspacePullRequestService.RefreshContextPullRequestsAsync"/>, keyed off that
     /// context's own checked-out branch (from <see cref="IWorkspaceRepositoryLinkListQueryService"/>), instead of
     /// unconditionally calling the legacy special-Workspace overload that reads the shared link's branch.
     /// </summary>
-    private async Task RefreshPullRequestsForContextAsync(IReadOnlyList<int> repositoryIds, bool force, CancellationToken cancellationToken, bool backgroundPoll = false)
+    private async Task RefreshPullRequestsForContextAsync(ContextView context, IReadOnlyList<int> repositoryIds, bool force, CancellationToken cancellationToken, bool backgroundPoll = false)
     {
         if (repositoryIds.Count == 0) return;
 
-        if (!_isFeatureContext || _selectedContextId is not { } contextId)
+        if (!context.IsFeature || context.Id is not { } contextId)
         {
             await WorkspacePageService.WorkspacePullRequestService.RefreshPullRequestsAsync(
                 WorkspaceId, repositoryIds, force: force, cancellationToken: cancellationToken, backgroundPoll: backgroundPoll);
@@ -132,7 +138,7 @@ public sealed partial class WorkspaceRepositories
         }
 
         var wanted = repositoryIds.ToHashSet();
-        var branchByRepositoryId = (await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, _selectedContextId, isSpecialWorkspace: false))
+        var branchByRepositoryId = (await LinkListQueryService.GetAllSnapshotsAsync(WorkspaceId, contextId, isSpecialWorkspace: false))
             .Where(dto => wanted.Contains(dto.RepositoryId))
             .ToDictionary(dto => dto.RepositoryId, dto => dto.BranchName);
 
@@ -245,7 +251,7 @@ public sealed partial class WorkspaceRepositories
         _newPrModal = _newPrModal with { IsVisible = false };
 
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, total == 1 ? "Creating 1 pull request..." : $"Creating {total} pull requests...", async (job, ct) =>
+        StartStructuralJob(total == 1 ? "Creating 1 pull request..." : $"Creating {total} pull requests...", jobContextId, async (job, ct) =>
         {
             // Push and create run inside the same job so the loading overlay stays up continuously
             // across both phases instead of disappearing and reappearing between two separate jobs.
@@ -262,7 +268,7 @@ public sealed partial class WorkspaceRepositories
                         job.ToOperationProgress(),
                         cancellationToken: ct));
 
-                ApplyPushResult(repoIdsToPush, pushResult);
+                ApplyPushResult(jobContextId, repoIdsToPush, pushResult);
 
                 var failedPushRepoIds = pushResult.RepoErrors?.Keys.ToHashSet() ?? new HashSet<int>();
                 if (!pushResult.Success && failedPushRepoIds.Count == 0)
@@ -322,9 +328,9 @@ public sealed partial class WorkspaceRepositories
             SafeInvoke(() =>
             {
                 foreach (var failed in results.Where(r => !r.Success))
-                    SetRepositoryError(failed.RepositoryId, failed.ErrorMessage ?? "Pull request creation failed.");
+                    SetRepositoryError(jobContextId, failed.RepositoryId, failed.ErrorMessage ?? "Pull request creation failed.");
                 foreach (var succeeded in results.Where(r => r.Success))
-                    ClearRepositoryError(succeeded.RepositoryId);
+                    ClearRepositoryError(jobContextId, succeeded.RepositoryId);
 
                 if (successCount > 0)
                     ToastService.Show($"Created {successCount} of {total} pull requests.");

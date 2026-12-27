@@ -1,0 +1,245 @@
+# 09 - Branch Activity
+
+Branch Activity is the map on the Git Changes page: the commits of the checked-out branches of one context, played as changes to repositories, folders and files, with the files that are not committed yet, and a read-only review of a commit. This document covers what runs in the page and the browser.
+
+Elsewhere: the stored histories are in `03-data-model-and-persistence.md` (section 13A); reading them, the reads of the page and the Worker commands are in `04-runtime-communication-and-concurrency.md` (section 9C), the status scans behind the uncommitted files in section 9 and 9A of the same document; the tree of Git Changes is in `07-git-changes-projection-and-tree.md`.
+
+## Page views
+
+The page has three views: Working Changes, Activity (the map) and the review of a commit. `ChangesPageMode` holds which one is shown and every change of it; `WorkspaceGitChanges.Mode.cs` applies it.
+
+- A context opens on the map. The Activity button in the search box switches between the map and Working Changes. Working Changes then stays for that context until the button is pressed again.
+- New edits and new commits never change the view.
+- Nothing is shown until the stored choice of the context is read. A link with `?q=` shows Working Changes for that visit and leaves the stored choice.
+- The map stays mounted while a commit is reviewed. The body of Working Changes is rendered only while it is shown.
+- A dialog that was asked from one view is refused when another view is shown at the time of the answer.
+
+While the map is shown the Activity button has the number of uncommitted files. While Working Changes is shown it has a dot when there are commits that were not seen. Unseen commits are those after the last one seen, per repository; a repository that was never seen counts none.
+
+When there are no changed files, Working Changes says "No changes" and has a button **Commits** below it. It does what the Activity button does, and the focus goes to that button. It is there when a stored history of the shown context has at least one commit on its playback line (`BranchActivityStatus.HasCommits`), seen or not. This is known from the rows that the bridge reads anyway. There is none while a scan runs (Abort has that place) and none when Branch Activity could not be opened. While GrayMoon creates or removes the folders of the Feature it stays, because the Activity button works then too.
+
+Histories that were never read, or were deleted because nobody used them, are read for that button without the map: while the page says "No changes", no stored history has commits and the Worker can read, `BranchActivityBridge.ReadMissingHistories` has them read in the background as for Activity. Each repository is asked for once while the context is open, also after a failure, and only when its last scan found the checkout. The question ends with the context and with the page; a read that is already in the queue is finished and stored for its own context. A failure is logged and only gives no button; Activity says it when it is opened. The page starts no renewal, but a context without any history counts as viewed then, so later events refresh its histories for `WatchedDays`, and the button follows new commits.
+
+Known limit: a history that is not Missing is not asked for again here. One that was read with no commits, and then not looked at for `WatchedDays` (14), is not refreshed by events any more, so new commits bring no button until Activity is opened in that context. The same holds for a read that failed and is no longer watched. It ends earlier only if the history is deleted as unused (`RetentionDays`, at App start): then it is Missing and read again.
+
+## Data flow in the browser
+
+```text
+BranchActivityBridge (per circuit)  ->  BranchActivityView  ->  activity-host.js
+                                                                  reads manifest, paths, chunks, side, pending
+                                                                  model -> layout -> scene -> renderer
+                                                                  camera, playback, stored state
+```
+
+- The bridge tells the page when something of the open context changed. The page tells the host, and the host reads again. The data itself goes from the App to the browser over HTTP, not over the circuit.
+- The host asks for at most 4 pieces at a time. A piece of another generation ends the read and it starts again, at most 5 times. A damaged piece ends the load: the new data is dropped and the map says so; a map that was already shown stays.
+- `activity-model.js`, `activity-layout.js`, `activity-scene.js`, `activity-camera.js`, `activity-playback.js` and `activity-sound.js` touch no page element. `activity-host.js` connects them, the outline and the panel, in one frame loop that draws only when something changed.
+- To .NET the host reports single events only, one at a time, and the shown moment at most every 500 ms.
+- While the whole view is out of sight nothing is drawn and playback does not go on.
+- On a first load the map waits for the histories that are being read, says how many ("Read 128 commits in 3 repositories..."), and opens by itself when each repository has an answer. Any answer counts, for the line and its bar too: read, failed, a merge in progress, no checkout, and not read because the Worker is away or the monitoring is paused. The commits are the `stepCount` of the manifest, which the host reads again after each batch of events. The gray bar is the share of the repositories, because the number of commits is not known before the read. Neither goes back while the page waits. The blue bar for loading and arranging takes its place. While nobody reads, there is a text and no bar. The bridge reports each of them as a change of the history, also when no commit came with it.
+- Two cases have no answer in the row of the history. When the database took neither a history nor its failure, the row still says that it is read; `BranchHistoryHydrator` knows better (`HasUnstoredRead`), and the manifest and the bridge say "Failed" with the reason until the next read. A repository that joins while Activity is shown has no row; the bridge asks for its history at once. When the check of the histories itself fails, the page says so with "Try again", and the waiting map says "Not read yet". "Refresh" then does that check again, not only a read: only a check marks the context as viewed, and a history that nobody viewed for the retention time is deleted after a start of the App. When checks run together, the one that began last counts.
+
+## Layout
+
+- The map has the files that a commit of the branch or an uncommitted change touches, and the folders above them. Also one that is the same again or came and went is there. Nothing shows the other files of a repository.
+- Every repository has a round area of its own. A folder is a bubble around its files; a folder that only holds one other folder has no bubble of its own.
+- Repositories that depend on each other lie near each other, and those that others build on lie toward the middle. Dependencies are drawn as curves with an arrow, for the repositories that are selected or at the shown commit, or all of them ("Show all dependencies"). Those of the selection are gold, those of the shown commit blue and all others gray; a line that is several of these has the first of these colors, and where lines cross, it lies with its head over the others in that order. A line begins and its head ends at the edge of the drawn circles. Where the gap between two circles is shorter than 12 pixels, it begins in the first one, only as far in as it needs to be that long.
+- The layout follows from the data and from what is stored of it, so a reload gives the same picture. A new commit is added into free places and nothing moves within its repository. When an area has to grow, its neighbours make way; one that the person moved stays.
+- What the person drags stays where it was put (at most 2000; the oldest goes first). A file that no commit has keeps its place when it is committed. A repository keeps at most 400 such entries (a file can need up to three); with more, nothing moves while the page is open and the repository is arranged anew after a reload.
+- When a branch was rewritten, its paths keep their places while the page is open. After a reload the repository is arranged anew where it was.
+- A repository without commits has an empty area, which holds its first uncommitted files. The panel lists those repositories, and the ones whose name has no room on the map.
+
+"Reset the layout" arranges everything anew: pins, kept places and the stored view are gone, and the camera fits the map or follows again. The moment stays.
+
+## Playback and Live
+
+The position is a number of commits. The states are Idle, Playing, Paused and Live.
+
+- At the newest commit the state is Live, unless Pause was pressed there. Only Live moves on with new commits; otherwise the control counts the unseen ones.
+- The first visit plays from the start. A visit with reduced motion opens at the newest commit. A stored paused moment opens paused; playback that was left goes on.
+- A commit is shown for 420 to 2200 ms by how much it changes, shorter within a group of commits and for a long history; a quiet time of 10 minutes or more gets up to 900 ms. Speeds are 0.5, 1, 2, 4 and 8.
+- In Live at most 60 new commits are played one by one. The circles of a commit that changes more than 24 files are at its folders, at most 24 of them.
+- With reduced motion new commits are not played: Live and Replay are at the newest commit at once, and there are no circles or rings. Playing from an earlier moment shows each commit for at least 800 ms.
+- When the commit of the position is gone, the position is after the last one before it.
+
+The controls under the map are First, Previous commit, Play, Stop, Next commit, Last, Replay, the speed, the Live switch (an icon, blue while it is on), the scrubber and the text of the position. The subject of the commit is at the right end of that text, unless "New commits appear here" is there. Stop holds the shown commit; in Live it leaves Live. Live, pressed while Live, stays at the shown commit. Switched on, it also switches Follow on (see Live and the camera). Dates are in the time zone of the browser.
+
+## Camera
+
+The camera follows or is free.
+
+- While it follows, it goes to what the shown commit changed and to saved files. A target that is in view and large enough changes nothing; targets that come close together in time, or go back and forth, are framed together.
+- It zooms out, pans and zooms in to a far target, with a limit on its speed. A target that it cannot reach in time is shown from further away.
+- Pan, zoom, fit and a double click that moves the camera end following. A double click on a file that is already in front opens its review instead. "Follow the changes" resumes at the last target, and in Live at what is live. A single click selects and the camera goes on following at the next commit or save.
+
+## Next and Previous file
+
+The two arrow buttons in the page header, or Alt+Down and Alt+Up, walk from file to file.
+
+- The walk goes through the files of the shown commit in the order of the tree (folders before files, then by name), then to the first file of the next commit that has files, or the last file of the one before. Commits without files are left out.
+- After the last file of the newest commit come the uncommitted files, ordered by the time they were last written; those without a time come last, by repository and path. A file that a newer commit has meanwhile is walked at that commit.
+- The walk selects the file; the camera goes to it and follows, and the outline and the list of commits show it.
+- While the walk goes on, neither a save nor a new commit moves the camera or the outline. Playback is paused if it is not at the newest commit. Playing, seeking or a click elsewhere ends the walk, and the saves that came meanwhile are shown then.
+
+At an end of the way the button is marked as unavailable and keeps the focus.
+
+## Uncommitted files
+
+They are shown only in Live: at the newest commit and not stopped. Stop, a seek or a held scrubber hides them, and Live brings them back. New files also get their places only then. The page reads the list of one repository at a time, when its status changed (limits in `04-runtime-communication-and-concurrency.md`, section 9C).
+
+- A changed file has a light dot at the upper right of its mark, apart from it by a gap. The letter of the last commit stays. From a radius of 14 device pixels the dot has its own letter.
+- A file that no commit has gets the next free place of its folder (at most 200 new files per folder; the folder says how many have none). Its ring is dashed when it is added, renamed or copied, and whole when it is only changed.
+- A repository or folder mark that stands for such files has the same dot.
+- A saved file gets one ring around its dot, in the light color of uncommitted files; a commit has two in the color of its kind. It grows by at least 22 pixels in 900 ms and begins when the camera is there. A file rings at most every 2 seconds: a save inside them rings once when they are over. More than 24 files of one repository in one list ring at their folders, at most 24 of them; at most 96 rings run at a time. New data, such as a commit in another repository, keeps the rings that wait: they begin when that commit was shown. Reduced motion shows no ring.
+- A save is a file that is new in the list, or has another kind or write time than in the list before. Staging alone writes nothing and has no ring. A file whose changes were thrown away has one ring where it is or was, and the camera does not go there: it left the list while the checkout stayed at the same commit. The first list of a visit, and the first after a time in which the page did not listen (hidden, Worker away, a failed read), ring nothing and do not move the camera.
+- A commit is shown as two circles that grow with the mark and are never smaller than a size that can be seen. They wait until the camera has arrived.
+- When a file is committed its dot goes and nothing moves. A new file that leaves the list without a commit fades.
+- A following camera goes to the files saved in the last 20 seconds, at most every 4 seconds, after the circles of a commit. It does not come so near that one folder fills more than two fifths of the view. A commit leads: its move counts for the 4 seconds, and saves that came meanwhile are framed together afterwards.
+- A repository with too many files to list gives the places of its new files back; with an unknown status they stay as they were. Both are named at the repository on the map and in the panel, with the number.
+
+## Outline and panel
+
+The panel on the left switches between Details and Outline; the outline between Files and Commits. It has a splitter and a width that is shared with the review.
+
+The outline has everything that the map has, as a list, for the keyboard and a screen reader. Files and commits are one list each, without pages:
+
+- only the rows in view and up to 40 before and after them are in the page (`BranchActivityOutline`); `virtual-scroll.js` says what is in view, and empty places above and below keep the scrollbar as long as the whole list;
+- when rows come or go above, what the person sees stays at its place;
+- a far goal is a number at the list (`data-scroll-to`), so the browser scrolls before it draws the rows of that render, and no empty list is seen.
+
+Folders that show nothing but one other folder are one row, `src/app/parts`. It ends at the first folder with a file or with more than one child, stands for its deepest folder, and is marked when any folder of it is selected. A repository always has its own row. The rows are made of what the list shows, so a search joins folders and a new commit divides them; opening a row opens all its folders, so they are open after that, and a row is open only when all its folders are. The number of files and of uncommitted files is only on a closed folder; repositories always have them. "N not listed" is on an open folder too, because those files have no row. A screen reader hears which one a row is in its folder.
+
+While the camera follows, the outline follows too:
+
+- it shows what the shown commit changed, opens the folders on the way as far as there is room, and closes those that it opened when they are no longer needed;
+- folders that the person opened or closed are left alone, and nothing moves for 3 seconds after the person used the list;
+- saved files are followed after a commit, at most every 4 seconds, and the list of commits scrolls to the shown commit.
+
+A selection made elsewhere is shown in the outline at once, also when the camera does not follow.
+
+With "This commit" the outline is the same list with the files of the shown commit and their folders alone (`ofCommit` in `activity-host.js`). It is about the commits that the map lights: one, or in a fast replay those that are bright together. Counts and letters are what the commit did (of several, the newest), and what is not committed is not in it. All folders are open; what the person closes there is remembered apart from "Branch to here". Another commit is another tree (`outlineCommit` in the report): it begins at its first row, followed or not, and a row stays marked for the keyboard only when that file is in it too. Newer data does not make it another commit. A search looks in these files, and a screen reader hears what it found once for a text, not with every commit. A commit without files says "This commit changed no files.". Before the first commit and in Live it is the list of "Branch to here".
+
+The panel shows the commit, the selection or an overview. A merge lists the commits that it brought in, and they can be reviewed. The panel has no symbols of a file: only the search can find symbols, by name and in the current code, when the person asks for it (`QueryCodeSymbols` in section 9C of `04-runtime-communication-and-concurrency.md`).
+
+## The whole page for the map
+
+The first of the buttons on the map hides the page header, as on the Documents page (`grid-page--expanded` in `app.css` is shared by both). Panel, tools and timeline stay. Escape gives the header back, after what is open over the page and after a search text; `/` gives it back too, because the search box is in the header. A review has its header, and Back returns to the map as it was. It is kept when the person chooses another Feature, and ends when the page is left.
+
+## Search
+
+The search box of the page filters the map. It searches repositories, paths, commits and authors.
+
+- Matches are ringed on the map. The outline shows only the matches and the way to them, and the list of commits only the matching commits. What the person opens or closes while searching is kept apart.
+- Enter and Shift+Enter go to the next and the previous result. With text in the box the first Escape clears it, and clearing puts back the view, selection and position from before the search.
+- At most 100 results are offered.
+
+## Live and the camera
+
+In Live the map shows where work is going on. Switching Live on switches Follow on and frames once all that is live; when nothing is, the camera stays. A hand on the map or Follow off ends that until Live or Follow is pressed, and Live itself stays on. The frame gets wider at once for a new place and narrower only with a save that comes 8 seconds or more after the last new place. A frame wider than the map is the whole map.
+
+Live are:
+
+- the uncommitted files, for as long as they are that. Not those of a repository whose status is unknown. A repository with too many of them is live itself.
+- fresh files, for 60 seconds: saved, thrown away, or in a commit that arrived in Live and is played. Of a commit with more than 24 files all files are bright too, but the thin ring and the name are only those of the repository. What came while the page was hidden, and what was too much to play, is not fresh. They have a thin still ring and their name wherever they are a dot. One timer, at steps of 5 seconds, ends that for all that are due, in one fade; nothing else is drawn for it.
+
+With something live, everything else steps far back: the folders and the repository around a live file to 0.7, other repositories to 0.55, and all other dots, folders, lines and arrows to 0.25, without names. Names of repositories stay readable (a contrast of at least 4.5 to 1). Search matches, what the pointer is on and the selection stay at full strength, and so does a commit that arrives while it is played. A mark that stands for files that are not drawn themselves, of a part of a folder, a folder or a repository, is the live file at that zoom: at full strength, in the full color of its change, and never hidden below a neighbour. The folders on the way stay at 0.7 only where the live file itself is drawn. This does not depend on Follow. It takes 600 ms, and 300 ms when Live is switched off; with reduced motion no time. With nothing live nothing steps back, also not for the newest commit. At an earlier commit, in a replay and while Live is stopped the next section applies.
+
+## Sound
+
+The speaker, the last button on the map, or `M`, lets the map be heard. In a replay there are a quiet bed, one bell for each commit, and a layer that follows the movement of the camera; in Live there is a quieter form of it that comes with the work (below). It is off by default. The theme is a choice of the Settings page, section **Branch Activity**: Glass, Deep, Sparse or Blade, and Blade until the person chooses. Choosing one does not switch the sound on. A map takes the theme when it opens and keeps it; one that is open, for example in another tab, has the new one when it is opened again. The page asks the scripts for the names and the choice and gives them the new one (`soundThemes` and `keepSoundTheme` in `activity-host.js`), and its row says so when the browser does not let it read or keep the choice. Both choices are for the browser (`graymoon.activity.v1.sound` and `.soundTheme`), not for a context. Everything is made in `activity-sound.js` with Web Audio; there are no sound files.
+
+- Only a story that the person starts with Play or Replay is heard, or one that runs when the sound is switched on. One that starts by itself is silent. Next is one bell.
+- The same history gives the same notes: they are counted in the time of the story, not of the frames. At most 6 bells in a second.
+- In Live nothing sounds before the first save or commit. A save is one small note when its ring begins on the map, also when the ring waited for the camera or for its 2 seconds: the host asks the scene for the rings that began (`begun`) and feeds them to the sound with the files (`saves`). A ring that is suppressed gives none, and with reduced motion, where there is no ring, the note comes at once. The pitch belongs to repository and path. A new file is brighter, a deleted one lower, and a file that was thrown away or only staged is silent. The same file again within 30 seconds is softer. More than 4 rings at once are a sweep of 4 notes; there are at most 2 single saves in a second and 20 notes in a minute. A commit has its full voice, at most one in 2 seconds.
+- A map without any commit counts as Live for the ear as for the map (`isLiveState` in `activity-playback.js`). The first commits of its branches, made while the map is open, sound as live commits, also at the first visit, where the playback shows them as a story that starts by itself (`firstCommits` in `activity-host.js`). Commits that came while the view was hidden are not heard this way.
+- The bed of Live comes in with the first of these, at -36 dBFS (5 dB below that of a replay in Blade, 6 dB in the other themes), is lower still after 3 minutes without a break, and gets brighter with the saves of the last minute. While it is there the camera is heard, also when a hand moves it. 45 seconds after the last save or commit everything fades for 8 seconds and the engine sleeps. That is planned with each save on the clock of the audio, so there is no timer and no frame for it. Commits that came while the view was hidden, or were still being read when it was, are silent after the return; when that read fails, all commits of the next one that succeeds are silent too, also a commit that is new by then.
+- While it is off there is no `AudioContext`, and the host makes no call for it in a frame. While it is on, `step()` puts each answer of the playback in a list, and the sound gets it at the end of a command, or in a frame after the next one was asked for. A mistake in the sound is therefore reported and the map goes on.
+- The browser starts sound only after the person did something in the page. With a stored choice there is no engine before the first press or key. When the browser refuses or does not answer, the title of the button says why nothing is heard. An engine that the person asked for with a press while the view was hidden is made when the view is back.
+- After Stop, the end or hiding the page the engine sleeps within 8 seconds; it is closed when the sound is switched off or the map ends.
+
+The values are data: `TUNING` is what all themes have in common, and each theme in `PRESETS` replaces some of them. Its value `mode` names the notes in `MODES`. The theme Blade is in a minor mode, and only there does a larger commit sound as a pad that bends into its note, with a drum at the largest commit and a hum of the flight. No voice of another theme changes its pitch.
+
+## Dimming, letters and colors
+
+With "Branch to here", the default, and outside of Live, while the camera follows, the shown commit is lit: the other files of a repository that has something lit are weaker (0.7) and other repositories weaker again (0.55). These stay at full strength: the lit files, search matches, uncommitted files, what the pointer is on, the selection with everything in it, and the repositories that have a dependency with the selected one.
+
+The button beside Follow on the map switches between "Branch to here" and "This commit"; it is pressed for "This commit". With it the map is as dark as in Live (see Live and the camera), whether the camera follows or not: the files of the shown commit are at full strength, their folders and their repository at 0.7, the circles and names of other repositories at 0.55 and everything else at 0.25, also the one mark that stands for all files of a small repository. A merge has the files that it changed itself; a commit without files has its repository. What a person selects, searches or points at stays at full strength. Commits that begin within 300 ms of each other while they are played are bright together, and the next ones follow at once, so that nothing flickers. These groups are counted from the start of the history and not from the shown commit, so the files of a commit can be bright up to 300 ms before it is the shown one. Before the first commit nothing is dark, and in Live only the rules of Live hold; the choice is kept and holds again after it. Neither the camera nor the playback nor the sound knows of the choice.
+
+Files are a ring with a letter, folders are filled. Letters are those of the Changes tree (A, M, D, R, C, T), with `=` for a file that is the same again and `X` for one that was added and removed; `!` marks a conflict in the dot of an uncommitted file. Added is green, modified and copied amber, deleted red, renamed blue, the others gray. Letters are drawn from a radius of 8 device pixels.
+
+The circle of a selected repository, its name and the arrows of its dependencies are gold. The circle of the shown commit and its arrows are blue, with the same lines; a repository that is both is gold. A circle that would tell that its history is old or could not be read is gold too while it is selected, and the details say it. The gold is the one of modified files; a file has it only at its own dot. With a selected file or folder the dependencies of its repository are gold and the circle of the repository is not; that is on purpose. A selected file or folder has a light ring, which is not lost among the gold dots, and a gold name; the name of its repository stays as it is. That name is always in the picture while the mark is: at the edge, below the buttons, the minimap or the author it moves aside. Names that a search found are blue.
+
+The selected file or folder always has its name while its mark is in the picture, at every zoom, also when the mark stands for many files. That name is placed first: names of repositories and other files make way, and at the edge it is moved inwards. Moving the view then builds the list of what is drawn again in each frame, only as long as the name is at the edge.
+
+## Review of a commit
+
+"Review" (Enter), or a double click on a file, opens the commit in the layout of Git Changes: a tree, a diff and the markdown preview. It is read only: it uses `IHistoricalChangesReadService` and `IUncommittedChangesReadService` only, and no member of them changes a repository (`HistoricalChangesIsolationConventionTests`).
+
+It opens with the choice of the map, "This commit" or "Branch to here". A file that the shown commit did not touch opens with "Branch to here", and one that this commit changed but the branch as a whole did not (added and removed again) with "This commit". "Review" does for a selected file what the double click does; for a file with nothing to review it opens the commit. The choice made in the review is about that review only and never changes the map.
+
+- The top line switches between "This commit" and "Branch to here", says the number of files and has "Back". The second choice is off when the commit was never the state of the Workspace.
+- Warnings say that a commit is no longer on the branch, that a shallow clone lacks the parent, that a repository cannot be read, that a history is incomplete or that merged changes are included.
+- Diagrams of a markdown preview from history are drawn in a frame that can load nothing and are shown as images (`wwwroot/js/diagram-frame.js`).
+- A double click on a file with uncommitted changes in Live opens those changes. What is shown then never changes by itself: a line says that the file changed, was committed or renamed, or has no uncommitted changes any more, with a button to show the new state.
+- Every repository has its row from the start, in the final order, with its state: being read, not read with "Try again", or the number of its files. The repository of the chosen file is read first, then that of the commit; at most two comparisons run at a time in the whole App, and one that does not answer holds up only its own row. While something is missing, the line above says how many repositories were read, and afterwards of how many the files are.
+- Files that come later move nothing that is in view (`HistoricalChangesRows`). The selected file stays at its place, or the first file in view; what comes above it is added together with the scroll position in one render (`data-scroll-shift`, `virtual-scroll.js`), so no empty list is seen. The list scrolls to the chosen file once, and not when the person scrolled, opened a folder or chose a file before that. Without a chosen file it stays at its start until the person does something in it.
+- `virtual-scroll.js` tells the review and the Outline their new height (`data-scroll-size`), so a list that gets higher has rows for all of it. A hidden list (the wide review) has no height and cannot be scrolled: the place and the row it was asked for wait until it is shown, and that row is then looked for where it is by now (`data-scroll-row`).
+- Known limit: two repositories that do not answer at the same time hold back all others, until their time limit ends.
+- "Try again" reads only what is missing. Its button stays while it reads, with `aria-disabled`, and keeps the focus. The list, the selection, the place and the text beside them stay.
+- Escape goes back, also while the keyboard is in the text of the diff. It does nothing while a dialog, a menu or an overlay is open; what the diff has open takes it first (find box, selection, menu, hover, see `07-git-changes-projection-and-tree.md`). In the search box with text the first Escape clears it, and with an empty box it goes back. While the tree is hidden, the first Escape shows it.
+- A file that the search hides stays open and is remembered; Next and Previous go on from its place in the order of all files to the nearest shown file, and it stays open when there is none in that direction. The order of all files is kept and made anew when the files are read again (another comparison, "Refresh"); a search changes only which of them are shown. After "Refresh" both sides of the diff keep their place.
+
+## Keys
+
+With the focus on the map or the page, and no dialog, menu or overlay over it. While a button of the map has the focus, for example after a click on it, only the letters work: Space, Enter and the arrows are for the button. A field that takes keys itself, such as the search box or the slider of the playback, keeps every key (`input`, `select`, `textarea`, `[contenteditable]`).
+
+```text
+arrows       pan              [  ]        previous, next commit
++  -         zoom             Home  End   first, last commit
+0            whole map        f           follow the changes
+Space        play, stop       l           go live
+Enter        review           /           search box
+m            sound
+Escape       cancel a drag    Alt+Down, Alt+Up   next, previous file
+```
+
+## What is kept where
+
+In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`, at most 50 contexts, gone with a reload): the selected file of Working Changes, the text of both searches, and the review that was left (moment, comparison, file, closed folders). Coming back to the page opens that review again.
+
+In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. Two tabs are merged setting by setting. Lists of uncommitted files are not stored.
+
+The other browser keys of the page are listed in `03-data-model-and-persistence.md`.
+
+## Renderer and benchmark
+
+`activity-renderer.js` draws with WebGL 2 and no library, in instanced draw calls. It prepares text over several frames and builds itself again after a lost context. When the map cannot be drawn, the outline and the details go on, with "Try again". A slow machine gets fewer details.
+
+`dev/activity-benchmark` measures the drawing; its `README.md` says how to run it. `node run.mjs --out <folder>` measures the renderer on a generated graph in a visible Edge window. WebGL 2 was chosen over two other techniques measured with it on 2026-12-25: Canvas 2D missed the limits of the large map L, and Cytoscape missed those of both M and L. `node live.mjs --out <folder>` runs the map of the App with all its modules against a server that answers its reads, without .NET, SignalR or the Worker: following and free camera over 10 repositories that change twice a second, and the pointer. It measures the time of pictures, that nothing is drawn after the last change, and the growth of the heap. `ActivityBenchmarkSceneTests` holds the stand-in scene of the benchmark equal to `activity-scene.js`.
+
+Measured on 2026-12-26 (GrayMoon `064eb8b9`, WebGL 2, Edge, 3840x2160 at 29 Hz, Intel UHD):
+
+```text
+map  p95 of a picture            longest frame     heap growth (under 5%)
+M    up to 18.5 ms (limit 25)    35.3 ms           2.8-3.4%
+L    up to 18.9 ms (limit 33)    35.0 ms (lim 100) 1.5-1.6%
+```
+
+While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. WebView2, a 60 Hz screen and VDI were not measured.
+
+While following, memory stayed level in runs of up to 150 cycles. Two lists of the drawing double once when more than 8,192 circles are shown (about 0.46 MB together) and stay at that size.
+
+## Known limits
+
+- The search does not find the commits that a merge brought in.
+- After a `git fetch` in a terminal that moves the parent branch, the map learns of it with the next commit, GrayMoon operation, Refresh or opening of the page.
+- A branch with more than 64 MB of history data is read again by Git for every page of the answer.
+- While playback runs the outline moves at most every 500 ms, so commits that are shown for less are left out, at every speed (a commit in a group is shown for as little as 70 to 230 ms at 1x). Circles last about a second, so those of commits that follow sooner overlap; when several commits come in one frame only the last one has circles.
+- After a reload a rewritten repository is arranged anew. Pinned areas can cover each other; the panel says so.
+- The cards of the message corner can cover a part of the map; the camera does not make room for them.
+- The links of a diagram in a historical preview cannot be clicked and its text cannot be selected, because it is an image. The source view has the text.
+- The browser stores paths, commit ids and times of private repositories per browser profile, not per GrayMoon user. They stay after a Workspace is removed until 30 newer contexts push them out.
+- Two tabs that save at the same moment can lose a change. Ids start again with a new database, so an old state can then apply to another Workspace; what does not fit it is treated as gone.
+- The place in a diff and whether the tree of a review was hidden are not remembered.
+- The Features menu does not close on Escape.
+- In the inline view of a diff, "Refresh" inside a long block of removed lines jumps to the top.

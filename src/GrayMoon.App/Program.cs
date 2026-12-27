@@ -87,11 +87,9 @@ try
             outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj} req={GrayMoonRequestId} op={GrayMoonOperationId}{NewLine}{Exception}"));
 
     // Database (SQLite) for persisted data - stored in db/ for easy container volume mounting.
-    // WAL + busy_timeout so a large workspace's reads/writes do not block other circuits as hard.
+    // WAL, so readers never wait for a writer; writers wait for each other in DatabaseWriteGate.
     var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=db/graymoon.db";
-    connectionString = EnsureConnectionSetting(connectionString, "Cache=", "Cache=Shared");
-    connectionString = EnsureConnectionSetting(connectionString, "Default Timeout=", "Default Timeout=5");
-    connectionString = EnsureConnectionSetting(connectionString, "Foreign Keys=", "Foreign Keys=True");
+    connectionString = AppDatabase.WithDefaults(connectionString);
     builder.Services.AddGrayMoonServices(builder.Configuration, connectionString);
     builder.Services.AddGrayMoonMcpCore();
     if (isDesktopMode)
@@ -159,16 +157,10 @@ try
         await services.GetRequiredService<GrayMoon.App.Services.Operations.OperationHoldStore>().LoadAsync();
     }
 
-    static string? GetDatabasePath(string connectionString) => DatabasePathResolver.GetDatabasePath(connectionString);
+    // The startup block above writes on plain connections (migrations, their backup). Nothing after it may.
+    app.Services.GetRequiredService<DatabaseWriteGate>().RefuseWritesOutsideLease();
 
-    static string EnsureConnectionSetting(string connectionString, string keyPrefix, string assignment)
-    {
-        if (connectionString.Contains(keyPrefix, StringComparison.OrdinalIgnoreCase))
-            return connectionString;
-        if (!connectionString.EndsWith(';'))
-            connectionString += ';';
-        return connectionString + assignment + ';';
-    }
+    static string? GetDatabasePath(string connectionString) => DatabasePathResolver.GetDatabasePath(connectionString);
 
     // Configure the HTTP request pipeline.
     if (!app.Environment.IsDevelopment())

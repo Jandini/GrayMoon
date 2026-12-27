@@ -33,7 +33,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Branch_delete_failure_without_force_is_reported_as_kept_not_only_logged()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -66,7 +66,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Residue_reported_by_Worker_appears_in_the_report()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -101,7 +101,7 @@ public sealed class RemoveFeatureReportTests
         // 09 SB-2: the worktree was switched to "side" instead of its Feature branch. Remove still
         // deletes the Feature branch (same as before); the report must say "side" was kept, not just
         // "removed", so the owner is not left believing the worktree's actual branch was deleted too.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
@@ -140,7 +140,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task One_of_three_repos_failing_leaves_the_other_two_Removed_and_the_Feature_NeedsRepair()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithThreeReposAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -180,7 +180,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Second_Remove_skips_an_already_Removed_row_and_issues_zero_Worker_calls_for_it()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
 
         string removedWorktreePath;
@@ -231,7 +231,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Workspace_monitoring_is_not_paused_while_a_Feature_is_removed()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         var specialContextId = await ctx.GetSpecialContextIdAsync();
 
@@ -248,7 +248,7 @@ public sealed class RemoveFeatureReportTests
             new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowForceDeleteLocalBranches = true });
 
         Assert.True(result.Success, result.Error);
-        // The pause is released once Remove finishes; the special Workspace context is never paused.
+        // The pause is released once Remove finishes; Remove never pauses the special Workspace context.
         Assert.False(pause.IsPaused(featureContextId.Value));
         Assert.False(pause.IsPaused(specialContextId.Value));
     }
@@ -258,7 +258,7 @@ public sealed class RemoveFeatureReportTests
     {
         // D5: a locked worktree (git worktree lock) is explained in the plan rather than only
         // surfacing as a raw Git error from a later remove attempt.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
@@ -293,7 +293,7 @@ public sealed class RemoveFeatureReportTests
     {
         // D5: an old Worker's response shape has no isLocked/lockReason fields at all; this must
         // deserialize to "not locked" rather than throwing or being treated as locked.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -313,7 +313,7 @@ public sealed class RemoveFeatureReportTests
     {
         // D5: the App never unlocks a worktree itself (it never touches the developer's disk); it
         // only forwards the user's consent to the Worker, which runs git worktree unlock.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
@@ -353,7 +353,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Failed_remove_restarts_the_Feature_context_monitoring()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
@@ -374,6 +374,45 @@ public sealed class RemoveFeatureReportTests
         Assert.False(result.Success);
         // Even though Remove failed, the pause (held in a `using`) is released so the sweep resumes.
         Assert.False(pause.IsPaused(featureContextId.Value));
+        Assert.Equal(
+            [(ctx.WorkspaceId, featureContextId.Value, GitChangesAuditReason.PauseEnded)],
+            ctx.Resolve<RecordingAuditScheduler>().Requests);
+    }
+
+    /// <summary>
+    /// The end of the pause asks for the audit, so the pause has to last until the Feature's rows are gone: an audit
+    /// in between read a context that was being deleted and logged a warning.
+    /// </summary>
+    [Fact]
+    public async Task Successful_remove_asks_for_the_audit_only_after_the_context_is_gone()
+    {
+        var contextExistedAtRequest = new List<bool>();
+        SyncStateTestContext? started = null;
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync(services =>
+            services.AddSingleton<IGitChangesAuditScheduler>(new CallbackAuditScheduler(contextId =>
+            {
+                using var scope = started!.CreateScope();
+                contextExistedAtRequest.Add(scope.ServiceProvider.GetRequiredService<AppDbContext>()
+                    .WorkspaceFeatureContexts.Any(c => c.WorkspaceFeatureContextId == contextId));
+            })));
+        started = ctx;
+        var featureContextId = await SeedRemovableFeatureAsync(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
+        ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
+        ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RemoveFeatureAsync(
+            featureContextId,
+            new RemoveFeatureOptions { AllowDiscardUncommitted = true, AllowForceDeleteLocalBranches = true });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal([false], contextExistedAtRequest);
+    }
+
+    private sealed class CallbackAuditScheduler(Action<int> onRequest) : IGitChangesAuditScheduler
+    {
+        public void Request(int workspaceId, WorkspaceFeatureContextId contextId, GitChangesAuditReason reason) => onRequest(contextId.Value);
     }
 
     // ---- Leftover folders: marked pending deletion, cleaned up later -----------------------------
@@ -391,7 +430,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Leftover_files_mark_the_Feature_folder_pending_deletion_and_the_remove_succeeds()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await SetManagedStorageRootAsync(ctx);
 
@@ -424,7 +463,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Leftover_files_the_Worker_could_delete_after_all_leave_no_pending_folder()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await SetManagedStorageRootAsync(ctx);
 
@@ -446,7 +485,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task A_Worker_problem_during_folder_cleanup_never_fails_the_remove()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await SetManagedStorageRootAsync(ctx);
 
@@ -471,7 +510,7 @@ public sealed class RemoveFeatureReportTests
         // No Workspace repository row and no leftovers reported by any worktree: the Feature folder can still hold
         // files outside every worktree (codegraph.json, .codegraph). Without the cleanup the folder stayed and the
         // next Create of the same name failed with FeatureFolderExists.
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await SetManagedStorageRootAsync(ctx);
 
@@ -502,7 +541,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Failed_remove_keeps_the_Feature_and_never_touches_its_folder()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
         await SetManagedStorageRootAsync(ctx);
 
@@ -529,7 +568,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Create_with_the_name_of_a_folder_still_pending_deletion_fails_with_a_clear_message()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond(WorkerHubMethods.CleanupFeatureFolder, new { outcome = "PendingDeletion", remainingFileCount = 3 });
 
         await using var scope = ctx.CreateScope();
@@ -547,7 +586,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Create_with_the_name_of_a_folder_that_already_exists_is_refused_before_anything_is_written()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         ctx.WorkerBridge.Respond(WorkerHubMethods.CleanupFeatureFolder, new { outcome = "Present" });
 
         await using var scope = ctx.CreateScope();
@@ -588,7 +627,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Repository_that_became_dirty_after_the_analysis_is_skipped_and_never_force_removed()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
 
         int webWrId;
@@ -616,6 +655,8 @@ public sealed class RemoveFeatureReportTests
                     WorktreeExists = true,
                     LiveStatusEstablished = true,
                     HasUncommittedChanges = true,
+                    WorkingTreeFingerprint = "what-was-shown",
+                    HeadCommit = "abc123",
                     FeatureBranchName = "feat-refresh",
                     CheckedOutBranch = "feat-refresh",
                     FeatureBranchAheadOfDefault = 0,
@@ -661,6 +702,7 @@ public sealed class RemoveFeatureReportTests
         Assert.Equal(2, removes.Count);
         var forced = Assert.Single(removes, c => GetArg(c.Args, "force") is true);
         Assert.EndsWith("graymoon-api", GetWorktreePath(forced.Args), StringComparison.Ordinal);
+        Assert.Equal("what-was-shown", GetArg(forced.Args, "expectedWorkingTreeFingerprint"));
         // The removal asks for no inspection of its own: that was about ten git processes per repository.
         Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.InspectWorktree);
 
@@ -686,7 +728,7 @@ public sealed class RemoveFeatureReportTests
     [Fact]
     public async Task Repository_shown_clean_in_the_analysis_is_removed_without_force_even_when_discard_was_authorized()
     {
-        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
         var featureContextId = await SeedRemovableFeatureAsync(ctx);
 
         ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());

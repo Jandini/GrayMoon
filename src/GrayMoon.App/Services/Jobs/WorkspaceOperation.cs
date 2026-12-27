@@ -15,6 +15,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TimeProvider _time;
+    private readonly ILogger _logger;
     private readonly List<OperationTargetResult> _targets = [];
     private string _displayMessage;
     private OperationProgress? _progress;
@@ -90,7 +91,8 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
         string overlayKey,
         string displayMessage,
         WorkspaceFeatureContextId? contextId,
-        TimeProvider time)
+        TimeProvider time,
+        ILogger logger)
     {
         Descriptor = descriptor;
         Actor = actor;
@@ -101,6 +103,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
         ContextId = contextId;
         IsStructural = contextId is null;
         _time = time;
+        _logger = logger;
         StartedAt = time.GetUtcNow();
     }
 
@@ -245,6 +248,12 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
 
     internal string? ArgumentsFingerprint { get; set; }
 
+    /// <summary>The context an MCP operation works for, set at admission; also known when it locks the whole Workspace.</summary>
+    internal int? WorkContextId { get; set; }
+
+    /// <summary>The work authorization an MCP operation was admitted by, set at admission; journaled with the operation.</summary>
+    internal string? WorkAuthorizationId { get; set; }
+
     /// <summary>
     /// True when a Worker command of this operation was sent and its reply never came (connection lost, timeout, or a
     /// cancel after the send). A failure is then Unknown: the command may have run.
@@ -297,7 +306,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
 
     /// <summary>
     /// Settle step three, after the lock was released: the operation is Settled (or RecoveryRequired when its outcome
-    /// is Unknown) and its waiters wake.
+    /// is Unknown) and its waiters wake, whatever the listeners do: a Feature removal waits for this.
     /// </summary>
     internal void PublishSettled()
     {
@@ -307,8 +316,14 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
             _settledAt = _time.GetUtcNow();
         }
 
-        RaiseChanged();
-        _completed.TrySetResult();
+        try
+        {
+            RaiseChanged();
+        }
+        finally
+        {
+            _completed.TrySetResult();
+        }
     }
 
     public OperationSnapshot ToSnapshot()
@@ -337,7 +352,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     private void RaiseChanged()
     {
         Interlocked.Increment(ref _sequence);
-        Changed?.Invoke();
+        Listeners.Tell(Changed, listener => listener(), _logger);
     }
 
     internal void Dispose()

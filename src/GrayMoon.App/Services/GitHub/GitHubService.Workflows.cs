@@ -154,10 +154,7 @@ public sealed partial class GitHubService
         if (string.IsNullOrWhiteSpace(branch))
             throw new ArgumentException("Branch is required.", nameof(branch));
 
-        var recentTask = GetETaggedAsync<GitHubWorkflowRunsResponse>(
-            connector,
-            $"repos/{owner}/{repo}/actions/runs?per_page={RecentRunsPerPage}",
-            cancellationToken);
+        var recentTask = GetRecentRunsAsync(connector, owner, repo, cancellationToken);
 
         var encodedBranch = Uri.EscapeDataString(branch);
         var filteredTask = GetETaggedAsync<GitHubWorkflowRunsResponse>(
@@ -197,6 +194,12 @@ public sealed partial class GitHubService
         var timing = await response.Content.ReadFromJsonAsync<GitHubWorkflowRunTimingDto>(_jsonOptions, cancellationToken);
         return timing?.RunDurationMs is long milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : null;
     }
+
+    /// <summary>The repository's newest runs, of every branch and commit. One URL, so every reader shares its ETag entry.</summary>
+    private Task<GitHubWorkflowRunsResponse?> GetRecentRunsAsync(
+        Connector connector, string owner, string repo, CancellationToken cancellationToken, bool skipRateLimitRetry = false) =>
+        GetETaggedAsync<GitHubWorkflowRunsResponse>(
+            connector, $"repos/{owner}/{repo}/actions/runs?per_page={RecentRunsPerPage}", cancellationToken, skipRateLimitRetry);
 
     private const int RecentRunsPerPage = 100;
     private const int BranchRunsPerPage = 100;

@@ -33,6 +33,9 @@ public sealed class AppSettingRepository(AppDbContext db)
     /// <summary>True once some Worker has presented the correct Worker secret (F2); from then on a Worker without a secret is rejected.</summary>
     public const string WorkerSecretSeenKey = "Security:WorkerSecretSeen";
 
+    /// <summary>When true, the Open-in button of this agent opens its Windows app instead of the command line.</summary>
+    public static string OpenAgentInAppKey(string providerId) => $"OpenIn.WindowsApp.{providerId}";
+
     public async Task<string?> GetValueAsync(string key)
     {
         var setting = await db.Settings.FirstOrDefaultAsync(s => s.Key == key);

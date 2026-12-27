@@ -87,8 +87,8 @@ public sealed class SyncRepositoryCommand(
         var clonedNow = false;
         if (!IsWorkspaceRoot(repoPath, workspacePath) && !WorkerRepositoryPaths.HasGitMetadata(repoPath))
         {
-            // A folder that is already there is not clone residue. An empty one still goes through fetch so a
-            // plain folder inside the Workspace repository is not reported as the Workspace's own checkout.
+            // A folder that is already there is not clone residue. An empty one still goes through fetch, which fails
+            // there with git's own message (RepositoryBoundary), so it is not reported as a checkout.
             // Anything else is left untouched: this command did not create it.
             if (Directory.Exists(repoPath))
             {
@@ -485,7 +485,7 @@ public sealed class SyncRepositoryCommand(
     /// base file first (worktree-private GrayMoon state that hooks and later commands read back), then takes the
     /// in-process snapshot. When the snapshot cannot read the repository the git CLI reads answer instead - the
     /// one sanctioned fallback, logged as a warning and reported in the timing line. A folder without its own
-    /// <c>.git</c> is not read at all: git would walk up and answer for an enclosing repository.
+    /// <c>.git</c> is not read at all: there is nothing to read, and git would only fail.
     /// </summary>
     private async Task<SyncRefs> ReadRefsAsync(string repoPath, string? divergenceBaseBranch, bool readCurrentBranch, CancellationToken ct)
     {
@@ -501,43 +501,39 @@ public sealed class SyncRepositoryCommand(
         await git.SetDivergenceBaseBranchAsync(repoPath, divergenceBaseBranch, ct);
         Lap("divergenceBase");
 
-        // libgit2 does not honour GIT_DIR; git does, so a Worker started with it keeps the CLI reads.
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GIT_DIR")))
+        if (!Directory.Exists(Path.Combine(repoPath, ".git")) && !File.Exists(Path.Combine(repoPath, ".git")))
         {
-            if (!Directory.Exists(Path.Combine(repoPath, ".git")) && !File.Exists(Path.Combine(repoPath, ".git")))
-            {
-                logger?.LogWarning("{RepoPath} has no .git of its own; refs left unread rather than taken from an enclosing repository", repoPath);
-                return new SyncRefs(
-                    null, true, null, [], null, null, null, null, null, false, null, null,
-                    RefsSource.None, ElapsedMs(laneStart), string.Join(", ", steps));
-            }
+            logger?.LogWarning("{RepoPath} has no .git of its own; refs left unread rather than taken from an enclosing repository", repoPath);
+            return new SyncRefs(
+                null, true, null, [], null, null, null, null, null, false, null, null,
+                RefsSource.None, ElapsedMs(laneStart), string.Join(", ", steps));
+        }
 
-            try
-            {
-                var snapshot = await ReadSnapshotAsync(repoPath, divergenceBaseBranch, ct);
-                Lap($"snapshot(graph={snapshot.GraphCalculations})");
-                return new SyncRefs(
-                    snapshot.CurrentBranch,
-                    true,
-                    snapshot.CheckedOutTag,
-                    snapshot.Refs.Tags,
-                    snapshot.Refs.LocalBranches,
-                    snapshot.Refs.RemoteBranches,
-                    snapshot.Refs.DefaultOriginRef,
-                    snapshot.DefaultBehind,
-                    snapshot.DefaultAhead,
-                    !snapshot.Refs.OriginHeadResolved,
-                    snapshot.CurrentBranch,
-                    snapshot.CurrentBranchCounts,
-                    RefsSource.Snapshot,
-                    ElapsedMs(laneStart),
-                    string.Join(", ", steps));
-            }
-            catch (LocalGitReadException ex)
-            {
-                Lap("snapshot(failed)");
-                logger?.LogWarning(ex, "Local snapshot failed for {RepoPath}; falling back to git CLI reads", repoPath);
-            }
+        try
+        {
+            var snapshot = await ReadSnapshotAsync(repoPath, divergenceBaseBranch, ct);
+            Lap($"snapshot(graph={snapshot.GraphCalculations})");
+            return new SyncRefs(
+                snapshot.CurrentBranch,
+                true,
+                snapshot.CheckedOutTag,
+                snapshot.Refs.Tags,
+                snapshot.Refs.LocalBranches,
+                snapshot.Refs.RemoteBranches,
+                snapshot.Refs.DefaultOriginRef,
+                snapshot.DefaultBehind,
+                snapshot.DefaultAhead,
+                !snapshot.Refs.OriginHeadResolved,
+                snapshot.CurrentBranch,
+                snapshot.CurrentBranchCounts,
+                RefsSource.Snapshot,
+                ElapsedMs(laneStart),
+                string.Join(", ", steps));
+        }
+        catch (LocalGitReadException ex)
+        {
+            Lap("snapshot(failed)");
+            logger?.LogWarning(ex, "Local snapshot failed for {RepoPath}; falling back to git CLI reads", repoPath);
         }
 
         return await ReadRefsWithGitCliAsync(repoPath, divergenceBaseBranch, readCurrentBranch, laneStart, steps, ct);

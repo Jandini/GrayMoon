@@ -201,11 +201,12 @@ public sealed class MergeSteps(
         if (!(await capabilities.GetAsync(workspaceId, cancellationToken)).UsesGitHubActions)
             return new MergeChecks(MergeChecksState.NotGated, "the Workspace does not use GitHub Actions");
 
-        var review = await pullRequests.GetMergeReviewDetailsAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
+        var review = await pullRequests.GetMergeReviewAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
         if (review is null)
             return null;
         var c = review.Checks;
-        var counts = $"{c.Passed} passed, {c.Failed} failed, {c.Pending} running";
+        var counts = $"{c.Passed} passed, {c.Failed} failed, {c.Pending} running"
+            + string.Concat(c.WaitingRuns.Select(r => $"; workflow run {r.Name} is not finished: {r.Url}"));
         switch (c.State)
         {
             case ChecksState.Failed:
@@ -214,6 +215,8 @@ public sealed class MergeSteps(
                 return new MergeChecks(MergeChecksState.Pending, counts, c.Passed, c.Failed, c.Pending);
             case ChecksState.Passed:
                 return new MergeChecks(MergeChecksState.Passed, counts, c.Passed, c.Failed, c.Pending);
+            case ChecksState.Unknown:
+                return null;
         }
 
         // No check run on the commit: either its CI has not started yet, or the branch has no CI at all.

@@ -217,9 +217,10 @@ public sealed partial class WorkspaceActions
 
     private void EnsureAutoPollRunning()
     {
-        if (_autoPollRunning) return;
-        _autoPollRunning = true;
-        _ = AutoPollLoopAsync(_cts.Token);
+        // The loop of a context that was left can still wait for its last answer. It is not the one for these rows.
+        if (_autoPollOf == _cts) return;
+        _autoPollOf = _cts;
+        _ = AutoPollLoopAsync(_cts, _cts.Token);
     }
 
     /// <summary>
@@ -233,17 +234,18 @@ public sealed partial class WorkspaceActions
     /// refresh) happens to trigger a fresh <see cref="EnsureAutoPollRunning"/> call. Only cancellation (page
     /// disposed / RefreshAllAsync superseding this loop) is allowed to actually end the loop.
     /// </summary>
-    private async Task AutoPollLoopAsync(CancellationToken cancellationToken)
+    private async Task AutoPollLoopAsync(CancellationTokenSource of, CancellationToken cancellationToken)
     {
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
                 var delayMs = WorkspaceActionsPollSchedule.DelayMs(ActivityStateService.State, GetRunningRows().Count);
-                _autoPollWakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                _autoPollWakeCts = wake;
                 try
                 {
-                    await Task.Delay(delayMs, _autoPollWakeCts.Token);
+                    await Task.Delay(delayMs, wake.Token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -252,8 +254,8 @@ public sealed partial class WorkspaceActions
                 }
                 finally
                 {
-                    _autoPollWakeCts.Dispose();
-                    _autoPollWakeCts = null;
+                    if (_autoPollWakeCts == wake)
+                        _autoPollWakeCts = null;
                 }
 
                 if (cancellationToken.IsCancellationRequested) break;
@@ -286,7 +288,8 @@ public sealed partial class WorkspaceActions
         catch (OperationCanceledException) { /* page disposed */ }
         finally
         {
-            _autoPollRunning = false;
+            if (_autoPollOf == of)
+                _autoPollOf = null;
         }
     }
 
@@ -307,7 +310,7 @@ public sealed partial class WorkspaceActions
             var ciProvider = scope.ServiceProvider.GetRequiredService<IWorkspaceCiProviderResolver>().Get(_ciProvider.Kind);
 
             var list = await ciProvider.RefreshStatusesAsync(
-                FeatureContextIdForCi,
+                row.FeatureContextId,
                 row.Link.WorkspaceRepositoryId,
                 row.Repo,
                 row.CiBranchName!,

@@ -1,0 +1,56 @@
+@* Says why Git status does not change while GrayMoon creates or removes the folders of the shown Feature. The pages with
+   Git status (Changes, Documents) place it above their content; it is empty for a context that is not paused. *@
+@using GrayMoon.Application.Features
+@implements IDisposable
+@inject IWorkspaceGitChangesMonitoringPause MonitoringPause
+
+@if (IsShownFor(MonitoringPause, ContextId, IsSpecialWorkspace))
+{
+    <div class="gm-strips">
+        <Callout Severity="MessageSeverity.Info" Strip="true" Title="@NoteText" />
+    </div>
+}
+
+@code {
+    internal const string NoteText = "GrayMoon is creating or removing these folders; status appears when it is done";
+
+    /// <summary>The context the page shows; null while it is not resolved.</summary>
+    [Parameter] public WorkspaceFeatureContextId? ContextId { get; set; }
+
+    [Parameter] public bool IsSpecialWorkspace { get; set; }
+
+    /// <summary>The note appeared or went away, for a page that says something else meanwhile. Raised on the renderer's thread.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private bool _disposed;
+
+    /// <summary>
+    /// Whether the note belongs to this context now. Never for the Workspace context: it is paused only for the moment
+    /// in which repositories are detached, and its folders stay.
+    /// </summary>
+    internal static bool IsShownFor(IWorkspaceGitChangesMonitoringPause pause, WorkspaceFeatureContextId? contextId, bool isSpecialWorkspace) =>
+        !isSpecialWorkspace && contextId is { } shown && pause.IsPaused(shown.Value);
+
+    protected override void OnInitialized() => MonitoringPause.Changed += OnPauseChanged;
+
+    private void OnPauseChanged(int contextId)
+    {
+        if (_disposed || IsSpecialWorkspace || ContextId?.Value != contextId)
+            return;
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+                return;
+
+            StateHasChanged();
+            await OnChanged.InvokeAsync();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        MonitoringPause.Changed -= OnPauseChanged;
+    }
+}

@@ -64,9 +64,13 @@ public static class GrayMoonServiceRegistration
         // AddDbContext + AddDbContextFactory together fails on EF Core 10 (scoped
         // IDbContextOptionsConfiguration resolved from the root provider). Register the
         // factory only, then supply scoped AppDbContext instances from it.
-        // busy_timeout and foreign_keys are per connection; the interceptor sets them on every open.
-        services.AddDbContextFactory<AppDbContext>(options =>
-            options.UseSqlite(connectionString).AddInterceptors(SqliteConnectionPragmasInterceptor.Instance));
+        // Every context waits for the same write lease, one per container (DatabaseWriteGate).
+        services.AddSingleton(sp => new DatabaseWriteGate(
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<DatabaseWriteGate>>(),
+            () => OperationAmbient.Current is { } operation ? $"operation {operation.OperationKind} ({operation.Id})" : null));
+        services.AddDbContextFactory<AppDbContext>((sp, options) =>
+            options.UseAppDatabase(connectionString, sp.GetRequiredService<DatabaseWriteGate>()));
         services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
         services.AddScoped<ConnectorRepository>();
         services.AddScoped<GitHubRepositoryRepository>();
@@ -132,6 +136,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspaceNativeLaunchService, WorkspaceNativeLaunchService>();
         services.AddHttpContextAccessor();
         services.AddScoped<WorkspaceOpenInRecentTools>();
+        services.AddScoped<AgentOpenInPreferences>();
         services.AddScoped<IWorkspaceBranchOccupancyService, WorkspaceBranchOccupancyService>();
         services.AddScoped<IFeatureBranchGuard, FeatureBranchGuard>();
         services.AddScoped<WorkspaceGitService>();
@@ -240,6 +245,10 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<GrayMoon.App.Services.Operations.OperationApprovalStore>();
         // Step E: the merge workflow, its steps over the existing services, and its authorizations.
         services.AddSingleton<GrayMoon.App.Services.Operations.MergeAuthorizationStore>();
+        // What a person lets one client commit and push in one Feature, for a time.
+        services.AddSingleton<GrayMoon.App.Services.Operations.WorkAuthorizationStore>();
+        // Ends what was asked or approved in a Feature or Workspace together with the deletion of its rows.
+        services.AddSingleton<GrayMoon.App.Services.Operations.RemovedContextApprovals>();
         services.AddScoped<GrayMoon.App.Services.Merging.IMergeSteps, GrayMoon.App.Services.Merging.MergeSteps>();
         services.AddScoped<GrayMoon.Application.Merging.IWorkspaceMergeOperations, GrayMoon.App.Services.Merging.WorkspaceMergeOperations>();
         services.AddSingleton<OperationCoordinator>();
@@ -276,7 +285,11 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<WorkspacePullRequestDraftMemory>();
         services.AddSingleton<WorkspacePullRequestTextGeneration>();
         services.AddSingleton<IWorkspaceGitChangesActivityTracker, WorkspaceGitChangesActivityTracker>();
-        services.AddSingleton<IWorkspaceGitChangesMonitoringPause, WorkspaceGitChangesMonitoringPause>();
+        // The audit scheduler needs the pause and the pause asks the scheduler for an audit, so it gets it when a pause begins.
+        services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
+            sp.GetRequiredService<IGitChangesAuditScheduler>,
+            sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
+        services.AddSingleton<WorkspaceGitChangesListening>();
         services.AddSingleton<IGitChangesWorkspaceScanner, GitChangesWorkspaceScanner>();
         services.AddSingleton<IGitChangesLineStatsRefresh, GitChangesLineStatsRefresh>();
         services.AddScoped<IWorkspaceGitChangesActivation, WorkspaceGitChangesActivation>();
@@ -309,6 +322,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<IGitChangesAuditScheduler>(sp => sp.GetRequiredService<GitChangesAuditScheduler>());
         services.AddHostedService(sp => sp.GetRequiredService<GitChangesAuditScheduler>());
         services.AddHostedService<GitChangesWatcherKeeper>();
+        services.AddBranchActivity(configuration);
 
         // Connector services
         services.AddTransient<GitHubOverlayLoggingHandler>();

@@ -1,6 +1,6 @@
 # 06 - Developer Extension Guide
 
-Rules for changing GrayMoon without breaking its invariants. Every rule names the code that enforces it or the reference implementation to copy. Coding conventions (CRLF, ASCII hyphen, `sealed`, primary constructors, Worker DTO shape) live in `GrayMoon/CLAUDE.md`; DbContext and Feature-context rules also live in `GrayMoon/AGENTS.md` and `.cursor/rules/feature-context-scoping.mdc`. This document does not replace them.
+Rules for changing GrayMoon without breaking its invariants. Every rule names the code that enforces it or the reference implementation to copy. Coding conventions (CRLF, ASCII hyphen, `sealed`, primary constructors, Worker DTO shape) live in `GrayMoon/AGENTS.md`, "Coding conventions"; DbContext and Feature-context rules also live in `GrayMoon/AGENTS.md` and `.cursor/rules/feature-context-scoping.mdc`. This document does not replace them.
 
 ## 1. Start by locating the ownership boundary
 
@@ -120,7 +120,9 @@ IWorkspaceSomethingOperations
         +- endpoint calls
 ```
 
-The endpoint should be thin. Pages and endpoints must not resolve `WorkspaceGitService`, orchestrators or `IGitChangesWorkerClient` directly (see `GrayMoon/CLAUDE.md` "Application facades and workspace lock" for the allowed leftovers).
+The endpoint should be thin. Pages and endpoints must not resolve `WorkspaceGitService`, orchestrators or `IGitChangesWorkerClient` directly (see `GrayMoon/AGENTS.md` "UI and API use application facades" for the allowed leftovers).
+
+REST endpoints are registered in one place: `Program.cs` calls `ApiEndpointRegistration.MapApiEndpoints()` (`src/GrayMoon.App/Api`), which calls one static extension method per feature (`MapWorkspaceEndpoints()`, `MapConnectorEndpoints()`, ... in `Api/Endpoints`). Add a new group there; do not scatter `app.Map*` calls.
 
 REST endpoints resolve the special Workspace context (`GetOrCreateSpecialWorkspaceContextIdAsync`); no endpoint maps `IWorkspaceFeatureOperations`. A new endpoint that should act on a Feature needs an explicit context parameter, not an implicit one.
 
@@ -389,6 +391,13 @@ separate read/diff Worker pools
 
 Ignore rules have a single predicate: `IGitIgnoreSession.IsExcluded(path, GitPathKind)` (LibGit2Sharp; tracked paths are never excluded). No `git check-ignore`, no fail-open, no swallow-to-empty, no CLI fallback; a discovery failure means "not probed", never `[]`. Staging never uses `git add -f`.
 
+### Git Changes and Monaco rules
+
+- **Change detection is driven by the Worker's watchers, never polled from the browser.** Opening or reloading the page reads the stored projection and never triggers a scan. (The scan that can run when a Workspace is opened after nobody had it open belongs to the layout, `WorkspaceGitChangesActivation`, not to the page.)
+- **The browser never receives a snapshot payload.** The App stores the snapshot and broadcasts a small signal; the page reads the projection again through `WorkspaceGitChangesReadService`.
+- **Every Git Changes write to SQLite goes through `WorkspaceGitChangesWriteQueue`**, the snapshot of a stage, unstage or commit too. There is no separate optimistic UI state.
+- **Monaco's CSS must survive enhanced navigation.** Keep the restore of the injected `<head>` nodes in `GitDiffViewer.razor.js` (`trackHeadInjections`, `restoreHeadInjectionsIfMissing`, `ensureEnhancedLoadListenerAttached`), both the call in `init()` and the `enhancedload` listener. `data-permanent` does not replace it, and turning enhanced navigation off for a link is not a fix. Why is in 05, "Monaco diff viewer".
+
 ---
 
 ## 12A. Documents changes
@@ -401,6 +410,13 @@ Ignore rules have a single predicate: `IGitIgnoreSession.IsExcluded(path, GitPat
 - Heavy in-memory work of the page (merge, filter, sort, tree) runs in `Task.Run` on captured values and is assigned on the dispatcher after a version and generation check. Keep it that way: the catalog can hold 200,000 rows.
 - The Worker opens SQLite connections with pooling off and closes them before a command returns. A connection kept open would block Remove Feature.
 - The Worker is Native AOT: SQL goes through `Microsoft.Data.Sqlite` commands with parameters; no ORM, no reflection-based mapping.
+
+### Documents page rules
+
+- **Never reload the open document through `ShowAsync` / `setHtml`.** They flash and lose the reader's place. New content of the open document goes through `updateHtml` of `MarkdownDiffViewer.razor.js` (`UpdateHtmlAsync`), which replaces only the changed blocks.
+- **Every Documents command of the Worker takes a shared `IRepositoryAccess` lease and keeps no connection open**, so a removal is never blocked.
+- **The App database stores nothing about documents.**
+- **The page calls only `IWorkspaceDocumentsOperations`** for data.
 
 ---
 
@@ -422,6 +438,18 @@ Context-aware events (`ContextRepositorySynced`, `ContextSynced`, `ContextGitCha
 
 ---
 
+## 13A. GitHub polling rules
+
+- **The rate-limit pause lives in `IGitHubRateLimitTracker` (singleton, keyed by connector name), never in a field of a service.** Push resolves its own `GhaWorkflowLiveFeedService` from another DI scope, so a field would not be shared with the terminals on the page. Through the tracker a 429 hit by one poller pauses every poller of that connector.
+- **`GitHubService.GetWorkflowRunsForBranchAsync` (the run status) is never cached.** Only what does not change from tick to tick is: the workflow list, `workflow_dispatch` support and the length of a finished run.
+- **Never read the `?branch=` or the `?head_sha=` run list alone for current state.** GitHub adds a new run to a filtered list only minutes later (issue 560). Merge it with the repository's latest runs of every branch.
+- **Pick the newest run with `GitHubWorkflowRunRecency.NewestFirst` (`created_at`), never by `updated_at`**, which GitHub rewrites on old runs.
+- **The end time of a finished run is never `updated_at`.** It is `run_started_at` plus the run's length from the timing endpoint. Only a run that is still going uses `updated_at`.
+- **A new GitHub poll follows the poll-schedule rule** (issue 567): it does not ask about every row on every tick, its rate depends on what can change soon, and it is bounded for a large Workspace. A 304 is free against the hourly quota but counts toward the secondary limit. Examples: `PullRequestPollSchedule`, `WorkspaceActionsPollSchedule`. See "GitHub polling and the call rate" in `04-runtime-communication-and-concurrency.md`.
+- **An empty run list of a repository with active workflows is read again, up to 2 more times, before it counts as "none"** (`GetBranchRunsConfirmingEmptyAsync`): GitHub sometimes answers 200 with zero runs for a branch that has runs.
+
+---
+
 ## 14. Background operation changes
 
 Every long-running mutation must define:
@@ -440,9 +468,9 @@ Lock scopes (`IWorkspaceOperationLock`, implemented by `OperationCoordinator` ov
 
 - `TryStartStructural` locks the whole Workspace and is refused while any context mutation runs. Current structural kinds: `create-feature`, `repair-feature`, `rollback-feature`, `remove-external-worktree`, `enable-workspace-repository`, plus legacy `TryStart` and REST `WorkspaceCommandHttp.RunExclusiveAsync`.
 - `TryStartContext` locks one context and is refused while the Workspace is structurally busy. A page job takes a context lock through `BackgroundJobService.StartWorkspaceJob` with a descriptor from `OperationDescriptors` and the context captured at queue time (Git Changes), or through a `WorkspaceJobKeys.ContextOverlayKey` job key. Never call the runner's start methods: `OperationStartConventionTests` fails.
-- Remove Feature takes no lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
+- Remove Feature takes no Workspace lock: it runs in `FeatureRemovalQueue` (at most `IFeatureRemovalQueue.MaxConcurrentRemovals` = 4 at once) so Sync and every other operation keep working. It reserves the context of its Feature, which takes no new work. Code that must not run during a removal cannot rely on `IsWorkspaceStructurallyBusy`.
 
-Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/CLAUDE.md` "Background job system"). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
+Do not depend on page-owned scoped services after the component is gone unless the work creates its own scope. A job body that calls back into the page after its Worker work must guard on `_disposed` (see `GrayMoon/AGENTS.md` "Blazor page jobs: page state only on the dispatcher", rule 4). The same holds for an event handler that is still awaiting when the user leaves the page: a page that cancels its work in `Dispose` (Repositories cancels Fetch) returns from the cancel path without reloading, and every `ResetAndLoadFromTopAsync` returns before `DebouncedQueryLoader.BeginQueryCycle` when the component is disposed, because the loader throws `ObjectDisposedException` once disposed and that exception would end the circuit. A component that releases a script object in `DisposeAsync` treats `JSDisconnectedException` and `TaskCanceledException` as "the circuit is gone" (`FilterSearchInput.ReleaseClientAsync`).
 
 Service lifetime rules:
 
@@ -486,8 +514,9 @@ Pool selection is by command name in `Services/WorkerCommandPoolRouter.cs` (call
 
 | Pool | Commands | Option (default) |
 |---|---|---|
-| Read (`ReadOnlyCommands`) | `GetGitChangeStatus`, `EnsureGitChangesWatchers`, `ListGitWorktrees`, `InspectWorktree`, `GetGitChangesMonitoring`, `ListWorkspaceRootFolders`, `InspectWorkspaceFolder` | `MaxConcurrentReadCommands` (8) |
-| Diff (`DiffCommands`) | `GetGitFileDiff`, `CheckFileVersions`, `ResolveGeneratedPackageReferences`, `HoldWorktreeHookSyncs` | `MaxConcurrentDiffCommands` (4) |
+| Read (`ReadOnlyCommands`) | `GetGitChangeStatus`, `EnsureGitChangesWatchers`, `ListGitWorktrees`, `InspectWorktree`, `GetGitChangesMonitoring`, `ListWorkspaceRootFolders`, `InspectWorkspaceFolder`, `ReconcileDocumentCatalog`, `GetGitBranchHistory` | `MaxConcurrentReadCommands` (8) |
+| Diff (`DiffCommands`) | `GetGitFileDiff`, `CheckFileVersions`, `ResolveGeneratedPackageReferences`, `HoldWorktreeHookSyncs`, `ReadDocumentCatalog`, `ReadDocumentFile`, `CompareGitRevisions`, `GetGitRevisionFileDiff`, `GetGitRevisionTree`, `GetGitRevisionFile` | `MaxConcurrentDiffCommands` (4) |
+| Code symbol | `QueryCodeSymbols` | fixed: 1 (queue of 8) |
 | AI (`AiCommands`) | `CollectGitEvidence`, `GenerateAiText`, `GetAiProviders` | `MaxConcurrentAiCommands` (4) |
 | Main | everything else, including worktree create/remove and CodeGraph | `MaxConcurrentCommands` (`ProcessorCount * 2`) |
 
@@ -500,8 +529,8 @@ Rules:
 - **Version lock.** App and Worker ship together (`WorkerVersionPolicy`; on `VersionMismatch` `WorkerBridge` refuses everything but `SelfUpdate` and `GetHostInfo`). Do not add per-feature Worker capability flags or old-Worker fallbacks. Never change the `SelfUpdate` payload (`installUrl`). An operation that must not start without a usable Worker checks `IWorkerBridge.GetUnavailableReason()` before it mutates.
 - **Processes.** Launch processes only through `ICommandLineService` or `IBoundedProcessRunner` (both wrapped by the repository-access broker, section 15A); never `Process.Start` ad hoc. Use `IBoundedProcessRunner` (argument list, output caps, no argument logging) for anything that can produce unbounded output or carries user content.
 - **Remote auth.** Remote Git operations get credentials from the existing remote-auth path (`GitRemoteAuth`); see section 16.
-- **File writes into a repository** use `WriteRepositoryFile` semantics: a unique temp file + move, reject absolute, `..` and `.git` paths and a folder target, optional `onlyIfChanged`, and an optional compare and swap (`expectedSha256`: replace only while the file has that SHA-256; `mustNotExist`: create only). A failed expectation writes nothing and answers `conflict` with the current hash (null: no file), or success when the file already holds the wanted bytes; writes to one path are serialized inside the Worker. `delete` with `expectedSha256` (required) and no `content` deletes the file only while it has that hash and removes the folders it leaves empty below the repository root; a missing file is success with nothing written. The App sends no content with a delete, so a Worker that predates it refuses the request instead of writing an empty file.
-- **GitVersion.** Ask for a version only through `IRepositoryVersionProvider` (`RepositoryVersionOptions`: `NonNormalize`, `CommitSha`, `BranchName`). GitVersion takes one argument string, so a SHA or branch name that goes into it passes `GitVersionArguments` first. A version for another branch than the checked-out one needs `BranchName` (which adds `/b` and `/nocache`) and must be checked with `GitVersionBranchPoint.DescribeMismatch`, because GitVersion answers for another branch or commit without failing (`04-runtime-communication-and-concurrency.md`, section 16C). `GetGitVersionAtBranchPoint` (effective versions) and `GetGitVersionAtDefaultTip` are the examples.
+- **File writes into a repository** use `WriteRepositoryFile` semantics: a unique temp file + move, reject absolute, `..` and `.git` paths and a folder target, optional `onlyIfChanged`, and an optional compare and swap (`expectedSha256`: replace only while the file has that SHA-256; `mustNotExist`: create only). A failed expectation writes nothing and answers `conflict` with the current hash (null: no file), or success when the file already holds the wanted bytes; writes to one path are serialized inside the Worker.
+- **GitVersion.** Ask for a version only through `IRepositoryVersionProvider` (`RepositoryVersionOptions`: `NonNormalize`, `CommitSha`, `BranchName`). GitVersion takes one argument string, so a SHA or branch name that goes into it passes `GitVersionArguments` first. A version for another branch than the checked-out one needs `BranchName` (which adds `/b` and `/nocache`) and must be checked with `GitVersionBranchPoint.DescribeOtherBranch`, because GitVersion answers for another branch without failing; `GitService` refuses an answer for another commit (`04-runtime-communication-and-concurrency.md`, sections 16C and 16D). `GetGitVersionAtBranchPoint` (effective versions) and `GetGitVersionAtDefaultTip` are the examples.
 - **Effective versions.** Code that compares a producer's version with what its consumers reference reads `WorkspaceProjectRepository.GetContextVersionAndLevelByRepoAsync` (the effective version), never `GitVersion` directly; code that needs the calculated version reads `GitVersion`. A new bulk operation that changes repositories and depends on package versions runs `EffectiveVersionStartCheck` before its first change, and a new bulk push path selects through `GetRepositoryIdsNeedingPushAsync` (`05-user-capability-reference.md`, Push).
 
 ---
@@ -515,7 +544,7 @@ Rules for new Worker code:
 - A process launch through `ICommandLineService` / `IBoundedProcessRunner` is leased automatically (`RepositoryAccessCommandLineService`, `RepositoryAccessBoundedProcessRunner`). The access kind comes from `GitAccessClassifier`: known read-only git subcommands are `ReadOnly`, anything unknown is `Mutating`. Add a new read-only git subcommand to the classifier only if it truly never writes.
 - A new LibGit2Sharp `Repository` open, file walk or other direct folder use must take `TryAcquireShared(path, kind)` for exactly its lifetime and dispose it. A null lease means the path is being removed: throw `PathUnderRemovalException` (an `OperationCanceledException`). Honour `lease.Yield`: stop and dispose when it fires.
 - A long-lived handle holder (like `GitRepositoryWatcher`) must register through `RegisterReleasable` and implement `IReleasable.Release()` idempotently, never restarting itself; ancestor watchers register `IRepositoryAccessObserver`.
-- App side, `ErrorCode = "PathUnderRemoval"` from `GetGitChangeStatus` is an expected outcome, not an error. `IWorkspaceGitChangesMonitoringPause` is only an optimization; the Worker is authoritative.
+- App side, `ErrorCode = "PathUnderRemoval"` from `GetGitChangeStatus` is an expected outcome, not an error. Code that creates or removes a context's folders pauses `IWorkspaceGitChangesMonitoringPause` for it with `using`; the scanner enforces the pause and its end requests the audit, so callers neither check it nor request a scan (04 section 9A). The pause does not replace the claim: for what may touch a folder, the Worker is authoritative.
 - A `RepositoryAccessException` means the Worker could not release its own handles. Treat it as a defect, not an outcome to handle.
 
 Git configuration rules: `core.longpaths=true` only on Windows, only in the repository's common local config (`RepositoryConfigurationInitializer`, and `git clone -c` for a new clone); `git config --global --add safe.directory` only after `CheckRepoSafeAsync` reports dubious ownership; no other global or system config writes.
@@ -540,10 +569,27 @@ Adapter rules:
 - No argument may span lines (Windows `.cmd` shims); put prompts in files in the work folder or on stdin.
 - Disable tools, MCP servers, hooks, sessions and user config wherever the CLI allows; if a no-tools option is rejected, fail as `UnsupportedCli` and never retry with tools.
 - Never pass credentials; the CLI must already be signed in for the Worker's user.
-- `SuggestEnvironmentFix` matches one exact failure and names a variable that keeps the CLI safe (the Cursor fix adds trust in the system certificate store; it does not switch certificate checking off). A match makes GrayMoon store the variable and run once more, so a loose pattern changes the user's Environment list for the wrong failure. Set `AppendToExisting` for a list-like variable such as `NODE_OPTIONS`. Verify the variable against the runtime the CLI bundles: Cursor Agent's Node 24.5 ignores `NODE_USE_SYSTEM_CA=1` (read from Node 24.6 on) and honors `NODE_OPTIONS=--use-system-ca`.
+- `SuggestEnvironmentFix` matches one exact failure and names a variable that keeps the CLI safe (the Grok Build fix adds trust in the system certificate store; it does not switch certificate checking off). A match makes GrayMoon store the variable and run once more, so a loose pattern changes the user's Environment list for the wrong failure. Set `AppendToExisting` for a list-like variable such as `NODE_OPTIONS`. Verify the variable against the runtime the CLI bundles: Cursor Agent's Node 24.5 ignores `NODE_USE_SYSTEM_CA=1` (read from Node 24.6 on) and honors `NODE_OPTIONS=--use-system-ca`; Grok Build 2.x is not yet verified behind such a proxy.
 - Never log arguments or prompts (`BoundedProcessRunner` logs only the executable, timing and sizes).
 - The answer is strict JSON parsed by `AiGeneratedTextParser`; one provider call per click, never partial results.
-- Cursor only: a nonzero process exit may return `success` with optional `AiGenerationWarning` (`ProviderExitedAfterResult`) when stdout has a verified `type=result` / `subtype=success` / `is_error=false` envelope and extractable JSON. The App still validates the commit/PR shape before accepting the warning. Do not recover timeout, cancel, start failure, truncation, Claude or Codex this way. Correlated Worker logs use `OperationId` and `CompletionClassification`; anomaly-only Cursor launcher file snapshots must never fail the generation.
+- Grok Build (`CursorCliAdapter`) only: a nonzero process exit may return `success` with optional `AiGenerationWarning` (`ProviderExitedAfterResult`) when stdout has a verified `type=result` / `subtype=success` / `is_error=false` envelope and extractable JSON. The App still validates the commit/PR shape before accepting the warning. Do not recover timeout, cancel, start failure, truncation, Claude or Codex this way. Correlated Worker logs use `OperationId` and `CompletionClassification`; anomaly-only Cursor launcher file snapshots must never fail the generation.
+
+### AI text generation rules
+
+- **Each adapter switches the CLI's tools off and runs in an empty temp folder.** Grok Build cannot switch them off (`--tools ""` still leaves the read tool), so it runs in its read-only ask mode.
+- **Use only CLI options verified against the installed CLI.**
+- **A run never writes into `graymoon.json`.** The provider and model it used are recorded in `graymoon.local.json` only (`RecordAiProviderInUseAsync`), only when neither file names a model, and an entry that names a model is never changed.
+- **The pinned provider is never written to `graymoon.json`.** It is `Workspaces.PinnedAiProviderId`, for this machine only.
+
+---
+
+## 15C. CodeGraph rules
+
+- **`SyncDefinitionToDiskAsync` maintains `codegraph.json` only for the shared switch in `graymoon.json`, never for this computer's override** (`"codegraph"` in `graymoon.local.json`). The managed `.gitignore` section does not depend on either switch: it always lists `/.codegraph/`.
+- **An index build for a Feature does write `codegraph.json`, in the Workspace root and in the Feature root, without looking at the shared switch** (`FeatureCodeGraphService.InitializeAsync`): Create Feature when an index was asked for, whatever the switch; Repair Feature when the effective switch is on, which this computer's override can do. Whether the write in the Workspace root is wanted is open (`docs/todo/defects/codegraph-index-build-writes-config-in-main-checkout.md`).
+- **Every CodeGraph failure is logged only and never fails the Feature operation.** This is a deliberate exception to "Failures, cancellation and waiting" rule 1 in `AGENTS.md` (an outcome is always reported): the index is an optional tool, and a Feature must be created, repaired and removed the same way without it. The log entry is still required.
+- **A process id from a `.codegraph` pid file is killed only while it is still a `node` process that started before the pid file was written.** Otherwise the id was reused by another program.
+- **`HostPrerequisiteIds.CodeGraph` is never required by a Workspace profile.**
 
 ---
 
@@ -604,6 +650,13 @@ Use the shared filter-expression implementation.
 
 Do not create page-specific mini query languages unless the page truly needs an additional field predicate.
 
+### Filter box rules
+
+- **One matcher per kind of row.** A page passes its rows and the query to a static class `<Name>SearchMatcher` in `GrayMoon.App/Services/Ui` (for example `WorkspacePackageSearchMatcher`), which decides what a word and a field such as `registry:` match. The query itself is evaluated by the shared `FilterSearchMatcher` or `FilterSearchExpression` in `GrayMoon.Common/Search`. There is no common matcher interface.
+- **Change the script and the parser together.** `wwwroot/js/filterSearchInput.js` has its own copy of the grammar of `FilterSearchExpression`; `FilterSearchInputScriptTests` holds the two to each other.
+- **The box commits its text on Enter, Escape, Clear, after a pause in typing and when it loses the focus.** So a text typed just before the user leaves is not lost.
+- **Never render the input's value or the colored text from the component.** The browser owns the box while the user types, and a late render would overwrite what was typed. See "The filter box" in `05-user-capability-reference.md`.
+
 ---
 
 ## 20. Database change checklist
@@ -654,12 +707,14 @@ Reference test: `WorkspaceRepositoryLinkListQueryServiceTests.Feature_context_so
 ## 20B. Worktree safety rules
 
 - HEAD is per worktree; `refs/heads/*`, remote refs and hooks are shared through the common git dir. Never copy `.git`, edit `.git/worktrees/*`, move a worktree with a filesystem move, or bypass `git worktree`.
-- Never `git worktree add --force`. `git worktree remove --force` only when the user authorized discarding changes; unlock only when authorized. No global `git worktree prune`. One exception, inside `GitWorktreeService.CreateWorktreeAsync` only: a worktree that create itself left unfinished (no index, so no staged work and no commit) is force-removed and unlocked without asking, together with its Feature branch while that still points at the base commit, so Create and Repair never report a half-written worktree as existing.
+- Never `git worktree add --force`. `git worktree remove --force` only when the user authorized discarding changes; unlock only when authorized. No global `git worktree prune`. One exception, inside `GitWorktreeService.CreateWorktreeAsync` only: a worktree that create itself left unfinished (no index, so no staged work and no commit) is force-removed and unlocked without asking, together with its Feature branch while that still points at the base commit, so Create and Repair never report a half-written worktree as existing. A second one, also in create: an entry whose folder is missing or empty is replaced with `git worktree add --force`, after the checks for a lock, a drive that is not connected, a moved folder and the branch being in use.
 - Never auto-adopt external worktrees, and never default an ambiguous hook path to the Workspace (`WorkspaceHookContextAttributor` skips unknown paths).
 - Persist intent before the Git mutation (Create: Feature `Creating` + context + `Pending` rows in one transaction); on failure persist the lifecycle and per-repository error and allow retry (Repair). Never "catch, delete rows, hope". Git is authoritative for worktree existence, SQLite for ownership and intent.
 - Do not call `IWorkspaceContextPathResolver` (or anything that opens a second `AppDbContext`) inside the intent transaction: SQLite deadlock.
-- Worktree create is idempotent per repository (an existing matching, finished worktree is success; an unfinished one is created again, see above); keep that when changing retry or ordering. The Workspace-role (root) worktree is created first and removed last.
-- Deletes below the Feature storage root go through the Worker's guarded cleaners (`FeatureFolderCleaner`, residue removal): never a folder holding a `.git` directory, a registered worktree, an existing Feature, or a path outside a managed `...\features` root. Reparse points are deleted, never followed.
+- Worktree create is idempotent per repository (an existing matching, finished worktree is success; an unfinished one is created again, see above; finished means git has written its index, and a registration alone proves nothing); keep that when changing retry or ordering. The Workspace-role (root) worktree is created first and removed last.
+- Deletes below the Feature storage root go through the Worker's guarded cleaners (`FeatureFolderCleaner`, residue removal): never a folder holding a `.git` directory, a registered worktree, an existing Feature, or a path outside a managed `...\features` root. Without a record (a worktree this removal unregistered, a pending-delete marker) only GrayMoon's own entries are deleted. Reparse points are deleted, never followed.
+- Never advise or run `git worktree prune` for a missing folder: it also drops the entry of a moved one, with what is staged there.
+- A file the Worker rewrites in a repository is replaced in one step (`TextFileRewrite`), keeping encoding, BOM, line ends and attributes.
 - Repair, reconcile and rollback never delete worktrees the user still needs; the reconciler only changes lifecycle state.
 
 ---
@@ -675,7 +730,9 @@ unpreserved commits  detached HEAD on a commit no branch, remote-tracking branch
                      only when the inventory says detached); refused with or without force
 unfinished operation MERGE_HEAD, CHERRY_PICK_HEAD, rebase-merge, rebase-apply in the worktree's git directory;
                      refused without force
-changed since review with force and expectedHeadSha: HEAD is another commit than the reviewed one; refused
+changed since review with force: HEAD is another commit than expectedHeadSha, or the working tree fingerprint
+                     is not expectedWorkingTreeFingerprint; refused
+folder               no .git file, a link, an unreadable .git file, moved nearby, on a missing drive; refused
 ```
 
 Rules when changing this code:
@@ -683,7 +740,7 @@ Rules when changing this code:
 - A refusal that says work is at stake is an error code set from evidence (`WorktreeRemovalErrorCodes`), never a match on git's message. `UncommittedChanges` is established by reading the worktree's status after git refused and the worktree is still registered. Message text only tells an open file from a denied access, which changes wording only.
 - Exit code 0 is trusted (no second inventory read). A caller that got no answer does not send the removal again: it lists the worktrees. A second removal of an unregistered path answers `alreadyRemoved` without running git.
 - Force is never implied and never retried. Ignored files go with the worktree by decision; a new guard that keeps more must not make the removal of an ordinary built .NET worktree fail.
-- Do not add a git process to the removal of a clean worktree on its branch: it costs two (inventory, remove), held by `The_guards_add_no_git_process_to_the_removal_of_a_clean_worktree_on_its_branch`.
+- Do not add a git process to the removal of a clean worktree on its branch: it costs two (inventory, remove; a forced one reads the status as well), held by `The_guards_add_no_git_process_to_the_removal_of_a_clean_worktree_on_its_branch`.
 - A branch delete reports `failureKind`, the tip and the upstream from the listing it already runs (`BranchDeleteResult`); pass `expectedSha` for a forced local delete so a branch that moved is kept.
 
 On the App side `WorkspaceFeatureOperations.Removal.cs` owns the removal: per repository a Worktree, LocalBranch, RemoteBranch and Residue step, each stored on the row (`FeatureRepositoryRemovalRecord` in `RemovalOutcomeJson`) right after it ran. A new step gets a key in `RemoveFeatureSteps`, an `OperationStepOutcome`, and a place in "is this step unresolved"; a step that kept something on purpose is `Skipped` or `Blocked`, never `Failed`.
@@ -733,13 +790,13 @@ From `GrayMoon/AGENTS.md` (the authoritative text):
 3. Work that can outlive the page (`Task.Run`, polling, `BackgroundJobService` / `WorkspaceOperationRunner` closures) resolves its own DI scope; never capture the circuit `AppDbContext`.
 4. A plain scoped context used only for one-at-a-time reads in a never-fanned-out service is fine.
 
-Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout` and `foreign_keys` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas.
+Also: batch mutations and call `SaveChanges` once (never in a loop); keep `WorkspaceGitChangesWriteQueue` and `WorkerSyncNotificationQueue` single-reader. Per-connection `busy_timeout`, `foreign_keys` and `synchronous` come from `SqliteConnectionPragmasInterceptor`; do not add per-call pragmas. Every write of an `AppDbContext` takes the write lease of `DatabaseWriteGate` by itself (03, "Write discipline (one write lease)"): do not add another lock or a retry for it, do not write over raw ADO.NET (SQLite refuses it), do not write through a second context inside a transaction, and keep transactions short. Page code never calls the blocking `OperationCoordinator.RequestCancel` or `OperationHoldStore.Place`; it awaits `RequestCancelAsync` or `PlaceAsync`.
 
 ---
 
 ## 20F. Git provider seam
 
-Provider-specific hosting behavior (fork parent, pull request lookup across fork and upstream) sits behind `IGitProvider`, resolved per connector with `IGitProviderResolver` (same pattern as `WorkspaceCiProviderResolver`; `NoGitProvider` for unsupported connectors). Add GitLab or Azure DevOps by implementing `IGitProvider`, registering it in the resolver and DI, and extending repository sync to fill `IsFork` / `ParentCloneUrl`. Persistence, composition (`PullRequestInfo.Compose`) and UI stay provider-neutral. Own-repository-only actions (merge, close, edit, review) must guard on `IsInParentRepository`.
+Provider-specific hosting behavior (fork parent, pull request lookup across fork and upstream) sits behind `IGitProvider`, resolved per connector with `IGitProviderResolver` (same pattern as `WorkspaceCiProviderResolver`; `NoGitProvider` for unsupported connectors). A provider returns null only when the host answered that there is no pull request, and throws when it did not answer: null clears the stored pull request. Add GitLab or Azure DevOps by implementing `IGitProvider`, registering it in the resolver and DI, and extending repository sync to fill `IsFork` / `ParentCloneUrl`. Persistence, composition (`PullRequestInfo.Compose`) and UI stay provider-neutral. Own-repository-only actions (merge, close, edit, review) must guard on `IsInParentRepository`.
 
 ## 20G. Ending GrayMoon's management of a folder
 
@@ -794,7 +851,7 @@ After broad Workspace changes, run all three test projects. Manual smoke list fo
 
 ## 22. Code conventions
 
-Repository coding conventions are defined in `GrayMoon/CLAUDE.md` and `GrayMoon/AGENTS.md`.
+Repository coding conventions are defined in `GrayMoon/AGENTS.md`, "Coding conventions".
 
 Important examples include:
 
@@ -830,13 +887,13 @@ Security (open review findings):
 - **Self-update URL trust.** The App builds `installUrl` from `NavigationManager.BaseUri` (`Worker.razor`) and from the request scheme and Host (`DesktopNotificationHub.UpgradeWorker`). The Worker's `SelfUpdateCommand` rejects non-http(s) URLs and shell-special characters, but checks neither host nor path before running `irm '<url>' | iex`.
 - **Origin check.** `RequestSecurityMiddleware` accepts any loopback host on any port (and `0.0.0.0`) and compares hosts only (no scheme or port). GET requests carry no Origin on a same-origin page, so the same middleware also checks the request's `Host` on every path and method (loopback or listed; `/health` and the Worker paths exempt); see 05 section 33. A new endpoint that a non-browser client on another machine must reach by an unlisted name needs its own authentication before it is added to that exemption.
 - **Hook listener.** `127.0.0.1:9191/hook/*` has no secret. It requires `application/json`, caps the body at 64 KB and accepts only a `repositoryPath` GrayMoon manages (02 section 11), so a web page or a stray local POST cannot start a scan; a local process that can write a hook file into a repository can still trigger a scan of that repository.
-- **Links inside a repository.** The Worker's own file writes (`WriteRepositoryFileCommand`, `UpdateFileVersionsCommand`, `SyncRepositoryDependenciesCommand`) refuse a path that leaves the repository through a junction or symlink (`RepositoryPathContainment`). Reads (`GetFileContentsCommand`, `CheckFileVersionsCommand`, `ResolveGeneratedPackageReferencesCommand`, `DotnetRestoreCommand`) and everything git does itself are not checked, so a link committed to a repository can still make the Worker read a file outside it.
-- **Data layer.** `Cache=Shared` is forced on the connection string; schema uses `EnsureCreated()` (synchronous call) plus hand-written migrations, not EF Core migrations.
+- **Links inside a repository.** A command that opens, measures or writes a file of a repository by a path it was given asks `RepositoryPathContainment` first whether a junction or symlink leads out of it, the file itself or a folder above it. A refused path answers "The path leaves the repository through a link."; a link that stays inside and a repository that is itself reached through a link are accepted. A target in another repository below the root (a `.git` folder or file on the way) is outside, because a Workspace repository has the others in its folder; the Documents page asks with `hasOtherRepositories`, as its root is a Workspace folder and not one repository. This covers the file read (`GetFileContentsCommand`, which has no switch for it), the diffs, the stamps and the counted lines, the version files (`CheckFileVersionsCommand`, `ResolveGeneratedPackageReferencesCommand`, `UpdateFileVersionsCommand`), the evidence for AI texts, `graymoon.json` when a folder is added (`InspectWorkspaceFolderCommand`), `WriteRepositoryFileCommand`, and the dependency update with its `Directory.Packages.props` (`CsProjFileService.UpdatePackageVersionsAsync`). **Git for Windows treats a junction as a plain folder**, so `GitLinkGuard` asks the same before the first git command that discards, stages or resets with `--hard` (an undo of commits that drops the changes), under the write lock of the repository, and one path refuses the whole action; a discard of everything removes an untracked junction itself, because `git clean` empties the folder behind it when an ignored file is there, and restores the listed files by name and not `:/`, because that writes every file again whose time differs, also behind a junction that nothing is listed for. A junction in the place of a tracked file is refused too, wherever it leads: Git lists only the file, and to write it again it deletes the folder through the junction, `.git` included; so is a folder there that cannot be read. `git reset --hard` also writes files that no list shows, deletes an ignored folder in the place of a file that only the target commit has, and deletes the files that only the index has. So `GetUndoRefusalAsync` looks at the folder of every file of the index and of the target commit, each folder once, and refuses a junction in the place of a submodule too; a reset that keeps the changes (`--mixed`) touches no file and is not asked. The other places with a forced write have no old files: `checkout --force` runs only in a worktree that was just made, and `git checkout -- .codegraph` after that folder is deleted. Every git command that gets a path of a person has `--literal-pathspecs`: `[a].txt` as a pattern is also `a.txt`. **Not covered:** `graymoon.json` as `WorkspaceManifestFile` reads it from the disk (`ReadFromDirectoryAsync` for the pins of a sync, `ReadRepositoryFolderNamesFromDirectory` for project discovery), `DotnetRestoreCommand`, project discovery (`CsProjFileService`) and the file search, which follow folder links and answer with names, package ids and versions; and every other git command: on Windows pull, merge and a switch of the branch write and delete behind a junction whose files equal the commit or do not clash with it (git refuses when they differ, and when a junction is in the place of a file that it has to change), and `git checkout-index` (attach to a folder that has files) writes the missing files there, but overwrites and deletes none. This is open. With `submodule.recurse=true` in the git configuration a discard and a reset also restore the files inside each submodule, and there Git writes and deletes behind a junction; `GitLinkGuard` does not look into submodules. It takes any folder with the reparse mark for a link, also a folder that a cloud drive (OneDrive) keeps online only: one in the place of a committed file refuses the discard or undo although it leads nowhere. A link that another program makes between the check and git or the read is not caught; Git has no option for it. A link inside whose target is written in another way than the path of the repository (an 8.3 name, a UNC path or another drive letter for the same folder) is refused although it stays inside.
+- **Data layer.** The write lease lives in one App process; a second process on the same database file is covered only by `busy_timeout`. Schema uses `EnsureCreated()` (synchronous call) plus hand-written migrations, not EF Core migrations.
 
 Behavior:
 
 - **REST and Features.** REST acts only on the special Workspace; there are no Feature endpoints and no endpoint uses `IWorkspaceFeatureOperations`.
-- **Hooks are never removed** when a repository leaves a Workspace or the Workspace is deleted; renamed foreign hooks (`<hook>.replaced-by-graymoon`) stop running.
+- **Foreign hooks do not run while GrayMoon manages a repository.** They are renamed to `<hook>.replaced-by-graymoon` and renamed back when the folder leaves GrayMoon (section 20G).
 - **Large tag lists.** The branch inventory's unique index `(WorkspaceRepositoryId, BranchName, IsRemote)` has no `IsTag`, so a tag and a local branch with the same name collide; `SwitchBranchModal` renders every tag without virtualization.
 - **Bulk branch dialog.** `BranchModal` shows no branch occupancy; `WorkspaceBranchHandler.CheckoutBranchForWorkspaceAsync` skips held repositories but fails open (`OccupancyCheckDegraded`) when occupancy cannot be read.
 - **Git lock scope.** `GitProcessRunner` serializes git per working-tree path, so a Workspace checkout and its Feature worktrees do not share a lock; ref updates in the shared common git dir rely on git's own `*.lock` files.

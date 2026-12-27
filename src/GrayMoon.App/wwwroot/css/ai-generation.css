@@ -385,7 +385,7 @@ div.gm-ai-menu__item--empty:hover:not(:disabled) {
 }
 
 /* gm-thin-scrollbar: a scroll container that draws a thin gray scrollbar with no arrow buttons (the AI suggestion
-   text, the merge text on Agents). Chromium (WebView2 included) ignores the
+   text, the merge text on Agents, the file trees and the panel of Branch Activity). Chromium (WebView2 included) ignores the
    ::-webkit-scrollbar rules below whenever scrollbar-width/scrollbar-color are set, so those standard properties are
    only for browsers without webkit scrollbars (Firefox). */
 /* The page default (html in app.css) gives every element a gray scrollbar-color. Back to auto here, or Chromium

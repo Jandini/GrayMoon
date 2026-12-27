@@ -512,4 +512,13 @@ public static class WorkspaceEffectiveSettings
 public sealed record WorkspaceSwitchSetting(bool? Shared, bool? Local, WorkspaceEffectiveSwitch Effective, string? LocalProblem = null)
 {
     public bool HasWorkspaceRepository { get; init; } = true;
+
+    /// <summary>
+    /// Why <c>graymoon.json</c> could not be read. <see cref="Shared"/> is then null without the team having left the switch out, so
+    /// nothing may be done that an explicit <c>false</c> forbids.
+    /// </summary>
+    public string? SharedProblem { get; init; }
+
+    /// <summary>The shared definition could have an "off" that nobody saw, and this computer has no choice of its own.</summary>
+    public bool IsUnknown => SharedProblem is not null && Local is null;
 }

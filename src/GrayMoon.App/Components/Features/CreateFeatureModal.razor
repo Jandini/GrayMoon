@@ -35,6 +35,17 @@
                                 </ul>
                             </Callout>
                         }
+                        else if (_parentPublications is { Count: > 0 })
+                        {
+                            <Callout Severity="MessageSeverity.Info" Title="The parent branch is not on the remote yet" Text="A pull request of this Feature needs it there. Publish and create publishes the branch name first. No commits are uploaded." Class="mb-3">
+                                <ul class="gm-callout__list">
+                                    @foreach (var branch in _parentPublications.GroupBy(p => p.BranchName, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+                                    {
+                                        <li><strong>@branch.Key</strong> in @string.Join(", ", branch.Select(p => p.RepositoryName).Order(StringComparer.OrdinalIgnoreCase))</li>
+                                    }
+                                </ul>
+                            </Callout>
+                        }
                         else if (!string.IsNullOrEmpty(_error))
                         {
                             <Callout Severity="MessageSeverity.Error" Text="@_error" Class="mb-3" />
@@ -83,8 +94,8 @@
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-outline-secondary" @onclick="Cancel">Cancel</button>
-                        <button type="button" class="btn btn-primary" data-default-action @onclick="CreateAsync" disabled="@(string.IsNullOrWhiteSpace(_name) || NameValidationError is not null)">
-                            New Feature
+                        <button type="button" class="btn btn-primary text-nowrap" data-default-action @onclick="CreateAsync" disabled="@(string.IsNullOrWhiteSpace(_name) || NameValidationError is not null)">
+                            @(_parentPublications is { Count: > 0 } ? "Publish and create" : "New Feature")
                         </button>
                     </div>
                 </div>
@@ -110,6 +121,9 @@
     private string? _error;
     private IReadOnlyList<CreateFeatureBranchCollision>? _branchCollisions;
     private int _totalRepositoryCount;
+
+    /// <summary>The parent branches the last Create asked consent for; while they are shown, the button publishes them.</summary>
+    private IReadOnlyList<ParentBranchPublication>? _parentPublications;
     private bool _busy;
     private bool _wasVisible;
     private bool _focusPending;
@@ -144,6 +158,7 @@
             _error = null;
             _branchCollisions = null;
             _totalRepositoryCount = 0;
+            _parentPublications = null;
             _createCodeGraphIndex = true;
             _offerCodeGraphIndex = false;
             _focusPending = true;
@@ -194,10 +209,13 @@
 
     private async Task CreateAsync()
     {
+        // The second click covers exactly what the dialog showed; anything else comes back to be shown.
+        var consent = _parentPublications is { Count: > 0 } shown ? ParentPublicationConsent.Reviewed(shown) : null;
         _busy = true;
         _error = null;
         _branchCollisions = null;
         _totalRepositoryCount = 0;
+        _parentPublications = null;
         try
         {
             await _codeGraphCheckTask;
@@ -205,7 +223,8 @@
                 WorkspaceId,
                 _name.Trim(),
                 WorkspaceFeatureBaseKindApplication.CurrentWorkspace,
-                createCodeGraphIndex: _offerCodeGraphIndex && _createCodeGraphIndex);
+                createCodeGraphIndex: _offerCodeGraphIndex && _createCodeGraphIndex,
+                parentPublicationConsent: consent);
             if (!result.Success)
             {
                 if (string.Equals(result.Condition, "BranchExists", StringComparison.Ordinal)
@@ -214,6 +233,12 @@
                     _branchCollisions = result.BranchCollisions;
                     _totalRepositoryCount = result.TotalRepositoryCount ?? result.BranchCollisions.Count;
                     _error = null;
+                    return;
+                }
+
+                if (string.Equals(result.Condition, CreateFeatureResult.ParentPublicationRequiredCondition, StringComparison.Ordinal))
+                {
+                    _parentPublications = result.ParentPublications;
                     return;
                 }
 

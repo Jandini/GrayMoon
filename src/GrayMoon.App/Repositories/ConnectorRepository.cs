@@ -31,10 +31,13 @@ public sealed class ConnectorRepository(AppDbContext dbContext, ILogger<Connecto
             .FirstOrDefaultAsync(connector => connector.ConnectorId == connectorId && connector.RemovedAtUtc == null);
     }
 
-    public async Task<Connector?> GetByNameAsync(string connectorName)
+    public Task<Connector?> GetByNameAsync(string connectorName) => GetByNameAsync(dbContext, connectorName);
+
+    /// <summary>For a caller that runs beside others and brings a context of its own.</summary>
+    internal static async Task<Connector?> GetByNameAsync(AppDbContext db, string connectorName)
     {
         var normalized = connectorName.Trim().ToLowerInvariant();
-        return await dbContext.Connectors
+        return await db.Connectors
             .AsNoTracking()
             .FirstOrDefaultAsync(connector => connector.RemovedAtUtc == null && connector.ConnectorName.ToLower() == normalized);
     }

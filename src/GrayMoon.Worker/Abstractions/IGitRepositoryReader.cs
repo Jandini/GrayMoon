@@ -19,6 +19,24 @@ public interface IGitRepositoryReader
     Task<string?> GetHeadCommitAsync(string repoPath, CancellationToken ct);
 
     /// <summary>
+    /// The commit of HEAD with "there are no commits" kept apart from "it could not be read". For callers that may only
+    /// go on when there is nothing to lose. A branch that had commits and lost its ref counts as not readable.
+    /// </summary>
+    Task<CommitRead> ReadHeadCommitAsync(string repoPath, CancellationToken ct);
+
+    /// <summary>
+    /// The commit of the local branch <paramref name="branch"/>, with the same three answers as
+    /// <see cref="ReadHeadCommitAsync"/>. "None" is a branch that does not exist and never had a commit here.
+    /// </summary>
+    Task<CommitRead> ReadLocalBranchCommitAsync(string repoPath, string branch, CancellationToken ct);
+
+    /// <summary>The commit with the full id <paramref name="sha"/>; an id this repository does not have is not readable.</summary>
+    Task<CommitRead> ReadCommitAsync(string repoPath, string sha, CancellationToken ct);
+
+    /// <summary>The paths in the index; empty when nothing is staged or tracked, null when they could not be read.</summary>
+    Task<IReadOnlyList<string>?> GetIndexedFilesAsync(string repoPath, CancellationToken ct);
+
+    /// <summary>
     /// Commit, branch and checked-out tag of HEAD from one git process (a second one only when detached), with the
     /// same answers as <see cref="GetHeadCommitAsync"/>, <see cref="GetCurrentBranchNameAsync"/> and
     /// <see cref="GetCheckedOutTagAsync"/>. For callers that read many repositories: a git process costs over a
@@ -32,6 +50,19 @@ public interface IGitRepositoryReader
     /// Empty when none exist or the repository cannot be read.
     /// </summary>
     Task<IReadOnlyList<string>> FindBranchCollisionsAsync(string repoPath, string branchName, CancellationToken ct);
+
+    /// <summary>
+    /// <see cref="FindBranchCollisionsAsync"/> for the branch a new Feature gets, and in the same git process whether
+    /// <paramref name="currentBranch"/> has a remote-tracking ref on origin. False when it has none or the
+    /// repository cannot be read. No network: a branch published elsewhere since the last fetch counts as not there.
+    /// </summary>
+    Task<FeatureStartRefs> ReadFeatureStartRefsAsync(string repoPath, string newBranch, string? currentBranch, CancellationToken ct);
+
+    /// <summary>
+    /// How many commits reachable from <paramref name="sha"/> no remote-tracking branch of origin has, or null when git
+    /// could not tell. Use after a fetch.
+    /// </summary>
+    Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct);
 
     /// <summary>Returns the full SHA for <paramref name="rev"/> (e.g. <c>origin/main</c>), or null on failure.</summary>
     Task<string?> RevParseAsync(string repoPath, string rev, CancellationToken ct);
@@ -95,3 +126,20 @@ public interface IGitRepositoryReader
     /// <summary>Reads the worktree-local divergence base branch name (Feature PR parent), or null when unset (hooks then use default).</summary>
     Task<string?> GetDivergenceBaseBranchAsync(string repoPath, CancellationToken ct);
 }
+
+/// <summary>What a read of a commit found out. The default is <see cref="NotReadable"/>, so a forgotten case is never "no commits".</summary>
+public enum CommitReadKind
+{
+    /// <summary>A timeout, a damaged ref or object, or no usable repository.</summary>
+    NotReadable,
+
+    /// <summary>There is a commit and git can read it.</summary>
+    Commit,
+
+    /// <summary>Git answered that there is no commit.</summary>
+    None,
+}
+
+/// <summary>One answer of <see cref="IGitRepositoryReader.ReadHeadCommitAsync"/>; <paramref name="Sha"/> is set only for a commit.</summary>
+/// <param name="Error">For <see cref="CommitReadKind.NotReadable"/>: what git said, or why it was not started; null when it said nothing.</param>
+public readonly record struct CommitRead(CommitReadKind Kind, string? Sha = null, string? Error = null);

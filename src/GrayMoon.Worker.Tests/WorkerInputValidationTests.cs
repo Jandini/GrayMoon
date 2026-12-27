@@ -48,7 +48,7 @@ public sealed class FileVersionCommandPathValidationTests : IDisposable
     [MemberData(nameof(EscapingPaths))]
     public async Task UpdateFileVersions_never_writes_a_file_outside_the_repository(string path)
     {
-        var response = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var response = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",
@@ -101,7 +101,7 @@ public sealed class FileVersionCommandPathValidationTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         await File.WriteAllTextAsync(full, "VERSION=old\n");
 
-        var update = await new UpdateFileVersionsCommand().ExecuteAsync(new UpdateFileVersionsRequest
+        var update = await new UpdateFileVersionsCommand(new RepositoryAccess(NullLogger<RepositoryAccess>.Instance)).ExecuteAsync(new UpdateFileVersionsRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",
@@ -373,15 +373,24 @@ public sealed class HookRepositoryPathPolicyTests : IDisposable
         Assert.False(KnownWorkspaceRoots.Shared.Contains(Path.Combine(_root, "never-named", "Repo")));
     }
 
+    /// <summary>The root the App has just named is one it works with, however many it named before.</summary>
     [Fact]
-    public void The_known_root_list_is_bounded()
+    public void The_known_root_list_is_bounded_and_forgets_the_root_that_was_not_named_for_the_longest_time()
     {
         var known = new KnownWorkspaceRoots();
-        for (var i = 0; i <= KnownWorkspaceRoots.MaxRoots; i++)
+        for (var i = 0; i < KnownWorkspaceRoots.MaxRoots; i++)
             known.Add(Path.Combine(_root, "many", $"r{i}"));
+        Assert.True(IsKnown(0));
 
-        Assert.True(known.Contains(Path.Combine(_root, "many", "r0", "Repo")));
-        Assert.False(known.Contains(Path.Combine(_root, "many", $"r{KnownWorkspaceRoots.MaxRoots}", "Repo")));
+        known.Add(Path.Combine(_root, "many", "r0"));
+        known.Add(Path.Combine(_root, "many", $"r{KnownWorkspaceRoots.MaxRoots}"));
+
+        Assert.True(IsKnown(KnownWorkspaceRoots.MaxRoots));
+        Assert.True(IsKnown(0));
+        Assert.False(IsKnown(1));
+        Assert.All(Enumerable.Range(2, KnownWorkspaceRoots.MaxRoots - 1), i => Assert.True(IsKnown(i)));
+
+        bool IsKnown(int i) => known.Contains(Path.Combine(_root, "many", $"r{i}", "Repo"));
     }
 }
 

@@ -81,6 +81,29 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         Assert.True(total <= 4500, $"catalog {total}");
     }
 
+    /// <summary>
+    /// A client that may ask for more in one Feature at a time is listed gm_authorization on top of the tools it may ask
+    /// for. The other clients pay nothing for it.
+    /// </summary>
+    [Fact]
+    public async Task The_tool_that_asks_for_an_authorization_stays_within_the_budget_of_one_tool()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var token = (await server.Grants.CreateAsync("claude", McpCapabilities.Default | McpCapabilities.Destructive,
+            maxCapabilities: McpCapabilities.Commit | McpCapabilities.RemotePush)).Token;
+        await using var client = await server.ConnectAsync(token);
+
+        var sizes = (await client.ListToolsAsync()).ToDictionary(t => t.Name, t => Tokens(JsonSerializer.Serialize(t.ProtocolTool, McpJsonUtilities.DefaultOptions)));
+        output.WriteLine($"tools: {sizes.Count}; catalog est. {sizes.Values.Sum()} tokens; gm_authorization {sizes["gm_authorization"]}");
+
+        Assert.True(sizes["gm_authorization"] <= 520, $"gm_authorization {sizes["gm_authorization"]}");
+        Assert.True(sizes.Where(s => s.Key != "gm_authorization").Sum(s => s.Value) <= 4500);
+        // What a session of such a client pays: every tool, gm_merge included. Measured 4,788.
+        Assert.Contains("gm_merge", sizes.Keys);
+        var total = sizes.Values.Sum();
+        Assert.True(total <= 4900, $"The catalog of an opted-in client that may ask to merge is est. {total} tokens; the limit is 4900.");
+    }
+
     [Fact]
     public void An_id_bound_that_is_not_advertised_is_still_enforced()
     {

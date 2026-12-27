@@ -27,7 +27,7 @@ public sealed class McpCiWaits(TimeProvider clock) : IDisposable
         public int Calls;
         public ITimer? Expiry;
 
-        public McpCiWaitView View { get; private set; } = new(caller.GrantId, caller.ClientId, workspaceId, contextId, startedAt,
+        public McpCiWaitView View { get; private set; } = new(caller.GrantId, McpClients.NameOf(caller.ClientId), workspaceId, contextId, startedAt,
             OperationProgress.WaitingForChecks(null, startedAt, null, []));
 
         /// <summary>Takes the rows into the report; false when it says the same as before.</summary>

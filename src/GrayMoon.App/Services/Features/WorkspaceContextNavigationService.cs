@@ -1,4 +1,5 @@
-﻿using GrayMoon.Application.Features;
+﻿using GrayMoon.App.Services.Ui;
+using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
@@ -13,6 +14,7 @@ public sealed class WorkspaceContextNavigationService(
     IWorkspaceFeatureContextResolver contextResolver,
     IWorkspaceSelectedFeatureContextService selectedContextService,
     NavigationManager navigation,
+    IToastService toastService,
     ILogger<WorkspaceContextNavigationService> logger)
 {
     public async Task<WorkspaceFeatureContextInfo> ResolveForPageAsync(
@@ -34,7 +36,7 @@ public sealed class WorkspaceContextNavigationService(
             logger.LogWarning(
                 "Ignoring context {ContextId} on workspace {WorkspaceId}; it belongs to another workspace or is missing.",
                 q, workspaceId);
-            StripContextQuery();
+            LeaveContextInAddress(q);
         }
 
         var preferred = await selectedContextService.GetSelectedAsync(workspaceId, cancellationToken);
@@ -115,25 +117,102 @@ public sealed class WorkspaceContextNavigationService(
     /// forward, an edited URL). A Feature id of this Workspace selects that Feature; no value, or an id that does not
     /// belong here, selects the special Workspace. Unlike <see cref="ResolveForPageAsync"/> it never revives the
     /// stored selection (a URL without the value means the Workspace, or the page would stay on the Feature the user
-    /// just navigated away from) and never rewrites the URL. The result is stored as the selection.
+    /// just navigated away from). The result is stored as the selection. An id that does not belong here leaves the URL.
+    /// <para>
+    /// Never throws: an exception out of a page's parameter lifecycle ends the tab. A change that cannot be read or stored is
+    /// said as the context bar says it, and the address goes back to what the page shows.
+    /// </para>
     /// </summary>
-    public async Task<WorkspaceFeatureContextInfo> ResolveQueryChangeAsync(
+    /// <param name="shownQuery">The <c>?context=</c> value of what the page shows: null for the Workspace.</param>
+    /// <param name="isNewest">False when the page was left or another context was chosen since.</param>
+    /// <returns>What the page shows now, or null when it keeps what it shows.</returns>
+    public async Task<WorkspaceFeatureContextInfo?> ResolveQueryChangeAsync(
         int workspaceId,
         int? contextQuery,
-        CancellationToken cancellationToken = default)
+        int? shownQuery,
+        Func<bool> isNewest)
     {
+        var asked = contextQuery is > 0 ? contextQuery : null;
         WorkspaceFeatureContextInfo? info = null;
-        if (contextQuery is int q && q > 0)
+        try
         {
-            info = await TryResolveOwnedAsync(new WorkspaceFeatureContextId(q), workspaceId, cancellationToken);
-            if (info is null)
-                logger.LogWarning("Ignoring context {ContextId} on workspace {WorkspaceId}; it belongs to another workspace or is missing.", q, workspaceId);
+            if (asked is int q)
+            {
+                info = await TryResolveOwnedAsync(new WorkspaceFeatureContextId(q), workspaceId, CancellationToken.None);
+                if (info is null)
+                    logger.LogWarning("Ignoring context {ContextId} on workspace {WorkspaceId}; it belongs to another workspace or is missing.", q, workspaceId);
+            }
+
+            info ??= await contextResolver.GetRequiredAsync(
+                await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId), workspaceId);
+            await (_storing = StoreAsync(_storing, info, isNewest));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Following the address to context {ContextQuery} failed for workspace {WorkspaceId}", contextQuery, workspaceId);
+            await StayAsync(workspaceId, asked, shownQuery, asked is null || info is { IsSpecialWorkspace: true }, isNewest);
+            return null;
         }
 
-        info ??= await contextResolver.GetRequiredAsync(
-            await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken), workspaceId, cancellationToken);
-        await selectedContextService.SetSelectedAsync(workspaceId, info.ContextId, cancellationToken);
-        return info;
+        var isTaken = isNewest();
+        if (isTaken)
+            _storedUnshown = null;
+        if (asked is int gone && gone != info.ContextId.Value)
+            LeaveContextInAddress(gone);
+        return isTaken ? info : null;
+    }
+
+    /// <summary>The last change of an address that is being stored. The next one waits for it, so the last one stays stored.</summary>
+    private Task _storing = Task.CompletedTask;
+
+    /// <summary>What was stored for an address, until a page takes it.</summary>
+    private WorkspaceFeatureContextInfo? _storedUnshown;
+
+    private async Task StoreAsync(Task before, WorkspaceFeatureContextInfo info, Func<bool> isNewest)
+    {
+        // Whoever asked for that one hears of its failure.
+        await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        if (!isNewest())
+            return;
+        // The page is on its way to what is stored already.
+        if (_storedUnshown is { } stored && stored.ContextId == info.ContextId && await selectedContextService.GetSelectedAsync(info.WorkspaceId) == info.ContextId)
+            return;
+        await selectedContextService.SetSelectedAsync(info.WorkspaceId, info.ContextId);
+        _storedUnshown = info;
+    }
+
+    /// <summary>
+    /// The page keeps what it shows, and the address names that again. Only when an earlier change was stored, and this one kept
+    /// the page from showing it, the address names that one, and the page follows it.
+    /// </summary>
+    private async Task StayAsync(int workspaceId, int? asked, int? shownQuery, bool isToWorkspace, Func<bool> isNewest)
+    {
+        // A newer choice goes on by itself.
+        if (!isNewest())
+            return;
+
+        var target = shownQuery;
+        try
+        {
+            if (_storedUnshown is { } stored && stored.WorkspaceId == workspaceId
+                && await selectedContextService.GetSelectedAsync(workspaceId) == stored.ContextId)
+                target = stored.IsSpecialWorkspace ? null : stored.ContextId.Value;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Reading the stored context failed for workspace {WorkspaceId}", workspaceId);
+        }
+
+        if (!isNewest() || asked == target)
+            return;
+
+        toastService.ShowError(isToWorkspace ? "Could not switch to the Workspace." : "Could not switch to the Feature.");
+        if (ContextInAddress() != asked)
+            return;
+        if (target is int id)
+            CanonicalizeQuery(new WorkspaceFeatureContextId(id));
+        else if (asked is int left)
+            LeaveContextInAddress(left);
     }
 
     /// <summary>
@@ -164,11 +243,15 @@ public sealed class WorkspaceContextNavigationService(
         }
     }
 
-    private void StripContextQuery()
+    /// <summary>
+    /// Takes <c>?context=</c> out of the address when it still names this context, which is gone. The entry is replaced: browser
+    /// back does not come to it again. An address that names another one by now belongs to a later choice.
+    /// </summary>
+    public void LeaveContextInAddress(int contextId)
     {
         var uri = new Uri(navigation.Uri);
         var query = QueryHelpers.ParseQuery(uri.Query);
-        if (!query.ContainsKey("context"))
+        if (!query.TryGetValue("context", out var named) || named.FirstOrDefault() != contextId.ToString(System.Globalization.CultureInfo.InvariantCulture))
             return;
 
         var kept = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -206,16 +289,14 @@ public sealed class WorkspaceContextNavigationService(
         return AppendContextQuery(relativePathWithoutQuery, contextId, info.IsSpecialWorkspace);
     }
 
-    public string CurrentContextQuerySuffix()
-    {
-        var uri = new Uri(navigation.Uri);
-        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
-        if (query.TryGetValue("context", out var values)
-            && int.TryParse(values.FirstOrDefault(), out var id)
-            && id > 0)
-            return $"?context={id}";
-        return "";
-    }
+    public string CurrentContextQuerySuffix() => ContextInAddress() is int id ? $"?context={id}" : "";
+
+    private int? ContextInAddress() =>
+        QueryHelpers.ParseQuery(new Uri(navigation.Uri).Query).TryGetValue("context", out var values)
+        && int.TryParse(values.FirstOrDefault(), out var id)
+        && id > 0
+            ? id
+            : null;
 
     private void CanonicalizeQuery(WorkspaceFeatureContextId contextId)
     {

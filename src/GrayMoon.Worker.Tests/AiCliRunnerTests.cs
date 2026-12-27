@@ -317,6 +317,19 @@ public sealed class AiCliRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Grok_is_found_by_its_own_name_when_no_agent_command_exists()
+    {
+        FakeCli("grok", "echo grok 2.0.25 (d45bc0d81417) [unified]", "echo 'grok 2.0.25 (d45bc0d81417) [unified]'");
+
+        var probe = await Runner().ProbeAsync(refresh: true, CancellationToken.None);
+
+        var cursor = Assert.Single(probe, p => p.ProviderId == AiProviderIds.Cursor);
+        Assert.True(cursor.IsInstalled);
+        Assert.Equal("grok 2.0.25 (d45bc0d81417) [unified]", cursor.Version);
+        Assert.False(cursor.HasNoTools);
+    }
+
+    [Fact]
     public async Task Probe_reports_installed_versions_and_missing_clis()
     {
         FakeCli("claude", "echo 2.1.301 (Claude Code)", "echo '2.1.301 (Claude Code)'");

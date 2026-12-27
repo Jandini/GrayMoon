@@ -103,20 +103,26 @@ public sealed partial class WorkspaceGitService
         if (_connectorHealthService != null)
             await _connectorHealthService.EnsureConnectorHealthyForRepositoryAsync(repo.RepositoryId, cancellationToken);
 
-        await _workspacePullRequestService.RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken);
+        var upstreamUnknown = new HashSet<int>();
+        var refreshed = await _workspacePullRequestService.RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken, upstreamUnknown: upstreamUnknown);
+        // After a failed refresh the row is only what GitHub said earlier: it does not make a forced delete safe.
+        var pullRequestKnown = refreshed.GetValueOrDefault(repositoryId) != PullRequestRefreshOutcome.Failed;
 
         var wrWithPr = await _dbContext.WorkspaceRepositories
             .AsNoTracking()
             .Include(x => x.PullRequest)
             .FirstOrDefaultAsync(x => x.WorkspaceId == workspaceId && x.RepositoryId == repositoryId, cancellationToken);
         // Composed over the cloned repository and (for a fork) its upstream: a pull request merged or closed in either one makes the branch safe to drop.
-        var prInfo = wrWithPr?.PullRequest?.ToPullRequestInfo();
+        // An upstream that did not answer confirms nothing, so its stored pull request does not count.
+        var prInfo = upstreamUnknown.Contains(repositoryId)
+            ? wrWithPr?.PullRequest?.ToOwnPullRequestInfo()
+            : wrWithPr?.PullRequest?.ToPullRequestInfo();
         // "Delete local branches" is the user's own confirmation, given on a dialog that lists how many
         // commits each repository would lose and only enables Proceed after a countdown. Requiring a merged
         // or closed pull request on top of it made git fall back to "git branch -d", which refuses to delete
         // exactly the unmerged branches the dialog just promised to remove, so the branch survived the sync.
         // A merged or closed pull request stays an independent reason the branch is safe to drop.
-        var forceDeleteLocalBranch = allowForceDeleteLocalBranch || prInfo?.IsMerged == true || prInfo?.IsClosed == true;
+        var forceDeleteLocalBranch = allowForceDeleteLocalBranch || (pullRequestKnown && (prInfo?.IsMerged == true || prInfo?.IsClosed == true));
 
         var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;

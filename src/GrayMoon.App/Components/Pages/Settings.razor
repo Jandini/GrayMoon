@@ -2,19 +2,21 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Repositories
 @using GrayMoon.App.Services
+@using GrayMoon.App.Components.Features
+@using GrayMoon.App.Services.Ui
 @inject AppSettingRepository AppSettingRepository
 @inject WorkspaceService WorkspaceService
 @inject CommandTerminalOverlayPreferenceService CommandTerminalOverlayPreference
 @inject LoadingOverlayUiSettingsService LoadingOverlayUiSettings
 @inject DesktopSignInStartupClient SignInStartup
 @inject WorkspaceOpenInRecentTools DesktopClient
+@inject AgentOpenInPreferences AgentPreferences
 @inject IJSRuntime JSRuntime
 @inject GrayMoon.App.Services.Mcp.McpAccessState McpAccess
 @inject GrayMoon.App.Services.Mcp.McpGrantStore McpGrants
 @inject GrayMoon.App.Components.AiOperations.AiOperationsControls AiOperationsControls
 
 @inject GrayMoon.App.Services.Mcp.DesktopMcpTokenClient McpTokens
-@inject GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient AgentIntegration
 
 <PageTitle>Settings - GrayMoon</PageTitle>
 
@@ -54,16 +56,48 @@
                     }
                 </section>
 
+                <section class="settings-section" aria-labelledby="settingsOpenIn">
+                    <div class="settings-section__heading">
+                        <h3 class="settings-section__title" id="settingsOpenIn">Open in...</h3>
+                        <span class="settings-section__note">What the AI agent buttons next to the Workspace name open</span>
+                    </div>
+                    <div class="settings-section__box">
+                        @foreach (var agent in FeatureOpenInTools.Agents)
+                        {
+                            var hasCli = FeatureOpenInTools.IsAvailable(agent.Cli, installedOpenInTools);
+                            var hasApp = FeatureOpenInTools.IsAvailable(agent.App, installedOpenInTools);
+                            var inApp = agentsInApp.Contains(agent.ProviderId);
+                            <div class="settings-row" @key="agent.ProviderId">
+                                <div class="settings-row__text">
+                                    <label class="settings-row__name" for="openIn-@agent.ProviderId">@agent.Name</label>
+                                    <div class="settings-row__help">@OpenInHelp(agent)</div>
+                                </div>
+                                @* A new element per attempt, so a choice that was not saved does not stay selected. *@
+                                <select class="form-select settings-select" id="openIn-@agent.ProviderId" @key="openInAttempt"
+                                        disabled="@(isSavingOpenIn || !openInLoaded || (!hasCli && !hasApp))"
+                                        @onchange="e => OnOpenInChanged(agent, e)">
+                                    <option value="cli" selected="@(!inApp)" disabled="@(!hasCli)">Command line@(hasCli ? "" : " (not installed)")</option>
+                                    <option value="app" selected="@inApp" disabled="@(!hasApp)">Windows app@(hasApp ? "" : " (not installed)")</option>
+                                </select>
+                            </div>
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(openInError))
+                    {
+                        <Callout Severity="MessageSeverity.Error" Text="@openInError" Class="mb-0" />
+                    }
+                </section>
+
                 <section class="settings-section" aria-labelledby="settingsAiAgents">
                     <div class="settings-section__heading">
                         <h3 class="settings-section__title" id="settingsAiAgents">AI agents</h3>
-                        <span class="settings-section__note">Claude Code, Codex and Cursor on this computer</span>
+                        <span class="settings-section__note">Claude Code, Codex and Grok Build (Cursor) on this computer</span>
                     </div>
                     <div class="settings-section__box">
                         <div class="settings-row">
                             <div class="settings-row__text">
                                 <label class="settings-row__name" for="mcpEndpoint">Let AI agents connect to GrayMoon</label>
-                                <div class="settings-row__help">Connected AI tools can use GrayMoon in the Workspaces you turn on (Edit Workspace, AI agents tab). Off refuses every agent.</div>
+                                <div class="settings-row__help">Connected AI tools can use GrayMoon in the Workspaces you turn on (Edit Workspace, AI agents tab). Off refuses every agent. The choice below limits what an agent may do through GrayMoon, not what it runs in its own terminal.</div>
                             </div>
                             <div class="form-check form-switch m-0" @key="mcpEndpointAttempt">
                                 <input class="form-check-input" type="checkbox" role="switch" id="mcpEndpoint"
@@ -86,19 +120,15 @@
                                     <div class="settings-ai-client__actions">
                                         @if (grant is not null && connection is { Ready: true })
                                         {
-                                            <select class="form-select settings-ai-client__permission" disabled="@mcpBusy"
+                                            <select class="form-select settings-select" disabled="@mcpBusy"
                                                     aria-label="What @client.DisplayName may do through GrayMoon"
                                                     title="What @client.DisplayName may do through GrayMoon"
                                                     @key="McpCapabilityKey(grant)"
-                                                    @onchange="e => OnMcpCapabilitiesChanged(client, grant, e)">
+                                                    @onchange="e => OnMcpAccessChanged(client, grant, e)">
                                                 <optgroup label="What @client.DisplayName may do">
                                                     @foreach (var preset in GrayMoon.App.Services.Mcp.McpCapabilityPresets.All)
                                                     {
-                                                        <option value="@((int)preset.Capabilities)" selected="@(preset.Capabilities == grant.Capabilities)">@preset.Label</option>
-                                                    }
-                                                    @if (GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.All(p => p.Capabilities != grant.Capabilities))
-                                                    {
-                                                        <option value="@((int)grant.Capabilities)" selected>Custom</option>
+                                                        <option value="@preset.Label" selected="@(preset == McpPreset(grant))">@McpPresetText(preset)</option>
                                                     }
                                                 </optgroup>
                                             </select>
@@ -123,7 +153,7 @@
                                 <div class="settings-row__help">@McpClientHelp(client, connection)</div>
                                 @if (grant is not null && connection is { Ready: true })
                                 {
-                                    <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant.Capabilities)</div>
+                                    <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant)</div>
                                 }
                                 @if (mcpBusyClientId == client.Id)
                                 {
@@ -138,71 +168,6 @@
                     @if (!string.IsNullOrEmpty(mcpMessage))
                     {
                         <Callout Severity="@mcpMessageSeverity" Text="@mcpMessage" Class="mb-0" />
-                    }
-                </section>
-
-                <section class="settings-section" aria-labelledby="settingsAgentSkills">
-                    <div class="settings-section__heading">
-                        <h3 class="settings-section__title" id="settingsAgentSkills">GrayMoon skills</h3>
-                        <span class="settings-section__note">@AgentSkillsNote</span>
-                    </div>
-                    <div class="settings-section__box">
-                        <div class="settings-row">
-                            <div class="settings-row__text">
-                                <span class="settings-row__name">Install for this computer's AI clients</span>
-                                <div class="settings-row__help">Skills teach AI agents how to use GrayMoon's tools. They are installed once for your Windows user, in the folders the AI clients found here read, and updated with GrayMoon. They are guidance only: what an agent may do is set by its token above.</div>
-                            </div>
-                            <button type="button" class="btn btn-primary text-nowrap" disabled="@(mcpBusy || !CanInstallAllSkills)"
-                                    @onclick="InstallAllSkillsAsync">Install for all found</button>
-                        </div>
-
-                        @if (agentSkills is null)
-                        {
-                            <div class="settings-row"><div class="settings-row__help">@(agentSkillsError ?? "Reading the skill folders...")</div></div>
-                        }
-                        else
-                        {
-                            @foreach (var target in agentSkills.Targets)
-                            {
-                                var status = AgentSkillsStatus(target);
-                                <div class="settings-row settings-row--stacked settings-ai-client" @key="target.Id" aria-busy="@(mcpBusyClientId == SkillsBusyId(target) ? "true" : "false")">
-                                    <div class="settings-ai-client__head">
-                                        <div class="settings-ai-client__title">
-                                            <span class="settings-row__name">@target.Folder</span>
-                                            <span class="settings-ai-client__status settings-ai-client__status--@status.Kind">@status.Text</span>
-                                        </div>
-                                        <div class="settings-ai-client__actions">
-                                            @if (AgentSkillsPrimaryAction(target) is { } primary)
-                                            {
-                                                <button type="button" class="btn @(primary.Action == AgentSkillsRepair ? "btn-secondary" : "btn-primary") text-nowrap" disabled="@mcpBusy"
-                                                        @onclick="() => RunAgentSkillsAsync(target, primary.Action)">@primary.Label</button>
-                                            }
-                                            @if (target.Status != GrayMoon.App.Services.AgentSkills.AgentIntegrationStatus.NotInstalled)
-                                            {
-                                                <button type="button" class="btn btn-outline-secondary btn-remove text-nowrap" disabled="@mcpBusy"
-                                                        @onclick="() => RunAgentSkillsAsync(target, AgentSkillsRemove)">Remove</button>
-                                            }
-                                        </div>
-                                    </div>
-                                    <div class="settings-row__help"><span class="settings-ai-client__label">Read by:</span> @AgentSkillsClientsText(target)</div>
-                                    @foreach (var notice in target.Notices)
-                                    {
-                                        <div class="settings-row__help">@notice</div>
-                                    }
-                                    @if (mcpBusyClientId == SkillsBusyId(target))
-                                    {
-                                        <div class="settings-ai-client__busy" role="status">
-                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-                                            <span>@mcpBusyText</span>
-                                        </div>
-                                    }
-                                </div>
-                            }
-                        }
-                    </div>
-                    @if (!string.IsNullOrEmpty(agentSkillsMessage))
-                    {
-                        <Callout Severity="@agentSkillsMessageSeverity" Text="@agentSkillsMessage" Class="mb-0" />
                     }
                 </section>
             }
@@ -340,6 +305,35 @@
                     <Callout Severity="MessageSeverity.Error" Text="@terminalPersistError" Class="mb-0" />
                 }
             </section>
+
+            <section class="settings-section" aria-labelledby="settingsBranchActivity">
+                <div class="settings-section__heading">
+                    <h3 class="settings-section__title" id="settingsBranchActivity">Branch Activity</h3>
+                </div>
+                <div class="settings-section__box">
+                    <div class="settings-row">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="soundTheme">Sound theme</label>
+                            <div class="settings-row__help">The speaker button on the map switches the sound on. A map that is open keeps its theme.</div>
+                            @if (soundThemeError is not null)
+                            {
+                                <div class="settings-row__result text-danger" role="alert">@soundThemeError</div>
+                            }
+                        </div>
+                        @* A new element after a refused choice, so that it does not stay selected. *@
+                        <select class="form-select settings-select" id="soundTheme" @key="soundThemeAttempt"
+                                disabled="@(soundThemes is not { CanRead: true })" @onchange="OnSoundThemeChanged">
+                            @if (soundThemes is { CanRead: true })
+                            {
+                                @foreach (var name in soundThemes.Names)
+                                {
+                                    <option value="@name" selected="@(name == soundThemes.Chosen)">@name</option>
+                                }
+                            }
+                        </select>
+                    </div>
+                </div>
+            </section>
         </div>
     </div>
 </div>
@@ -409,6 +403,9 @@
         if (!firstRender)
             return;
 
+        await LoadSoundThemesAsync();
+        StateHasChanged();
+
         try
         {
             isDesktopHost = DesktopClient.InDesktopWebView
@@ -422,13 +419,76 @@
         if (!isDesktopHost)
             return;
 
+        await LoadOpenInAsync();
         StateHasChanged();
         ApplySignInStartupReply(await SignInStartup.GetAsync());
         StateHasChanged();
         await LoadMcpAsync();
         StateHasChanged();
-        await LoadAgentSkillsAsync();
-        StateHasChanged();
+    }
+
+    private IReadOnlySet<string> installedOpenInTools = new HashSet<string>();
+    private IReadOnlySet<string> agentsInApp = new HashSet<string>();
+    private bool openInLoaded;
+    private bool isSavingOpenIn;
+    private int openInAttempt;
+    private string? openInError;
+
+    private async Task LoadOpenInAsync()
+    {
+        try
+        {
+            // What Desktop found; null until its message has arrived, then this process's own check answers.
+            var found = await JSRuntime.InvokeAsync<Dictionary<string, bool>?>("graymoonDesktop.getToolAvailability");
+            installedOpenInTools = found?.Where(kv => kv.Value).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal)
+                ?? InstalledOpenInTools.Detect();
+            agentsInApp = await AgentPreferences.GetAsync();
+            openInLoaded = true;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or JSDisconnectedException))
+        {
+            Logger.LogWarning(ex, "Reading the Open in settings failed.");
+            openInError = "Could not read the Open in settings. Reload the page to try again.";
+        }
+    }
+
+    private string OpenInHelp(OpenInAgent agent)
+    {
+        if (!openInLoaded)
+            return openInError is null ? "Checking what is installed..." : "Not known.";
+
+        var preferApp = agentsInApp.Contains(agent.ProviderId);
+        if (agent.Choose(preferApp, installedOpenInTools) is not { } opens)
+            return "Not installed. Restart GrayMoon after you install it.";
+
+        var opensApp = ReferenceEquals(opens, agent.App);
+        var text = opensApp ? $"Opens the folder in the {agent.App.Label} app." : $"Opens {agent.Cli.Label} in a terminal in the folder.";
+        if (opensApp != preferApp)
+            text = $"{(preferApp ? "The Windows app" : "The command line")} is not installed. " + text;
+        if (opensApp && opens.AgentScope is null)
+            text += " Environment variables from the Worker page are not used.";
+        return text;
+    }
+
+    private async Task OnOpenInChanged(OpenInAgent agent, ChangeEventArgs e)
+    {
+        isSavingOpenIn = true;
+        openInError = null;
+        try
+        {
+            await AgentPreferences.SetAsync(agent.ProviderId, e.Value as string == "app");
+            agentsInApp = await AgentPreferences.GetAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Saving how {Agent} opens failed.", agent.Name);
+            openInError = $"Could not save how {agent.Name} opens. Check the database and try again.";
+        }
+        finally
+        {
+            isSavingOpenIn = false;
+            openInAttempt++;
+        }
     }
 
     private async Task OnSignInStartupChanged(ChangeEventArgs e)

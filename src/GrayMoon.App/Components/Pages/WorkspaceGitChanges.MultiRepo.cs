@@ -122,6 +122,9 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private void CommitWorkspaceAsync(WorkspaceCommitMode mode, bool pushAfterCommit)
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (string.IsNullOrWhiteSpace(_workspaceCommitMessage) && !CommitGeneratesMessage)
         {
             ToastService.ShowError("Enter a commit message.");
@@ -165,24 +168,25 @@ public sealed partial class WorkspaceGitChanges
                 .Select(r => new DefaultBranchWarningItem(r.RepositoryName, r.DefaultBranchName!))
                 .ToList();
             ShowDefaultBranchWarning(
+                mutation,
                 "The following repositories are on their default branch. Committing will write directly to the default (protected) branch.",
                 repoItems,
                 () =>
                 {
-                    CommitWorkspaceCoreAsync(mode, pushAfterCommit, targets);
+                    CommitWorkspaceCoreAsync(mutation, mode, pushAfterCommit, targets);
                     return Task.CompletedTask;
                 });
             return;
         }
 
-        CommitWorkspaceCoreAsync(mode, pushAfterCommit, targets);
+        CommitWorkspaceCoreAsync(mutation, mode, pushAfterCommit, targets);
     }
 
     /// <param name="clickedTargets">
     /// The targets of the click: what the AI describes and what the user confirmed in the default-branch dialog. The
     /// job reads the repositories again right before it commits (<see cref="WorkspaceCommitTargetPlanner"/>).
     /// </param>
-    private void CommitWorkspaceCoreAsync(WorkspaceCommitMode mode, bool pushAfterCommit, List<WorkspaceGitChangesRepositoryView> clickedTargets)
+    private void CommitWorkspaceCoreAsync(PageMutation mutation, WorkspaceCommitMode mode, bool pushAfterCommit, List<WorkspaceGitChangesRepositoryView> clickedTargets)
     {
         if (IsJobRunning)
         {
@@ -192,13 +196,12 @@ public sealed partial class WorkspaceGitChanges
         // Decided here, when the commit actually starts (after any default-branch confirmation), from the box as it is now:
         // a typed message is committed as typed; an empty one only once the AI has written it.
         var typedMessage = _workspaceCommitMessage;
-        var committedContextId = RequireSelectedContextId();
-        // This context's page key, captured with the context: a commit that waits for the AI's message still shows there.
+        // This context's page key, captured at the click: a commit that waits for the AI's message still shows there.
         var jobKey = PageJobKey;
         var descriptor = pushAfterCommit ? OperationDescriptors.ChangesCommitAndPush : OperationDescriptors.ChangesCommit;
         if (!string.IsNullOrWhiteSpace(typedMessage))
         {
-            StartCommitJob(jobKey, committedContextId, descriptor, mode, pushAfterCommit, clickedTargets, typedMessage, messageWriter: null);
+            StartCommitJob(mutation, jobKey, descriptor, mode, pushAfterCommit, clickedTargets, typedMessage, messageWriter: null);
             return;
         }
 
@@ -211,8 +214,8 @@ public sealed partial class WorkspaceGitChanges
         // The message is written first, with no lock (the AI CLI can take minutes); the commit job, which takes the
         // context lock, starts only when the message is ready, and commits only the repositories it was written for.
         // Both steps show the loading overlay under this page's key; the first one holds only that key.
-        var generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mode, clickedTargets));
-        var key = new WorkspaceGitChangesCommitGeneration.Key(WorkspaceId, committedContextId.Value);
+        var generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mutation.WorkspaceId, mutation.ContextId, mode, clickedTargets));
+        var key = new WorkspaceGitChangesCommitGeneration.Key(mutation.WorkspaceId, mutation.ContextId.Value);
         _aiLocalError = null;
         var started = WorkspaceCommitMessageFirst.TryStart(
             CommitGeneration,
@@ -225,7 +228,7 @@ public sealed partial class WorkspaceGitChanges
                 (progress, writeToken) => WriteCommitMessageAsync(generation, progress, writeToken),
                 ct),
             message => InvokeAsync(() =>
-                StartCommitJob(jobKey, committedContextId, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
+                StartCommitJob(mutation, jobKey, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
             Logger);
         if (!started)
         {
@@ -234,15 +237,15 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>
-    /// The locked commit job: commits <paramref name="message"/> in <paramref name="committedContextId"/> under
-    /// <paramref name="jobKey"/>, both captured at the click. <paramref name="messageWriter"/> names the AI provider when
+    /// The locked commit job: commits <paramref name="message"/> in the context of the click under
+    /// <paramref name="jobKey"/>, captured then too. <paramref name="messageWriter"/> names the AI provider when
     /// the AI wrote the message for <paramref name="clickedTargets"/>; a repository that changed after the click is then
     /// left for the next commit and reported, never committed under a message that does not describe it.
     /// Runs on the dispatcher.
     /// </summary>
     private void StartCommitJob(
+        PageMutation mutation,
         string jobKey,
-        WorkspaceFeatureContextId committedContextId,
         OperationDescriptor descriptor,
         WorkspaceCommitMode mode,
         bool pushAfterCommit,
@@ -254,10 +257,10 @@ public sealed partial class WorkspaceGitChanges
         {
             // Memory first: the page may be gone or on another context, and the message must stay for that context
             // (to review, or to commit again if this commit is refused or fails).
-            CommitMessageMemory.Set(WorkspaceId, committedContextId.Value, message);
-            if (!_disposed && _selectedContextId == committedContextId)
+            CommitMessageMemory.Set(mutation.WorkspaceId, mutation.ContextId.Value, message);
+            if (!_disposed && _selectedContextId == mutation.ContextId)
             {
-                ApplyCommitMessage(message);
+                ShowCommitMessage(message);
                 StateHasChanged();
             }
         }
@@ -265,7 +268,7 @@ public sealed partial class WorkspaceGitChanges
         var stageAllFirst = WorkspaceCommitModeHelper.StageAllFirst(mode);
         var committingLabel = $"Committing in {clickedTargets.Count} repositor{(clickedTargets.Count == 1 ? "y" : "ies")}...";
 
-        StartPageJobFor(jobKey, committedContextId, committingLabel, descriptor, async (job, ct) =>
+        StartPageJobFor(mutation, jobKey, committingLabel, descriptor, async (job, ct) =>
         {
             if (messageWriter is not null)
             {
@@ -276,7 +279,11 @@ public sealed partial class WorkspaceGitChanges
 
             // The click is minutes old when the AI wrote the message, and older still after the default-branch
             // dialog: decide the targets now, from the persisted state of the context the job was queued with.
-            var plan = await PlanCommitTargetsAsync(job, mode, clickedTargets, committedContextId, messageWrittenForClick: messageWriter is not null, ct);
+            var plan = await PlanCommitTargetsAsync(job, mutation, mode, clickedTargets, messageWrittenForClick: messageWriter is not null, ct);
+            // A context that is gone has no changes: that is not a commit with nothing to do.
+            if (await IsContextGoneAsync(mutation))
+                return;
+
             var targets = plan.Targets;
             if (plan.AddedSinceClick.Count > 0)
             {
@@ -324,25 +331,25 @@ public sealed partial class WorkspaceGitChanges
 
                 try
                 {
-                    var resolved = await ResolveRepositoryAsync(repo.WorkspaceRepositoryId);
-                    if (resolved == null)
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, repo.WorkspaceRepositoryId);
+                    if (checkout is null)
                     {
-                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Repository not found or workspace root is not configured.");
+                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, refusal);
                         return;
                     }
 
-                    repositoryIds[repo.WorkspaceRepositoryId] = resolved.Value.RepositoryId;
+                    repositoryIds[repo.WorkspaceRepositoryId] = checkout.RepositoryId;
 
                     Logger.LogInformation(
                         "Workspace commit requested: Mode={Mode}, Repository={Repository}, StageAllFirst={StageAllFirst}",
                         mode, repo.RepositoryName, stageAllFirst);
 
                     var result = await GitChangesOperations.CommitAsync(
-                        WorkspaceId, committedContextId, resolved.Value.RepositoryId, message, stageAllFirst, ct);
+                        mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, message, stageAllFirst, ct);
 
                     var nothingToCommit = !result.Success && string.Equals(result.ErrorCode, "NothingStaged", StringComparison.Ordinal);
                     await PersistMutationResultAsync(
-                        repo.WorkspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage,
+                        checkout, result.Success, result.Snapshot, result.ErrorMessage,
                         reload: false, showError: false);
 
                     if (result.Success)
@@ -419,25 +426,22 @@ public sealed partial class WorkspaceGitChanges
                 // Clear this context's message even if the page was disposed (user navigated away mid-commit).
                 // SafeInvoke no-ops when disposed, which previously left the message in memory so it
                 // came back the next time Git Changes was opened. Another context's message stays.
-                CommitMessageMemory.Clear(WorkspaceId, committedContextId.Value);
-                _ignoreStaleCommitMessage = message;
+                CommitMessageMemory.Clear(mutation.WorkspaceId, mutation.ContextId.Value);
                 SafeInvoke(() =>
                 {
-                    if (_selectedContextId != committedContextId)
+                    if (_selectedContextId != mutation.ContextId)
                         return;
+                    _ignoreStaleCommitMessage = message;
                     _workspaceCommitMessage = string.Empty;
                     _workspaceCommitMessageHasContent = false;
                     _commitMessageBoxKey++;
                 });
             }
 
-            SafeInvoke(() =>
-            {
-                if (failedCount > 0)
-                    ToastService.ShowError(summary + " The commit message was kept.");
-                else
-                    ToastService.Show(summary);
-            });
+            if (failedCount > 0)
+                await SayFailureAsync(mutation, summary + " The commit message was kept.");
+            else
+                SafeInvoke(() => ToastService.Show(summary));
 
             // Runs inside the same job/terminal as the commit above - the overlay is never hidden and
             // re-shown between the two phases. Only repositories that committed successfully are pushed;
@@ -446,20 +450,35 @@ public sealed partial class WorkspaceGitChanges
             if (pushAfterCommit && succeeded.Count > 0)
             {
                 var pushRepoIds = succeeded.Select(s => s.RepositoryId).ToHashSet();
+                if (await IsContextGoneAsync(mutation))
+                {
+                    mutation.Progress.NotPushed(pushRepoIds);
+                    return;
+                }
+
                 job.ReportProgress("Preparing push...");
 
+                mutation.Progress.PushSent(pushRepoIds);
                 var result = await ScopedExecutor.ExecuteAsync<IWorkspacePushOperations, OperationResult>(svc =>
                     svc.PushAsync(
-                        WorkspaceId, committedContextId,
+                        mutation.WorkspaceId, mutation.ContextId,
                         pushRepoIds,
                         synchronizedPush: false,
                         requiredPackageIds: EmptyPushPackageIds,
                         job.ToOperationProgress(),
                         cancellationToken: ct));
+                mutation.Progress.Pushed(result);
+                // A push that finds no Feature any more has nothing to push, and calls that a success.
+                if (mutation.Progress.IsPushIncomplete && await IsContextGoneAsync(mutation))
+                    return;
+
+                var errors = new List<string>();
                 result.ShowRepoErrors(
-                    msg => SafeInvoke(() => ToastService.ShowError(msg)),
+                    errors.Add,
                     warning => SafeInvoke(() => ToastService.ShowWarning(warning)),
                     skipped => SafeInvoke(() => ToastService.Show(skipped)));
+                foreach (var error in errors)
+                    await SayFailureAsync(mutation, error);
             }
         });
     }
@@ -470,15 +489,15 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task<WorkspaceCommitTargetPlan> PlanCommitTargetsAsync(
         BackgroundJobHandle job,
+        PageMutation mutation,
         WorkspaceCommitMode mode,
         List<WorkspaceGitChangesRepositoryView> clickedTargets,
-        WorkspaceFeatureContextId contextId,
         bool messageWrittenForClick,
         CancellationToken cancellationToken)
     {
         try
         {
-            var summaries = await ReadService.GetContextSummariesAsync(WorkspaceId, contextId, cancellationToken);
+            var summaries = await ReadService.GetContextSummariesAsync(mutation.WorkspaceId, mutation.ContextId, cancellationToken);
             return WorkspaceCommitTargetPlanner.Plan(mode, clickedTargets, GitChangesTreeBuilder.ViewFromSummaries(summaries).Repositories, messageWrittenForClick);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -499,6 +518,9 @@ public sealed partial class WorkspaceGitChanges
     /// the page's LoadingOverlay/terminal job since it spans every repository in the section.</summary>
     private void BulkSectionActionAsync(bool unstageStagedSection)
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -533,8 +555,7 @@ public sealed partial class WorkspaceGitChanges
             ? $"Unstaging {targets.Count} repositories..."
             : $"Staging {targets.Count} repositories...";
 
-        var contextId = RequireSelectedContextId();
-        StartPageJob(label, unstageStagedSection ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
+        StartPageJob(mutation, label, unstageStagedSection ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
         {
             var outcomes = new RepositoryOutcomes(targets.Select(t => (t.WorkspaceRepositoryId, t.RepositoryName)));
             var completed = 0;
@@ -554,18 +575,18 @@ public sealed partial class WorkspaceGitChanges
 
                 try
                 {
-                    var resolved = await ResolveRepositoryAsync(repo.WorkspaceRepositoryId);
-                    if (resolved == null)
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, repo.WorkspaceRepositoryId);
+                    if (checkout is null)
                     {
-                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Repository not found or workspace root is not configured.");
+                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, refusal);
                         return;
                     }
 
                     var result = unstageStagedSection
-                        ? await GitChangesOperations.UnstageAsync(WorkspaceId, contextId, resolved.Value.RepositoryId, GitChangeOperationScope.Repository, [], ct)
-                        : await GitChangesOperations.StageAsync(WorkspaceId, contextId, resolved.Value.RepositoryId, GitChangeOperationScope.Repository, [], ct);
+                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct)
+                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct);
 
-                    await PersistMutationResultAsync(repo.WorkspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
 
                     if (result.Success)
                         outcomes.Succeeded(repo.WorkspaceRepositoryId, repo.RepositoryName);
@@ -594,7 +615,7 @@ public sealed partial class WorkspaceGitChanges
 
             await Task.WhenAll(tasks);
 
-            ReportBulkOutcomes(job, outcomes, unstageStagedSection ? "Unstaged" : "Staged", unstageStagedSection ? "Not unstaged" : "Not staged");
+            await ReportBulkOutcomesAsync(mutation, job, outcomes, unstageStagedSection ? "Unstaged" : "Staged", unstageStagedSection ? "Not unstaged" : "Not staged");
         });
     }
 
@@ -603,7 +624,7 @@ public sealed partial class WorkspaceGitChanges
     /// terminal and an error toast. Success stays quiet (the lists update by themselves). Without this a repository whose
     /// call failed was only visible in the log, and a later Commit Staged then skipped it because nothing was staged there.
     /// </summary>
-    private void ReportBulkOutcomes(BackgroundJobHandle job, RepositoryOutcomes outcomes, string pastVerb, string notVerb)
+    private async Task ReportBulkOutcomesAsync(PageMutation mutation, BackgroundJobHandle job, RepositoryOutcomes outcomes, string pastVerb, string notVerb)
     {
         var results = outcomes.Complete();
         var failedCount = RepositoryOutcomes.Count(results, RepositoryOutcomeKind.Failed);
@@ -622,6 +643,6 @@ public sealed partial class WorkspaceGitChanges
             job.Terminal.Append("stage", WorkerCommandStreamKind.Stderr, $"{outcome.Repository}: {notVerb.ToLowerInvariant()} - {outcome.Detail}");
         }
 
-        SafeInvoke(() => ToastService.ShowError(summary));
+        await SayFailureAsync(mutation, summary);
     }
 }

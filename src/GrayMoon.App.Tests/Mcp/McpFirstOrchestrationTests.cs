@@ -54,6 +54,9 @@ public sealed class McpFirstOrchestrationTests
                 Seen.Add(("unstage", repositoryId, scope, paths, null, false));
             return Task.FromResult(new GitChangesMutationResult { Success = true });
         }
+
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations
@@ -147,6 +150,10 @@ public sealed class McpFirstOrchestrationTests
         // "workspace" and "feature" in the user's words mean GrayMoon's, and the one place to start is named.
         Assert.Contains("\"workspace\" or \"feature\"", client.ServerInstructions);
         Assert.Contains("Start with gm_workspace_status, path=your working directory", client.ServerInstructions);
+        // An agent commits and pushes through the gm_ tools only (decided 2026-12-23).
+        Assert.Contains("never run git commit or git push yourself", client.ServerInstructions);
+        Assert.Contains("Commit, push, pull requests, CI results, merge and branches use gm_ tools.", client.ServerInstructions);
+        Assert.True(McpServerInstructions.Text.Length < 800, $"{McpServerInstructions.Text.Length} characters");
         Assert.All(McpServerInstructions.Text, c => Assert.True(c < 128));
     }
 
@@ -274,7 +281,7 @@ public sealed class McpFirstOrchestrationTests
         Assert.Empty(changes.Seen);
 
         await using var both = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
-        Assert.Equal("Succeeded", Payload(await Call(both, "gm_changes_commit", Arguments())).GetProperty("outcome").GetString());
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(both, "gm_changes_commit", Arguments())));
         Assert.True(Assert.Single(changes.Seen).StageAll);
     }
 
@@ -315,12 +322,10 @@ public sealed class McpFirstOrchestrationTests
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
 
         // Something is staged (repo1), so the page offers Commit Staged: only repo1, without staging anything.
-        var staged = Payload(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", waitMs = 15000 }));
-        Assert.Equal("Succeeded", staged.GetProperty("outcome").GetString());
+        var staged = McpResultReader.Text(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", waitMs = 15000 }));
+        Assert.StartsWith("Committed. alpha-repo1 ", staged);
         Assert.Equal([(ids[1], false)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)));
-        var skipped = staged.GetProperty("targets").EnumerateArray().Where(t => t.GetProperty("status").GetString() == "Skipped").ToList();
-        Assert.Equal(["alpha-repo3"], skipped.Select(t => t.GetProperty("target").GetString()));
-        Assert.Contains("read only", skipped[0].GetProperty("message").GetString());
+        Assert.EndsWith("Left out with changes (read only or on a tag): alpha-repo3.", staged);
 
         // Nothing staged any more: the page offers Commit All, every repository with changes that may be committed.
         await using (var db = await server.CreateDbAsync())
@@ -329,11 +334,10 @@ public sealed class McpFirstOrchestrationTests
         }
 
         changes.Seen.Clear();
-        var all = Payload(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", idempotencyKey = "second", waitMs = 15000 }));
-        Assert.Equal("Succeeded", all.GetProperty("outcome").GetString());
+        var all = McpResultReader.Text(await Call(client, "gm_changes_commit", new { workspaceId, message = "m", idempotencyKey = "second", waitMs = 15000 }));
+        Assert.StartsWith("Committed. alpha-repo0 ", all);
         Assert.Equal([(ids[0], true), (ids[1], true)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)));
-        Assert.Equal(["alpha-repo2", "alpha-repo3"], all.GetProperty("targets").EnumerateArray()
-            .Where(t => t.GetProperty("status").GetString() == "Skipped").Select(t => t.GetProperty("target").GetString()));
+        Assert.EndsWith("Not pushed. Left out with changes (read only or on a tag): alpha-repo2, alpha-repo3.", all);
     }
 
     // MCP parity (2026-12-17): the Changes page warns before a commit lands on a default branch; MCP committed silently.
@@ -359,8 +363,7 @@ public sealed class McpFirstOrchestrationTests
         Assert.Equal(("alpha-repo0", "main"), (listed.GetProperty("name").GetString(), listed.GetProperty("branch").GetString()));
         Assert.Empty(changes.Seen);
 
-        var receipt = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", allowDefaultBranch = true, waitMs = 15000 }));
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", allowDefaultBranch = true, waitMs = 15000 })));
         Assert.Equal(seed.RepositoryIds, changes.Seen.Select(s => s.RepositoryId).ToArray());
     }
 
@@ -469,7 +472,7 @@ public sealed class McpFirstOrchestrationTests
 
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
         // The Agents page names the operation as the Repositories page does, not by its intent.
-        Assert.Equal("Update and Push", Components.Pages.AiOperations.IntentName(Services.Mcp.Tools.McpUpdateAndPush.Intent.Intent));
+        Assert.Equal("Update and Push", Components.AiOperations.AgentRequestText.IntentName(Services.Mcp.Tools.McpUpdateAndPush.Intent.Intent));
         Assert.Equal(["GetDefaultBranchReviewAsync", "ExecuteAsync"], fake.Calls);
         var start = Assert.IsType<StartUpdateAndPush>(command);
         Assert.Equal((contextId, 2, "mcp"), (start.ContextId.Value, start.MaxLevel, start.Origin));
@@ -549,8 +552,7 @@ public sealed class McpFirstOrchestrationTests
         Assert.Empty(changes.Seen);
 
         // Naming the main checkouts is allowed; reading without a context still is.
-        var named = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, message = "m", repositories, waitMs = 15000 }));
-        Assert.Equal("Succeeded", named.GetProperty("outcome").GetString());
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, contextId = seed.ContextId, message = "m", repositories, waitMs = 15000 })));
         Assert.NotEqual(true, (await Call(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId })).IsError);
     }
 

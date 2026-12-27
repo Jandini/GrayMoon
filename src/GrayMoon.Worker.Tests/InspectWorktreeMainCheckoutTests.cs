@@ -21,11 +21,7 @@ public sealed class InspectWorktreeMainCheckoutTests : IDisposable
 
     public InspectWorktreeMainCheckoutTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var worktrees = new GitWorktreeService(runner, reader, NullLogger<GitWorktreeService>.Instance, new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
-        _inspect = new InspectWorktreeCommand(worktrees);
+        _inspect = new InspectWorktreeCommand(new WorktreeTestServices().Worktrees);
     }
 
     public void Dispose()

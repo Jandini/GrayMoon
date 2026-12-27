@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace GrayMoon.App.Components.Pages;
 
+[KeepsInstanceOnQueryChange]
 public sealed partial class WorkspaceActions : IDisposable
 {
     [Parameter] public int WorkspaceId { get; set; }
@@ -26,14 +27,13 @@ public sealed partial class WorkspaceActions : IDisposable
     private bool _isFeatureContext;
     private IWorkspaceCiProvider _ciProvider = NoCiProvider.Instance;
 
-    /// <summary>Null for the special Workspace, the selected context for a Feature - the shape <see cref="IWorkspaceCiProvider"/> takes.</summary>
-    private WorkspaceFeatureContextId? FeatureContextIdForCi => _isFeatureContext ? _selectedContextId : null;
 
     [Inject] private IWorkspacePageAccessResolver PageAccess { get; set; } = null!;
     [Inject] private IWorkspaceCiProviderResolver CiProviderResolver { get; set; } = null!;
     [Inject] private GrayMoon.Application.Workspaces.IWorkspaceCapabilitiesResolver CapabilitiesResolver { get; set; } = null!;
     [Inject] private GitHubActionsService GitHubActionsService { get; set; } = null!;
     [Inject] private IToastService ToastService { get; set; } = null!;
+    [Inject] private GrayMoon.App.Services.Ui.MessageCornerService Corner { get; set; } = null!;
     [Inject] private WorkspaceRepository WorkspaceRepository { get; set; } = null!;
     [Inject] private IOptions<WorkspaceOptions> WorkspaceOptions { get; set; } = null!;
     [Inject] private IServiceScopeFactory ServiceScopeFactory { get; set; } = null!;
@@ -54,6 +54,7 @@ public sealed partial class WorkspaceActions : IDisposable
         _pageAccess = await PageAccess.LoadIfAvailableAsync(WorkspaceId, WorkspacePage.Actions, async () =>
         {
             ActivityStateService.BecameActive += OnActivityBecameActive;
+            _contextBinding.OpenedWith(ContextQuery);
             var info = await ContextNavigation.ResolveForPageAsync(WorkspaceId, ContextQuery);
             await SelectContextAsync(info);
         });
@@ -69,17 +70,46 @@ public sealed partial class WorkspaceActions : IDisposable
         if (!_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             await SelectContextAsync(info);
     }
 
     private async Task SelectContextAsync(WorkspaceFeatureContextInfo info)
     {
+        if (_disposed)
+            return;
+        if (_selectedContextId is { } left && left != info.ContextId)
+            EndWorkOfTheContextThatIsLeft();
         _selectedContextId = info.ContextId;
         _isFeatureContext = !info.IsSpecialWorkspace;
+        _selectedFeatureName = info.FeatureName;
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
         await _contextBinding.RunLatestAsync(LoadWorkspaceAsync);
+    }
+
+    /// <summary>
+    /// What refreshes the rows of a context ends with it, and what asks about them closes. The rows of the next context are
+    /// refreshed once, as when the page opens. Workflows that were confirmed are still started: <see cref="_bulkCts"/>.
+    /// </summary>
+    private void EndWorkOfTheContextThatIsLeft()
+    {
+        Interlocked.Increment(ref _refreshGeneration);
+        _cts.Cancel();
+        _cts.Dispose();
+        _cts = new CancellationTokenSource();
+        isRefreshing = false;
+        _refreshTotal = 0;
+        _refreshCompleted = 0;
+        _backgroundRefreshStarted = false;
+        rows = [];
+        lock (_pendingRepositorySyncIds)
+            _pendingRepositorySyncIds.Clear();
+        _logsModalVisible = false;
+        _rerunMenuOpen = false;
+        _openRerunLineMenuKey = null;
     }
 
     protected override void OnAfterRender(bool firstRender)
@@ -177,6 +207,8 @@ public sealed partial class WorkspaceActions : IDisposable
     {
         _disposed = true;
         ActivityStateService.BecameActive -= OnActivityBecameActive;
+        _bulkCts.Cancel();
+        _bulkCts.Dispose();
         _cts.Cancel();
         _cts.Dispose();
         _syncDebounceCts?.Cancel();
@@ -188,5 +220,10 @@ public sealed partial class WorkspaceActions : IDisposable
         WorkspaceSyncHubConnectionHelper.DisposeFireAndForget(_hubConnection);
     }
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => await SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            await SelectContextAsync(info);
+    }
 }

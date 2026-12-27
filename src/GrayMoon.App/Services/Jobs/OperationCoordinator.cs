@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 
@@ -29,6 +30,12 @@ internal static class OperationAmbient
     {
         public void Dispose() => CurrentOperation.Value = previous;
     }
+}
+
+/// <summary>An operation's label ("Committing...") as a part of a sentence.</summary>
+internal static class OperationLabel
+{
+    public static string Plain(string text) => text.Trim().TrimEnd('.', '\u2026', ' ');
 }
 
 /// <summary>Descriptors of the intents that do not have one of their own yet. Every one is structural (contract step 1).</summary>
@@ -87,15 +94,16 @@ public static class OperationDescriptors
 /// <remarks>
 /// Step C: an MCP operation is refused while a person's hold covers its scope; its journal row is written before its
 /// work can change anything (a failed write runs nothing) and settled before its lock is released; a person's cancel
-/// of it places the hold before the cancel is acknowledged. The journal and the holds are optional so the lock's own
-/// tests can run without a database.
+/// of it places the hold, and revokes the work authorization of its grant and context, before the cancel is acknowledged.
+/// The journal, the holds and the authorizations are optional so the lock's own tests can run without a database.
 /// </remarks>
 public sealed class OperationCoordinator(
     WorkspaceOperationRunner runner,
     TimeProvider timeProvider,
     ILogger<OperationCoordinator> logger,
     Operations.OperationJournal? journal = null,
-    Operations.OperationHoldStore? holds = null) : IOperationCoordinator, IWorkspaceOperationLock
+    Operations.OperationHoldStore? holds = null,
+    Operations.WorkAuthorizationStore? authorizations = null) : IOperationCoordinator, IWorkspaceOperationLock
 {
     internal const string JournalFailedText = "GrayMoon could not record this operation, so it did not run it.";
 
@@ -122,13 +130,16 @@ public sealed class OperationCoordinator(
     /// <summary>
     /// The App-side start: like <see cref="TryAdmit(OperationRequest, Func{IOperationContext, CancellationToken, Task{OperationOutcomeReport}})"/>,
     /// and hands back the operation so a page can attach its overlay. When refused, <paramref name="holder"/> is the
-    /// operation holding the lock, for display only.
+    /// operation holding the lock, for display only. <paramref name="configure"/> sets what is known of the operation
+    /// before its work or a cancel can run. <paramref name="holder"/> is null when nothing holds the lock: a person's hold,
+    /// or a Feature that is being removed.
     /// </summary>
     internal bool TryAdmit(
         OperationRequest request,
         Func<WorkspaceOperation, CancellationToken, Task<OperationOutcomeReport?>> work,
         out WorkspaceOperation? holder,
-        out AdmissionResult result)
+        out AdmissionResult result,
+        Action<WorkspaceOperation>? configure = null)
     {
         EnsureSubscribed();
         var isAi = request.Actor.Origin == OperationOrigin.Mcp;
@@ -166,16 +177,19 @@ public sealed class OperationCoordinator(
             request.DisplayMessage ?? request.Descriptor.DisplayText,
             work,
             out var operation,
+            out var refusal,
+            request.WorkingContextId,
             configure: op =>
             {
-                op.BeforeCancel = PlaceHoldOnHumanCancel;
+                op.BeforeCancel = OnHumanCancel;
                 op.IdempotencyKey = request.IdempotencyKey;
                 op.ArgumentsFingerprint = request.ArgumentsFingerprint;
                 if (isAi && journal is { } jr)
                     op.BeforeRelease = jr.RecordSettledAsync;
+                configure?.Invoke(op);
             });
         holder = operation;
-        if (started)
+        if (started && operation is not null)
         {
             _active[operation.Id] = operation;
             if (operation.ExecutionState.IsFinished())
@@ -184,9 +198,20 @@ public sealed class OperationCoordinator(
             return true;
         }
 
-        result = AdmissionResult.Refused(AdmissionRefusal.Busy, operation.ToSnapshot());
+        if (refusal == AdmissionRefusal.ContextRemoving)
+            logger.LogInformation(
+                "Operation {Intent} ({Scope}) was not started: the Feature it is for is being removed. ContextId={ContextId}",
+                request.Descriptor.Intent, request.Scope, (request.Scope.ContextId ?? request.WorkingContextId)?.Value);
+        result = AdmissionResult.Refused(refusal ?? AdmissionRefusal.Busy, operation?.ToSnapshot());
         return false;
     }
+
+    /// <summary>
+    /// <see cref="RequestCancel"/> for a page. A person's cancel of AI work stores the hold first and blocks its thread until
+    /// then; on the circuit it would also stop a transaction of the page, and wait for it.
+    /// </summary>
+    public Task<CancelResult> RequestCancelAsync(OperationId id, OperationActor by, string? reason) =>
+        Task.Run(() => RequestCancel(id, by, reason));
 
     public CancelResult RequestCancel(OperationId id, OperationActor by, string? reason)
     {
@@ -273,10 +298,12 @@ public sealed class OperationCoordinator(
         => StartForFacade(
             OperationDescriptors.Facade(operationKind, displayMessage) with { Structural = false },
             OperationScope.Context(workspaceId, contextId),
+            workingContextId: null,
             overlayKey,
             displayMessage,
             work,
-            out operation);
+            out operation!,
+            out _);
 
     public bool TryStartStructural(
         int workspaceId,
@@ -288,29 +315,73 @@ public sealed class OperationCoordinator(
         => StartForFacade(
             OperationDescriptors.Facade(operationKind, displayMessage),
             OperationScope.Structural(workspaceId),
+            workingContextId: null,
             overlayKey,
             displayMessage,
             work,
-            out operation);
+            out operation!,
+            out _);
+
+    public bool TryStartStructural(
+        int workspaceId,
+        WorkspaceFeatureContextId workingContextId,
+        string operationKind,
+        string overlayKey,
+        string displayMessage,
+        Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
+        [NotNullWhen(true)] out IWorkspaceLockedOperation? operation,
+        [NotNullWhen(false)] out AdmissionRefusal? refusal)
+        => StartForFacade(
+            OperationDescriptors.Facade(operationKind, displayMessage),
+            OperationScope.Structural(workspaceId),
+            workingContextId,
+            overlayKey,
+            displayMessage,
+            work,
+            out operation,
+            out refusal);
+
+    public bool TryEnterContextUse(WorkspaceFeatureContextId contextId, string what, [NotNullWhen(true)] out IDisposable? use) =>
+        runner.TryEnterContextUse(contextId, what, OperationAmbient.Current, out use);
+
+    /// <summary>The operation on this flow is the owner: at the end of a merge run it waits for the removal it asks for.</summary>
+    public bool TryBeginClosing(WorkspaceFeatureContextId contextId, int workspaceId, [NotNullWhen(true)] out IContextClosing? closing) =>
+        runner.TryBeginClosing(contextId, workspaceId, OperationAmbient.Current, out closing);
+
+    public bool IsContextClosing(WorkspaceFeatureContextId contextId) => runner.IsClosedTo(contextId, operation: null);
 
     /// <summary>
     /// Join, never nest: inside an admitted operation whose scope covers the request, the work runs as a phase of
     /// that operation (same id, token and terminal, no new lock). A request the ambient scope does not cover is refused
     /// as Busy and logged as an error: it is a wrong descriptor. Outside any operation, the start is admitted for a human.
+    /// A phase in a Feature that is being removed joins only an operation the removal still waits for, or that asked for it.
     /// </summary>
     private bool StartForFacade(
         OperationDescriptor descriptor,
         OperationScope scope,
+        WorkspaceFeatureContextId? workingContextId,
         string overlayKey,
         string displayMessage,
         Func<IWorkspaceLockedOperation, CancellationToken, Task> work,
-        out IWorkspaceLockedOperation operation)
+        [NotNullWhen(true)] out IWorkspaceLockedOperation? operation,
+        [NotNullWhen(false)] out AdmissionRefusal? refusal)
     {
         if (OperationAmbient.Current is { } ambient)
         {
+            if ((scope.ContextId ?? workingContextId) is { } changed && runner.IsClosedTo(changed, ambient))
+            {
+                logger.LogInformation(
+                    "Phase {Intent} of operation {OperationId} was not started: the Feature it is for is being removed. ContextId={ContextId}",
+                    descriptor.Intent, ambient.Id, changed.Value);
+                operation = null;
+                refusal = AdmissionRefusal.ContextRemoving;
+                return false;
+            }
+
             if (ambient.Scope.Covers(scope))
             {
                 operation = JoinedPhase.Start(ambient, work, logger);
+                refusal = null;
                 return true;
             }
 
@@ -318,39 +389,55 @@ public sealed class OperationCoordinator(
                 "Operation {OperationId} ({Intent}, {Scope}) asked for a lock its scope does not cover: {Requested} for {RequestedIntent}. Refused.",
                 ambient.Id, ambient.Descriptor.Intent, ambient.Scope, scope, descriptor.Intent);
             operation = ambient;
+            refusal = AdmissionRefusal.Busy;
             return false;
         }
 
         var started = TryAdmit(
-            new OperationRequest(descriptor, scope, OperationActor.Human, overlayKey, displayMessage),
+            new OperationRequest(descriptor, scope, OperationActor.Human, overlayKey, displayMessage, WorkingContextId: workingContextId),
             async (op, ct) =>
             {
                 await work(op, ct);
                 return null;
             },
             out var holder,
-            out _);
-        operation = holder!;
+            out var result);
+        operation = holder;
+        refusal = started ? null : result.Refusal ?? AdmissionRefusal.Busy;
         return started;
     }
 
     /// <summary>
     /// A person's cancel of AI work holds AI mutations in that scope (a context, or the Workspace for structural work)
-    /// before the cancel is acknowledged. A cancel by System (shutdown) or by the agent itself places no hold.
+    /// before the cancel is acknowledged, and ends the work authorization of the agent in the operation's context. A cancel
+    /// by System (shutdown) or by the agent itself does neither.
     /// </summary>
-    private void PlaceHoldOnHumanCancel(WorkspaceOperation operation, OperationActor by)
+    private void OnHumanCancel(WorkspaceOperation operation, OperationActor by)
     {
-        if (holds is null || operation.Actor.Origin != OperationOrigin.Mcp || by.Origin != OperationOrigin.Ui)
+        if (operation.Actor.Origin != OperationOrigin.Mcp || by.Origin != OperationOrigin.Ui)
             return;
 
         try
         {
-            holds.Place(operation.Scope, OperationHoldReason.UserAbort, operation.Id, by.Label);
+            holds?.Place(operation.Scope, OperationHoldReason.UserAbort, operation.Id, by.Label);
         }
         catch (Exception ex)
         {
             // The cancel itself must still happen; the failure is loud.
             logger.LogError(ex, "The AI hold for operation {OperationId} could not be written: {Message}", operation.Id, ex.Message);
+        }
+
+        if (authorizations is null || Operations.OperationJournal.GrantIdOf(operation.Actor) is not { } grantId
+            || (operation.WorkContextId ?? operation.ContextId?.Value) is not { } contextId)
+            return;
+
+        try
+        {
+            authorizations.RevokeForHumanCancel(grantId, contextId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The work authorization of operation {OperationId} could not be revoked: {Message}", operation.Id, ex.Message);
         }
     }
 
@@ -370,14 +457,18 @@ public sealed class OperationCoordinator(
         if (operation.ExecutionState.IsFinished())
             MarkSettled(operation);
 
-        Changed?.Invoke(operation.ToSnapshot());
+        var snapshot = operation.ToSnapshot();
+        Listeners.Tell(Changed, listener => listener(snapshot), logger);
     }
 
     /// <summary>Keeps the newest settled operations readable by id (the journal keeps them for good from step C).</summary>
     private void MarkSettled(WorkspaceOperation operation)
     {
+        // Kept before it is taken out, so Find always knows it: the lock is already released, and a waiter that is told
+        // "unknown" here would answer with the state it read before.
+        var added = _settled.TryAdd(operation.Id, operation);
         _active.TryRemove(operation.Id, out _);
-        if (!_settled.TryAdd(operation.Id, operation))
+        if (!added)
             return;
         _settledOrder.Enqueue(operation);
         while (_settledOrder.Count > SettledKept && _settledOrder.TryDequeue(out var old))
