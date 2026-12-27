@@ -27,7 +27,7 @@ public sealed class RepositoryWriteLeaseTests : IDisposable
 
     public void Dispose() => TestDirectory.Delete(_root);
 
-    public static TheoryData<string> Writers => ["write", "delete", "versions", "project", "central"];
+    public static TheoryData<string> Writers => ["write", "versions", "project", "central"];
 
     [Theory]
     [MemberData(nameof(Writers))]
@@ -337,7 +337,6 @@ public sealed class RepositoryWriteLeaseTests : IDisposable
         switch (writer)
         {
             case "write":
-            case "delete":
             {
                 var file = Seed("file.txt", "old\n");
                 var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
@@ -347,8 +346,7 @@ public sealed class RepositoryWriteLeaseTests : IDisposable
                     WorkspaceName = "ws",
                     RepositoryName = "repo",
                     FilePath = "file.txt",
-                    Content = writer == "delete" ? null : "new\n",
-                    Delete = writer == "delete",
+                    Content = "new\n",
                     ExpectedSha256 = hash,
                 }));
             }

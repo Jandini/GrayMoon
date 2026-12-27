@@ -200,6 +200,7 @@ public sealed class WorkspaceStatusTool(
         var workerUnavailable = workerBridge.GetUnavailableReason();
         return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
         {
+            mcpContract = McpToolContract.Version,
             workspaceId,
             name = context.Workspace.Name,
             contextId = context.ContextId,
@@ -271,6 +272,7 @@ public sealed class WorkspaceStatusTool(
         var about = offset == 0 ? await AboutAsync(call.Caller, context, rows, cancellationToken) : null;
         return McpResult.Query(state, McpCoverage.Complete, new
         {
+            mcpContract = about is null ? (int?)null : McpToolContract.Version,
             workspace = about?.Workspace,
             workspaceId = about is null ? (int?)null : context.Workspace.WorkspaceId,
             context = about?.Context,

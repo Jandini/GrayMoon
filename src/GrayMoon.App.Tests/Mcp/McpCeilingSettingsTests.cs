@@ -1,6 +1,5 @@
 using GrayMoon.App.Components.AiOperations;
 using GrayMoon.App.Components.Pages;
-using GrayMoon.App.Services.AgentSkills;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Operations;
 using GrayMoon.App.Services.Ui;
@@ -89,7 +88,6 @@ public sealed class McpCeilingSettingsTests
         services.AddSingleton<McpGrantStore>();
         services.AddSingleton<McpCiWaits>();
         services.AddScoped<AiOperationsControls>();
-        services.AddScoped<DesktopAgentIntegrationClient>();
         services.AddScoped<DesktopMcpTokenClient>();
         services.AddScoped<IMcpDesktop>(static provider => provider.GetRequiredService<DesktopMcpTokenClient>());
         services.AddScoped<McpClientConnector>();

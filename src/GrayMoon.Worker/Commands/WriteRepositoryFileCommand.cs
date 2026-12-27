@@ -13,9 +13,7 @@ namespace GrayMoon.Worker.Commands;
 /// directory so a crash never leaves a half-written file. Performs no git operation. Writes of one path never
 /// overlap; with <see cref="WriteRepositoryFileRequest.ExpectedSha256"/> or
 /// <see cref="WriteRepositoryFileRequest.MustNotExist"/> the write happens only when the file is still as expected
-/// (compare and swap, for GrayMoon's managed skill files: a file a person changed is never overwritten). With
-/// <see cref="WriteRepositoryFileRequest.Delete"/> the file is deleted instead, under the same expected hash. The App
-/// sends no content with a delete, so a Worker that predates it refuses the request instead of writing an empty file.
+/// (compare and swap: a file a person changed meanwhile is never overwritten).
 /// </summary>
 public sealed class WriteRepositoryFileCommand(IRepositoryAccess access, ILogger<WriteRepositoryFileCommand>? logger = null)
     : ICommandHandler<WriteRepositoryFileRequest, WriteRepositoryFileResponse>
@@ -29,9 +27,7 @@ public sealed class WriteRepositoryFileCommand(IRepositoryAccess access, ILogger
         var repositoryName = request.RepositoryName ?? throw new ArgumentException("repositoryName required");
         var filePath = request.FilePath ?? throw new ArgumentException("filePath required");
         var workspaceRoot = request.WorkspaceRoot ?? throw new ArgumentException("workspaceRoot required");
-        if (request.Delete && string.IsNullOrEmpty(request.ExpectedSha256))
-            throw new ArgumentException("expectedSha256 required to delete");
-        var content = request.Delete ? string.Empty : request.Content ?? throw new ArgumentException("content required");
+        var content = request.Content ?? throw new ArgumentException("content required");
 
         var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(workspaceRoot, workspaceName);
         var repoPath = WorkerRepositoryPaths.Resolve(workspacePath, repositoryName, request.WorkspaceRepositoryName);
@@ -64,65 +60,11 @@ public sealed class WriteRepositoryFileCommand(IRepositoryAccess access, ILogger
             // appear after the removal compared the uncommitted changes with the reviewed ones.
             return await RepositoryAccessGuard.RunAsync(
                 access, repoPath, RepositoryAccessKind.Mutating, cancellationToken,
-                ct => request.Delete
-                    ? DeleteAsync(request, repoPath, target, ct)
-                    : WriteAsync(request, target, bytes, ct));
+                ct => WriteAsync(request, target, bytes, ct));
         }
         finally
         {
             gate.Release();
-        }
-    }
-
-    private static async Task<WriteRepositoryFileResponse> DeleteAsync(
-        WriteRepositoryFileRequest request, string repoPath, string target, CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (Directory.Exists(target))
-                return new WriteRepositoryFileResponse { ErrorMessage = $"{request.FilePath} is a folder." };
-            if (!File.Exists(target))
-                return new WriteRepositoryFileResponse { Success = true, Written = false };
-
-            var current = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(target, cancellationToken)));
-            if (!string.Equals(current, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                return new WriteRepositoryFileResponse { Conflict = true, CurrentSha256 = current, Written = false };
-
-            File.Delete(target);
-            RemoveEmptyFolders(repoPath, Path.GetDirectoryName(target));
-            return new WriteRepositoryFileResponse { Success = true, Written = true };
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new WriteRepositoryFileResponse { ErrorMessage = ex.Message };
-        }
-    }
-
-    /// <summary>Removes <paramref name="folder"/> and its parents while they are empty, never the repository root itself.</summary>
-    private static void RemoveEmptyFolders(string repoPath, string? folder)
-    {
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoPath));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        while (!string.IsNullOrEmpty(folder))
-        {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-            if (!full.StartsWith(root + Path.DirectorySeparatorChar, comparison)
-                || !Directory.Exists(full)
-                || Directory.EnumerateFileSystemEntries(full).Any())
-            {
-                return;
-            }
-
-            try
-            {
-                Directory.Delete(full);
-            }
-            catch (IOException)
-            {
-                return; // Something appeared in it meanwhile, or it is in use: it stays.
-            }
-
-            folder = Path.GetDirectoryName(full);
         }
     }
 
