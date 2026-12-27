@@ -758,7 +758,7 @@ public sealed class WorkspaceManifestService(
         (await GetCodeGraphSettingAsync(workspaceId, cancellationToken)).Effective.Value;
 
     public async Task<bool?> GetSharedCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
-        (await ReadSharedAsync(workspaceId, cancellationToken))?.CodeGraph;
+        (await ReadSharedAsync(workspaceId, cancellationToken)).Manifest?.CodeGraph;
 
     public async Task<WorkspaceSwitchSetting> GetCodeGraphSettingAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
@@ -768,38 +768,50 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new WorkspaceSwitchSetting(null, null, default) { HasWorkspaceRepository = false };
 
-            var shared = await ReadSharedAsync(workspaceId, cancellationToken);
+            var (shared, sharedProblem) = await ReadSharedAsync(workspaceId, cancellationToken);
             var local = await ReadLocalAsync(workspaceId, cancellationToken);
             return new WorkspaceSwitchSetting(
                 shared?.CodeGraph,
                 local.Trusted?.CodeGraph,
                 WorkspaceEffectiveSettings.CodeGraph(shared, local.Trusted),
-                local.IsTrusted ? null : local.Error);
+                local.IsTrusted ? null : local.Error)
+            {
+                SharedProblem = sharedProblem,
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Reading the codegraph setting failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return new WorkspaceSwitchSetting(null, null, default, ex.Message);
+            return new WorkspaceSwitchSetting(null, null, default, ex.Message) { SharedProblem = ex.Message };
         }
     }
 
-    /// <summary>The shared definition of the target context, or null when it is absent or cannot be read. Never throws.</summary>
-    private async Task<WorkspaceManifest?> ReadSharedAsync(int workspaceId, CancellationToken cancellationToken)
+    /// <summary>
+    /// The shared definition of the target context, or null when it is absent. A definition that is there and cannot be read is null
+    /// with the reason: the caller must not take it for one that leaves everything out. Never throws.
+    /// </summary>
+    private async Task<(WorkspaceManifest? Manifest, string? Problem)> ReadSharedAsync(int workspaceId, CancellationToken cancellationToken)
     {
         try
         {
             var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
             if (args.WorkspaceRepositoryName is null)
-                return null;
+                return (null, null);
 
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(
                 workerBridge, args, manifestFile.FileName, cancellationToken);
-            return read.Found && manifestFile.TryParse(read.Content ?? string.Empty, out var manifest, out _) ? manifest : null;
+            if (read.Error is not null)
+                return (null, $"{manifestFile.FileName} could not be read: {read.Error}");
+            if (!read.Found)
+                return (null, null);
+            return manifestFile.TryParse(read.Content ?? string.Empty, out var manifest, out var parseError)
+                ? (manifest, null)
+                : (null, $"{manifestFile.FileName} could not be read: {parseError}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Reading the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return null;
+            return (null, ex.Message);
         }
     }
 

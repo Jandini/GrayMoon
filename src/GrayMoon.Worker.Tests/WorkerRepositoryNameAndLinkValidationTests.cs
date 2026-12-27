@@ -154,7 +154,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
     {
         await File.WriteAllTextAsync(Path.Combine(_repoPath, "In.csproj"), Csproj);
 
-        var response = await new ResolveGeneratedPackageReferencesCommand(new CsProjFileParser()).ExecuteAsync(new ResolveGeneratedPackageReferencesRequest
+        var response = await new ResolveGeneratedPackageReferencesCommand(new CsProjFileParser(), NullLogger<ResolveGeneratedPackageReferencesCommand>.Instance).ExecuteAsync(new ResolveGeneratedPackageReferencesRequest
         {
             WorkspaceRoot = _root,
             WorkspaceName = "ws",

@@ -277,6 +277,7 @@
     /// <summary>Where Use CodeGraph's value comes from, next to the checkbox.</summary>
     public static string? CodeGraphSourceText(GrayMoon.Common.Manifest.WorkspaceSwitchSetting setting) =>
         setting.LocalProblem is not null ? "This computer's settings cannot be read"
+        : setting.IsUnknown ? "The team's setting cannot be read"
         : setting.Effective.Source switch
         {
             GrayMoon.Common.Manifest.WorkspaceSettingSource.Local => "Set on this computer",

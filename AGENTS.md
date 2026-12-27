@@ -659,9 +659,12 @@ runs on the thread pool while the dispatcher may be rendering the page.
    a trusted source of paths. [21, 22] A repository name is resolved only
    through `WorkerRepositoryPaths.Resolve`, which throws for a name that is
    not one folder name (separator, `..`, rooted, wildcard, trailing dot).
-   Before writing a file at a validated path, also call
+   Before opening, measuring or writing a file at a validated path, also call
    `RepositoryPathContainment.GetEscapeReason`: the validator compares text
    and does not see a junction or symlink that leads out of the repository.
+   For many files use one instance of it for the whole look. Before git
+   discards or stages, ask `GitLinkGuard` under the same write lock: Git for
+   Windows goes through a junction.
 2. **Never build a command line by string interpolation.** Use
    `ArgumentList`; put `--` before refs and paths so a name starting with `-`
    is not an option; use `:(literal)` pathspecs. [21, GitCliRepositoryReader]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 using GrayMoon.Application.Repositories.Policy;
 
@@ -485,11 +486,13 @@ public static class OperationProgressExtensions
     /// Receives the sentence that names the repositories the run left out (read-only, on a tag). Only called when
     /// there is no error and no warning to report, so it never replaces one. Without it skips are not shown.
     /// </param>
+    /// <param name="nameOf">The name of a repository; without it, or when it has none, the error has the id.</param>
     public static void ShowRepoErrors(
         this OperationResult result,
         Action<string> showError,
         Action<string>? showWarning = null,
-        Action<string>? showInformation = null)
+        Action<string>? showInformation = null,
+        Func<int, string?>? nameOf = null)
     {
         if (showInformation != null
             && result.Success
@@ -510,7 +513,7 @@ public static class OperationProgressExtensions
         if (result.RepoErrors is { Count: > 0 })
         {
             foreach (var (id, err) in result.RepoErrors)
-                showError($"{id}: {err}");
+                showError($"{nameOf?.Invoke(id) ?? id.ToString(CultureInfo.InvariantCulture)}: {err}");
             return;
         }
 

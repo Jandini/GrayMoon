@@ -164,6 +164,31 @@ public sealed class ChangesPageMutationTests
         Assert.Empty(page.Ai.Named("GenerateCommitMessageAsync"));
     }
 
+    /// <summary>Several repositories are undone at once: the one that refuses is named, and it is not counted as undone.</summary>
+    [Theory]
+    [InlineData("discard selected")]
+    [InlineData("discard all")]
+    public async Task An_undo_that_one_repository_refuses_names_it_and_does_not_count_it(string way)
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(null, "feature/x", Files);
+        await page.AddRepositoryAsync("second", page.Workspace, Changed("lib/x.txt"));
+        await page.OpenListAsync();
+        await SelectAsync(page, way);
+        var first = page.Ctx.RepositoryId;
+        page.Operations.Answers["DiscardAsync"] = args => Task.FromResult((int)args[2]! == first
+            ? new GitChangesMutationResult { Success = true }
+            : new GitChangesMutationResult { Success = false, ErrorMessage = "lib/x.txt: Nothing was discarded." });
+
+        await StartAsync(page, way);
+        await AnswerAsync(page, way);
+        await page.UntilAsync(() => page.Mutations.Count == 2 && page.Toasts.Toasts.Count > 0, "both were asked");
+        await page.UntilAsync(() => !page.IsJobRunning, "the end of the job");
+
+        Assert.Equal("second: lib/x.txt: Nothing was discarded.", Assert.Single(page.Toasts.Toasts).Message);
+        Assert.Equal("Undone 1 of 2 repositories...", page.LastJob!.DisplayMessage);
+    }
+
     /// <summary>
     /// A new way to change a checkout is seen here, whatever service does it: a call that does not say that it only reads or
     /// shows something is listed, and each has a row in <see cref="Ways"/>. All of them go through StartPageJobFor or

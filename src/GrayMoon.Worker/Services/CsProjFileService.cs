@@ -232,21 +232,6 @@ public sealed class CsProjFileService(
             list.Add(packageUpdates);
         }
 
-        var updatedCount = 0;
-        await Parallel.ForEachAsync(
-            groups,
-            new ParallelOptions { MaxDegreeOfParallelism = DefaultMaxParallel, CancellationToken = cancellationToken },
-            async (group, token) =>
-            {
-                foreach (var packageUpdates in group.Value)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var modified = await parser.UpdateAsync(group.Key, packageUpdates, token);
-                    if (modified)
-                        Interlocked.Increment(ref updatedCount);
-                }
-            });
-
         // Central package management keeps the version in Directory.Packages.props, not in the project. Every requested
         // package that file lists is rewritten there; a package it does not list is untouched, so a project that still
         // carries its own Version is unaffected.
@@ -262,6 +247,29 @@ public sealed class CsProjFileService(
                 foreach (var (packageId, version) in packageUpdates)
                     merged[packageId] = version;
         }
+
+        // Before the first write: a file that is a link is written where it leads to, and one that others share would change for all.
+        var containment = new RepositoryPathContainment(repoPath);
+        foreach (var file in groups.Keys.Concat(propsUpdates.Keys))
+        {
+            if (containment.GetEscapeReason(file) is { } escape)
+                throw new InvalidOperationException($"{escape} No version was updated. File: {Path.GetRelativePath(repoPath, file)}");
+        }
+
+        var updatedCount = 0;
+        await Parallel.ForEachAsync(
+            groups,
+            new ParallelOptions { MaxDegreeOfParallelism = DefaultMaxParallel, CancellationToken = cancellationToken },
+            async (group, token) =>
+            {
+                foreach (var packageUpdates in group.Value)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var modified = await parser.UpdateAsync(group.Key, packageUpdates, token);
+                    if (modified)
+                        Interlocked.Increment(ref updatedCount);
+                }
+            });
 
         foreach (var (props, packageUpdates) in propsUpdates)
         {

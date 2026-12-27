@@ -129,7 +129,6 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Equal(["GetFileContents"], Regex.Matches(facade, @"SendCommandAsync\(\s*""(\w+)""").Select(m => m.Groups[1].Value));
         Assert.Single(Regex.Matches(facade, "SendCommandAsync"));
         Assert.Contains("GitDiffComparison.WorkingTree", facade);
-        Assert.Contains("insideRepositoryOnly = true", facade);
     }
 
     [Fact]

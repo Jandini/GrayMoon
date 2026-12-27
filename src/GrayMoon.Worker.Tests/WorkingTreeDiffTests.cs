@@ -246,7 +246,7 @@ public sealed class WorkingTreeDiffTests : IDisposable
         return new GetFileContentsCommand(access ?? _services.Access).ExecuteAsync(new GetFileContentsRequest
         {
             WorkspaceRoot = Path.GetDirectoryName(workspace), WorkspaceName = Path.GetFileName(workspace), RepositoryName = Path.GetFileName(_repo.RepositoryPath),
-            FilePath = path, AsBase64 = true, InsideRepositoryOnly = true,
+            FilePath = path, AsBase64 = true,
         });
     }
 

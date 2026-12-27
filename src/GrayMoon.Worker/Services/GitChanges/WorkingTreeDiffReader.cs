@@ -84,7 +84,7 @@ internal static class WorkingTreeDiffReader
     {
         var fullPath = GitRepositoryPathValidator.Validate(repoPath, path).FullPath!;
         // The file itself can be a link: then its text is where it leads, as Git has it, and only the folders above it matter.
-        if (RepositoryPathContainment.GetEscapeReason(repoPath, Path.GetDirectoryName(fullPath)!) is { } escape)
+        if (new RepositoryPathContainment(repoPath).GetFolderEscapeReason(fullPath) is { } escape)
             throw new GitRevisionReadException(escape);
 
         var info = new FileInfo(fullPath);

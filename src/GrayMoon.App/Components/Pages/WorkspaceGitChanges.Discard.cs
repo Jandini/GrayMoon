@@ -245,7 +245,8 @@ public sealed partial class WorkspaceGitChanges
             }
 
             var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
-            job.ReportProgress("Undone 1 of 1 repositories...");
+            if (result.Success)
+                job.ReportProgress("Undone 1 of 1 repositories...");
 
             // reload:false - StartPageJob's own ReloadOnSuccess does the final LoadAsync() once this job
             // body returns, same as the repository-scoped Stage/Unstage job.
@@ -319,7 +320,7 @@ public sealed partial class WorkspaceGitChanges
 
         StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
-            var completed = 0;
+            var undone = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
 
             var tasks = targets.Select(async repo =>
@@ -335,8 +336,11 @@ public sealed partial class WorkspaceGitChanges
                     }
 
                     var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
+                    if (result.Success)
+                        job.ReportProgress($"Undone {Interlocked.Increment(ref undone)} of {targets.Count} repositories...");
 
-                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+                    var error = $"{repo.RepositoryName}: {result.ErrorMessage ?? "the undo failed."}";
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, error, reload: false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -346,8 +350,6 @@ public sealed partial class WorkspaceGitChanges
                 finally
                 {
                     semaphore.Release();
-                    var done = Interlocked.Increment(ref completed);
-                    job.ReportProgress($"Undone {done} of {targets.Count} repositories...");
                 }
             });
 
@@ -407,7 +409,7 @@ public sealed partial class WorkspaceGitChanges
 
         StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
-            var completed = 0;
+            var undone = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
 
             var tasks = targets.Select(async kvp =>
@@ -424,8 +426,11 @@ public sealed partial class WorkspaceGitChanges
                     }
 
                     var result = await DiscardAsync(checkout, GitChangeOperationScope.ExplicitPaths, paths, ct);
+                    if (result.Success)
+                        job.ReportProgress($"Undone {Interlocked.Increment(ref undone)} of {targets.Count} repositories...");
 
-                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+                    var error = $"{names[workspaceRepositoryId]}: {result.ErrorMessage ?? "the undo failed."}";
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, error, reload: false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -435,8 +440,6 @@ public sealed partial class WorkspaceGitChanges
                 finally
                 {
                     semaphore.Release();
-                    var done = Interlocked.Increment(ref completed);
-                    job.ReportProgress($"Undone {done} of {targets.Count} repositories...");
                 }
             });
 

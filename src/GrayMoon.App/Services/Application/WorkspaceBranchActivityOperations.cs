@@ -49,7 +49,7 @@ public sealed class WorkspaceBranchActivityOperations(
                 new
                 {
                     workspaceRoot = w.WorkspaceRoot, workspaceName = w.WorkspaceFolderName, workspaceRepositoryName = w.WorkspaceRepositoryName,
-                    repositoryName = repository, filePath = path, asBase64 = true, insideRepositoryOnly = true,
+                    repositoryName = repository, filePath = path, asBase64 = true,
                 },
                 cancellationToken);
             var result = response.Success ? WorkerResponseJson.DeserializeWorkerResponse<WorkerGetFileContentsResponse>(response.Data) : null;

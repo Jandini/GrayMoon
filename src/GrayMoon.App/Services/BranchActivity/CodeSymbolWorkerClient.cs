@@ -76,9 +76,13 @@ public sealed class CodeSymbolWorkerClient(
             if (workerBridge.GetUnavailableReason() is not null)
                 return new CodeSymbolResult(CodeSymbolAvailability.WorkerUnavailable);
 
-            // Turning the switch off leaves the index in place, so the Worker alone cannot know. An absent switch is not "off".
+            // Turning the switch off leaves the index in place, so the Worker alone cannot know. An absent switch is not "off",
+            // and a definition that cannot be read is not an absent switch.
             var context = await contextResolver.GetRequiredAsync(contextId, cancellationToken: cancellationToken);
-            if (await manifestService.GetCodeGraphSwitchAsync(context.WorkspaceId, cancellationToken) == false)
+            var setting = await manifestService.GetCodeGraphSettingAsync(context.WorkspaceId, cancellationToken);
+            if (setting.IsUnknown)
+                return new CodeSymbolResult(CodeSymbolAvailability.Failed);
+            if (setting.Effective.Value == false)
                 return new CodeSymbolResult(CodeSymbolAvailability.Disabled);
 
             var paths = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);

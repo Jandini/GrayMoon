@@ -125,7 +125,8 @@ public sealed class WorkspaceCodeGraphActivation(
         CancellationToken cancellationToken)
     {
         var setting = await workspaceManifest.GetCodeGraphSettingAsync(workspaceId, cancellationToken);
-        if (setting.LocalProblem is { } problem)
+        // Without the team's value it is not known whether the choice is an override.
+        if ((setting.LocalProblem ?? setting.SharedProblem) is { } problem)
             return problem;
 
         // An absent shared switch reads as an unticked box, so unticking it here is no override either.

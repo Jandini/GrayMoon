@@ -47,16 +47,19 @@ public sealed class FeatureCodeGraphService(
     /// <summary>
     /// Whether Create Feature indexes the new Feature root when nobody chose otherwise: the CodeGraph CLI is installed
     /// (the last host check) and the Workspace definition switch is not an explicit <c>false</c>. An absent switch
-    /// counts as on, so a Workspace without a Workspace repository or definition is indexed too. The New Feature dialog
+    /// counts as on, so a Workspace without a Workspace repository or definition is indexed too. A definition that is there and
+    /// cannot be read does not: it may say <c>false</c>. The New Feature dialog
     /// offers its checkbox, ticked, exactly when this is true; <c>gm_feature_create</c> has no CodeGraph argument and
     /// uses this rule, so an agent gets what Create with the dialog's defaults gives.
     /// </summary>
     public async Task<bool> ShouldIndexByDefaultAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
         var installedTask = hostInfo.GetAsync(workerBridge, refresh: false, cancellationToken);
-        var codeGraphSwitch = await manifestService.GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
+        var setting = await manifestService.GetCodeGraphSettingAsync(workspaceId, cancellationToken);
+        if (setting.IsUnknown)
+            logger.LogWarning("No CodeGraph index by default for Workspace {WorkspaceId}: {Problem}", workspaceId, setting.SharedProblem);
         var installed = (await installedTask).Read?.IsCodeGraphInstalled == true;
-        return installed && codeGraphSwitch != false;
+        return installed && !setting.IsUnknown && setting.Effective.Value != false;
     }
 
     /// <summary>

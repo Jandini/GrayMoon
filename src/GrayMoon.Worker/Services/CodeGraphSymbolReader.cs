@@ -215,7 +215,8 @@ public sealed partial class CodeGraphSymbolReader(CodeGraphCli codeGraph, IBound
         return OperatingSystem.IsWindows()
             ? string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase)
             : expected == actual
-              || (RepositoryPathContainment.GetEscapeReason(root, reported) is null && RepositoryPathContainment.GetEscapeReason(reported, root) is null);
+              || (RepositoryPathContainment.GetEscapeReason(root, reported, hasOtherRepositories: true) is null
+                  && RepositoryPathContainment.GetEscapeReason(reported, root, hasOtherRepositories: true) is null);
     }
 
     private sealed class CodeGraphReadException(string message) : Exception(message);

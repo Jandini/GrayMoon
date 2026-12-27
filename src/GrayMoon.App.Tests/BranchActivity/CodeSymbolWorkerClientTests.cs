@@ -120,6 +120,16 @@ public sealed class CodeSymbolWorkerClientTests
     }
 
     [Fact]
+    public async Task A_definition_that_cannot_be_read_does_not_read_the_index()
+    {
+        _manifest.SharedProblem = "graymoon.json could not be read";
+        Respond(CodeSymbolOutcome.Ok);
+
+        Assert.Equal(CodeSymbolAvailability.Failed, (await Client().SearchAsync(new WorkspaceFeatureContextId(7), "Cart", CancellationToken.None)).Availability);
+        Assert.Empty(_bridge.Calls);
+    }
+
+    [Fact]
     public async Task One_question_at_a_time_and_a_cancelled_one_lets_the_next_through()
     {
         var running = 0;
