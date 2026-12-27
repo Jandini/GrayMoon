@@ -305,7 +305,7 @@ public sealed class McpWorkspaceMutationToolTests
             .Where(p => p.Capabilities.HasFlag(McpCapabilities.LocalMutation) && p.Description.Contains("Never", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(["Change local files", "Change and commit"], limited.Select(p => p.Label));
+        Assert.Equal(["Work in Features"], limited.Select(p => p.Label));
         Assert.All(limited, p => Assert.EndsWith(truth, p.Description));
     }
 

@@ -26,8 +26,7 @@ public sealed class HumanOnlyDecisionConventionTests
         // Grant management (design: only in the Blazor UI).
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.CreateAsync))!,
         typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.RevokeAsync))!,
-        typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.SetCapabilitiesAsync))!,
-        typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.SetCeilingAsync))!,
+        typeof(GrayMoon.App.Services.Mcp.McpGrantStore).GetMethod(nameof(GrayMoon.App.Services.Mcp.McpGrantStore.SetAccessAsync))!,
     ];
 
     /// <summary>The revocation that goes with a person's cancel: no UI code calls it, and nothing but the cancel may.</summary>

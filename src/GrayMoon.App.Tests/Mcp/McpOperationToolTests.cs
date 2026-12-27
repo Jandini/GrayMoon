@@ -153,7 +153,7 @@ public sealed class McpOperationToolTests
         f.Changes.Release.SetResult();
         await Call(client, "gm_operation", new { operationId = OperationId(results[0]), waitMs = 15000 });
         // After it settled the key is answered from the journal: still the same operation, still one run.
-        Assert.Equal(OperationId(results[0]), OperationId(await Call(client, "gm_changes_commit", Commit(f))));
+        Assert.Contains("Same request as before", McpResultReader.Text(await Call(client, "gm_changes_commit", Commit(f))));
         Assert.Equal(1, f.Changes.Calls);
     }
 
@@ -291,9 +291,8 @@ public sealed class McpOperationToolTests
 
         await using var committer = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
         f.Changes.Release.SetResult();
-        var receipt = McpResultReader.Read(await Call(committer, "gm_changes_commit",
-            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message = "Add a", waitMs = 15000 })).Payload;
-        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(committer, "gm_changes_commit",
+            new { workspaceId = f.WorkspaceId, repositoryId = f.RepositoryId, message = "Add a", waitMs = 15000 })));
         // Nothing is staged, so the Changes page offers Commit All: the commit stages every change first.
         Assert.Equal(("commit", "Add a [stage-all]"), (f.Changes.Seen[0].Kind, f.Changes.Seen[0].Message));
     }
@@ -322,10 +321,12 @@ public sealed class McpOperationToolTests
         await using var owner = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", Committer));
         await using var other = await f.Server.ConnectAsync(await f.Server.GrantAsync("codex", Committer));
         f.Changes.Release.SetResult();
-        var id = OperationId(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000)));
+        Assert.StartsWith("Committed.", McpResultReader.Text(await Call(owner, "gm_changes_commit", Commit(f, waitMs: 15000))));
 
         var list = McpResultReader.Read(await Call(owner, "gm_operation", new { workspaceId = f.WorkspaceId })).Payload;
-        Assert.Equal(id, Assert.Single(list.GetProperty("operations").EnumerateArray()).GetProperty("operationId").GetString());
+        var listed = Assert.Single(list.GetProperty("operations").EnumerateArray());
+        Assert.Equal("changes.commit", listed.GetProperty("intent").GetString());
+        var id = listed.GetProperty("operationId").GetString();
         Assert.Empty(McpResultReader.Read(await Call(other, "gm_operation", new { })).Payload.GetProperty("operations").EnumerateArray());
 
         var details = McpResultReader.Read(await Call(owner, "gm_operation", new { operationId = id, targets = "all" })).Payload;

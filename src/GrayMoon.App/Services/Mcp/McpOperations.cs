@@ -19,6 +19,10 @@ namespace GrayMoon.App.Services.Mcp;
 /// The work waits for its own approval by a person (a merge, a reviewed return to default), so commit and push come from
 /// the grant's ceiling and no work authorization is needed or used.
 /// </param>
+/// <param name="BriefOnSuccess">
+/// A finished, complete success is answered with its summary alone, which then has to say all the caller needs. Every other
+/// result, and gm_operation, gives the whole receipt.
+/// </param>
 public sealed record McpOperationStart(
     McpCaller Caller,
     OperationDescriptor Descriptor,
@@ -28,7 +32,8 @@ public sealed record McpOperationStart(
     TimeSpan Wait,
     int? ContextId,
     McpCapabilities Needed,
-    bool OwnApproval = false);
+    bool OwnApproval = false,
+    bool BriefOnSuccess = false);
 
 /// <summary>
 /// The one path every MCP mutation tool takes (coordinator contract section 4): the idempotency key is checked first, a
@@ -92,8 +97,8 @@ public sealed class McpOperations
     }
 
     /// <summary>The wait a call asked for with <c>waitMs</c>, at most <see cref="MaxWait"/>.</summary>
-    public static TimeSpan WaitOf(McpArguments arguments) =>
-        arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Min(ms, (int)MaxWait.TotalMilliseconds)) : DefaultWait;
+    public static TimeSpan WaitOf(McpArguments arguments, TimeSpan? unlessAsked = null) =>
+        arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Min(ms, (int)MaxWait.TotalMilliseconds)) : unlessAsked ?? DefaultWait;
 
     /// <summary>
     /// The receipt of the operation this key already started (or the refusal of a key used with other arguments); null when
@@ -105,35 +110,35 @@ public sealed class McpOperations
             return null;
         if (!string.Equals(found.Fingerprint, start.ArgumentsFingerprint, StringComparison.Ordinal))
             return KeyReused();
-        return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, start.Wait, replayed: true, requestToken);
+        return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, start.Wait, replayed: true, requestToken, brief: start.BriefOnSuccess);
     }
 
     /// <summary>
     /// A tool's own check before it plans: null when the caller may do <paramref name="needed"/> in the start's context. A
-    /// client that is not opted in gets <paramref name="notAllowed"/>, the tool's refusal for a missing permission; an
-    /// opted-in one the answer of <see cref="RefuseUnlessAuthorizedAsync"/>.
+    /// client that may do the same everywhere gets <paramref name="notAllowed"/>, the tool's refusal for a missing permission; an
+    /// other one the answer of <see cref="RefuseUnlessAuthorizedAsync"/>.
     /// </summary>
     public async Task<CallToolResult?> RefuseUnlessAllowedAsync(
-        McpOperationStart start, McpCapabilities needed, string what, Func<CallToolResult> notAllowed, CancellationToken requestToken) =>
-        start.Caller.IsOptedIn ? await RefuseUnlessAuthorizedAsync(start, needed, what, requestToken)
+        McpOperationStart start, McpCapabilities needed, string what, Func<CallToolResult> notAllowed, CancellationToken requestToken, string? without = null) =>
+        start.Caller.DependsOnContext ? await RefuseUnlessAuthorizedAsync(start, needed, what, requestToken, without)
         : start.Caller.Has(needed) ? null
         : notAllowed();
 
     /// <summary>
-    /// The check of an opted-in client, which is listed a tool for what it may ask for; null for every other client, whose
+    /// The check of a client that may do more in a Feature, or ask for more there, and is listed the tools for it; null for every other client, whose
     /// permission for the tool the catalog checked. A retried operation gets its receipt, whatever became of its
-    /// authorization since; else the refusal says how to ask.
+    /// authorization since; else the refusal says how to ask, and <paramref name="without"/>, how to do the call without it.
     /// </summary>
     public async Task<CallToolResult?> RefuseUnlessAuthorizedAsync(
-        McpOperationStart start, McpCapabilities needed, string what, CancellationToken requestToken)
+        McpOperationStart start, McpCapabilities needed, string what, CancellationToken requestToken, string? without = null)
     {
-        if (!start.Caller.IsOptedIn)
+        if (!start.Caller.DependsOnContext)
             return null;
         var access = await _effective.ResolveAsync(start.Caller, start.Scope.WorkspaceId, start.ContextId, requestToken, start.OwnApproval);
         if (access.Covers(needed))
             return null;
         return await ReplayAsync(start, requestToken)
-            ?? await _effective.RefuseAsync(access, needed, start.Scope.WorkspaceId, start.ContextId, what, requestToken);
+            ?? await _effective.RefuseAsync(access, needed, start.Scope.WorkspaceId, start.ContextId, what, requestToken, without: without);
     }
 
     private static string? KeyOf(McpOperationStart start) =>
@@ -205,8 +210,8 @@ public sealed class McpOperations
                 {
                     await operation!.WhenCompleted;
                     var now = await _effective.ResolveAsync(start.Caller, start.Scope.WorkspaceId, start.ContextId, requestToken);
-                    // Only the base: this start's authorization is gone, whatever else was approved in this moment.
-                    return await RefuseStartAsync(start, now with { Capabilities = now.Grant?.Capabilities ?? McpCapabilities.None }, requestToken, stopped: id);
+                    // Only what needs no authorization: this start's authorization is gone, whatever else was approved in this moment.
+                    return await RefuseStartAsync(start, now with { Capabilities = now.Standing }, requestToken, stopped: id);
                 }
 
                 if (key is not null && _coordinator.Get(id) is { State: not (ExecutionState.Settled or ExecutionState.RecoveryRequired) })
@@ -218,7 +223,7 @@ public sealed class McpOperations
             _admission.Release();
         }
 
-        return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken, plan: replayed ? null : plan)
+        return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken, plan: replayed ? null : plan, brief: start.BriefOnSuccess)
                ?? McpResult.Refused("OperationNotFound", McpNextAction.None, $"Operation {id} is no longer known.");
     }
 
@@ -243,7 +248,7 @@ public sealed class McpOperations
     /// <param name="stopped">The operation that was admitted and did no work, because its authorization ended in between.</param>
     private async Task<CallToolResult> RefuseStartAsync(McpOperationStart start, McpEffective access, CancellationToken requestToken, OperationId? stopped = null)
     {
-        if (start.Caller.IsOptedIn)
+        if (start.Caller.DependsOnContext)
             return await _effective.RefuseAsync(access, start.Needed, start.Scope.WorkspaceId, start.ContextId, "This operation", requestToken, stopped);
         var missing = McpCapabilityPresets.MissingFor(start.Caller, start.Needed);
         return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool("This operation", missing), new { missing });
@@ -255,10 +260,11 @@ public sealed class McpOperations
     /// </summary>
     public async Task<CallToolResult?> ReceiptAsync(
         McpCaller caller, OperationId id, long? afterSequence, TimeSpan wait, bool replayed, CancellationToken requestToken,
-        McpWorkspaceAccess? access = null, object? plan = null) =>
-        await ViewAsync(caller, id, afterSequence, wait, requestToken, access) is { } view
-            ? ToResult(view.Receipt with { Replayed = replayed ? true : null, Unchanged = view.Unchanged ? true : null, Plan = plan })
-            : null;
+        McpWorkspaceAccess? access = null, object? plan = null, bool brief = false) =>
+        await ViewAsync(caller, id, afterSequence, wait, requestToken, access) is not { } view ? null
+            : brief && view.Receipt is { Outcome: nameof(OperationOutcomeStatus.Succeeded), Cancel: null, Summary: { Length: > 0 } summary }
+                ? new CallToolResult { Content = [new TextContentBlock { Text = replayed ? summary + " (Same request as before: nothing new was done.)" : summary }], IsError = false }
+            : ToResult(view.Receipt with { Replayed = replayed ? true : null, Unchanged = view.Unchanged ? true : null, Plan = plan });
 
     /// <summary>
     /// What <see cref="ReceiptAsync"/> answers from: the receipt, every target result behind it, and whether nothing

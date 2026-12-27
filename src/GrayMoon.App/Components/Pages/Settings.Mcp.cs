@@ -40,38 +40,44 @@ public sealed partial class Settings
     [Inject]
     private ILogger<Settings> Logger { get; set; } = null!;
 
-    /// <summary>What the client's permission allows, in full; a set of capabilities no preset has is "Custom".</summary>
-    internal static string McpPermissionText(McpCapabilities capabilities) =>
-        McpCapabilityPresets.All.FirstOrDefault(p => p.Capabilities == capabilities)?.Description
-        ?? "Custom: a set of permissions none of the choices has.";
+    /// <summary>The choice a client has; null when its permissions were set in an earlier version and match none.</summary>
+    internal static McpCapabilityPreset? McpPreset(McpGrantSummary grant) => McpCapabilityPresets.Find(grant.Capabilities, grant.MaxCapabilities);
+
+    internal static string McpPresetText(McpCapabilityPreset preset) =>
+        preset == McpCapabilityPresets.Recommended ? preset.Label + " (recommended)" : preset.Label;
 
     /// <summary>
-    /// What a person may let a client with these permissions ask for, in one Feature at a time. Only choices that add
-    /// something; none when the client may already commit and push.
+    /// What the client may do, in full. Permissions of an earlier version stay as they are until a person picks a choice,
+    /// so each part of them is named.
     /// </summary>
-    internal static IReadOnlyList<(McpCapabilities Max, string Label)> McpCeilingChoices(McpCapabilities capabilities)
+    internal static string McpPermissionText(McpGrantSummary grant)
     {
-        if ((McpCaller.Elevatable & ~capabilities) == McpCapabilities.None)
-            return [];
-        List<(McpCapabilities, string)> choices = [(McpCapabilities.None, "Nothing more")];
-        if ((capabilities & McpCapabilities.Commit) == 0)
-            choices.Add((McpCapabilities.Commit, "Commit"));
-        if ((capabilities & McpCapabilities.RemotePush) == 0)
-            choices.Add((McpCaller.Elevatable, "Commit and push"));
-        return choices;
+        if (McpPreset(grant) is { } preset)
+            return preset.Description;
+
+        var caller = new McpCaller(grant.GrantId, grant.ClientId, grant.Capabilities, grant.MaxCapabilities);
+        bool May(McpCapabilities capability) => (grant.Capabilities & capability) != 0;
+        List<string> parts = ["Set in an earlier version and kept until you choose another. It reads the state of Workspaces."];
+        if (May(McpCapabilities.LocalMutation))
+            parts.Add("It pulls and creates Features and branches.");
+        if (May(McpCapabilities.Commit))
+            parts.Add("It commits everywhere without asking.");
+        else if (May(McpCapabilities.CommitInFeatures))
+            parts.Add("It commits in Features without asking.");
+        if (May(McpCapabilities.RemotePush))
+            parts.Add("It pushes and opens pull requests everywhere without asking.");
+        if (May(McpCapabilities.Destructive))
+            parts.Add("It asks you before every merge or removal that could lose commits.");
+        if (caller.Extras != McpCapabilities.None)
+        {
+            var asks = (caller.Extras & McpCapabilities.RemotePush) == 0 ? "commit"
+                : (caller.Extras & McpCapabilities.Commit) == 0 ? "push and open pull requests"
+                : "commit, push and open pull requests";
+            parts.Add($"It asks you once per Feature before it may {asks} there.");
+        }
+
+        return string.Join(' ', parts);
     }
-
-    /// <summary>True when <paramref name="max"/> adds to the grant what its stored ceiling adds.</summary>
-    internal static bool IsMcpCeiling(McpGrantSummary grant, McpCapabilities max) =>
-        (max & ~grant.Capabilities) == ((grant.MaxCapabilities ?? McpCapabilities.None) & ~grant.Capabilities);
-
-    internal static string McpCeilingText(McpGrantSummary grant) => (grant.MaxCapabilities & ~grant.Capabilities) switch
-    {
-        null or McpCapabilities.None => "It cannot ask for more than its permissions.",
-        McpCapabilities.Commit => "It can ask to commit in one Feature for a limited time. Each request waits for your approval on the Agents page.",
-        McpCapabilities.RemotePush => "It can ask to push and open pull requests in one Feature for a limited time. Each request waits for your approval on the Agents page.",
-        _ => "It can ask to commit, push and open pull requests in one Feature for a limited time. Each request waits for your approval on the Agents page.",
-    };
 
     /// <summary>The short status beside a client's name; <c>Kind</c> picks its color in Settings.razor.css.</summary>
     internal static (string Kind, string Text) McpClientStatus(McpClientConnection? connection) => connection switch
@@ -129,8 +135,9 @@ public sealed partial class Settings
         {
             // A replaced token keeps what the client was allowed to do, and what it may ask for.
             var replaced = mcpGrants.FirstOrDefault(g => g.ClientId == client.Id);
+            var preset = McpCapabilityPresets.Recommended;
             var (grant, token) = await McpGrants.CreateAsync(
-                client.Id, replaced?.Capabilities ?? McpCapabilities.Default, maxCapabilities: replaced?.MaxCapabilities);
+                client.Id, replaced?.Capabilities ?? preset.Capabilities, maxCapabilities: replaced is null ? preset.MaxCapabilities : replaced.MaxCapabilities);
             var error = await McpTokens.SetAsync(client.TokenVariable, token);
             if (error is not null)
             {
@@ -155,29 +162,10 @@ public sealed partial class Settings
     private static string McpEndedText(McpAccessChange change) =>
         change.RevokedAuthorizations > 0 ? " Requests you had approved for it in a Feature were ended." : string.Empty;
 
-    /// <summary>What the stored ceiling adds to the grant's permissions.</summary>
-    private static McpCapabilities McpExtras(McpGrantSummary grant) => (grant.MaxCapabilities ?? McpCapabilities.None) & ~grant.Capabilities;
-
-    /// <summary>Follows the result of changed permissions when the kept choice added nothing before and counts again now.</summary>
-    private static string McpAgainText(McpGrantSummary before, McpGrantSummary? after)
+    /// <summary>Changes what a client may do and ask for; the token stays. A replaced token keeps the choice.</summary>
+    private async Task OnMcpAccessChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
     {
-        if (after is null || McpExtras(before) != McpCapabilities.None)
-            return string.Empty;
-        var operations = McpExtras(after) switch
-        {
-            McpCapabilities.None => null,
-            McpCapabilities.Commit => "commit",
-            McpCapabilities.RemotePush => "push",
-            _ => "commit and push",
-        };
-        return operations is null ? string.Empty : $" It can again ask to {operations} in one Feature, with your approval each time.";
-    }
-
-    /// <summary>Changes what a client may do; the token stays. A replaced token keeps the choice.</summary>
-    private async Task OnMcpCapabilitiesChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
-    {
-        if (!int.TryParse(e.Value?.ToString(), out var value)
-            || GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.FirstOrDefault(p => (int)p.Capabilities == value) is not { } preset)
+        if (McpCapabilityPresets.All.FirstOrDefault(p => p.Label == e.Value?.ToString()) is not { } preset)
         {
             mcpCapabilityAttempt++;
             return;
@@ -185,36 +173,12 @@ public sealed partial class Settings
 
         await RunMcpAsync(client, "Changing permissions…", async () =>
         {
-            var changed = await McpGrants.SetCapabilitiesAsync(grant.GrantId, preset.Capabilities);
+            var changed = await McpGrants.SetAccessAsync(grant.GrantId, preset.Capabilities, preset.MaxCapabilities);
             mcpGrants = await McpGrants.ListActiveAsync();
-            var again = McpAgainText(grant, mcpGrants.FirstOrDefault(g => g.GrantId == grant.GrantId));
             ShowMcp(changed.Changed
-                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}{again}"
+                    ? $"{client.DisplayName}: {preset.Label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}"
                     : $"{client.DisplayName}'s token was revoked; nothing changed.",
                 changed.Changed ? MessageSeverity.Info : MessageSeverity.Warning);
-        });
-        mcpCapabilityAttempt++;
-    }
-
-    /// <summary>Changes what a client may ask for in one Feature at a time; its permissions and its token stay.</summary>
-    private async Task OnMcpCeilingChanged(McpClientInfo client, McpGrantSummary grant, ChangeEventArgs e)
-    {
-        var choices = McpCeilingChoices(grant.Capabilities).Where(c => ((int)c.Max).ToString() == e.Value?.ToString()).ToList();
-        if (choices.Count == 0)
-        {
-            mcpCapabilityAttempt++;
-            return;
-        }
-
-        var (max, label) = choices[0];
-        await RunMcpAsync(client, "Changing permissions…", async () =>
-        {
-            var changed = await McpGrants.SetCeilingAsync(grant.GrantId, max == McpCapabilities.None ? null : max);
-            ShowMcp(changed.Changed
-                    ? $"{client.DisplayName}, with your approval: {label}. Restart {client.DisplayName} to see the new list of tools.{McpEndedText(changed)}"
-                    : $"{client.DisplayName}'s token was revoked; nothing changed.",
-                changed.Changed ? MessageSeverity.Info : MessageSeverity.Warning);
-            mcpGrants = await McpGrants.ListActiveAsync();
         });
         mcpCapabilityAttempt++;
     }

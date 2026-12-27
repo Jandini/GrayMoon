@@ -11,13 +11,14 @@ namespace GrayMoon.App.Services.Mcp;
 /// <param name="Grant">The grant as it is now; null when it was revoked.</param>
 /// <param name="Capabilities">The base and what an approved work authorization adds here.</param>
 /// <param name="Open">The grant's pending or approved work authorization of the context.</param>
-public sealed record McpEffective(McpCaller? Grant, McpCapabilities Capabilities, WorkAuthorization? Open)
+/// <param name="Standing">What the grant may do here without any authorization.</param>
+public sealed record McpEffective(McpCaller? Grant, McpCapabilities Capabilities, WorkAuthorization? Open, McpCapabilities Standing)
 {
     public bool Covers(McpCapabilities needed) => (Capabilities & needed) == needed;
 
-    /// <summary>The authorization a start of <paramref name="needed"/> relies on; null when the base covers it.</summary>
+    /// <summary>The authorization a start of <paramref name="needed"/> relies on; null when the client may do it here anyway.</summary>
     public WorkAuthorization? ReliesOn(McpCapabilities needed) =>
-        Open is { State: WorkAuthorizationState.Approved } && Grant is { } grant && (needed & ~grant.Capabilities) != McpCapabilities.None ? Open : null;
+        Open is { State: WorkAuthorizationState.Approved } && Grant is not null && (needed & ~Standing) != McpCapabilities.None ? Open : null;
 }
 
 /// <summary>What an opted-in client may ask for where it is, as <c>gm_workspace_status</c> reports it.</summary>
@@ -52,18 +53,19 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
     /// <param name="ownApproval">The work waits for its own approval by a person, see <see cref="CoversWithOwnApproval"/>.</param>
     public async Task<McpEffective> ResolveAsync(McpCaller caller, int workspaceId, int? contextId, CancellationToken cancellationToken, bool ownApproval = false)
     {
-        if (!caller.IsOptedIn)
-            return new McpEffective(caller, caller.Capabilities, null);
+        if (!caller.DependsOnContext)
+            return new McpEffective(caller, caller.Capabilities, null, caller.Capabilities);
         if (await grants.GetActiveAsync(caller.GrantId, cancellationToken) is not { } grant)
-            return new McpEffective(null, McpCapabilities.None, null);
+            return new McpEffective(null, McpCapabilities.None, null, McpCapabilities.None);
         if (contextId is not { } id)
-            return new McpEffective(grant, grant.Capabilities, null);
+            return new McpEffective(grant, grant.Capabilities, null, grant.Capabilities);
         if (ownApproval)
-            return new McpEffective(grant, grant.Ceiling, null);
+            return new McpEffective(grant, grant.Ceiling, null, grant.Ceiling);
 
         var open = await authorizations.FindOpenAsync(grant.GrantId, id, cancellationToken) is { } found && found.WorkspaceId == workspaceId ? found : null;
         var added = open is { State: WorkAuthorizationState.Approved } ? open.Capabilities & grant.Ceiling : McpCapabilities.None;
-        return new McpEffective(grant, grant.Capabilities | added, open);
+        var standing = grant.InFeature != grant.Capabilities && await IsFeatureAsync(workspaceId, id, cancellationToken) ? grant.InFeature : grant.Capabilities;
+        return new McpEffective(grant, standing | added, open, standing);
     }
 
     /// <summary>
@@ -75,17 +77,22 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
     /// names it and says that a retry needs a new one. Nothing may be missing then: the client's own permissions can have grown,
     /// and the answer is to run it again, not to ask the user.
     /// </param>
+    /// <param name="without">How the same call is made without what is missing, when the tool can do that.</param>
     public async Task<CallToolResult> RefuseAsync(
-        McpEffective access, McpCapabilities needed, int workspaceId, int? contextId, string what, CancellationToken cancellationToken, OperationId? stopped = null)
+        McpEffective access, McpCapabilities needed, int workspaceId, int? contextId, string what, CancellationToken cancellationToken,
+        OperationId? stopped = null, string? without = null)
     {
         var lacking = needed & ~access.Capabilities;
         var missing = McpCapabilityPresets.NamesOf(lacking);
-        var withinExtras = lacking != McpCapabilities.None && access.Grant is { } grant && (lacking & ~grant.Extras) == McpCapabilities.None;
-        var elevatable = withinExtras && contextId is { } id && await IsFeatureAsync(workspaceId, id, cancellationToken);
+        // In a Feature the client may do it, or may ask for it; the main checkouts have neither.
+        var inFeatureOnly = lacking != McpCapabilities.None && access.Grant is { } grant && (lacking & ~(grant.Ceiling & ~grant.Capabilities)) == McpCapabilities.None;
+        var elevatable = inFeatureOnly && contextId is { } id && await IsFeatureAsync(workspaceId, id, cancellationToken);
         var hint = elevatable ? ElevatableHint(access.Open, missing)
             : lacking == McpCapabilities.None ? "This client's own permissions include it now, so it needs no authorization."
-            : withinExtras ? "It can be allowed only inside a Feature, not in the main checkouts. Ask the user whether the work belongs in a Feature, or to change this client's permissions in " + McpCapabilityPresets.SettingsPlace + "."
+            : inFeatureOnly ? "It can be allowed only inside a Feature, not in the main checkouts. Ask the user whether the work belongs in a Feature, or to change this client's permissions in " + McpCapabilityPresets.SettingsPlace + "."
             : "It cannot be asked for with gm_authorization. Ask the user to change this client's permissions in " + McpCapabilityPresets.SettingsPlace + ".";
+        if (without is not null)
+            hint += " " + without;
         // A new key is a changed argument, as for a key that was reused.
         var runAgain = stopped is not null && lacking == McpCapabilities.None;
         return McpResult.Refused("AuthorizationRequired", runAgain ? McpNextAction.FixArguments : McpNextAction.AskUser,

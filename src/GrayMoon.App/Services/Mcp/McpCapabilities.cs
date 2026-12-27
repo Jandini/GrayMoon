@@ -28,12 +28,25 @@ public enum McpCapabilities
     /// <summary>Request destructive operations; each still needs exact human confirmation in the GrayMoon UI.</summary>
     Destructive = 16,
 
-    /// <summary>The default for a new client grant: read plus local mutation (design, "Client setup").</summary>
+    /// <summary>
+    /// Commit without asking, only in a Feature, never in the main checkouts: a commit there stays on this computer, on the
+    /// Feature's own branch, and can be undone. It gives <see cref="Commit"/> inside a Feature (<see cref="McpCaller.InFeature"/>).
+    /// </summary>
+    CommitInFeatures = 32,
+
+    /// <summary>Read plus local mutation: the smallest set that can prepare work. A new client gets <see cref="McpCapabilityPresets.Recommended"/>.</summary>
     Default = Read | LocalMutation,
 }
 
 /// <summary>One choice of the Settings list of what an AI client may do. <paramref name="Description"/> says it in full.</summary>
-public sealed record McpCapabilityPreset(string Label, McpCapabilities Capabilities, string Description);
+/// <param name="MaxCapabilities">What the client may ask for in one Feature at a time; null for nothing.</param>
+public sealed record McpCapabilityPreset(string Label, McpCapabilities Capabilities, McpCapabilities? MaxCapabilities, string Description)
+{
+    /// <summary>True when a grant may do, and ask for, exactly what this choice says. A stored ceiling the base already includes adds nothing.</summary>
+    public bool Matches(McpCapabilities capabilities, McpCapabilities? maxCapabilities) =>
+        capabilities == Capabilities
+        && new McpCaller(0, string.Empty, capabilities, maxCapabilities).Extras == new McpCaller(0, string.Empty, Capabilities, MaxCapabilities).Extras;
+}
 
 /// <summary>The fixed choices a person picks from in Settings.</summary>
 public static class McpCapabilityPresets
@@ -41,27 +54,34 @@ public static class McpCapabilityPresets
     /// <summary>Where a person changes what a client may do. Every refusal for a missing permission names it.</summary>
     public const string SettingsPlace = "GrayMoon, Settings, AI agents";
 
+    /// <summary>What a new client gets: it works and commits in Features by itself, and a person decides what leaves the computer.</summary>
+    public static McpCapabilityPreset Recommended { get; } = new(
+        "Work in Features",
+        McpCapabilities.Default | McpCapabilities.CommitInFeatures | McpCapabilities.Destructive,
+        McpCaller.Elevatable,
+        "Pulls, creates Features and branches, and commits in Features without asking. Asks you once per Feature before it pushes or opens pull requests, and before every merge or removal that could lose commits. Never commits in the main checkouts. Returning to the default branch can delete a branch on GitHub that holds nothing to lose. Creating a Feature can publish the name of its parent branch on GitHub.");
+
+    /// <summary>Each choice includes the one before.</summary>
     public static IReadOnlyList<McpCapabilityPreset> All { get; } =
     [
-        new("Read only", McpCapabilities.Read,
-            "Reads Workspaces, repositories, changes, documents and pull requests; changes nothing."),
-        new("Change local files", McpCapabilities.Default,
-            "Reads, and changes files on this computer: refresh, pull, Features, new branches. Never commits or pushes your changes. Creating a Feature can publish the name of its parent branch on GitHub."),
-        new("Change local files, and ask to merge or remove", McpCapabilities.Default | McpCapabilities.Destructive,
-            "Reads, changes files on this computer, and asks to merge a pull request or to delete branches that may hold commits; each waits for your approval on the Agents page. Merging a whole Workspace or Feature needs commit and push too, at least with your approval."),
-        new("Change and commit", McpCapabilities.Default | McpCapabilities.Commit,
-            "Reads, changes files on this computer and commits, including dependency updates. Never pushes your commits. Creating a Feature can publish the name of its parent branch on GitHub."),
-        new("Commit and push", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush,
-            "Reads, changes files, commits, pushes, runs Update and Push and opens pull requests."),
-        new("Commit, push and ask to merge", McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive,
-            "Everything above, and asks to merge pull requests or wrap up a Workspace or Feature; each waits for your approval on the Agents page."),
+        new("Look only", McpCapabilities.Read, null,
+            "Reads the state of Workspaces, changes, pull requests and CI. GrayMoon changes nothing for it."),
+        Recommended,
+        new("Work everywhere on its own",
+            McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive, null,
+            "Commits, pushes and opens pull requests in Features and in the main checkouts, without asking you. Asks you before every merge or removal that could lose commits."),
     ];
+
+    /// <summary>The choice a grant has, or null when its permissions were set in an earlier version and match none.</summary>
+    public static McpCapabilityPreset? Find(McpCapabilities capabilities, McpCapabilities? maxCapabilities) =>
+        All.FirstOrDefault(p => p.Matches(capabilities, maxCapabilities));
 
     private static readonly (McpCapabilities Capability, string Name)[] Names =
     [
         (McpCapabilities.Read, "read"),
         (McpCapabilities.LocalMutation, "local_changes"),
         (McpCapabilities.Commit, "commit"),
+        (McpCapabilities.CommitInFeatures, "commit_in_features"),
         (McpCapabilities.RemotePush, "push"),
         (McpCapabilities.Destructive, "ask_to_merge_or_remove"),
     ];
@@ -91,8 +111,8 @@ public static class McpCapabilityPresets
     public static string MissingMessageOfListedTool(string what, IReadOnlyList<string> missing)
     {
         var elevatable = missing.Intersect(NamesOf(McpCaller.Elevatable)).Any();
-        return $"{what} needs the permission {string.Join(", ", missing)}, which this client does not have. Ask the user to change it in {SettingsPlace}: Permissions"
-            + (elevatable ? ", or for commit and push also \"With your approval, in one Feature at a time\"" : string.Empty)
+        return $"{what} needs the permission {string.Join(", ", missing)}, which this client does not have. Ask the user to change it in {SettingsPlace}"
+            + (elevatable ? $" (\"{Recommended.Label}\" lets it commit in a Feature, and push there with their approval)" : string.Empty)
             + ". Do not do this work another way.";
     }
 }

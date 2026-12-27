@@ -13,10 +13,17 @@ public sealed record McpCaller(int GrantId, string ClientId, McpCapabilities Cap
     public const McpCapabilities Elevatable = McpCapabilities.Commit | McpCapabilities.RemotePush;
 
     /// <summary>The base and what a person may add to it. It allows nothing by itself: see <see cref="McpEffectiveAccess"/>.</summary>
-    public McpCapabilities Ceiling => Capabilities | ((MaxCapabilities ?? McpCapabilities.None) & Elevatable);
+    public McpCapabilities Ceiling => InFeature | ((MaxCapabilities ?? McpCapabilities.None) & Elevatable);
 
-    /// <summary>What the ceiling adds to the base.</summary>
-    public McpCapabilities Extras => Ceiling & ~Capabilities;
+    /// <summary>What the client may do inside a Feature without asking: the base, and Commit when it may commit in Features.</summary>
+    public McpCapabilities InFeature =>
+        (Capabilities & McpCapabilities.CommitInFeatures) != 0 ? Capabilities | McpCapabilities.Commit : Capabilities;
+
+    /// <summary>What the ceiling adds to what the client may do in a Feature anyway. Asking is possible only there.</summary>
+    public McpCapabilities Extras => Ceiling & ~InFeature;
+
+    /// <summary>What the client may do is not the same in every context, so <see cref="McpEffectiveAccess"/> has to be asked for one.</summary>
+    public bool DependsOnContext => Ceiling != Capabilities;
 
     /// <summary>A person allowed this client to ask for more in one Feature at a time.</summary>
     public bool IsOptedIn => Extras != McpCapabilities.None;
@@ -60,7 +67,7 @@ public sealed class McpGrantStore(
     /// <summary>
     /// Makes a new grant for <paramref name="clientId"/> and returns it with its token, which is not stored. The work
     /// authorizations of the grant it replaces are revoked with it. <paramref name="maxCapabilities"/> is the ceiling, as
-    /// in <see cref="SetCeilingAsync"/>.
+    /// in <see cref="SetAccessAsync"/>.
     /// </summary>
     public async Task<(McpGrantSummary Grant, string Token)> CreateAsync(
         string clientId, McpCapabilities capabilities, CancellationToken cancellationToken = default, McpCapabilities? maxCapabilities = null)
@@ -102,43 +109,25 @@ public sealed class McpGrantStore(
     }
 
     /// <summary>
-    /// Changes what an active grant may do, keeping its token. Takes effect on the client's next call; a client that
-    /// cached the tool list sees new tools after it restarts. The ceiling stays what the person chose, also while the new
-    /// base includes it. The open work authorizations that add nothing to the new base are revoked, by the rule of
-    /// <see cref="SetCeilingAsync"/>.
+    /// Changes what an active grant may do and what it may ask for, keeping its token: the base, and what a person may add
+    /// for one Feature at a time (Commit, or RemotePush, which includes Commit; null for nothing). Takes effect on the
+    /// client's next call; a client that cached the tool list sees new tools after it restarts. A pending or approved work
+    /// authorization that is above the new ceiling, or adds nothing to the new base, is revoked in the same transaction;
+    /// raising the ceiling again never brings it back.
     /// </summary>
-    public async Task<McpAccessChange> SetCapabilitiesAsync(int grantId, McpCapabilities capabilities, CancellationToken cancellationToken = default)
+    public async Task<McpAccessChange> SetAccessAsync(
+        int grantId, McpCapabilities capabilities, McpCapabilities? maxCapabilities, CancellationToken cancellationToken = default)
     {
         if ((capabilities & McpCapabilities.Read) == 0)
             throw new ArgumentException("A grant always includes Read.", nameof(capabilities));
 
-        return await ChangeAccessAsync(grantId, active => active.ExecuteUpdateAsync(
-            s => s.SetProperty(g => g.Capabilities, (int)capabilities), cancellationToken), cancellationToken);
-    }
-
-    /// <summary>
-    /// Sets what a person may add to an active grant for one Feature at a time: Commit, or RemotePush (which includes
-    /// Commit); null for nothing more. Stored as chosen, also when the base already includes it: it adds nothing then
-    /// (<see cref="McpCaller.Extras"/>), and counts again under a smaller base. Takes effect on the next call.
-    /// A pending or approved work authorization that has something above the new ceiling, or nothing the base lacks, is
-    /// revoked in the same change; raising the ceiling again never brings it back.
-    /// </summary>
-    public async Task<McpAccessChange> SetCeilingAsync(int grantId, McpCapabilities? maxCapabilities, CancellationToken cancellationToken = default)
-    {
         var max = (int?)NormalizeCeiling(maxCapabilities, nameof(maxCapabilities));
-        return await ChangeAccessAsync(grantId, active => active.ExecuteUpdateAsync(
-            s => s.SetProperty(g => g.MaxCapabilities, max), cancellationToken), cancellationToken);
-    }
-
-    /// <summary>
-    /// Changes the active grant with <paramref name="update"/> and revokes, in the same transaction, its open work
-    /// authorizations that are above its ceiling now or add nothing to its base.
-    /// </summary>
-    private async Task<McpAccessChange> ChangeAccessAsync(int grantId, Func<IQueryable<McpGrant>, Task<int>> update, CancellationToken cancellationToken)
-    {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        if (await update(db.McpGrants.Where(g => g.McpGrantId == grantId && g.RevokedAt == null)) != 1)
+        if (await db.McpGrants.Where(g => g.McpGrantId == grantId && g.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(g => g.Capabilities, (int)capabilities)
+                    .SetProperty(g => g.MaxCapabilities, max), cancellationToken) != 1)
             return default;
 
         var row = await db.McpGrants.AsNoTracking().SingleAsync(g => g.McpGrantId == grantId, cancellationToken);

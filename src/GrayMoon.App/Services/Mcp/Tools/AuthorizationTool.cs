@@ -84,7 +84,7 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
         var extras = call.Caller.Extras;
         if ((wanted & ~call.Caller.Ceiling) != McpCapabilities.None || (wanted & extras) == McpCapabilities.None)
         {
-            var alreadyAllowed = (wanted & ~call.Caller.Capabilities) == McpCapabilities.None;
+            var alreadyAllowed = (wanted & ~call.Caller.InFeature) == McpCapabilities.None;
             return McpResult.Refused("NotElevatable", alreadyAllowed ? McpNextAction.None : McpNextAction.AskUser,
                 alreadyAllowed
                     ? "This client may already do that without an authorization. Nothing was requested."
