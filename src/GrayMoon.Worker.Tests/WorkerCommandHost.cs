@@ -75,6 +75,9 @@ internal sealed class WorkerCommandHost : IDisposable
         services.AddSingleton<IRepositoryStateProbe, RepositoryStateProbe>();
         services.AddSingleton<IWorkspaceFileSearchService, WorkspaceFileSearchService>();
         services.AddSingleton<IRepositoryGitChangesService, GitCliRepositoryGitChangesService>();
+        services.AddSingleton<BranchRangeResolver>();
+        services.AddSingleton<IGitRevisionReader, GitRevisionReader>();
+        services.AddSingleton<CodeGraphSymbolReader>();
         services.AddSingleton<GitChangesSnapshotCache>();
         services.AddSingleton<GitChangesRepositoryRegistry>();
         services.AddSingleton<GitStatusRefreshCoordinator>();
