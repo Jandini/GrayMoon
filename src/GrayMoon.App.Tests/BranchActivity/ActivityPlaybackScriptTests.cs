@@ -538,7 +538,8 @@ public sealed class ActivityPlaybackScriptTests
 
         Assert.True(scripts.Is("during === null && same && p.model === next"));
         Assert.Equal([2], scripts.Get<int[]>("after.added"));
-        Assert.Equal(["added", "exact", "removed"], scripts.Get<string[]>("Object.keys(after).sort()"));
+        Assert.Equal(["added", "arrived", "exact", "removed", "shown"], scripts.Get<string[]>("Object.keys(after).sort()"));
+        Assert.Equal([2], scripts.Get<int[]>("after.arrived"));
     }
 
     [Theory]

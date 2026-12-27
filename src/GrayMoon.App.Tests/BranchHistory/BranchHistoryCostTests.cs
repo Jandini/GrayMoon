@@ -346,6 +346,42 @@ public sealed class BranchHistoryCostTests
         Assert.True((await rig.RowAsync(context)).Generation > 3);
     }
 
+    /// <summary>The answer of that read is dropped: the cleanup raised the generation. Who opened it asked for another read, and that one has the result.</summary>
+    [Fact]
+    public async Task A_history_that_is_opened_while_it_is_being_deleted_and_read_does_not_stay_without_an_answer()
+    {
+        var commits = new Commits();
+        await using var rig = await CreateAsync(start: false, configureDb: o => o.AddInterceptors(commits));
+        // The cleanup of the start is over when this one is gone, and does not meet the one below.
+        var bait = await rig.AddFeatureAsync("bait");
+        await rig.Store.EnsureViewedAsync(bait.Value, CancellationToken.None);
+        await rig.SetRowAsync(bait, row => row.LastViewedAtUtc = rig.Clock.GetUtcNow().UtcDateTime.AddDays(-91));
+        await rig.Hydrator.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => rig.Log.Entries.Any(e => e.Message.StartsWith("Deleted branch histories", StringComparison.Ordinal)));
+
+        var context = await SeedExpiredAsync(rig, commits: 450);
+        var checkout = rig.Checkout("expired");
+        checkout.Branch = "expired";
+        checkout.Commits = Enumerable.Range(1, 450).Reverse().Select(i => Commit($"c{i}", $"c{i - 1}")).ToArray();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        checkout.Override = async (request, _) =>
+        {
+            await release.Task;
+            return checkout.Answer(request);
+        };
+        await rig.Cache.RequestRefreshAsync(context); // does not count as opened
+        await Wait.UntilAsync(() => checkout.Requests.Count == 1);
+        commits.AfterNext = () => rig.Cache.EnsureWatchedAsync(context);
+
+        await rig.Store.DeleteUnusedAsync(CancellationToken.None);
+        Assert.Equal(BranchHistoryState.Missing, (await rig.RowAsync(context)).State);
+        release.SetResult();
+        await rig.SettleAsync();
+
+        Assert.Equal(2, checkout.Requests.Count);
+        Assert.Equal((BranchHistoryState.Ready, 450), ((await rig.RowAsync(context)).State, (await rig.CommitsAsync(context)).Count));
+    }
+
     [Fact]
     public async Task The_start_of_the_App_does_not_wait_for_the_stored_histories()
     {

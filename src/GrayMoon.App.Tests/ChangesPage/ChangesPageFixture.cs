@@ -76,6 +76,8 @@ public class Recorder<T> : DispatchProxy where T : class
             return Task.CompletedTask;
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Task<>))
             return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(type.GenericTypeArguments[0]).Invoke(null, [null]);
+        if (type.IsValueType && type != typeof(void))
+            return System.Activator.CreateInstance(type);
         return type == typeof(IDisposable) ? new CancellationTokenSource() : null;
     }
 }
@@ -88,7 +90,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 {
     private readonly AsyncServiceScope _scope;
     private readonly Activator _activator;
+    private readonly Warnings _warnings;
     private long _version;
+    private TaskCompletionSource _rendered = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public SyncStateTestContext Ctx { get; }
     public MapBrowser Browser { get; }
@@ -115,9 +119,10 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public BranchActivityBridge Bridge => _scope.ServiceProvider.GetRequiredService<BranchActivityBridge>();
     public T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
 
-    private ChangesPageFixture(SyncStateTestContext ctx)
+    private ChangesPageFixture(SyncStateTestContext ctx, Warnings warnings)
     {
         Ctx = ctx;
+        _warnings = warnings;
         _scope = ctx.CreateScope();
         Browser = ((StoringBrowser)Get<IJSRuntime>()).Map;
         Url = (Navigation)Get<NavigationManager>();
@@ -132,7 +137,10 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         Reads = Of<IWorkspaceGitChangesReadService>();
         HistoryNews = Of<IBranchHistoryNotifier>();
         _activator = (Activator)Get<IComponentActivator>();
-        Renderer = new ComponentTestRenderer(_scope.ServiceProvider);
+        Renderer = new ComponentTestRenderer(_scope.ServiceProvider)
+        {
+            OnDrawn = _ => Interlocked.Exchange(ref _rendered, new(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult(),
+        };
         // A job that ended is not found by its key any more.
         var jobs = Get<IBackgroundJobService>();
         jobs.Changed += () => LastJob = jobs.GetJob(WorkspaceJobKeys.ContextPageKey(new Uri(Url.Uri))) ?? LastJob;
@@ -142,9 +150,13 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 
     public static async Task<ChangesPageFixture> CreateAsync(Action<DbContextOptionsBuilder>? configureDb = null)
     {
-        var ctx = await SyncStateTestContext.CreateAsync(configureDb: configureDb, configureServices: services =>
+        var warnings = new Warnings();
+        // In a file: the bridge and the page read while a scan or a job writes.
+        var ctx = await SyncStateTestContext.CreateAsync(isInFile: true, configureDb: configureDb, configureServices: services =>
         {
+            services.AddSingleton<ILoggerProvider>(warnings);
             services.AddBranchActivity(new ConfigurationBuilder().Build());
+            services.AddSingleton<TimeProvider, DaysOnRequest>();
             services.AddSingleton<IJSRuntime>(new StoringBrowser());
             services.AddScoped<NavigationManager, Navigation>();
             services.AddScoped<IToastService, ToastService>();
@@ -186,7 +198,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             foreach (var type in unused.Where(t => services.All(s => s.ServiceType != t)).ToList())
                 services.AddSingleton(type, type.IsInterface ? CreateUnused(type) : RuntimeHelpers.GetUninitializedObject(type));
         });
-        var fixture = new ChangesPageFixture(ctx) { Workspace = await ctx.GetSpecialContextIdAsync() };
+        var fixture = new ChangesPageFixture(ctx, warnings) { Workspace = await ctx.GetSpecialContextIdAsync() };
         fixture.Operations.Answers["StageAsync"] = fixture.Operations.Answers["UnstageAsync"] = _ => Task.FromResult(new GitChangesMutationResult { Success = true });
         fixture.Operations.Answers["CommitAsync"] = _ => Task.FromResult(new GitChangesCommitResult { Success = true });
         fixture.Operations.Answers["DiscardAsync"] = _ => Task.FromResult(new GitChangesMutationResult { Success = true });
@@ -331,7 +343,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 
     /// <summary>The browser has this intent for a context. The answer is what the script returns, read into the type the page asks for.</summary>
     public void Remember(Func<int, string> intent) =>
-        Browser.Answer("grayMoonActivity.host.remembered", args => new { intent = intent((int)args[1]!), comparison = "commit", lastSeen = Array.Empty<object>() });
+        Browser.Answer("grayMoonActivity.host.remembered", args => new { intent = intent((int)args[1]!), lastSeen = Array.Empty<object>() });
 
     /// <summary>
     /// The browser keeps what the page gives it, by context, and gives it back, as activity-host.js and the storage of the page do.
@@ -355,7 +367,42 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     {
         private readonly Dictionary<int, JsonObject> _contexts = [];
         public Dictionary<string, string?> Texts { get; } = [];
-        public JsonObject Of(int contextId) => _contexts.TryGetValue(contextId, out var kept) ? kept : _contexts[contextId] = new JsonObject { ["intent"] = "Auto", ["comparison"] = "commit", ["lastSeen"] = new JsonArray() };
+        public JsonObject Of(int contextId) => _contexts.TryGetValue(contextId, out var kept) ? kept : _contexts[contextId] = new JsonObject { ["intent"] = "Auto", ["lastSeen"] = new JsonArray() };
+    }
+
+    /// <summary>Days go by, and the map is still open.</summary>
+    public void PassDays() => ((DaysOnRequest)Get<TimeProvider>()).Pass();
+
+    /// <summary>The time of the computer, but what waits for hours or days waits for the test.</summary>
+    private sealed class DaysOnRequest : TimeProvider
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<object, Action> _waiting = new();
+
+        public void Pass()
+        {
+            foreach (var act in _waiting.Values)
+                act();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime < TimeSpan.FromHours(1))
+                return base.CreateTimer(callback, state, dueTime, period);
+            var timer = new Waiting(this);
+            _waiting[timer] = () => callback(state);
+            return timer;
+        }
+
+        private sealed class Waiting(DaysOnRequest owner) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+            public void Dispose() => owner._waiting.TryRemove(this, out _);
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     public Task OpenAsync(string? query = null) => Renderer.RenderAsync<Host>(new() { ["WorkspaceId"] = Ctx.WorkspaceId, ["Query"] = query });
@@ -444,12 +491,45 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
 
     public Task OnPageAsync(Func<Task> act) => Renderer.Dispatcher.InvokeAsync(act);
 
-    public Task<string> WhenAsync(Func<string, bool> ready) => Renderer.HtmlWhenAsync(ready);
+    /// <summary>Only a wait for something that never comes takes this long. A busy computer does not.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
+
+    public async Task<string> WhenAsync(Func<string, bool> ready)
+    {
+        var html = "";
+        await AfterARenderAsync(async () => ready(html = await Renderer.HtmlAsync()), () => "The page never showed what was expected:" + Environment.NewLine + html);
+        return html;
+    }
+
+    /// <summary>The page got a state of the bridge like this. It is rendered after every one that it gets.</summary>
+    public Task WhenKnownAsync(Func<BranchActivityStatus, bool> isSo, string what) => AfterARenderAsync(
+        () => Renderer.Dispatcher.InvokeAsync(() => Field<BranchActivityStatus?>("_activityStatus") is { } status && isSo(status)), () => "The page never knew: " + what);
+
+    /// <summary>Looks now and after each render, for what only changes with one.</summary>
+    private async Task AfterARenderAsync(Func<Task<bool>> isSo, Func<string> failure)
+    {
+        using var end = new CancellationTokenSource(Patience);
+        while (true)
+        {
+            var next = Volatile.Read(ref _rendered).Task; // taken before the look: a render during it counts
+            if (await isSo())
+                return;
+            try
+            {
+                await next.WaitAsync(end.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException(failure() + _warnings);
+            }
+        }
+    }
 
     public static bool ShowsWorking(string html) => html.Contains("git-changes-commit-message") || html.Contains(">No changes<");
     public static bool ShowsActivity(string html) => html.Contains("git-changes-activity") && !html.Contains("display:none\">") && !html.Contains("historical-marker");
     public static bool ShowsReview(string html) => html.Contains("historical-marker");
 
+    /// <summary>For what no single event tells: calls that a service got, jobs, fields of the page that change without a render. So this one asks again and again.</summary>
     public async Task UntilAsync(Func<bool> isSo, string what)
     {
         for (var i = 0; i < 1000; i++)
@@ -459,7 +539,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             await Task.Delay(10);
         }
 
-        Assert.Fail("It did not happen: " + what);
+        Assert.Fail("It did not happen: " + what + _warnings);
     }
 
     /// <summary>A press of the Activity button.</summary>
@@ -532,6 +612,34 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         await Renderer.DisposeAsync();
         await _scope.DisposeAsync();
         await Ctx.DisposeAsync();
+    }
+
+    /// <summary>What was logged as a warning or worse, with its exception. A wait that fails has it in its message.</summary>
+    private sealed class Warnings : ILoggerProvider, ILogger
+    {
+        private readonly List<string> _all = [];
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(logLevel))
+                return;
+            lock (_all)
+                _all.Add($"{logLevel}: {formatter(state, exception)} {exception}");
+        }
+
+        public override string ToString()
+        {
+            lock (_all)
+                return string.Concat(_all.Select(w => Environment.NewLine + w));
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>What the browser stores comes back as JSON, read into the type the page asks for.</summary>

@@ -41,7 +41,7 @@ public sealed class ActivitySceneScriptTests
     }
 
     [Fact]
-    public void The_other_lines_step_back_only_for_what_a_person_selected()
+    public void Only_the_lines_that_belong_to_nothing_shown_or_selected_step_back()
     {
         var scripts = new ActivityScripts().Run("""
             var model = gmModel(gmData('g', ['a', 'b', 'c', 'd', 'alone'].map(function (name, i) { return { id: i + 1, name: name, dependsOn: i % 2 ? [i] : i === 4 ? [5, 99] : [], commits: [{ sha: name, at: 1000 * i, files: ['A x.cs'] }] }; })));
@@ -49,14 +49,14 @@ public sealed class ActivitySceneScriptTests
             function alphas(values) { var scene = gmScene(model, layout, Object.assign({ showAllDependencies: true }, values)), c = scene.list.curves; S.update(scene, gmView(layout), 0); return Array.from({ length: c.count }, function (_, i) { return [c.from[i], c.to[i], c.alpha[i].toFixed(2)].join(' '); }); }
             """);
         Assert.Equal(["1 0 0.45", "3 2 0.45"], scripts.Get<string[]>("alphas({})"));
-        Assert.Equal(["1 0 0.80", "3 2 0.12"], scripts.Get<string[]>("alphas({ selected: 0 })"));
+        Assert.Equal(["3 2 0.12", "1 0 0.80"], scripts.Get<string[]>("alphas({ selected: 0 })"));
         // Some commit is shown nearly always. Whoever asks for all lines sees them then too.
         Assert.Equal(["1 0 0.45", "3 2 0.80"], scripts.Get<string[]>("alphas({ step: 3 })"));
         // Nothing stands out when the selected one has no line (itself and one that is not here are none): as without a selection.
         Assert.Equal(["1 0 0.45", "3 2 0.80"], scripts.Get<string[]>("alphas({ selected: 4, step: 3 })"));
-        // Beside the selection the repository of the commit is one of the others. Without the button both have their lines.
-        Assert.Equal(["1 0 0.80", "3 2 0.12"], scripts.Get<string[]>("alphas({ selected: 0, step: 3 })"));
-        Assert.Equal(["1 0 0.80", "3 2 0.80"], scripts.Get<string[]>("alphas({ selected: 0, step: 3, showAllDependencies: false })"));
+        // Those of the commit are not gold but blue, and as strong with the button as without it.
+        Assert.Equal(["3 2 0.80", "1 0 0.80"], scripts.Get<string[]>("alphas({ selected: 0, step: 3 })"));
+        Assert.Equal(["3 2 0.80", "1 0 0.80"], scripts.Get<string[]>("alphas({ selected: 0, step: 3, showAllDependencies: false })"));
     }
 
     [Fact]
@@ -70,12 +70,274 @@ public sealed class ActivitySceneScriptTests
 
         Assert.Empty(scripts.Get<string[]>("curves({})"));
         Assert.Empty(scripts.Get<string[]>("curves({ selected: 2 })"));
-        Assert.Equal(["dependency api lib"], scripts.Get<string[]>("curves({ selected: 1 })"));
-        Assert.Equal(["dependency api lib"], scripts.Get<string[]>("curves({ step: 2 })"));
+        // Gold for what a person selected, also where the shown commit has the same line.
+        Assert.Equal(["dependency-selected api lib"], scripts.Get<string[]>("curves({ selected: 1 })"));
+        Assert.Equal(["dependency-selected api lib"], scripts.Get<string[]>("curves({ selected: 1, step: 2 })"));
+        // Blue for the shown commit, gray for all others that were asked for.
+        Assert.Equal(["dependency-shown api lib"], scripts.Get<string[]>("curves({ step: 2 })"));
+        Assert.Equal(["dependency-shown api lib"], scripts.Get<string[]>("curves({ step: 2, showAllDependencies: true })"));
+        Assert.Equal(["dependency-selected api lib"], scripts.Get<string[]>("curves({ step: 2, selected: 1, showAllDependencies: true })"));
         Assert.Equal(["dependency api lib"], scripts.Get<string[]>("curves({ showAllDependencies: true })"));
-        Assert.Equal(["dependency api lib", "origin was.txt is.txt"], scripts.Get<string[]>("curves({ step: 1 })"));
-        Assert.Equal(["dependency api lib", "origin was.txt is.txt"], scripts.Get<string[]>("curves({ selected: M.nodeAt(model, 1, 'src/is.txt') })"));
+        Assert.Equal(["dependency-shown api lib", "origin was.txt is.txt"], scripts.Get<string[]>("curves({ step: 1 })"));
+        Assert.Equal(["dependency-selected api lib", "origin was.txt is.txt"], scripts.Get<string[]>("curves({ selected: M.nodeAt(model, 1, 'src/is.txt') })"));
         Assert.Equal([0], scripts.Get<int[]>("activeAreas({ step: 1 })"));
+        // The blue circle is the one of the commit, the gold one that of the selection.
+        Assert.Equal([0], scripts.Get<int[]>("activeAreas({ step: 1, selected: 1 })"));
+        Assert.Empty(scripts.Get<int[]>("activeAreas({ selected: 1 })"));
+    }
+
+    [Fact]
+    public void A_selected_repository_has_its_own_circle_and_its_name_in_gold_and_nothing_around_it()
+    {
+        var scripts = new ActivityScripts().Run(Small + """
+            function seen(state) {
+                var scene = gmScene(model, layout, state), l = scene.list.labels, area = layout.repositories[0]; S.update(scene, gmView(layout), 0);
+                var circles = gmNodes(scene).filter(function (n) { return n.node === 0 && n.under && Math.abs(n.r - area.r) < 0.01; }).map(function (n) { return n.style; });
+                return scene.list.rings.count + ' ' + circles.join() + ' ' + S.LABEL_STYLES[l.style[Array.from(l.id.slice(0, l.count)).indexOf(0)]] + ' ' + gmStyle(scene, '', 1);
+            }
+            """);
+
+        Assert.Equal("0 area-selected selected repository", scripts.Text("seen({ selected: 0 }).replace(/ repository-(?!active).*/, ' repository')"));
+        Assert.Equal("0 area-selected selected repository-active", scripts.Text("seen({ selected: 0, step: 1 })"));
+        Assert.Equal("0 area-active highlighted repository-active", scripts.Text("seen({ step: 1 })"));
+    }
+
+    /// <summary>The label of the selected node as it is on the screen: its text, and whether all of it is in the picture.</summary>
+    private const string Chosen = """
+        function nameOf(scene, view, id) {
+            var l = scene.list.labels, i = Array.from(l.id.slice(0, l.count)).indexOf(id), twice = Array.from(l.id.slice(0, l.count)).filter(function (o) { return o === id; }).length;
+            if (i < 0) return null;
+            var text = l.text[i], half = text.length * 4, x = l.x[i] * view.k + view.x + l.align[i] * (half + S.BESIDE_PX), y = l.y[i] * view.k + view.y + l.offset[i];
+            return { text: text, style: S.LABEL_STYLES[l.style[i]], once: twice === 1, isIn: x - half >= 0 && x + half <= scene.width && y >= 0 && y + 13 <= scene.height, x: x, y: y };
+        }
+        """;
+
+    [Fact]
+    public void The_selected_file_has_its_name_at_every_zoom_also_where_its_dot_is_tiny_or_one_of_many()
+    {
+        // 900 files in one folder: far away they are one mark, then sums, then dots side by side.
+        var scripts = new ActivityScripts().Run(Chosen + """
+            var files = Array.from({ length: 900 }, function (_, i) { return 'A big/file-' + i + '.cs'; });
+            var model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: '1', at: 1, files: files }] }, { id: 2, name: 'lib', commits: [{ sha: '2', at: 2, files: ['A x.cs'] }] }]));
+            var layout = L.create(model, null), wrong = [], tried = 0; M.seek(model, model.stepCount);
+            [0, 450, 899].forEach(function (n) {
+                var node = M.nodeAt(model, 1, 'big/file-' + n + '.cs');
+                [false, true].forEach(function (reducedDetail) { for (var k = 0.01; k < 30; k *= 1.5) {
+                    var scene = gmScene(model, layout, { selected: node, step: 0, reducedDetail: reducedDetail }), view = { k: k, x: 800 - layout.x[node] * k, y: 450 - layout.y[node] * k };
+                    S.update(scene, view, 0);
+                    var name = nameOf(scene, view, node);
+                    tried++;
+                    if (!name || name.text !== 'file-' + n + '.cs' || name.style !== 'selected' || !name.once || !name.isIn) wrong.push(n + ' at ' + k + ': ' + JSON.stringify(name));
+                    if (S.isAnimating(scene, 1000)) wrong.push(n + ' at ' + k + ' does not rest');
+                } });
+            });
+            """);
+        Assert.Empty(scripts.Get<string[]>("wrong"));
+        Assert.True(scripts.Number("tried") > 100);
+    }
+
+    /// <summary>The gap between two circles can be shorter than a line with its head. Then the line begins in the first one, and only as far in as it needs.</summary>
+    [Theory]
+    [InlineData(600, 300, 300)] // they touch
+    [InlineData(610, 300, 300)]
+    [InlineData(610, 590, 8)]
+    [InlineData(700, 300, 300)] // there is room
+    [InlineData(700, 5, 5)]
+    public void The_line_of_a_dependency_crosses_no_more_of_its_circle_than_its_head_needs(int distance, int source, int target)
+    {
+        var scripts = new ActivityScripts().Run(Small + $$"""
+            var a = layout.repositories[0], b = layout.repositories[1], bad = [];
+            function put(area, x, y, r) { area.x = x - area.cx; area.y = y - area.cy; area.r = r; }
+            put(a, 1000, 500, {{source}}); put(b, 1000 + {{distance}}, 500, {{target}});
+            [0.05, 0.3, 0.6, 2].forEach(function (k) {
+                [{ showAllDependencies: true }, { selected: 0 }, { selected: 1 }].forEach(function (state) {
+                    var scene = gmScene(model, layout, state), c = scene.list.curves; S.update(scene, { k: k, x: 800 - 1300 * k, y: 450 - 500 * k }, 0);
+                    var length = Math.hypot(c.x2[0] - c.x1[0], c.y2[0] - c.y1[0]) * k, inside = ({{source}} - Math.hypot(c.x1[0] - 1000, c.y1[0] - 500)) * k;
+                    if (Math.hypot(c.x1[0] - 1000 - {{distance}}, c.y1[0] - 500) < {{target}}) bad.push(k + ' begins in the target');
+                    if (c.count !== 1 || length < 11.9 || inside > 12.1 || inside > 0.1 && length > 12.1 || inside < -0.1 && {{distance}} - {{target}} > 12 / k) bad.push([k, length.toFixed(1), inside.toFixed(1)].join(' '));
+                });
+            });
+            """);
+        Assert.Empty(scripts.Get<string[]>("bad"));
+    }
+
+    /// <summary>
+    /// In pixels, because the 12 of the shortest line are: `gap` is what is free between the two edges, below 0 they overlap. In every direction and at every zoom the line ends on the edge
+    /// of the second circle. It begins on the edge of the first one, or 12 pixels before its end when less is free, and on the side
+    /// that the first one is on. One that lies in the second begins in its middle, or 12 pixels before the end when that is further.
+    /// </summary>
+    [Theory]
+    [InlineData("apart", 200, 60, 90)]
+    [InlineData("a gap under 12 pixels", 8, 60, 90)]
+    [InlineData("touching", 0, 60, 90)]
+    [InlineData("overlapping", -40, 60, 90)]
+    [InlineData("the first inside the second", -90, 20, 90)]
+    [InlineData("the first inside the second, near its edge", -25, 20, 90)]
+    [InlineData("the second inside the first", -80, 90, 20)]
+    [InlineData("apart, the second smaller than 12 pixels", 200, 60, 5)]
+    [InlineData("a gap under 12 pixels, the second smaller than 12 pixels", 8, 60, 5)]
+    [InlineData("touching, the second smaller than 12 pixels", 0, 60, 5)]
+    [InlineData("the second smaller than 12 pixels and inside the first", -30, 60, 5)]
+    public void The_line_of_a_dependency_goes_from_edge_to_edge_or_is_12_pixels_long(string how, int gap, int source, int target)
+    {
+        var scripts = new ActivityScripts().Run(Small + $$"""
+            var a = layout.repositories[0], b = layout.repositories[1], bad = [], ra = {{source}}, rb = {{target}}, distance = ra + rb + {{gap}};
+            function put(area, x, y, r) { area.x = x - area.cx; area.y = y - area.cy; area.r = r; }
+            [0.05, 0.3, 1, 4].forEach(function (k) {
+                for (var turn = 0; turn < 12; turn++) {
+                    put(a, 1000, 500, ra / k); put(b, 1000 + distance / k * Math.cos(turn * Math.PI / 6), 500 + distance / k * Math.sin(turn * Math.PI / 6), rb / k);
+                    var scene = gmScene(model, layout, { showAllDependencies: true }), c = scene.list.curves, bx = b.x + b.cx, by = b.y + b.cy;
+                    S.update(scene, { k: k, x: 800 - 1000 * k, y: 450 - 500 * k }, 0);
+                    var length = Math.hypot(c.x2[0] - c.x1[0], c.y2[0] - c.y1[0]) * k, end = Math.hypot(c.x2[0] - bx, c.y2[0] - by) * k, start = Math.hypot(c.x1[0] - bx, c.y1[0] - by) * k;
+                    var first = Math.hypot(c.x1[0] - 1000, c.y1[0] - 500) * k, isInside = distance < rb, where = k + ' ' + turn + ': ';
+                    if (c.count !== 1 || model.name[c.from[0]] !== 'api') bad.push(where + 'another line');
+                    if (Math.abs(end - rb) > 0.1) bad.push(where + 'ends ' + end.toFixed(1) + ' from the middle of the second');
+                    if (isInside ? start > rb : start < rb) bad.push(where + 'begins on the wrong side');
+                    if ({{gap}} >= 12 ? Math.abs(first - ra) > 0.1 : isInside && rb - distance > 12 ? first > 0.1 : Math.abs(length - 12) > 0.1) bad.push(where + 'begins ' + first.toFixed(1) + ' from the middle of the first, with a length of ' + length.toFixed(1));
+                }
+            });
+            """);
+        Assert.True(scripts.Is("bad.length === 0"), how + ": " + scripts.Text("bad.slice(0, 6).join('; ')"));
+    }
+
+    /// <summary>What comes later in the list is drawn over what is before it, whatever the order of the repositories is.</summary>
+    [Theory]
+    [InlineData(0, 2, "4 dependency,2 dependency-shown,0 dependency-selected")]
+    [InlineData(4, 2, "0 dependency,2 dependency-shown,4 dependency-selected")]
+    [InlineData(2, 0, "4 dependency,0 dependency-shown,2 dependency-selected")]
+    public void The_dependencies_of_the_selection_come_after_those_of_the_commit_and_these_after_the_others(int selected, int shown, string expected)
+    {
+        var scripts = new ActivityScripts().Run($$"""
+            var model = gmModel(gmData('g', [0, 1, 2, 3, 4, 5].map(function (i) { return { id: i + 1, name: 'r' + i, dependsOn: i % 2 ? [] : [i + 2], commits: [{ sha: 's' + i, at: 1000 * i, files: ['A a.txt'] }] }; })));
+            M.seek(model, model.stepCount);
+            var layout = L.create(model, null), scene = gmScene(model, layout, { showAllDependencies: true, selected: {{selected}}, step: {{shown}} }), c = scene.list.curves;
+            S.update(scene, gmView(layout), 0);
+            """);
+        Assert.Equal(expected, scripts.Text("Array.from({ length: c.count }, function (_, i) { return c.from[i] + ' ' + S.EDGE_STYLES[c.style[i]]; }).join()"));
+    }
+
+    /// <summary>Gold is the name of what is selected and of nothing else. Its ring is light, and the repository around it stays as it is: name, place and circle.</summary>
+    [Fact]
+    public void Only_what_is_selected_has_the_gold_name()
+    {
+        var scripts = new ActivityScripts().Run(Small + Chosen + """
+            function seen(state) {
+                var scene = gmScene(model, layout, state), view = gmView(layout, null, 0.9), l = scene.list.labels, r = scene.list.rings; S.update(scene, view, 0);
+                return { gold: l.text.filter(function (_, i) { return S.LABEL_STYLES[l.style[i]] === 'selected'; }).join(), own: JSON.stringify(nameOf(scene, view, 0)), blue: l.text.filter(function (_, i) { return S.LABEL_STYLES[l.style[i]] === 'highlighted'; }).join(),
+                    rings: Array.from({ length: r.count }, function (_, i) { return S.RING_STYLES[r.style[i]]; }).sort().join(), arrows: Array.from({ length: scene.list.curves.count }, function (_, i) { return S.EDGE_STYLES[scene.list.curves.style[i]]; }).filter(function (s) { return s.indexOf('dependency') === 0; }).join() };
+            }
+            var file = M.nodeAt(model, 1, 'src/is.txt'), plain = seen({}), one = seen({ selected: file }), folder = seen({ selected: M.nodeAt(model, 1, 'src') });
+            var found = seen({ matches: [file, M.nodeAt(model, 1, 'new.txt')] }), both = seen({ matches: [file, M.nodeAt(model, 1, 'new.txt')], selected: file });
+            """);
+        Assert.Equal(["", "is.txt", "src"], scripts.Get<string[]>("[plain.gold, one.gold, folder.gold]"));
+        Assert.True(scripts.Is("plain.own !== 'null' && one.own === plain.own && folder.own === plain.own"), scripts.Text("[plain.own, one.own, folder.own].join(' ')"));
+        Assert.Equal(["selected", "selected"], scripts.Get<string[]>("[one.rings, folder.rings]"));
+        Assert.Equal(["dependency-selected", "dependency-selected"], scripts.Get<string[]>("[one.arrows, folder.arrows]"));
+        // A search found the selected file too: gold wins, and the other one stays blue.
+        Assert.Equal(["", "is.txt"], scripts.Get<string[]>("[found.gold, both.gold]"));
+        Assert.Equal("new.txt", scripts.Text("both.blue"));
+        Assert.True(scripts.Is("found.blue.split(',').sort().join() === 'is.txt,new.txt'"), scripts.Text("found.blue"));
+    }
+
+    /// <summary>Between two builds the mark grows with the zoom. The name goes with its edge, or it would lie in it and jump out with the next build.</summary>
+    [Theory]
+    [InlineData("big")]
+    [InlineData("big/f7.cs")]
+    public void The_name_of_what_is_selected_stays_at_the_edge_while_the_view_zooms(string path)
+    {
+        var scripts = new ActivityScripts().Run(Chosen).With("path", System.Text.Json.JsonSerializer.Serialize(path)).Run("""
+            var model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: '1', at: 1, files: Array.from({ length: 500 }, function (_, i) { return 'A big/f' + i + '.cs'; }) }] }])), layout = L.create(model, null); M.seek(model, 1);
+            var node = M.nodeAt(model, 1, path), scene = gmScene(model, layout, { selected: node }), at = L.placeOf(layout, node), wrong = [], steps = 0, gaps = [];
+            function viewAt(k) { return { k: k, x: 800 - at.x * k, y: 300 - at.y * k }; }
+            [0.12, 0.3, 2.6].forEach(function (from) {
+                steps++; S.update(scene, viewAt(from), steps * 2000); S.update(scene, viewAt(from), steps * 2000 + 1000);
+                var c = scene.chosen;
+                for (var k = from; k < from * 1.11; k *= 1.01) {
+                    if (S.update(scene, viewAt(k), steps * 2000 + 1000 + k)) { wrong.push('built at ' + k); break; }
+                    var l = scene.list.labels, i = Array.from(l.id.slice(0, l.count)).findIndex(function (_, n) { return S.LABEL_STYLES[l.style[n]] === 'selected'; });
+                    // From the middle of the mark to the anchor in pixels, less the radius of the mark: the gap to its edge.
+                    gaps.push(Math.abs(Math.hypot(l.x[i] - c.x, l.y[i] - c.y) * k - c.r * k));
+                }
+            });
+            """);
+        Assert.Empty(scripts.Get<string[]>("wrong"));
+        Assert.True(scripts.Is("gaps.length > 20 && gaps.every(function (g) { return g < 0.5; })"), scripts.Text("gaps.map(function (g) { return g.toFixed(1); }).join()"));
+    }
+
+    /// <summary>Buttons, the minimap and the name of the author lie over the picture. The name goes around them as it does at the edge.</summary>
+    [Fact]
+    public void The_name_of_the_selected_file_does_not_lie_below_what_covers_the_picture()
+    {
+        var scripts = new ActivityScripts().Run(Small + Chosen + """
+            var node = M.nodeAt(model, 1, 'changed.txt'), covered = [1550, 8, 1590, 300, 1420, 780, 1592, 892, 12, 872, 300, 892], scene = gmScene(model, layout, { selected: node, covered: covered }), wrong = [], tried = 0, now = 0;
+            function show(x, y) {
+                var view = { k: 3, x: x - layout.x[node] * 3, y: y - layout.y[node] * 3 };
+                S.update(scene, view, now += 16);
+                var name = nameOf(scene, view, node), half = name.text.length * 3.2, version = scene.list.version;
+                tried++;
+                if (!name.isIn) wrong.push(x + ' ' + y + ' is out');
+                for (var i = 0; i < covered.length; i += 4) if (name.x + half > covered[i] && name.x - half < covered[i + 2] && name.y + 13 > covered[i + 1] && name.y < covered[i + 3]) wrong.push(x + ' ' + y + ' is below ' + i / 4);
+                if (S.update(scene, view, now += 16) || scene.list.version !== version) wrong.push(x + ' ' + y + ' is built again at rest');
+            }
+            // Slowly past each of them, so that the list is built only when it has to be.
+            for (var y = 0; y <= 900; y += 6) show(1480, y);
+            for (var x = 1300; x <= 1600; x += 6) [150, 760, 790, 895].forEach(function (y) { show(x, y); });
+            for (var x = 0; x <= 400; x += 6) [850, 865, 895].forEach(function (y) { show(x, y); });
+            """);
+        Assert.Empty(scripts.Get<string[]>("wrong"));
+        Assert.True(scripts.Number("tried") > 400);
+    }
+
+    [Fact]
+    public void Other_names_make_way_for_the_one_of_the_selected_file()
+    {
+        var scripts = new ActivityScripts().Run(Chosen + """
+            var model = gmModel(gmData('g', gmWorkspace(30, 6, 10))), layout = L.create(model, null), wrong = [], names = 0; M.seek(model, model.stepCount);
+            for (var node = model.repoCount; node < model.nodeCount; node += 97) if (model.isFile[node]) [0.4, 1, 1.7, 3].forEach(function (k) {
+                var view = { k: k, x: 700 - layout.x[node] * k, y: 400 - layout.y[node] * k }, scene = gmScene(model, layout, { step: model.stepCount - 1 });
+                S.update(scene, view, 0); // the names of the others are there already
+                S.set(scene, { selected: node });
+                S.update(scene, view, 16);
+                var l = scene.list.labels, own = nameOf(scene, view, node), at = own && { x: own.x, y: own.y };
+                names += l.count;
+                if (!own || own.text !== S.displayText(model.name[node], 34)) { wrong.push(node + ' at ' + k); return; }
+                for (var i = 0; i < l.count; i++) {
+                    if (l.id[i] === node) continue;
+                    var other = nameOf(scene, view, l.id[i]);
+                    if (Math.abs(other.x - at.x) < (other.text.length + own.text.length) * 2.5 && Math.abs(other.y - at.y) < 13) wrong.push(node + ' at ' + k + ' under ' + other.text);
+                }
+            });
+            """);
+        Assert.Empty(scripts.Get<string[]>("wrong"));
+        Assert.True(scripts.Number("names") > 200);
+    }
+
+    [Fact]
+    public void At_the_edge_the_name_of_the_selected_file_stays_in_the_picture_while_the_view_moves()
+    {
+        var scripts = new ActivityScripts().Run(Small + Chosen + """
+            var node = M.nodeAt(model, 1, 'changed.txt'), scene = gmScene(model, layout, { selected: node }), wrong = [], rebuilt = 0, now = 0;
+            function show(x, y) {
+                var view = { k: 3, x: x - layout.x[node] * 3, y: y - layout.y[node] * 3 };
+                if (S.update(scene, view, now += 16)) rebuilt++;
+                var version = scene.list.version;
+                if (S.update(scene, view, now += 16) || scene.list.version !== version) wrong.push(x + ' ' + y + ' is built again at rest');
+                return nameOf(scene, view, node);
+            }
+            for (var x = 0; x <= 1600; x += 20) [0, 3, 450, 897, 900].forEach(function (y) { var name = show(x, y); if (!name || !name.isIn || !name.once) wrong.push(x + ' ' + y + ' ' + JSON.stringify(name)); });
+            for (var y = 0; y <= 900; y += 20) [0, 3, 1597, 1600].forEach(function (x) { var name = show(x, y); if (!name || !name.isIn) wrong.push(x + ' ' + y + ' ' + JSON.stringify(name)); });
+            // A mark that is not in the picture has none, and gets it when it comes.
+            show(-60, 450);
+            var gone = nameOf(scene, { k: 3, x: 0, y: 0 }, node);
+            show(800, 450);
+            while (scene.returns < Infinity || scene.names.isWaiting) { now += 1000; show(800, 450); } // names that made way come back after a time
+            rebuilt = 0;
+            for (var x = 800; x < 900; x += 10) show(x, 450);
+            """);
+        Assert.Empty(scripts.Get<string[]>("wrong"));
+        Assert.True(scripts.Is("gone === null"));
+        // In the middle a movement costs nothing.
+        Assert.Equal(0, scripts.Number("rebuilt"));
     }
 
     [Theory]
@@ -641,7 +903,7 @@ public sealed class ActivitySceneScriptTests
         Assert.Equal("a b", scripts.Text(@"S.displayText('a\u0007b', 30)"));
         Assert.Equal("ThisIsAVeryLongNam...eFile.razor", scripts.Text("S.displayText('ThisIsAVeryLongNameThatGoesOnAndOn' + 'x'.repeat(5000) + 'TheFile.razor', 32)"));
         Assert.Equal(20, scripts.Number(@"Array.from(S.displayText('\uD83D\uDE00'.repeat(50), 20)).length"));
-        Assert.True(scripts.Is("S.NODE_STYLES.length === 31 && new Set(S.NODE_STYLES).size === 31"));
+        Assert.True(scripts.Is("S.NODE_STYLES.length === 38 && new Set(S.NODE_STYLES).size === 38"));
     }
 
     [Fact]

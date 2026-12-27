@@ -37,7 +37,7 @@ public sealed class UncommittedChangesReadService(
     }
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
-        HistoricalMoment moment, HistoricalComparison comparison, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var list = await pending.ReadAsync(moment.WorkspaceId, moment.ContextId.Value, moment.Commit.RepositoryId, cancellationToken);
         var range = new HistoricalRange(moment.Commit.RepositoryId, moment.Commit.RepositoryName, list?.HeadSha, HistoricalRange.Folder);

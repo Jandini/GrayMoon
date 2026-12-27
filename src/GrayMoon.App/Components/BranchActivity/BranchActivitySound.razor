@@ -1,0 +1,116 @@
+@inject IJSRuntime Js
+@implements IDisposable
+@* The speaker: the icon switches the sound on and off, and the arrow beside it opens the menu of the themes. The menu opens upwards, because the playback stands at the bottom of the page. *@
+<div class="btn-group dropup position-relative flex-shrink-0" @onkeydown="OnKeyDownAsync">
+    <button type="button" class="btn btn-sm @ButtonClass" title="@Title" aria-label="Sound"
+            disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" aria-pressed="@AriaBool(IsOn)" @onclick="SwitchAsync">
+        <i class="bi @(IsOn ? "bi-volume-up" : "bi-volume-mute")" aria-hidden="true"></i>
+    </button>
+    <button type="button" class="btn btn-sm @ButtonClass dropdown-toggle dropdown-toggle-split gm-split-toggle" title="Sound theme" aria-label="Sound theme"
+            aria-haspopup="menu" aria-expanded="@AriaBool(_isOpen)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="Toggle" @ref="_toggle"></button>
+    @if (_isOpen)
+    {
+        <ul class="dropdown-menu show shadow gm-split-menu gm-split-menu--up" role="menu" aria-label="Sound theme" tabindex="-1" @ref="_menu">
+            @foreach (var theme in Themes)
+            {
+                <li role="none" @key="theme">
+                    <button type="button" class="dropdown-item text-nowrap" role="menuitemradio" aria-checked="@AriaBool(theme == Theme)" @onclick="() => ChooseAsync(theme)">
+                        <i class="bi bi-check-lg me-1 @(theme == Theme ? "" : "invisible")" aria-hidden="true"></i>@theme
+                    </button>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    /// <summary>The names of <c>activity.sound.PRESETS</c>, in the same order.</summary>
+    internal static readonly IReadOnlyList<string> Themes = ["Glass", "Deep", "Sparse", "Blade"];
+
+    [Parameter] public bool IsOn { get; set; }
+
+    /// <summary>One of <see cref="Themes"/>.</summary>
+    [Parameter] public string Theme { get; set; } = "";
+
+    /// <summary>Why nothing is heard although it is on, or empty.</summary>
+    [Parameter] public string Problem { get; set; } = "";
+    [Parameter] public bool IsDisabled { get; set; }
+
+    /// <summary>There is no playback yet. Not disabled: who has the focus on a button keeps it.</summary>
+    [Parameter] public bool IsWaiting { get; set; }
+    [Parameter] public EventCallback OnSwitch { get; set; }
+    [Parameter] public EventCallback<string> OnThemeChanged { get; set; }
+
+    private bool _isOpen;
+    private bool _isWatched;
+    private ElementReference _menu;
+    private ElementReference _toggle;
+    private DotNetObjectReference<BranchActivitySound>? _self;
+
+    private string ButtonClass => IsOn ? "btn-primary" : "btn-outline-secondary";
+
+    private string Title => IsOn && Problem.Length > 0 ? $"Sound (M). {Problem}" : "Sound (M)";
+
+    private Task SwitchAsync()
+    {
+        _isOpen = false;
+        return IsWaiting ? Task.CompletedTask : OnSwitch.InvokeAsync();
+    }
+
+    private void Toggle() => _isOpen = !_isOpen && !IsWaiting;
+
+    private async Task ChooseAsync(string theme)
+    {
+        var answered = OnThemeChanged.InvokeAsync(theme); // before the browser is asked for the focus: that can take long or fail
+        await CloseAsync();
+        await answered;
+    }
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => _isOpen && e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+
+    /// <summary>The focus goes back to the arrow: the entry that had it is gone.</summary>
+    private Task CloseAsync()
+    {
+        _isOpen = false;
+        return InBrowserAsync(async () => await _toggle.FocusAsync());
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_isOpen == _isWatched)
+            return;
+        _isWatched = _isOpen;
+        if (!_isOpen)
+            return;
+        await InBrowserAsync(async () =>
+        {
+            await _menu.FocusAsync();
+            // The map is a CSS container, so .gm-split-backdrop would not cover the page around it.
+            await Js.InvokeVoidAsync("gmAiMenu.watch", _menu, _self ??= DotNetObjectReference.Create(this));
+        });
+    }
+
+    /// <summary>The person pressed outside of the control (gm-ai-menu.js).</summary>
+    [JSInvokable]
+    public void CloseMenuFromOutside()
+    {
+        _isOpen = false;
+        StateHasChanged();
+    }
+
+    /// <summary>The menu closed, or the page went away, before the browser was asked.</summary>
+    private static async Task InBrowserAsync(Func<Task> act)
+    {
+        try
+        {
+            await act();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    public void Dispose() => _self?.Dispose();
+
+    private static string AriaBool(bool value) => value ? "true" : "false";
+}

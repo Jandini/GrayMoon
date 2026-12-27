@@ -15,7 +15,7 @@ public sealed class HistoricalMarkupTests
 {
     private static async Task<string> RenderAsync<T>(Dictionary<string, object?> parameters, Func<ComponentTestRenderer, Task>? act = null) where T : IComponent
     {
-        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(new Rows()).BuildServiceProvider();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(new Rows()).AddSingleton<Microsoft.JSInterop.IJSRuntime>(new Script()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
         await renderer.RenderAsync<T>(parameters);
         if (act is not null)

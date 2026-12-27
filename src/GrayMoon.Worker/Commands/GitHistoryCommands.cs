@@ -10,21 +10,13 @@ namespace GrayMoon.Worker.Commands;
 /// <summary>The part the history commands share: which folder is meant, and how a read that failed is reported.</summary>
 internal static class GitRevisionCommand
 {
-    public const string RepositoryNotFound = "Repository not found.";
-
-    public static (string WorkspacePath, string RepositoryPath) ResolvePaths(GitRevisionRequest request)
+    /// <summary>Runs the read; an expected failure becomes its message and code, everything else stays an exception.</summary>
+    public static async Task<(T? Value, string? Error, string? ErrorCode)> ReadAsync<T>(GitRevisionRequest request, Func<string, Task<T>> read) where T : class
     {
         var workspaceRoot = request.WorkspaceRoot ?? throw new ArgumentException("workspaceRoot required");
         var workspaceName = request.WorkspaceName ?? throw new ArgumentException("workspaceName required");
         var repositoryName = request.RepositoryName ?? throw new ArgumentException("repositoryName required");
-        var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(workspaceRoot, workspaceName);
-        return (workspacePath, WorkerRepositoryPaths.Resolve(workspacePath, repositoryName, request.WorkspaceRepositoryName));
-    }
-
-    /// <summary>Runs the read; an expected failure becomes its message and code, everything else stays an exception.</summary>
-    public static async Task<(T? Value, string? Error, string? ErrorCode)> ReadAsync<T>(GitRevisionRequest request, Func<string, Task<T>> read) where T : class
-    {
-        var (_, repoPath) = ResolvePaths(request);
+        var repoPath = WorkerRepositoryPaths.Resolve(WorkerRepositoryPaths.GetWorkspacePath(workspaceRoot, workspaceName), repositoryName, request.WorkspaceRepositoryName);
         try
         {
             return (await read(repoPath), null, null);

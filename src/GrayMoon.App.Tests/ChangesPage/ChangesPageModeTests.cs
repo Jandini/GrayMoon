@@ -296,7 +296,7 @@ public sealed class ChangesPageModeTests
         await using var page = await OpenAsync();
         await page.WhenAsync(ShowsActivity);
         var history = new FakeHistory().Changed(FakeHistory.ApiRange, [.. Enumerable.Range(0, 400).Select(i => FakeHistory.Change($"src/deep/f{i}.cs"))]);
-        page.Reviews.Answers["GetChangeTreeAsync"] = args => history.GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (CancellationToken)args[2]!);
+        page.Reviews.Answers["GetChangeTreeAsync"] = args => history.GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (IReadOnlyList<int>?)args[2], (CancellationToken)args[3]!);
         page.Reviews.Answers["GetFileDiffAsync"] = _ => Task.FromResult(new HistoricalAnswer<GrayMoon.Common.Git.GitRevisionFileDiff>(HistoricalOutcome.Failed, Error: "not here"));
         page.Browser.Forget();
 
@@ -311,8 +311,11 @@ public sealed class ChangesPageModeTests
         }
         else
         {
-            await page.UntilAsync(() => page.Browser.Count("scrollSelectedGitChangesRowIntoView") > 0, "it comes into view");
+            var shown = await page.WhenAsync(h => System.Text.RegularExpressions.Regex.IsMatch(h, "data-scroll-row=\"\\d+:"));
             Assert.Equal(path, page.Tree.SelectedRow?.FilePath);
+            // It comes into view, and its rows are there in the same render.
+            Assert.Equal(path, page.Tree.Rows.ElementAt(int.Parse(System.Text.RegularExpressions.Regex.Match(shown, "data-scroll-row=\"\\d+:(\\d+):26\"").Groups[1].Value) / 26).FilePath);
+            Assert.Contains("git-changes-tree__row--selected", shown);
             Assert.Contains(page.Tree.Rows, r => r.FilePath == path); // a repository with so many files is closed otherwise
             Assert.Equal(path, ((HistoricalFile)Assert.Single(page.Reviews.Named("GetFileDiffAsync"))[1]!).Change.Path);
         }
@@ -337,7 +340,7 @@ public sealed class ChangesPageModeTests
         await page.ToggleAsync();
         await page.WhenAsync(ShowsActivity);
         page.Reviews.Answers["GetChangeTreeAsync"] = args => new FakeHistory().Changed(FakeHistory.ApiRange, FakeHistory.Change("x.cs"), FakeHistory.Change("y.cs"))
-            .GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (CancellationToken)args[2]!);
+            .GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (IReadOnlyList<int>?)args[2], (CancellationToken)args[3]!);
 
         await page.ReviewAsync();
         var review = await page.WhenAsync(h => ShowsReview(h) && h.Contains("title=\"Modified\""));
@@ -383,7 +386,7 @@ public sealed class ChangesPageModeTests
 
         // The history is another one now. Whether the moment is still on the branch is a question about commits.
         await page.RewriteHistoryAsync();
-        await page.UntilAsync(() => page.Field<BranchActivityStatus>("_activityStatus").Repositories[0].TipSha is not null, "the history");
+        await page.WhenKnownAsync(s => s.Repositories[0].TipSha is not null, "the history");
         Assert.Empty(page.Reviews.Named("IsOnBranchAsync"));
         page.Reviews.Answers["OpenCommitAsync"] = _ => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, FakeHistory.Moment()));
         await page.OnPageAsync(() => page.Review.OnReviewCommit.InvokeAsync(new(page.Ctx.RepositoryId, FakeHistory.Commit, FileName)));
@@ -526,6 +529,7 @@ public sealed class ChangesPageModeTests
         }
 
         var now = page.ReviewAsync();
+        await page.OnPageAsync(() => Task.CompletedTask); // the page can be busy; it asks in its turn before this one
         Assert.Equal(2, asked);
         first.SetResult(new(HistoricalOutcome.Ok, FakeHistory.Moment()));
         await before;
@@ -716,6 +720,7 @@ public sealed class ChangesPageModeTests
     {
         await using var page = await OpenAsync();
         await page.WhenAsync(ShowsActivity);
+        await page.WhenKnownAsync(_ => true, "the first state"); // it is a new history too, and must not stand for the one below
         await page.ReviewAsync();
         page.Reviews.Answers["IsOnBranchAsync"] = _ => Task.FromResult(false);
 
@@ -1167,12 +1172,71 @@ public sealed class ChangesPageModeTests
         await page.WhenAsync(h => !h.Contains("The histories could not be checked."));
     }
 
+    private const string NotChecked = "The histories could not be checked.";
+
+    [Fact]
+    public async Task Refresh_that_works_ends_the_message_about_the_histories()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync();
+        page.Histories.Answers["EnsureWatchedAsync"] = _ => Task.FromException(new InvalidOperationException("locked"));
+        await page.OpenAsync();
+        await page.WhenAsync(h => h.Contains(NotChecked) && !Button(h, "Refresh").Contains("disabled"));
+
+        page.Histories.Answers.Remove("EnsureWatchedAsync");
+        await page.Renderer.ClickLabelledAsync("Refresh");
+
+        await page.WhenAsync(h => !h.Contains(NotChecked));
+    }
+
+    /// <summary>The check of the opened page takes long. The person went to the list and back, which checks again and works, and then the first one fails.</summary>
+    [Fact]
+    public async Task An_older_check_that_fails_late_says_nothing()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync();
+        var held = page.Hold<bool>();
+        page.Histories.Answers["EnsureWatchedAsync"] = _ => (Task)held.Task;
+        await page.OpenAsync();
+        await page.WhenAsync(ShowsActivity);
+        await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count == 1, "the first check");
+        await page.ToggleAsync();
+        await page.WhenAsync(h => !ShowsActivity(h));
+        page.Histories.Answers.Remove("EnsureWatchedAsync");
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsActivity);
+        await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count == 2, "the second check");
+        await page.OnPageAsync(() => Task.CompletedTask); // it ends in the same turn of the page
+
+        held.SetException(new InvalidOperationException("locked"));
+        await page.OnPageAsync(() => Task.CompletedTask); // the page has heard of it
+        // Whatever it makes the page show is there when a later state of the bridge is. That one has the first history.
+        Assert.Null(page.Field<BranchActivityStatus?>("_activityStatus")?.Repositories[0].TipSha);
+        await page.RewriteHistoryAsync();
+        await page.WhenKnownAsync(s => s.Repositories[0].TipSha is not null, "the history");
+
+        Assert.DoesNotContain(NotChecked, await page.Renderer.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task A_renewal_that_fails_while_the_map_is_open_is_said()
+    {
+        await using var page = await OpenAsync();
+        await page.WhenAsync(ShowsActivity);
+        await page.UntilAsync(() => page.Histories.Named("EnsureWatchedAsync").Count == 1, "the first check");
+        page.Histories.Answers["EnsureWatchedAsync"] = _ => Task.FromException(new InvalidOperationException("locked"));
+
+        page.PassDays();
+
+        await page.WhenAsync(h => h.Contains(NotChecked));
+    }
+
     [Fact]
     public void The_app_loads_the_scripts_in_their_order_and_the_style_before_the_scoped_ones()
     {
         var app = File.ReadAllText(Path.Combine(AppSource(), "Components", "App.razor"));
 
-        Assert.Equal(["model", "layout", "scene", "camera", "playback", "state", "host"],
+        Assert.Equal(["model", "layout", "scene", "camera", "playback", "state", "sound", "host"],
             Regex.Matches(app, "js/activity/activity-([a-z-]+)\\.js").Select(m => m.Groups[1].Value).Where(n => !n.StartsWith("renderer", StringComparison.Ordinal)));
         Assert.True(app.IndexOf("css/branch-activity.css", StringComparison.Ordinal) is > 0 and var style && style < app.IndexOf("GrayMoon.App.styles.css", StringComparison.Ordinal));
     }

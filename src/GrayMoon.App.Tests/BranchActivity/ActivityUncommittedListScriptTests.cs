@@ -31,7 +31,7 @@ public sealed class ActivityUncommittedListScriptTests
     public void The_outline_has_files_that_no_commit_has_and_says_what_is_not_committed()
     {
         var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs', 'A src/new.cs', 'A brand/deep/x.cs'])]);").Go(1000).Run("openAll(1, ['', 'src', 'brand', 'brand/deep']);").Go(100);
-        Assert.StartsWith("0 api [3], 1 brand [1], 2 deep [1], 3 x.cs [A], 1 docs, ", host.Text("rows()"));
+        Assert.StartsWith("0 api [3], 1 brand/deep [1], 2 x.cs [A], 1 docs, ", host.Text("rows()"));
         Assert.Contains("1 src [2], 2 api.cs [M], 2 new.cs [A], 0 web, 0 lib", host.Text("rows()"));
 
         // A press goes there as to every other row.

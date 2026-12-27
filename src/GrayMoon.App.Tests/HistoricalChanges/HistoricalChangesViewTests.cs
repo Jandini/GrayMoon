@@ -83,7 +83,7 @@ public sealed class HistoricalChangesViewTests
         var showing = rig.ShowAsync(Moment());
         await WaitAsync(() => history.TreeReads == 1);
 
-        Assert.Equal("This commit Branch to here Back", HeadOf(await rig.Renderer.HtmlAsync()));
+        Assert.Equal("This commit Branch to here Reading the commit... Back", HeadOf(await rig.Renderer.HtmlAsync()));
         held.SetResult();
         await showing.WaitAsync(Limit);
     }
@@ -99,9 +99,7 @@ public sealed class HistoricalChangesViewTests
         Assert.Matches("<button[^>]*aria-pressed=\"true\"[^>]*>This commit<", html);
     }
 
-    /// <summary>The index of the row the tree was asked to scroll to, and that row.</summary>
-    private static List<string?> Shown(ViewRig rig) =>
-        rig.Js.Named("scrollSelectedGitChangesRowIntoView").Select(a => rig.Tree.Rows.ElementAt((int)a[0]!).FilePath).ToList();
+    private static List<string?> Shown(ViewRig rig) => rig.Shown;
 
     [Fact]
     public async Task The_tree_shows_the_file_that_next_and_previous_change_go_to()
@@ -270,18 +268,30 @@ public sealed class HistoricalChangesViewTests
         Assert.DoesNotContain(rig.Js.Documents, d => d.Contains("the slow one"));
     }
 
+    private static HistoricalRange Range(int id, string name) => new(id, name, Rig.Sha(name + " start"), Rig.Sha(name));
+
+    /// <summary>With more repositories than "api" and "web". By their names they stand before and after them.</summary>
+    private static HistoricalMoment MomentWith(HistoricalMoment moment, params HistoricalRange[] ranges) => moment with
+    {
+        Repositories = [.. moment.Repositories, .. ranges.Select(r => new HistoricalRepository { RepositoryId = r.RepositoryId, Name = r.RepositoryName, AnchorSha = r.FromSha, Sha = r.ToSha })],
+    };
+
+    private static string RepositoriesOf(ViewRig rig) =>
+        string.Join(", ", rig.Tree.Rows.Where(r => r.Kind == GitChangesTreeRowKind.Repository).Select(r => $"{r.Label} {r.StateText ?? r.Count.ToString()}{(r.CanRetry ? " again" : "")}"));
+
     [Fact]
     public async Task Repositories_come_in_one_by_one_and_a_failed_one_does_not_hide_the_others()
     {
         var history = TwoFiles();
-        history.Changes.Add(new(new HistoricalRange(9, "broken", null, Rig.Sha("x")), HistoricalOutcome.Failed, [], "The repository is not on this computer."));
+        history.Changes.Add(new(Range(9, "broken"), HistoricalOutcome.Failed, [], "The repository is not on this computer."));
         var held = history.Hold("repo:web");
         await using var rig = new ViewRig(history);
-        var showing = rig.ShowAsync(Moment(mergedInWeb: 2, notice: "Older commits are not in this clone."), HistoricalComparison.BranchToHere);
+        var showing = rig.ShowAsync(MomentWith(Moment(mergedInWeb: 2, notice: "Older commits are not in this clone."), Range(9, "broken")), HistoricalComparison.BranchToHere);
 
         var early = await rig.Renderer.HtmlWhenAsync(h => h.Contains("a.cs"));
-        Assert.Contains("Reading 1 of 2 repositories", early);
+        Assert.Contains("Reading 2 of 3 repositories", early);
         Assert.DoesNotContain("index.html", early);
+        Assert.Equal("api 2, broken Could not be read again, web Reading...", RepositoriesOf(rig));
 
         held.SetResult();
         await showing.WaitAsync(Limit);
@@ -291,6 +301,271 @@ public sealed class HistoricalChangesViewTests
         Assert.Contains("broken: The repository is not on this computer.", html);
         Assert.Contains("web: Older commits are not in this clone.", html);
         Assert.Contains("Includes merged changes.", html);
+        // The number of files is not said to be of all repositories.
+        Assert.Equal("This commit Branch to here 3 files in 2 of 3 repositories Back", HeadOf(html));
+    }
+
+    /// <summary>The Worker can take minutes to give up on one. The person reads the file they came for, and everything else that is there.</summary>
+    [Theory]
+    [InlineData(ApiId, "src/b.cs", "7,8,9,10")]
+    [InlineData(WebId, "index.html", "8,7,9,10")]
+    public async Task What_was_read_can_be_used_while_another_repository_never_answers(int repository, string file, string order)
+    {
+        var (silent, last) = (Range(9, "aaa"), Range(10, "zzz"));
+        var history = TwoFiles().Changed(silent, [.. Enumerable.Range(0, 30).Select(i => Change($"f{i}.cs"))]).Changed(last);
+        var first = history.Hold(repository == ApiId ? "repo:api" : "repo:web");
+        var held = history.Hold("repo:aaa");
+        await using var rig = new ViewRig(history);
+        var showing = rig.ShowAsync(MomentWith(Moment(), silent, last), HistoricalComparison.BranchToHere, new(repository, file));
+
+        // Every repository has its row before the first answer.
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("Reading 2 of 4 repositories"));
+        Assert.Equal(order, string.Join(",", history.Asked));
+        Assert.Equal(repository == ApiId ? "aaa Reading..., api Reading..., web 1, zzz 0 files" : "aaa Reading..., api 2, web Reading..., zzz 0 files", RepositoriesOf(rig));
+        first.SetResult();
+        await WaitAsync(() => rig.Js.Diffs.Count == 1);
+        Assert.Equal(file, rig.Tree.SelectedRow?.FilePath);
+        Assert.Equal([file], rig.Shown);
+
+        await rig.ClickFileAsync("src/a.cs").WaitAsync(Limit);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.False(showing.IsCompleted);
+        var shown = rig.Shown.Count;
+        var shift = ShiftOf(await rig.Renderer.HtmlAsync());
+
+        held.SetResult();
+        await showing.WaitAsync(Limit);
+        Assert.Equal("aaa 30, api 2, web 1, zzz 0 files", RepositoriesOf(rig));
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.Equal(shown, rig.Shown.Count);
+        // Its rows are above, and what is in view goes down with them.
+        Assert.Equal(shift + 30 * 26, ShiftOf(await rig.Renderer.HtmlAsync()));
+    }
+
+    private static int ShiftOf(string html) => int.Parse(System.Text.RegularExpressions.Regex.Match(html, "data-scroll-shift=\"(\\d+)\"").Groups[1].Value);
+
+    /// <summary>From the first render on there are rows, and once the file is there, it is selected and stays at its place.</summary>
+    [Theory]
+    [InlineData(HistoricalComparison.ThisCommit)]
+    [InlineData(HistoricalComparison.BranchToHere)]
+    public async Task The_list_of_files_is_never_empty_while_it_is_read(HistoricalComparison comparison)
+    {
+        var history = TwoFiles();
+        List<HistoricalRange> others = [.. Enumerable.Range(20, 8).Select(i => Range(i, $"aa{i}"))];
+        others.ForEach(o => history.Changed(o, [.. Enumerable.Range(0, 30).Select(i => Change($"f{i}.cs"))]));
+        var held = others.Select(o => history.Hold("repo:" + o.RepositoryName)).Prepend(history.Hold("repo:api")).ToList();
+        await using var rig = new ViewRig(history);
+        var states = new List<(bool HasRows, bool IsSelected, int Place)>();
+        var showing = rig.ShowAsync(MomentWith(Moment(), [.. others]), comparison, new(ApiId, "src/b.cs"));
+        rig.Renderer.OnDrawn += html =>
+        {
+            var index = rig.Tree.Rows.ToList().FindIndex(r => r.Key == rig.Tree.SelectedRow?.Key);
+            (bool, bool, int) state = (html.Contains("git-changes-tree__row", StringComparison.Ordinal), index >= 0, index * 26 - ShiftOf(html));
+            if (states.Count == 0 || states[^1] != state)
+                states.Add(state);
+        };
+        foreach (var answer in held)
+        {
+            var before = rig.Tree.Rows;
+            answer.SetResult();
+            if (comparison == HistoricalComparison.BranchToHere)
+                await WaitAsync(() => !ReferenceEquals(rig.Tree.Rows, before));
+        }
+
+        await showing.WaitAsync(Limit);
+        Assert.All(states, s => Assert.True(s.HasRows));
+        Assert.Single(states.Where(s => s.IsSelected).Select(s => s.Place).Distinct());
+        Assert.Equal(["src/b.cs"], rig.Shown);
+    }
+
+    /// <summary>Who opens a review without a file begins at its beginning. The first thing that the person does in the list ends that: from then on what is in view stays.</summary>
+    [Theory]
+    [InlineData("nothing", 0)]
+    [InlineData("scrolled", 30)]
+    [InlineData("scrolled and came back", 30)]
+    [InlineData("closed a folder", 30)]
+    [InlineData("chose a file", 30)]
+    [InlineData("read one again", 30)]
+    [InlineData("went into it with the keyboard", 30)]
+    public async Task Without_a_file_the_list_stays_at_its_start_until_the_person_does_something(string did, int rowsDown)
+    {
+        var (first, broken) = (Range(9, "aaa"), Range(10, "broken"));
+        var history = TwoFiles().Changed(first, [.. Enumerable.Range(0, 30).Select(i => Change($"f{i}.cs"))]);
+        history.Changes.Add(new(broken, HistoricalOutcome.Failed, [], "It took too long."));
+        var held = history.Hold("repo:aaa");
+        var api = history.Hold("repo:api");
+        await using var rig = new ViewRig(history);
+        var showing = rig.ShowAsync(MomentWith(Moment(), first, broken), HistoricalComparison.BranchToHere);
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("Reading 2 of 4 repositories"));
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Rows.OnVirtualScroll(0, 520, 0));
+        api.SetResult();
+        var html = await rig.Renderer.HtmlWhenAsync(h => h.Contains("Reading 3 of 4 repositories"));
+        Assert.Equal(0, ShiftOf(html)); // its files came above "web", which was there before
+
+        await (did switch
+        {
+            "scrolled" => ScrollAsync(52),
+            "scrolled and came back" => ScrollAsync(52, 0),
+            "closed a folder" => rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnToggleExpand.InvokeAsync(rig.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Folder))),
+            "chose a file" => rig.ClickFileAsync("src/a.cs"),
+            "went into it with the keyboard" => rig.Renderer.Dispatcher.InvokeAsync(rig.Rows.OnFocusIn),
+            "read one again" => rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnRetry.InvokeAsync(rig.Tree.Rows.Single(r => r.Label == "broken"))),
+            _ => Task.CompletedTask,
+        }).WaitAsync(Limit);
+
+        held.SetResult();
+        await showing.WaitAsync(Limit);
+        Assert.Equal(rowsDown * 26, ShiftOf(await rig.Renderer.HtmlAsync()));
+        Assert.Empty(rig.Shown);
+
+        async Task ScrollAsync(params double[] places)
+        {
+            foreach (var place in places)
+                await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Rows.OnVirtualScroll(place, 104, 0));
+        }
+    }
+
+    /// <summary>The person looks at something else by now.</summary>
+    [Theory]
+    [InlineData("scrolled")]
+    [InlineData("closed a folder")]
+    [InlineData("chose a file")]
+    public async Task What_the_person_does_is_not_undone_by_a_file_that_comes_late(string did)
+    {
+        var history = TwoFiles();
+        var held = history.Hold("repo:web");
+        await using var rig = new ViewRig(history);
+        var showing = rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, new(WebId, "index.html"));
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("a.cs"));
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Rows.OnVirtualScroll(0, 520, 0));
+        if (did == "scrolled")
+            await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Rows.OnVirtualScroll(40, 52, 0));
+        else if (did == "chose a file")
+            await rig.ClickFileAsync("src/a.cs").WaitAsync(Limit);
+        else
+            await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnToggleExpand.InvokeAsync(rig.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Folder)));
+
+        held.SetResult();
+        await showing.WaitAsync(Limit);
+
+        Assert.Equal(did == "chose a file" ? "src/a.cs" : "index.html", rig.Tree.SelectedRow?.FilePath);
+        Assert.Empty(rig.Shown);
+    }
+
+    [Theory]
+    [InlineData(HistoricalOutcome.WorkerUnavailable, "Not read yet")]
+    [InlineData(HistoricalOutcome.Failed, "Could not be read")]
+    public async Task Try_again_reads_only_what_is_missing_and_keeps_the_list(HistoricalOutcome outcome, string text)
+    {
+        var (other, third) = (Range(9, "other"), Range(10, "third"));
+        var history = TwoFiles().Changed(other, Change("o.cs")).Changed(third, Change("t.cs"));
+        var answers = history.Changes.ToList();
+        history.Changes[1] = answers[1] with { Outcome = outcome, Files = [], Error = "It took too long." };
+        history.Changes[2] = answers[2] with { Outcome = outcome, Files = [], Error = "It took too long." };
+        await using var rig = new ViewRig(history);
+        await rig.ShowAsync(MomentWith(Moment(), other, third), HistoricalComparison.BranchToHere, new(ApiId, "src/b.cs")).WaitAsync(Limit);
+        Assert.Equal($"api 2, other {text} again, third 1, web {text} again", RepositoriesOf(rig));
+        Assert.Matches($"title=\"It took too long.\"[^>]*>{text}<", await rig.Renderer.HtmlAsync());
+        var list = rig.Tree;
+        var held = history.Hold("repo:web");
+        history.Changes[1] = answers[1];
+        history.Changes[2] = answers[2];
+
+        // The one of the row, and then all that is still missing: also while the other one is read.
+        var one = rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnRetry.InvokeAsync(rig.Tree.Rows.Single(r => r.Label == "web")));
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("Reading 3 of 4 repositories"));
+        Assert.Equal([WebId], history.Asked);
+        Assert.Equal($"api 2, other {text} again, third 1, web Reading...", RepositoriesOf(rig));
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnRetry.InvokeAsync(rig.Tree.Rows.Single(r => r.Label == "other"))).WaitAsync(Limit);
+        Assert.Equal([9], history.Asked);
+        Assert.Equal("api 2, other 1, third 1, web Reading...", RepositoriesOf(rig));
+
+        held.SetResult();
+        await one.WaitAsync(Limit);
+        Assert.Equal("api 2, other 1, third 1, web 1", RepositoriesOf(rig));
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.Same(list, rig.Tree);
+        Assert.Single(rig.Js.Diffs); // the text beside it was not read again
+        Assert.Equal(["src/b.cs"], rig.Shown);
+        Assert.DoesNotContain("Try again", await rig.Renderer.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task A_folder_in_the_place_of_a_file_is_another_row_and_the_file_can_be_chosen()
+    {
+        var history = new FakeHistory().Changed(ApiRange, Change("tools", GitChangeKind.Deleted), Change("tools/a.cs", GitChangeKind.Added));
+        await using var rig = new ViewRig(history);
+        await rig.ShowAsync(Moment(), file: new(ApiId, "tools")).WaitAsync(Limit);
+
+        Assert.Equal(["api", "tools", "a.cs", "tools"], rig.Tree.Rows.Select(r => r.Label));
+        // The rows change: the page looks for each by its key.
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnToggleExpand.InvokeAsync(rig.Tree.Rows.Single(r => r is { Label: "tools", Kind: GitChangesTreeRowKind.Folder })));
+        Assert.Equal(["api", "tools", "tools"], rig.Tree.Rows.Select(r => r.Label));
+        Assert.Equal(GitChangesTreeRowKind.File, rig.Tree.SelectedRow?.Kind);
+        Assert.Equal(GitChangesTreeRowKind.File, rig.Tree.Rows.Single(r => r.Key == rig.Tree.SelectedRow!.Key).Kind);
+    }
+
+    /// <summary>"Try again" above the list is something that the person does. It opens and scrolls nothing, so the file that was asked for still comes into view.</summary>
+    [Fact]
+    public async Task Try_again_above_the_list_ends_the_place_at_the_start_and_not_the_way_to_the_file()
+    {
+        var history = TwoFiles();
+        var answer = history.Changes[0];
+        history.Changes[0] = answer with { Outcome = HistoricalOutcome.Failed, Files = [], Error = "It took too long." };
+        await using var rig = new ViewRig(history);
+        await rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, new(ApiId, "src/b.cs")).WaitAsync(Limit);
+        var reveal = rig.Tree.Reveal.Number;
+        history.Changes[0] = answer;
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnRetry.InvokeAsync(rig.Tree.Rows.Single(r => r.Label == "api"))).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.True(rig.Tree.Reveal.Number > reveal);
+
+        // Without a file: the list is no longer held at its start.
+        history.Changes[0] = answer with { Outcome = HistoricalOutcome.Failed, Files = [], Error = "It took too long." };
+        await using var other = new ViewRig(history);
+        await other.ShowAsync(Moment(), HistoricalComparison.BranchToHere).WaitAsync(Limit);
+        Assert.True(other.Tree.StaysAtStart);
+        await other.Renderer.ClickWhereAsync(b => (b.GetValueOrDefault("class") as string)?.Contains("gm-callout__btn") == true).WaitAsync(Limit);
+        Assert.False(other.Tree.StaysAtStart);
+    }
+
+    /// <summary>The first read goes on with others, and its end is not the end of the second one.</summary>
+    [Fact]
+    public async Task What_is_read_again_while_the_first_read_goes_on_is_read_until_its_own_answer()
+    {
+        var other = Range(9, "other");
+        var history = TwoFiles().Changed(other, Change("o.cs"));
+        var answers = history.Changes.ToList();
+        history.Changes[1] = answers[1] with { Outcome = HistoricalOutcome.Failed, Files = [], Error = "It took too long." };
+        var first = history.Hold("repo:other");
+        await using var rig = new ViewRig(history);
+        var showing = rig.ShowAsync(MomentWith(Moment(), other), HistoricalComparison.BranchToHere);
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("Could not be read"));
+        Assert.Equal("api 2, other Reading..., web Could not be read again", RepositoriesOf(rig));
+        Assert.DoesNotContain("aria-disabled", RetryIn(await rig.Renderer.HtmlAsync()));
+
+        history.Changes[1] = answers[1];
+        var second = history.Hold("repo:web");
+        var again = rig.Renderer.ClickAsync("Try again");
+        // The button stays where the focus is, and says that it does nothing now.
+        Assert.Contains("aria-disabled=\"true\"", RetryIn(await rig.Renderer.HtmlWhenAsync(h => h.Contains("Reading 1 of 3 repositories"))));
+        var reads = history.TreeReads;
+        first.SetResult();
+        await showing.WaitAsync(Limit);
+
+        Assert.Equal("api 2, other 1, web Reading...", RepositoriesOf(rig));
+        Assert.Contains("Reading 2 of 3 repositories", await rig.Renderer.HtmlAsync());
+        await rig.Renderer.ClickAsync("Try again").WaitAsync(Limit);
+        Assert.Equal(reads, history.TreeReads);
+
+        second.SetResult();
+        await again.WaitAsync(Limit);
+        Assert.Equal("api 2, other 1, web 1", RepositoriesOf(rig));
+        Assert.DoesNotContain("Try again", await rig.Renderer.HtmlAsync());
+
+        static string RetryIn(string html) => System.Text.RegularExpressions.Regex.Match(html, "<button[^>]*git-changes-tree__retry[^>]*>").Value;
     }
 
     [Fact]
@@ -472,6 +747,101 @@ public sealed class HistoricalChangesViewTests
         rig.Js.HasMoreChanges = false;
         await rig.DoAsync(v => v.GoToPreviousChangeAsync()).WaitAsync(Limit);
         Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>Whether a file has a change is known only when it was read. A press before that would take the person past a file that nobody saw.</summary>
+    [Theory]
+    [InlineData("text")]
+    [InlineData("binary")]
+    [InlineData("error")]
+    [InlineData("no worker")]
+    public async Task A_step_while_the_file_is_read_stays_in_the_file(string answer)
+    {
+        var history = TwoFiles();
+        await using var rig = new ViewRig(history);
+        await rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, new(ApiId, "src/a.cs")).WaitAsync(Limit);
+        if (answer != "text")
+        {
+            history.Diffs["src/b.cs"] = answer switch
+            {
+                "binary" => new(HistoricalOutcome.Ok, new GitRevisionFileDiff { Document = new GitDiffDocument { Path = "src/b.cs", Comparison = GitDiffComparison.Revision, State = GitDiffContentState.Binary } }),
+                "error" => new(HistoricalOutcome.Failed, Error: "It could not be read."),
+                _ => new(HistoricalOutcome.WorkerUnavailable, Error: "The Worker is not connected."),
+            };
+        }
+
+        var held = history.Hold("src/b.cs");
+        var walk = rig.DoAsync(v => v.GoToNextChangeAsync());
+        await WaitAsync(() => rig.Tree.SelectedRow?.FilePath == "src/b.cs");
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        await rig.DoAsync(v => v.GoToPreviousChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+
+        held.SetResult();
+        await walk.WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("index.html", rig.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>The viewer takes one text after the other, and until it has the new one it answers for the file before.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_step_before_the_viewer_has_the_file_is_not_answered_for_the_file_before(bool isTaken)
+    {
+        await using var rig = new ViewRig(TwoFiles());
+        await rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, new(ApiId, "src/a.cs")).WaitAsync(Limit);
+        var held = rig.Js.HeldDiff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var click = rig.ClickFileAsync("src/b.cs");
+        await WaitAsync(() => rig.Js.Diffs.Count == 2);
+
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
+        Assert.Empty(rig.Js.Named("goToNextChange"));
+
+        rig.Js.HeldDiff = null;
+        if (isTaken)
+        {
+            held.SetResult();
+            await click.WaitAsync(Limit);
+        }
+        else
+        {
+            // A viewer that cannot show the file holds nobody in it.
+            held.SetException(new Microsoft.JSInterop.JSException("no"));
+            await Assert.ThrowsAsync<Microsoft.JSInterop.JSException>(() => click.WaitAsync(Limit));
+        }
+
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("index.html", rig.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>A document waits for its pictures, and the preview has the one before until then.</summary>
+    [Fact]
+    public async Task A_step_while_the_document_is_drawn_is_not_answered_for_the_document_before()
+    {
+        var history = new FakeHistory().Changed(ApiRange, Change("a.md"), Change("b.md"), Change("c.md"));
+        foreach (var name in new[] { "a.md", "b.md", "c.md" })
+            history.Put(Parent, name, "one").Put(Commit, name, name == "b.md" ? "two ![p](a.png)" : "two");
+        history.Put(Commit, "a.png", Png);
+        await using var rig = new ViewRig(history);
+        await rig.ShowAsync(Moment(), file: new(ApiId, "a.md")).WaitAsync(Limit);
+        Assert.Single(rig.Js.Documents);
+        var held = history.Hold("a.png");
+        var click = rig.ClickFileAsync("b.md");
+        await WaitAsync(() => history.FileReads.Count > 0);
+
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("b.md", rig.Tree.SelectedRow?.FilePath);
+        Assert.Empty(rig.Js.Named("goToNextChange"));
+
+        held.SetResult();
+        await click.WaitAsync(Limit);
+        Assert.Equal(2, rig.Js.Documents.Count);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("c.md", rig.Tree.SelectedRow?.FilePath);
     }
 
     [Fact]

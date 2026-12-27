@@ -363,6 +363,95 @@ public sealed class GitDiffViewerLoadTests
         Assert.Equal(stopped, engine.Evaluate("stopped").AsNumber());
     }
 
+    /// <summary>Monaco compares two texts in the background. "No change" before that is known would take the person to the next file, past one that was never seen.</summary>
+    [Theory]
+    [InlineData("goToNextChange", false, "10", "10,90")]
+    [InlineData("goToPreviousChange", true, "90", "90,10")]
+    public void A_step_while_the_comparison_is_made_stays_in_the_file(string step, bool revealLast, string landing, string steps)
+    {
+        var engine = Compared();
+        // The former file is at the end of its changes.
+        engine.Execute($"setDiff('viewer', 'a', 'b', 'x', {(revealLast ? "true" : "false")}, false);");
+        engine.Execute("compare([5]);");
+        Assert.Equal("5", engine.Evaluate("lines.join()").AsString());
+
+        engine.Execute($"lines = []; setDiff('viewer', 'c', 'd', 'x', {(revealLast ? "true" : "false")}, false);");
+        Assert.True(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+        engine.Execute("compare(null);"); // the comparison of the former file is gone
+        Assert.True(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+        Assert.Equal("", engine.Evaluate("lines.join()").AsString());
+
+        engine.Execute("compare([10, 90]);");
+        Assert.Equal(landing, engine.Evaluate("lines.join()").AsString());
+        Assert.True(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+        Assert.Equal(steps, engine.Evaluate("lines.join()").AsString());
+        Assert.False(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+    }
+
+    /// <summary>A press in the other direction is used up: the person is at the change by which the file was entered, and the next press counts.</summary>
+    [Theory]
+    [InlineData("goToPreviousChange", false, "10", "goToNextChange", "10,90")]
+    [InlineData("goToNextChange", true, "90", "goToPreviousChange", "90,10")]
+    public void A_step_back_while_the_comparison_is_made_stays_in_the_file(string step, bool revealLast, string landing, string onward, string steps)
+    {
+        var engine = Compared();
+        engine.Execute($"setDiff('viewer', 'a', 'b', 'x', {(revealLast ? "true" : "false")}, false);");
+        Assert.True(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+
+        engine.Execute("compare([10, 90]);");
+        Assert.Equal(landing, engine.Evaluate("lines.join()").AsString());
+
+        Assert.False(engine.Evaluate($"{step}('viewer', false)").AsBoolean());
+        Assert.True(engine.Evaluate($"{onward}('viewer', false)").AsBoolean());
+        Assert.Equal(steps, engine.Evaluate("lines.join()").AsString());
+    }
+
+    /// <summary>A file without a change, or no file, holds nobody.</summary>
+    [Fact]
+    public void Without_changes_the_step_goes_on_to_the_next_file()
+    {
+        var engine = Compared();
+        engine.Execute("setDiff('viewer', 'a', 'a', 'x', false, false);");
+        engine.Execute("compare([]);");
+        Assert.False(engine.Evaluate("goToNextChange('viewer', false)").AsBoolean());
+
+        engine.Execute("setDiff('viewer', 'c', 'd', 'x', false, false);");
+        engine.Execute("clear('viewer'); compare(null);");
+        Assert.False(engine.Evaluate("goToNextChange('viewer', false)").AsBoolean());
+        Assert.Equal("", engine.Evaluate("lines.join()").AsString());
+    }
+
+    /// <summary>A newer text of the open file goes to no change by itself, so the step is made when the changes are known.</summary>
+    [Fact]
+    public void A_step_while_a_newer_text_of_the_file_is_compared_is_made_after_that()
+    {
+        var engine = Compared();
+        engine.Execute("setDiff('viewer', 'a', 'b', 'x', false, false);");
+        engine.Execute("compare([10, 90]); lines = []; readPlace = () => () => 10; setDiff('viewer', 'a', 'c', 'x', false, true);");
+        Assert.True(engine.Evaluate("goToNextChange('viewer', false)").AsBoolean());
+        Assert.Equal("", engine.Evaluate("lines.join()").AsString());
+
+        engine.Execute("compare([10, 95]);");
+
+        Assert.Equal("95", engine.Evaluate("lines.join()").AsString());
+    }
+
+    /// <summary>A viewer whose comparison comes when the test says so, with the first lines of its changes. `lines` are those that were gone to.</summary>
+    private static Engine Compared()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var changes = null, told, lines = [];
+            function compare(found) { changes = found && found.map(line => ({ modifiedStartLineNumber: line })); told(); }
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => changes, onDidUpdateDiff: (tell) => { told = tell; return null; }, setModel() {}, dispose() {},
+                getModifiedEditor: () => ({ revealLineInCenter(line) { lines.push(line); }, setPosition() {} }),
+            });
+            init('viewer', {});
+            """);
+        return engine;
+    }
+
     private static Engine Script()
     {
         var script = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "GitDiffViewer.razor.js"));

@@ -10,9 +10,11 @@
 //   followLive      new commits are followed
 //   isPlaying       the story was playing when the person left, on its way from an earlier moment: the next visit goes on with it. Only what somebody stopped is
 //                   a moment to come back to
-//   followCamera, speed, comparison ('commit' or 'branch'), camera ({ cx, cy, k } or null: the whole map), inspectorOpen, showAllEdges
+//   followCamera, speed, camera ({ cx, cy, k } or null: the whole map), inspectorOpen, showAllEdges
+//   showsCommit     what the shown commit did not touch is dark ("This commit"), and not the branch up to it
 //   showsOutline, listsCommits   the tab of the panel, and what the outline lists
 //   outlineOpen     the folders and repositories that a person opened in the outline, as in expanded
+//   outlineShut     those that a person closed in the outline of "This commit", where all are open
 //   layout          the `snapshot` of activity.layout, unchanged, or null: arrange everything anew
 //   expanded        opened folders and repositories, { repositoryId, path }, the one opened last at the end
 //   selected        { repositoryId, path } or null
@@ -39,17 +41,17 @@
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
     const VERSION = 1, LAYOUT_VERSION = 1;
-    const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
+    const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', SOUND = PREFIX + 'sound', SOUND_THEME = PREFIX + 'soundTheme', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
     const MOST_CHARACTERS = 256 * 1024, MOST_CONTEXTS = 30;
-    const MOST = { expanded: 2000, outlineOpen: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
+    const MOST = { expanded: 2000, outlineOpen: 2000, outlineShut: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
     const MOST_PATH = 4096, MOST_SHA = 64, MOST_EARLIER = 200, MOST_KEPT = 400, FARTHEST = 1e9, FARTHEST_ON_MAP = 1e6; // the last four as in the modules that use them
-    const INTENTS = ['Auto', 'ExplicitWorking', 'ExplicitActivity'], COMPARISONS = ['commit', 'branch'];
+    const INTENTS = ['Auto', 'ExplicitWorking', 'ExplicitActivity'];
     const START = Object.freeze({ repositoryId: 0, sha: '', time: null });
 
     function empty() {
         return {
-            owner: null, intent: 'Auto', cursor: null, followLive: true, isPlaying: false, followCamera: true, speed: 1, comparison: 'commit', camera: null, layout: null, expanded: [], selected: null,
-            lastSeen: [], inspectorOpen: true, showAllEdges: false, showsOutline: false, listsCommits: false, outlineOpen: []
+            owner: null, intent: 'Auto', cursor: null, followLive: true, isPlaying: false, followCamera: true, speed: 1, camera: null, layout: null, expanded: [], selected: null,
+            lastSeen: [], inspectorOpen: true, showAllEdges: false, showsOutline: false, listsCommits: false, showsCommit: false, outlineOpen: [], outlineShut: []
         };
     }
 
@@ -59,7 +61,7 @@
         const layout = state.layout || { repositories: [], pins: [] };
         return {
             schema: VERSION, intent: state.intent, cursor: state.cursor && commitRow(state.cursor), followLive: state.followLive, isPlaying: state.isPlaying, followCamera: state.followCamera, speed: state.speed,
-            comparison: state.comparison, camera: state.camera && [state.camera.cx, state.camera.cy, state.camera.k],
+            camera: state.camera && [state.camera.cx, state.camera.cy, state.camera.k],
             layoutVersion: LAYOUT_VERSION,
             places: layout.repositories.map(function (r) {
                 const row = [r.id, r.x, r.y, r.commits, r.sha];
@@ -71,7 +73,7 @@
             pins: layout.pins.map(function (p) { return [p.repositoryId, p.path, p.x, p.y, p.since]; }),
             expanded: state.expanded.map(pathRow), selected: state.selected && pathRow(state.selected), lastSeen: state.lastSeen.map(commitRow),
             inspectorOpen: state.inspectorOpen, showAllEdges: state.showAllEdges,
-            showsOutline: state.showsOutline, listsCommits: state.listsCommits, outlineOpen: state.outlineOpen.map(pathRow)
+            showsOutline: state.showsOutline, listsCommits: state.listsCommits, showsCommit: state.showsCommit, outlineOpen: state.outlineOpen.map(pathRow), outlineShut: state.outlineShut.map(pathRow)
         };
     }
 
@@ -173,14 +175,15 @@
         take('isPlaying', flag);
         take('followCamera', flag);
         take('speed', oneOf(activity.playback.SPEEDS));
-        take('comparison', oneOf(COMPARISONS));
         take('camera', readCamera);
         take('selected', function (v) { return v === null ? null : readPath(v); });
         take('inspectorOpen', flag);
         take('showAllEdges', flag);
         take('showsOutline', flag);
         take('listsCommits', flag);
+        take('showsCommit', flag);
         state.outlineOpen = list('outlineOpen', readPath, pathKeyOf);
+        state.outlineShut = list('outlineShut', readPath, pathKeyOf);
         state.expanded = list('expanded', readPath, pathKeyOf);
         state.lastSeen = list('lastSeen', readCommit, idOf);
         // Places and pins of another version of the layout mean something else.
@@ -230,7 +233,7 @@
      * Remembers a state. `now`: milliseconds since 1970. Call it a moment after a change, and when the page is hidden or left. Returns:
      *   saved     false when it is not remembered; `store.problem` says why. The next call tries again
      *   refused   true when the state belongs to another Workspace or context: nothing was written
-     *   dropped   how many entries did not fit: { expanded, outlineOpen, earlier (with the kept places), pins, places, lastSeen }, and how many other contexts had to go because the storage of
+     *   dropped   how many entries did not fit: { expanded, outlineOpen, outlineShut, earlier (with the kept places), pins, places, lastSeen }, and how many other contexts had to go because the storage of
      *             the browser is full: contexts
      */
     function save(store, state, now) {
@@ -243,6 +246,7 @@
             dropped = fit(all);
             dropped.expanded += state.expanded.length - mine.expanded.length;
             dropped.outlineOpen += state.outlineOpen.length - mine.outlineOpen.length;
+            dropped.outlineShut += state.outlineShut.length - mine.outlineShut.length;
             dropped.pins += count(state.layout, 'pins') - count(mine.layout, 'pins');
             const text = JSON.stringify(all);
             if (stored.text === null || stored.text.replace(/,"savedAt":[^,}]*\}$/, '}') !== text) {
@@ -258,7 +262,7 @@
         return { saved: true, refused: false, dropped: dropped };
     }
 
-    function nothing() { return { expanded: 0, outlineOpen: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, contexts: 0 }; }
+    function nothing() { return { expanded: 0, outlineOpen: 0, outlineShut: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, contexts: 0 }; }
 
     /**
      * Writes the state. When the browser has no room, other contexts of GrayMoon make some, the one saved longest ago first; never this one, and nothing that
@@ -310,6 +314,7 @@
             });
         }
         function any() { return true; }
+        drop('outlineShut', any);
         drop('outlineOpen', any);
         drop('expanded', any);
         all.places = all.places.map(function (row) {
@@ -349,9 +354,10 @@
         setting(['intent']);
         setting(['cursor', 'followLive', 'isPlaying']);
         setting(['camera', 'followCamera']);
-        ['speed', 'comparison', 'selected', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits'].forEach(function (name) { setting([name]); });
+        ['speed', 'selected', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit'].forEach(function (name) { setting([name]); });
         result.expanded = entries('expanded', pathKeyOf, function (s) { return s.expanded; });
         result.outlineOpen = entries('outlineOpen', pathKeyOf, function (s) { return s.outlineOpen; });
+        result.outlineShut = entries('outlineShut', pathKeyOf, function (s) { return s.outlineShut; });
         result.lastSeen = entries('lastSeen', idOf, function (s) { return s.lastSeen; });
         result.layout = layoutOf(
             entries('places', placeKeyOf, function (s) { return s.layout ? s.layout.repositories : []; }), entries('pins', pathKeyOf, function (s) { return s.layout ? s.layout.pins : []; }));
@@ -386,6 +392,27 @@
         return Array.from(all);
     }
 
+    // Whether the map is heard, and how: one choice for the browser and not for a context. `source` is that of `open`.
+
+    /** False until somebody switched it on, and where it cannot be read. */
+    function hasSound(source) {
+        try { return (typeof source === 'function' ? source() : source).getItem(SOUND) === '1'; } catch (e) { return false; }
+    }
+
+    /** Returns false when the next visit will not know it. */
+    function keepSound(source, isOn) {
+        try { (typeof source === 'function' ? source() : source).setItem(SOUND, isOn ? '1' : '0'); return true; } catch (e) { return false; }
+    }
+
+    /** The name that was chosen, or '' when there is none that can be read. */
+    function soundThemeOf(source) {
+        try { return (typeof source === 'function' ? source() : source).getItem(SOUND_THEME) || ''; } catch (e) { return ''; }
+    }
+
+    function keepSoundTheme(source, name) {
+        try { (typeof source === 'function' ? source() : source).setItem(SOUND_THEME, name); return true; } catch (e) { return false; }
+    }
+
     // Between the state and the data.
 
     function ownerOf(model) { return model.manifest.workspaceId + '.' + model.manifest.contextId; }
@@ -398,14 +425,14 @@
 
     /**
      * Where to begin: what `activity.playback.open` takes, and the `how` of `activity.playback.adopt`. Null means not yet: the data is not complete or
-     * of another context, or the first history of a repository is still being read. `{ noWait: true }` begins without those. Returns { how, notice, state }.
+     * of another context, or the first history of a repository is still being read. Returns { how, notice, state }.
      * Go on with that state and save it at once: at the first visit it says that everything which is there was seen, also when the replay is not watched to
      * its end. The notice is null or
      *   'earlier'   the commit the person was at is gone; it opens at the last one before it, by time, of that repository
      *   'end'       it is gone and nothing says what came before it; it opens at the end
      */
-    function begin(state, model, options) {
-        if (!activity.model.isComplete(model) || !isOf(state, model) || (!(options && options.noWait) && model.manifest.repositories.some(isAwaited))) return null;
+    function begin(state, model) {
+        if (!activity.model.isComplete(model) || !isOf(state, model) || model.manifest.repositories.some(isAwaited)) return null;
         if (state.cursor === null && state.lastSeen.length === 0) {
             return { how: { firstVisit: true }, notice: null, state: Object.assign({}, state, { owner: ownerOf(model), cursor: START, followLive: model.stepCount === 0, isPlaying: model.stepCount > 0, lastSeen: tipsOf(model, []) }) };
         }
@@ -457,8 +484,8 @@
     /**
      * The state with what is on the screen now; the same state when the model is one of another Workspace or context. `parts`, each of them optional; one that
      * is left out stays as it was:
-     *   intent, comparison, inspectorOpen, showAllEdges, showsOutline, listsCommits
-     *   outlineOpen  { repositoryId, path } of each, the one opened last at the end
+     *   intent, inspectorOpen, showAllEdges, showsOutline, listsCommits, showsCommit
+     *   outlineOpen, outlineShut  { repositoryId, path } of each, the one opened or closed last at the end
      *   model        complete. Needed for everything below
      *   layout, playback, camera   the objects of the modules. A layout or playback that still has another model is left out: while the layout for newer data is
      *                made in parts, the old one says nothing about this model
@@ -470,7 +497,7 @@
         if (model && !isOf(state, model)) return state;
         const next = Object.assign({}, state);
         if (model) next.owner = ownerOf(model);
-        ['intent', 'comparison', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'outlineOpen'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
+        ['intent', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit', 'outlineOpen', 'outlineShut'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
         if (!model || model.repoCount === 0 || !activity.model.isComplete(model)) return next;
         const byId = new Map(model.manifest.repositories.map(function (r) { return [r.id, r]; }));
         function isHere(entry) { return byId.has(entry.repositoryId); }
@@ -483,6 +510,7 @@
         }
         next.expanded = next.expanded.filter(isHere);
         next.outlineOpen = next.outlineOpen.filter(isHere);
+        next.outlineShut = next.outlineShut.filter(isHere);
         if (parts.selected !== undefined) next.selected = parts.selected >= 0 ? entryOf(model, parts.selected) : null;
         if (next.selected && !isHere(next.selected)) next.selected = null;
         if (parts.camera) {
@@ -625,24 +653,36 @@
     }
 
     /**
-     * The paths that were saved between two states of the list of a repository: new in it, or with another kind, another staging or a newer stamp. A stamp
-     * counts only when both are known. The first list of a session says nothing, and neither does the first one after a time when nobody listened.
+     * The paths that were saved between two states of the list of a repository: new in it, or with another kind or a newer stamp. A stamp counts only when both
+     * are known. Staging alone writes nothing. The first list of a session says nothing, and neither does the first one after a time when nobody listened.
      */
     function changedFiles(before, after) {
-        const own = before && before.files, next = after && after.files;
-        if (!own || !next || own === next || before.isGap || after.isUnscanned || isOtherGap(before, after)) return [];
+        if (!isNews(before, after)) return [];
+        const own = before.files, next = after.files;
         return Array.from(next.keys()).filter(function (path) {
             const a = own.get(path), b = next.get(path);
-            return !a || a.kind !== b.kind || a.isStaged !== b.isStaged || a.isConflicted !== b.isConflicted || (!!a.stamp && !!b.stamp && a.stamp !== b.stamp);
+            return !a || a.kind !== b.kind || a.isConflicted !== b.isConflicted || (!!a.stamp && !!b.stamp && a.stamp !== b.stamp);
         });
+    }
+
+    function isNews(before, after) { return !!before && !!after && !!before.files && !!after.files && before.files !== after.files && !before.isGap && !after.isUnscanned && !isOtherGap(before, after); }
+
+    /**
+     * The paths that left the list between two states of it, each time with why: { path, isCommitted }. When the checkout is at the same commit, what was not committed was
+     * thrown away. Not the old path of a file that is renamed now: that file is in the list. The same lists as above say nothing.
+     */
+    function goneFiles(before, after) {
+        if (!isNews(before, after)) return [];
+        const renamed = new Set(Array.from(after.files.values(), function (f) { return f.oldPath; })), isCommitted = before.headSha !== after.headSha;
+        return Array.from(before.files.keys()).filter(function (path) { return !after.files.has(path) && !renamed.has(path); }).map(function (path) { return { path: path, isCommitted: isCommitted }; });
     }
 
     /** Known, TooMany, NoCheckout (nothing can be uncommitted there) or Unknown. A list that could not be renewed is not known to be right any more. */
     function pendingState(entry) { return !entry || !entry.state || entry.isFailed ? 'Unknown' : entry.state; }
 
     activity.state = {
-        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, pendingState: pendingState,
-        empty: empty, open: open, save: save, begin: begin, unseenSteps: unseenSteps, capture: capture, resolve: resolve, resetLayout: resetLayout,
+        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
+        empty: empty, open: open, save: save, hasSound: hasSound, keepSound: keepSound, soundThemeOf: soundThemeOf, keepSoundTheme: keepSoundTheme, begin: begin, unseenSteps: unseenSteps, capture: capture, resolve: resolve, resetLayout: resetLayout,
         encode: encode, decode: decode, START: START, PREFIX: PREFIX, INDEX: INDEX, MOST: MOST, MOST_CHARACTERS: MOST_CHARACTERS, MOST_CONTEXTS: MOST_CONTEXTS
     };
 })();

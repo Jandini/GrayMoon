@@ -5,19 +5,20 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Tests.Conventions;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
+using Jint;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 
 namespace GrayMoon.App.Tests.BranchActivity;
 
-/// <summary>The details, the outline, the symbols and the search results of Branch Activity: honest words for every state, and text from Git only as text.</summary>
+/// <summary>The details, the outline and the search results of Branch Activity: honest words for every state, and text from Git only as text.</summary>
 public sealed class BranchActivityPanelTests
 {
     private static readonly WorkspaceFeatureContextId Context = new(5);
     private static readonly BranchActivityTimelineStatus Live = new() { State = BranchActivityPlaybackState.Live, StepCount = 3, AtStart = false, AtEnd = true };
     private static readonly BranchActivityTimelineStatus Earlier = new() { State = BranchActivityPlaybackState.Paused, StepCount = 3, AtStart = false, AtEnd = false };
     private static readonly BranchActivityCommit Moment = new() { Position = 2, RepositoryId = 1, Repository = "api", Sha = "0123456789", Subject = "<img src=x>", Author = "Claude", When = "today", FileCount = 2 };
-    private static readonly BranchActivitySelection File = new() { Kind = BranchActivityNodeKind.File, RepositoryId = 1, Repository = "api", RepositoryName = "api", Path = "src/a.cs", Title = "src/a.cs", Net = 2, Sign = 1, ChangeCount = 4, Sha = "abcdef0123" };
+    private static readonly BranchActivitySelection File = new() { Kind = BranchActivityNodeKind.File, RepositoryId = 1, Repository = "api", Path = "src/a.cs", Title = "src/a.cs", Net = 2, Sign = 1, ChangeCount = 4 };
     private static readonly BranchActivityRepositoryInfo Info = new() { RepositoryId = 1, Name = "api", State = "Ready", Coverage = "Complete", CommitsShown = 2, CommitCount = 3 };
     private static readonly CodeSymbol Symbol = new() { Name = "Run", Kind = "method", Path = "api/src/a.cs", Line = 7 };
 
@@ -25,7 +26,7 @@ public sealed class BranchActivityPanelTests
     {
         await fixture.Page.RenderAsync<BranchActivityInspector>(new()
         {
-            ["Report"] = report, ["Script"] = fixture.Script, ["ContextId"] = Context, ["Monitoring"] = monitoring, ["OnRefresh"] = refresh,
+            ["Report"] = report, ["Script"] = fixture.Script, ["Monitoring"] = monitoring, ["OnRefresh"] = refresh,
         });
         return await fixture.Page.HtmlAsync();
     }
@@ -33,7 +34,7 @@ public sealed class BranchActivityPanelTests
     private static BranchActivityReport Report(BranchActivityRepositoryInfo about, BranchActivityTimelineStatus? playback = null) => new()
     {
         Phase = BranchActivityPhase.Open, StepCount = 3, RepositoryCount = 1, Playback = playback ?? Live, IsAtNow = playback is null, Moment = Moment,
-        Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = about.Name, RepositoryName = about.Name, Title = about.Name, About = about, CanOpen = true },
+        Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = about.Name, Title = about.Name, About = about, CanOpen = true },
     };
 
     [Fact]
@@ -157,7 +158,7 @@ public sealed class BranchActivityPanelTests
         BranchActivityReport About(string version, BranchActivityUncommitted? uncommitted) => new()
         {
             StepCount = 3, OutlineVersion = version, Playback = Live, IsAtNow = true,
-            Selection = new() { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Repository = "api", RepositoryName = "api", Path = "src", Title = "src", Uncommitted = uncommitted },
+            Selection = new() { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Repository = "api", Path = "src", Title = "src", Uncommitted = uncommitted },
         };
         var html = await InspectAsync(fixture, About("1", new(1, "Known")));
         Assert.Contains("uncommitted(1, 0, 50, \"src\")", fixture.Browser.Commands);
@@ -189,7 +190,7 @@ public sealed class BranchActivityPanelTests
 
         await using var unknown = await MapFixture.CreateAsync();
         unknown.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(0, []));
-        html = await InspectAsync(unknown, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = "api", RepositoryName = "api", Title = "api", Uncommitted = new(3, "Unknown") } });
+        html = await InspectAsync(unknown, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = "api", Title = "api", Uncommitted = new(3, "Unknown") } });
         Assert.Contains("There is no list of these files.", html);
         Assert.DoesNotContain("being read", html);
     }
@@ -297,9 +298,9 @@ public sealed class BranchActivityPanelTests
         var totals = Regex.Matches(html, "<span class=\"branch-activity-panel__total\" role=\"img\" aria-label=\"([^\"]+)\" title=\"([^\"]+)\"[^>]*>(.*?\\d)</span>", RegexOptions.Singleline);
         Assert.Equal(["1 added", "1,200 deleted", "3 added and removed again"], totals.Select(m => m.Groups[1].Value));
         Assert.All(totals, m => Assert.Equal(m.Groups[1].Value, m.Groups[2].Value));
-        Assert.Equal(["A 1", "D 1,200", "A+D 3"], totals.Select(m => Regex.Replace(Regex.Replace(m.Groups[3].Value, "<[^>]*>", ""), "\\s+", " ").Trim()));
+        Assert.Equal(["A 1", "D 1,200", "X 3"], totals.Select(m => Regex.Replace(Regex.Replace(m.Groups[3].Value, "<[^>]*>", ""), "\\s+", " ").Trim()));
         Assert.Matches("git-changes-tree__status git-changes-tree__status--deleted\"[^>]*>D</span> 1,200", html);
-        Assert.Matches("git-changes-tree__status branch-activity-letter--quiet branch-activity-letter--both\"[^>]*><span class=\"git-changes-tree__status--added\"[^>]*>A</span><span class=\"branch-activity-letter__plus\"[^>]*>\\+</span><span class=\"git-changes-tree__status--deleted\"[^>]*>D</span></span> 3", html);
+        Assert.Matches("git-changes-tree__status branch-activity-letter--quiet\"[^>]*>X</span> 3", html);
     }
 
     [Fact]
@@ -364,7 +365,7 @@ public sealed class BranchActivityPanelTests
     private static Task ShowAsync(MapFixture fixture, BranchActivityReport report)
     {
         var inspector = Assert.Single(fixture.Components.Created.OfType<BranchActivityInspector>());
-        return fixture.OnPageAsync(() => inspector.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Report"] = report, ["Script"] = fixture.Script, ["ContextId"] = Context })));
+        return fixture.OnPageAsync(() => inspector.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Report"] = report, ["Script"] = fixture.Script })));
     }
 
     /// <summary>The letters before each text, in order, with the class of their color.</summary>
@@ -402,9 +403,8 @@ public sealed class BranchActivityPanelTests
         // The tree of Changes has the first six. No letter of Git is used for what only a story has.
         GitChangeKind[] kinds = [GitChangeKind.Added, GitChangeKind.Modified, GitChangeKind.Deleted, GitChangeKind.Renamed, GitChangeKind.Copied, GitChangeKind.TypeChanged];
         var legend = Letters(html, "Letters of files");
-        Assert.Equal(kinds.Select(k => $"{GitChangeStatusPresentation.Letter(k, false)} git-changes-tree__status--{GitChangeStatusPresentation.CssClass(k, false)}").Append("= branch-activity-letter--quiet").Append("A+D branch-activity-letter--quiet branch-activity-letter--both"), legend);
-        // The map has another sign for it, and the legend says that the two are the same.
-        Assert.Contains("Added and removed again, \u00D7 on the map</li>", Regex.Replace(html, "<!--.*?-->", ""));
+        Assert.Equal(kinds.Select(k => $"{GitChangeStatusPresentation.Letter(k, false)} git-changes-tree__status--{GitChangeStatusPresentation.CssClass(k, false)}").Append("= branch-activity-letter--quiet").Append("X branch-activity-letter--quiet"), legend);
+        Assert.Contains("Added and removed again</li>", Regex.Replace(html, "<!--.*?-->", ""));
         Assert.Equal("M git-changes-tree__status--modified", legend[1]);
         foreach (var word in (string[])["Renamed", "Copied", "Type changed"]) Assert.Matches($"aria-hidden=\"true\" title=\"{word}\"[\\s\\S]*{word}</li>", html);
         Assert.Equal(legend.Take(6), Letters(html, "in this commit").Take(6));
@@ -442,192 +442,33 @@ public sealed class BranchActivityPanelTests
         Assert.Contains("the letters say what that commit did", html);
     }
 
-    // The symbols follow the moment.
-
-    private const string FollowText = "The symbols follow when the map stays at one moment.";
-
-    private static readonly BranchActivityTimelineStatus Moving = Earlier with { State = BranchActivityPlaybackState.Playing, IsPlaying = true };
-
-    private static async Task<MapFixture> OpenSymbolsAsync(BranchActivityReport report)
-    {
-        var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.VerifiedForCommit, [Symbol]);
-        await InspectAsync(fixture, report);
-        await fixture.Page.ClickAsync("Symbols");
-        return fixture;
-    }
-
+    /// <summary>The map shows no symbols, so its panel asks the Worker for none.</summary>
     [Fact]
-    public async Task While_it_plays_no_symbols_are_asked_for_and_once_when_it_rests()
+    public async Task The_panel_of_a_file_offers_no_symbols()
     {
-        await using var fixture = await OpenSymbolsAsync(Report(Info, Earlier) with { Selection = File });
-        Assert.Single(fixture.Symbols.Asked);
-
-        foreach (var sha in new[] { "b1", "b2", "b3" })
+        await using var fixture = await MapFixture.CreateAsync();
+        foreach (var report in new[] { Report(Info), Report(Info, Earlier) })
         {
-            await ShowAsync(fixture, Report(Info, Moving) with { Selection = File with { Sha = sha } });
-            await fixture.PassAsync(BranchActivitySymbols.SettleTime);
+            var html = await InspectAsync(fixture, report with { Selection = File });
+            Assert.Contains("Commits up to this moment", html);
+            Assert.DoesNotMatch("(?i)symbol|used by|current code", html);
         }
 
-        Assert.Single(fixture.Symbols.Asked);
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Contains(FollowText, html);
-        Assert.DoesNotContain(">Run<", html);
-
-        await ShowAsync(fixture, Report(Info, Earlier) with { Selection = File with { Sha = "b3" } });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime - TimeSpan.FromMilliseconds(1));
-        Assert.Single(fixture.Symbols.Asked);
-        await fixture.PassAsync(TimeSpan.FromMilliseconds(1));
-        Assert.Null(fixture.Clock.NextTimerDelay); // nothing else is on its way
-        Assert.Equal("file api src/a.cs b3", Assert.Single(fixture.Symbols.Asked.Skip(1)));
-        Assert.Contains("Verified for b3", await fixture.Page.HtmlAsync());
-    }
-
-    [Fact]
-    public async Task Symbols_opened_while_it_plays_wait_too_and_live_at_the_end_is_rest()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info, Moving) with { Selection = File });
         Assert.Empty(fixture.Symbols.Asked);
-        Assert.Contains(FollowText, await fixture.Page.HtmlAsync());
-
-        await ShowAsync(fixture, Report(Info, Live with { IsPlaying = true }) with { Selection = File, IsAtNow = true });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Single(fixture.Symbols.Asked);
     }
 
-    [Fact]
-    public async Task A_short_rest_asks_nothing_when_it_plays_on()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info, Earlier) with { Selection = File });
-        var next = File with { Sha = "b1" };
-        var resting = ShowAsync(fixture, Report(Info, Earlier) with { Selection = next });
-        await ShowAsync(fixture, Report(Info, Moving) with { Selection = next });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Single(fixture.Symbols.Asked);
-        Assert.Contains(FollowText, await fixture.Page.HtmlAsync());
-
-        await ShowAsync(fixture, Report(Info, Earlier) with { Selection = next });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Equal(2, fixture.Symbols.Asked.Count);
-        await resting;
-    }
-
-    [Fact]
-    public async Task Without_a_worker_symbols_that_follow_wait_calmly_and_a_click_is_refused()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-
-        await ShowAsync(fixture, Report(Info) with { Selection = File with { Sha = "b1" } });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Equal((1, 0), (fixture.Symbols.Asked.Count, fixture.Notice.Attention));
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("The symbols are not read now.", html);
-        Assert.DoesNotContain("Worker", html);
-
-        await fixture.Page.ClickAsync("Symbols"); // closing needs nobody
-        Assert.Equal(0, fixture.Notice.Attention);
-        await fixture.Page.ClickAsync("Symbols");
-        Assert.Equal((1, 1), (fixture.Symbols.Asked.Count, fixture.Notice.Attention));
-        Assert.DoesNotContain("The symbols are not read now.", await fixture.Page.HtmlAsync());
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_worker_that_leaves_during_a_question_leaves_nothing_stuck(bool isDuringTheWait)
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        var answer = fixture.Symbols.File;
-        fixture.Symbols.Held = new TaskCompletionSource();
-        fixture.Symbols.File = new(CodeSymbolAvailability.WorkerUnavailable);
-        var asking = ShowAsync(fixture, Report(Info) with { Selection = File with { Sha = "b1" } });
-        if (isDuringTheWait)
-            fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Equal(isDuringTheWait ? 1 : 2, fixture.Symbols.Asked.Count);
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        fixture.Symbols.Held.SetResult();
-        await asking;
-        await fixture.UntilAsync(() => fixture.Page.HtmlAsync().Result.Contains("The symbols are not read now.", StringComparison.Ordinal));
-        Assert.Equal(0, fixture.Notice.Attention);
-
-        fixture.Symbols.File = answer;
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
-        fixture.Notice.Close(); // any change of the notice
-        await fixture.UntilAsync(() => fixture.Page.HtmlAsync().Result.Contains("Verified for b1", StringComparison.Ordinal));
-        Assert.Equal(isDuringTheWait ? 2 : 3, fixture.Symbols.Asked.Count);
-    }
-
-    [Fact]
-    public async Task A_worker_that_is_back_before_the_question_ends_is_asked_again_once()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        fixture.Symbols.Held = new TaskCompletionSource();
-        fixture.Symbols.File = new(CodeSymbolAvailability.WorkerUnavailable);
-        var asking = ShowAsync(fixture, Report(Info) with { Selection = File with { Sha = "b1" } });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        fixture.Notice.Close(); // away and back
-        await fixture.OnPageAsync(() => Task.CompletedTask);
-        Assert.Equal(2, fixture.Symbols.Asked.Count);
-        fixture.Symbols.Held.SetResult();
-        await asking;
-        await fixture.UntilAsync(() => fixture.Symbols.Asked.Count == 3);
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Equal(3, fixture.Symbols.Asked.Count);
-    }
+    // The search for symbols by name.
 
     [Fact]
     public async Task A_click_whose_question_loses_the_worker_can_be_made_again()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Other = new(CodeSymbolAvailability.WorkerUnavailable);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.WorkerUnavailable);
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 0, -1, []), ["Script"] = fixture.Script, ["ContextId"] = Context });
         await fixture.Page.ClickAsync("Find symbols in the current code");
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol]);
         await fixture.Page.ClickAsync("Find symbols in the current code");
         Assert.Contains("Current code: 1 symbol", await fixture.Page.HtmlAsync());
-
-        await using var uses = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        uses.Symbols.Other = new(CodeSymbolAvailability.WorkerUnavailable);
-        await uses.ClickAsync("Run method, line 7");
-        Assert.Equal("callers Run", uses.Symbols.Asked[^1]);
-        Assert.DoesNotContain("Used by", await uses.Page.HtmlAsync());
-    }
-
-    [Fact]
-    public async Task While_the_scrubber_is_held_no_symbols_are_asked_for()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        // Live, and the thumb over an earlier moment.
-        await ShowAsync(fixture, Report(Info, Live with { IsPlaying = true }) with { Selection = File with { Sha = "b1" } });
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Single(fixture.Symbols.Asked);
-        // Nothing plays here, and it is no missing answer either.
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Contains(FollowText, html);
-        Assert.DoesNotMatch("playback|Try again", html[html.IndexOf("aria-label=\"Selection\"", StringComparison.Ordinal)..html.IndexOf("Commits up to this moment", StringComparison.Ordinal)]);
-    }
-
-    [Theory]
-    [InlineData(CodeSymbolAvailability.Failed)] // an answer that says so
-    [InlineData(CodeSymbolAvailability.WorkerUnavailable)] // no answer: it still waits
-    public async Task Symbols_that_were_not_read_can_be_asked_for_again_when_there_is_a_worker(CodeSymbolAvailability first)
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(first);
-        await InspectAsync(fixture, Report(Info) with { Selection = File });
-        await fixture.Page.ClickAsync("Symbols");
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.VerifiedForCommit, [Symbol]);
-
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await fixture.Page.ClickAsync("Try again");
-        Assert.Equal((1, 1), (fixture.Symbols.Asked.Count, fixture.Notice.Attention));
-
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
-        await fixture.Page.ClickAsync("Try again");
-        Assert.Equal((2, 1), (fixture.Symbols.Asked.Count, fixture.Notice.Attention));
-        Assert.Contains("Verified for abcdef0", await fixture.Page.HtmlAsync());
     }
 
     /// <summary>What waits for the Worker is read in the event of the tracker: it must be able to answer by then.</summary>
@@ -652,31 +493,8 @@ public sealed class BranchActivityPanelTests
     }
 
     [Fact]
-    public async Task Symbols_that_waited_for_the_worker_are_read_when_it_is_back()
+    public async Task A_search_for_symbols_is_refused_without_a_worker()
     {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await ShowAsync(fixture, Report(Info) with { Selection = File with { Sha = "b1" } });
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
-        fixture.Notice.Close(); // any change of the notice
-
-        await fixture.UntilAsync(() => fixture.Symbols.Asked.Count == 2);
-        var symbols = Assert.Single(fixture.Components.Created.OfType<BranchActivitySymbols>());
-        await fixture.OnPageAsync(() => { symbols.Dispose(); return Task.CompletedTask; });
-        Assert.Equal(0, SubscribersOf(fixture.Notice, symbols));
-    }
-
-    private static int SubscribersOf(GrayMoon.App.Services.Ui.WorkerNoticeService notice, object subscriber) =>
-        (typeof(GrayMoon.App.Services.Ui.WorkerNoticeService).GetField("Changed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(notice) as Action)?.GetInvocationList().Count(d => d.Target == subscriber) ?? 0;
-
-    [Fact]
-    public async Task Questions_about_symbols_that_a_person_asks_are_refused_without_a_worker()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await fixture.ClickAsync("Run method, line 7");
-        Assert.Equal((1, 1), (fixture.Symbols.Asked.Count, fixture.Notice.Attention));
-
         await using var search = await MapFixture.CreateAsync();
         await search.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 0, -1, []), ["Script"] = search.Script, ["ContextId"] = Context });
         search.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
@@ -686,119 +504,10 @@ public sealed class BranchActivityPanelTests
     }
 
     [Fact]
-    public async Task The_status_of_the_symbols_is_short()
-    {
-        await using var fixture = await OpenSymbolsAsync(Report(Info) with { Selection = File });
-        var html = await fixture.Page.HtmlAsync();
-        Assert.DoesNotContain("aria-live", html);
-        Assert.Matches("role=\"status\"[^>]*>Verified for abcdef0, 1 symbol</p>", html);
-    }
-
-    [Fact]
-    public async Task Code_is_current_only_at_the_newest_commit()
-    {
-        // Live, but still on the way: what is in the folders is not what the map shows.
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.NotVerified, [Symbol]);
-        await InspectAsync(fixture, Report(Info, Live) with { Selection = File, IsAtNow = false });
-        await fixture.Page.ClickAsync("Symbols");
-        Assert.DoesNotContain(">Run<", await fixture.Page.HtmlAsync());
-        await ShowAsync(fixture, Report(Info, Live) with { Selection = File, IsAtNow = true });
-        Assert.Contains(">Run<", await fixture.Page.HtmlAsync());
-    }
-
-    [Theory]
-    [InlineData(CodeSymbolAvailability.Disabled)]
-    [InlineData(CodeSymbolAvailability.WorkerUnavailable)]
-    [InlineData(CodeSymbolAvailability.NotInstalled)]
-    [InlineData(CodeSymbolAvailability.NotIndexed)]
-    [InlineData(CodeSymbolAvailability.Indexing)]
-    [InlineData(CodeSymbolAvailability.UnsupportedVersion)]
-    [InlineData(CodeSymbolAvailability.InvalidQuery)]
-    [InlineData(CodeSymbolAvailability.NotInIndex)]
-    [InlineData(CodeSymbolAvailability.Failed)]
-    [InlineData(CodeSymbolAvailability.Busy)]
-    public async Task Without_symbols_the_file_is_still_there_and_nothing_looks_like_an_error(CodeSymbolAvailability availability)
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(availability);
-        await InspectAsync(fixture, Report(Info) with { Selection = File });
-        Assert.Empty(fixture.Symbols.Asked);
-
-        await fixture.Page.ClickAsync("Symbols");
-        var html = await fixture.Page.HtmlAsync();
-
-        Assert.Equal(["file api src/a.cs abcdef0123"], fixture.Symbols.Asked);
-        Assert.Contains("Modified, renamed", Regex.Replace(html, "<[^>]*>", ""));
-        Assert.DoesNotContain("gm-callout", html);
-        Assert.DoesNotMatch("Current code|Verified|Worker", html);
-        Assert.Equal(availability is CodeSymbolAvailability.Busy or CodeSymbolAvailability.Indexing or CodeSymbolAvailability.WorkerUnavailable or CodeSymbolAvailability.Failed, html.Contains("Try again", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task At_an_earlier_moment_only_verified_symbols_are_facts_and_the_rest_needs_a_click()
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.NotVerified, [Symbol]);
-        await InspectAsync(fixture, Report(Info, Earlier) with { Selection = File });
-        await fixture.Page.ClickAsync("Symbols");
-        var html = await fixture.Page.HtmlAsync();
-        Assert.DoesNotContain(">Run<", html);
-        Assert.DoesNotContain("Current code", html);
-
-        await fixture.Page.ClickAsync("Show current symbols");
-        html = await fixture.Page.HtmlAsync();
-        Assert.Contains(">Run<", html);
-        Assert.Contains("Current code", html);
-        Assert.DoesNotContain("Verified", html);
-    }
-
-    [Fact]
-    public async Task Verified_symbols_name_the_commit_but_who_uses_them_is_only_known_for_now()
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.VerifiedForCommit, [Symbol]);
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol with { Name = "Main" }]);
-        await InspectAsync(fixture, Report(Info, Earlier) with { Selection = File });
-        await fixture.Page.ClickAsync("Symbols");
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("Verified for abcdef0", html);
-        Assert.Matches("branch-activity-panel__item\"[^>]*disabled", html);
-
-        await fixture.Page.ClickAsync("Show uses in the current code");
-        await fixture.ClickAsync("Run method, line 7");
-        html = await fixture.Page.HtmlAsync();
-        Assert.Equal(["callers Run", "callees Run"], fixture.Symbols.Asked.Skip(1));
-        Assert.Matches("Current code[\\s\\S]*Used by[\\s\\S]*Main[\\s\\S]*Uses[\\s\\S]*Main", html);
-    }
-
-    [Fact]
-    public async Task Another_file_ends_the_question_before_it()
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Held = new TaskCompletionSource();
-        await fixture.Page.RenderAsync<BranchActivitySymbols>(Parameters("a.cs"));
-        var asking = fixture.Page.ClickAsync("Symbols");
-        var component = Assert.Single(fixture.Components.Created.OfType<BranchActivitySymbols>());
-        Assert.Single(fixture.Symbols.Asked);
-
-        var next = fixture.OnPageAsync(() => component.SetParametersAsync(ParameterView.FromDictionary(Parameters("b.cs"))));
-        await asking;
-        Assert.Equal(1, fixture.Symbols.Cancelled);
-        await fixture.PassAsync(BranchActivitySymbols.SettleTime);
-        Assert.Equal(2, fixture.Symbols.Asked.Count);
-        await fixture.OnPageAsync(() => { component.Dispose(); return Task.CompletedTask; });
-        await next;
-        Assert.Equal(2, fixture.Symbols.Cancelled);
-
-        static Dictionary<string, object?> Parameters(string path) => new() { ["ContextId"] = Context, ["RepositoryName"] = "api", ["Path"] = path, ["IsLive"] = true };
-    }
-
-    [Fact]
     public async Task Symbols_of_the_search_are_current_code_and_one_without_commits_says_so()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol], IsTruncated: true);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol], IsTruncated: true);
         fixture.Browser.Answer("selectFile", _ => false);
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 0, -1, []), ["Script"] = fixture.Script, ["ContextId"] = Context });
         Assert.Empty(fixture.Symbols.Asked);
@@ -810,23 +519,28 @@ public sealed class BranchActivityPanelTests
     }
 
     [Theory]
-    [InlineData(CodeSymbolAvailability.Busy, true)]
-    [InlineData(CodeSymbolAvailability.Indexing, true)]
-    [InlineData(CodeSymbolAvailability.Failed, true)]
-    [InlineData(CodeSymbolAvailability.NotIndexed, false)] // asking again changes nothing
-    public async Task Symbols_of_the_search_can_be_asked_for_again_without_another_text(CodeSymbolAvailability first, bool canAskAgain)
+    [InlineData(CodeSymbolAvailability.Busy, true, "CodeGraph is answering other questions.")]
+    [InlineData(CodeSymbolAvailability.Indexing, true, "The code index is being built.")]
+    [InlineData(CodeSymbolAvailability.Failed, true, "The code index cannot be read now.")]
+    [InlineData(CodeSymbolAvailability.NotIndexed, false, "There is no code index here.")] // asking again changes nothing
+    [InlineData(CodeSymbolAvailability.NotInstalled, false, "There is no code index here.")]
+    [InlineData(CodeSymbolAvailability.Disabled, false, "There is no code index here.")]
+    [InlineData(CodeSymbolAvailability.UnsupportedVersion, false, "This version of CodeGraph is not supported.")]
+    [InlineData(CodeSymbolAvailability.InvalidQuery, false, "The code index cannot be asked for this text.")]
+    public async Task Symbols_of_the_search_can_be_asked_for_again_without_another_text(CodeSymbolAvailability first, bool canAskAgain, string status)
     {
         await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Other = new(first);
+        fixture.Symbols.Answer = new(first);
         var found = new BranchActivitySearch("run", 1, 0, [new("file", "src/run.cs", "api", null)]);
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = found, ["Script"] = fixture.Script, ["ContextId"] = Context });
         await fixture.Page.ClickAsync("Find symbols in the current code");
         var html = await fixture.Page.HtmlAsync();
+        Assert.Contains(status + "</p>", html);
         Assert.Equal(canAskAgain, html.Contains("Try again", StringComparison.Ordinal));
         if (!canAskAgain)
             return;
         Assert.Matches("<button[^>]*onmousedown[^>]*>Try again", html); // a click leaves the focus in the search box
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol]);
 
         fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
         await fixture.Page.ClickAsync("Try again");
@@ -857,7 +571,7 @@ public sealed class BranchActivityPanelTests
         Assert.Equal(2, Regex.Count(details, "role=\"img\" aria-label=\"Renamed\" title=\"Renamed\"[^>]*>R</span>"));
 
         await using var found = await MapFixture.CreateAsync();
-        found.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
+        found.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol]);
         BranchActivitySearchItem[] items = [new("repository", "a/b", "a/b", null), new("folder", "src/api", "web", null), new("file", "src/api/run.cs", "web", null), new("commit", "Fix a/b", "web", "0123456789")];
         await found.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 4, 0, items), ["Script"] = found.Script, ["ContextId"] = Context });
         await found.Page.ClickAsync("Find symbols in the current code");
@@ -868,15 +582,6 @@ public sealed class BranchActivityPanelTests
         // The name of a repository and a subject are no paths.
         Assert.Contains("<bdi>a/b</bdi>", results);
         Assert.Contains("<bdi>Fix a/b</bdi>", results);
-
-        await using var uses = await MapFixture.CreateAsync();
-        uses.Symbols.File = uses.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
-        await InspectAsync(uses, new() { StepCount = 3, Selection = File, IsAtNow = true });
-        await uses.Page.ClickAsync("Symbols");
-        await uses.ClickAsync("Run method, line 7");
-        var used = await uses.Page.HtmlAsync();
-        Assert.Equal(2, Regex.Count(FilePathTests.Unscoped(used), Regex.Escape(Parts("api/src/", "a.cs"))));
-        Assert.Equal(2, Regex.Count(used, "branch-activity-panel__kind\">line 7</span>"));
     }
 
     /// <summary>Does what a person does who has the focus on the button, or not, and says where the focus went.</summary>
@@ -910,13 +615,13 @@ public sealed class BranchActivityPanelTests
     [InlineData(CodeSymbolAvailability.Ok, 2, false, "")] // the mouse, or the search box
     public async Task The_focus_goes_from_a_button_that_asked_for_symbols_to_what_came(CodeSymbolAvailability answer, int count, bool hasFocus, string expected)
     {
-        var second = new CodeSymbolResult(answer, CodeSymbolFreshness.Current, Enumerable.Repeat(Symbol, count).ToList());
+        var second = new CodeSymbolResult(answer, Enumerable.Repeat(Symbol, count).ToList());
         await using var fixture = await MapFixture.CreateAsync();
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 0, -1, []), ["Script"] = fixture.Script, ["ContextId"] = Context });
         var search = Assert.Single(fixture.Components.Created.OfType<BranchActivitySearchResults>());
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Failed);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Failed);
         Assert.Equal("", await PressAsync(fixture, search, "Find symbols in the current code", hasFocus));
-        fixture.Symbols.Other = second;
+        fixture.Symbols.Answer = second;
         Assert.Equal(expected, await PressAsync(fixture, search, "Try again", hasFocus, async () =>
         {
             Assert.Matches("<button(?![^>]* disabled)[^>]*aria-disabled=\"true\"[^>]*>Searching the code", await fixture.Page.HtmlAsync());
@@ -924,43 +629,13 @@ public sealed class BranchActivityPanelTests
             Assert.Equal((2, 0), (fixture.Symbols.Asked.Count, fixture.Symbols.Cancelled));
         }));
         Assert.Equal(answer is CodeSymbolAvailability.Failed, (await fixture.Page.HtmlAsync()).Contains("Try again", StringComparison.Ordinal));
-
-        await using var file = await MapFixture.CreateAsync();
-        file.Symbols.File = new(CodeSymbolAvailability.Failed);
-        await InspectAsync(file, Report(Info) with { Selection = File });
-        await file.Page.ClickAsync("Symbols");
-        var symbols = Assert.Single(file.Components.Created.OfType<BranchActivitySymbols>());
-        file.Symbols.File = second;
-        Assert.Equal(expected, await PressAsync(file, symbols, "Try again", hasFocus, async () =>
-        {
-            var html = await file.Page.HtmlAsync();
-            Assert.Equal(hasFocus, Regex.IsMatch(html, "<button(?![^>]* disabled)[^>]*aria-disabled=\"true\"[^>]*>Try again"));
-            if (hasFocus)
-                await file.Page.ClickAsync("Try again");
-            Assert.Equal((2, 0), (file.Symbols.Asked.Count, file.Symbols.Cancelled));
-        }));
-        Assert.Equal(answer is CodeSymbolAvailability.Failed, (await file.Page.HtmlAsync()).Contains("Try again", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(CodeSymbolFreshness.NotVerified, "Show current symbols")]
-    [InlineData(CodeSymbolFreshness.VerifiedForCommit, "Show uses in the current code")]
-    public async Task The_focus_goes_from_a_button_that_shows_current_code_to_the_first_symbol(CodeSymbolFreshness freshness, string button)
-    {
-        await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.File = new(CodeSymbolAvailability.Ok, freshness, [Symbol]);
-        await InspectAsync(fixture, Report(Info, Earlier) with { Selection = File });
-        await fixture.Page.ClickAsync("Symbols");
-        var symbols = Assert.Single(fixture.Components.Created.OfType<BranchActivitySymbols>());
-        Assert.Equal("symbol 0", await PressAsync(fixture, symbols, button, hasFocus: true));
-        Assert.DoesNotContain(button, await fixture.Page.HtmlAsync());
     }
 
     [Fact]
     public async Task A_browser_that_is_gone_when_the_focus_goes_on_is_no_error()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol]);
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(new() { ["Search"] = new BranchActivitySearch("run", 0, -1, []), ["Script"] = fixture.Script, ["ContextId"] = Context });
         var search = Assert.Single(fixture.Components.Created.OfType<BranchActivitySearchResults>());
         fixture.Browser.Failures["Blazor._internal.domWrapper.focus"] = new Microsoft.JSInterop.JSDisconnectedException("gone");
@@ -972,11 +647,11 @@ public sealed class BranchActivityPanelTests
     public async Task A_late_answer_for_an_older_text_is_not_shown_after_trying_again()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Failed);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Failed);
         Dictionary<string, object?> Parameters(string text) => new() { ["Search"] = new BranchActivitySearch(text, 0, -1, []), ["Script"] = fixture.Script, ["ContextId"] = Context };
         await fixture.Page.RenderAsync<BranchActivitySearchResults>(Parameters("run"));
         await fixture.Page.ClickAsync("Find symbols in the current code");
-        fixture.Symbols.Other = new(CodeSymbolAvailability.Ok, CodeSymbolFreshness.Current, [Symbol]);
+        fixture.Symbols.Answer = new(CodeSymbolAvailability.Ok, [Symbol]);
         var late = fixture.Symbols.Held = new TaskCompletionSource();
         fixture.Symbols.IgnoresCancellation = true; // the answer was on its way already
         var asking = fixture.Page.ClickAsync("Try again");
@@ -999,9 +674,9 @@ public sealed class BranchActivityPanelTests
 
     private static readonly List<BranchActivityOutlineRow> Rows =
     [
-        new() { RepositoryId = 1, Name = "api", Kind = BranchActivityNodeKind.Repository, CanExpand = true, IsExpanded = true, TouchedCount = 2, State = "Ready" },
+        new() { RepositoryId = 1, Name = "api", Kind = BranchActivityNodeKind.Repository, Place = 1, Siblings = 198, CanExpand = true, IsExpanded = true, TouchedCount = 2, State = "Ready" },
         new() { RepositoryId = 1, Path = "src", Name = "src", Kind = BranchActivityNodeKind.Folder, Depth = 1, CanExpand = true, TouchedCount = 1 },
-        new() { RepositoryId = 1, Path = "a.cs", Name = "a.cs", Kind = BranchActivityNodeKind.File, Depth = 1, Net = 2, Sign = 1, IsSelected = true },
+        new() { RepositoryId = 1, Path = "a.cs", Name = "a.cs", Kind = BranchActivityNodeKind.File, Depth = 1, Place = 2, Siblings = 2, Net = 2, Sign = 1, IsSelected = true },
         .. Enumerable.Range(2, 197).Select(i => new BranchActivityOutlineRow { RepositoryId = i, Name = "r" + i, Kind = BranchActivityNodeKind.Repository, State = "Failed" }),
     ];
 
@@ -1014,25 +689,22 @@ public sealed class BranchActivityPanelTests
     }
 
     [Fact]
-    public async Task The_outline_is_a_tree_and_a_list_of_commits_with_all_rows_in_pages()
+    public async Task The_outline_is_a_tree_and_a_list_of_commits()
     {
         await using var fixture = await MapFixture.CreateAsync();
         var outline = await ListAsync(fixture);
         var html = await fixture.Page.HtmlAsync();
         Assert.Contains("role=\"tree\"", html);
-        Assert.Equal(100, Regex.Count(html, "role=\"treeitem\""));
+        Assert.Matches("role=\"treeitem\"[^>]*aria-posinset=\"1\"[^>]*aria-setsize=\"198\"", html);
+        Assert.Matches("role=\"treeitem\" aria-level=\"2\" aria-posinset=\"2\" aria-setsize=\"2\" aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"2\"[^>]*aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"1\"[^>]*aria-expanded=\"true\"", html);
-        Assert.Contains("1 - 100 of 200", html);
         Assert.Matches("<i class=\"bi bi-git\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>api<", html);
         Assert.DoesNotContain("bi-box", html);
         Assert.Contains("Could not be read", html);
         // A file: the icon, the name, and the letter at the right edge, with its word for a screen reader. A repository has the number of its files there.
         Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
         Assert.Matches("<bdi>api</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">2 files</span>", html);
-
-        await fixture.Page.ClickLabelledAsync("Rows after these");
-        Assert.Contains("101 - 200 of 200", await fixture.Page.HtmlAsync());
 
         Task ShowAsync(string version) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = true })));
         await ShowAsync("1");
@@ -1050,13 +722,11 @@ public sealed class BranchActivityPanelTests
     }
 
     [Fact]
-    public async Task A_key_while_the_outline_turns_a_page_finds_a_row_that_is_there()
+    public async Task A_key_while_other_rows_are_read_finds_a_row_that_is_there()
     {
         await using var fixture = await MapFixture.CreateAsync();
         var outline = await ListAsync(fixture);
         TaskCompletionSource? held = null;
-        var some = Rows.Take(103).ToList();
-        fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(some.Count, some.Skip((int)args[0]!).Take((int)args[1]!).ToList()));
         fixture.Browser.Wait = name => name == "outline" && held is not null ? held.Task : Task.CompletedTask;
         async Task PressAsync(string key)
         {
@@ -1067,29 +737,27 @@ public sealed class BranchActivityPanelTests
         await PressAsync("End");
         await PressAsync("Home");
         await PressAsync("End");
-        Assert.Contains("101 - 103 of 103", await fixture.Page.HtmlAsync());
 
-        // Back to the end of the first page, whose rows are not there yet: row 99 of three.
+        // Back to the start, whose rows are not there yet.
         held = new TaskCompletionSource();
-        await PressAsync("ArrowUp");
-        await PressAsync("ArrowUp");
-        var turning = PressAsync("ArrowUp");
+        var turning = PressAsync("Home");
         fixture.Browser.Forget();
         await PressAsync("Enter");
         await PressAsync("ArrowRight");
         await PressAsync("ArrowLeft");
         await RenderAsync();
         var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("visit(99, \"\")", fixture.Browser.Commands);
+        Assert.Contains("visit(198, \"\")", fixture.Browser.Commands);
         Assert.Contains("id=\"" + Regex.Match(html, "aria-activedescendant=\"([^\"]*)\"").Groups[1].Value + "\"", html);
 
         // Another key goes on from where it is going.
-        var going = PressAsync("ArrowUp");
+        var going = PressAsync("ArrowDown");
         held.SetResult();
         await Task.WhenAll(turning, going);
+        await RenderAsync();
         html = await fixture.Page.HtmlAsync();
-        Assert.Contains("1 - 100 of 103", html);
-        Assert.Matches("aria-activedescendant=\"[^\"]*-98\"", html);
+        Assert.Matches("aria-activedescendant=\"[^\"]*-1\"", html);
+        Assert.Contains("aria-posinset=\"1\"", html);
     }
 
     [Fact]
@@ -1108,10 +776,9 @@ public sealed class BranchActivityPanelTests
         fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(Rows.Count, Rows.Select((row, i) => row with { IsCurrent = i == 150 }).Skip((int)args[0]!).Take((int)args[1]!).ToList()));
         await FollowAsync("2", new(1, 150, false));
         var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("101 - 200 of 200", html);
-        var id = Regex.Match(html, "id=\"([^\"]*-50)\"").Groups[1].Value;
+        var id = Regex.Match(html, "id=\"([^\"]*-150)\"").Groups[1].Value;
         Assert.Contains($"revealFollowed(\"{id}\")", fixture.Browser.Commands);
-        // The row of the keyboard is on the other page. Nothing takes its place, so a screen reader says nothing.
+        // The row of the keyboard is not among those that are there now. Nothing takes its place, so a screen reader says nothing.
         Assert.Equal("", Active(html));
 
         // The same goal again is no movement, and one of the other list is not for this one.
@@ -1119,15 +786,15 @@ public sealed class BranchActivityPanelTests
         await FollowAsync("3", new(1, 150, false));
         await FollowAsync("3", new(2, 3, true));
         Assert.DoesNotContain(fixture.Browser.Commands, c => c.StartsWith("revealFollowed", StringComparison.Ordinal));
-        Assert.Contains("101 - 200 of 200", await fixture.Page.HtmlAsync());
+        Assert.Contains($"id=\"{id}\"", await fixture.Page.HtmlAsync());
 
         // The first key goes on from where the list is.
         await PressAsync("ArrowDown");
-        Assert.Equal("50", Active(await fixture.Page.HtmlAsync()));
+        Assert.Equal("150", Active(await fixture.Page.HtmlAsync()));
         // A row keeps the mark of the keyboard when others come before it.
         fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(Rows.Count - 1, Rows.Skip(1).Skip((int)args[0]!).Take((int)args[1]!).ToList()));
         await FollowAsync("4", new(3, 149, false));
-        Assert.Equal("49", Active(await fixture.Page.HtmlAsync()));
+        Assert.Equal("149", Active(await fixture.Page.HtmlAsync()));
     }
 
     /// <summary>Following left the row of the keyboard behind, and the row that Home goes to is still being read: no row is there for a key that acts on one.</summary>
@@ -1158,7 +825,7 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("aria-activedescendant=\"[^\"]*-0\"", await fixture.Page.HtmlAsync());
     }
 
-    /// <summary>Enter in the search selects a file on another page of the list: the keys go on from there, not from where they were.</summary>
+    /// <summary>Enter in the search selects a file far away in the list: the keys go on from there, not from where they were.</summary>
     [Fact]
     public async Task The_keyboard_starts_at_what_was_selected_elsewhere()
     {
@@ -1170,19 +837,19 @@ public sealed class BranchActivityPanelTests
         await PressAsync("ArrowDown");
 
         await FollowAsync("2", new(1, 150, false, IsSelection: true));
-        Assert.Equal("50", Active(await fixture.Page.HtmlAsync()));
+        Assert.Equal("150", Active(await fixture.Page.HtmlAsync()));
         await PressAsync("ArrowDown");
-        Assert.Equal("51", Active(await fixture.Page.HtmlAsync()));
+        Assert.Equal("151", Active(await fixture.Page.HtmlAsync()));
 
-        // Also on the page where the row of the keyboard is.
+        // Also near the row of the keyboard.
         await FollowAsync("3", new(2, 110, false, IsSelection: true));
-        Assert.Equal("10", Active(await fixture.Page.HtmlAsync()));
+        Assert.Equal("110", Active(await fixture.Page.HtmlAsync()));
         fixture.Browser.Forget();
         await PressAsync("Enter");
         Assert.Contains("visit(109, \"\")", fixture.Browser.Commands);
     }
 
-    /// <summary>A selection on another page that is still being read, and then the work goes on: the keyboard is not taken to a row that nobody chose.</summary>
+    /// <summary>A selection far away that is still being read, and then the work goes on: the keyboard is not taken to a row that nobody chose.</summary>
     [Fact]
     public async Task Following_that_overtakes_a_selection_does_not_move_the_keyboard()
     {
@@ -1199,7 +866,7 @@ public sealed class BranchActivityPanelTests
         await Task.WhenAll(first, second);
         await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.Empty));
 
-        // The row of the keyboard is on the page before, so none is marked here.
+        // The row of the keyboard is far above, so none is marked here.
         Assert.DoesNotMatch("aria-activedescendant=\"[^\"]+\"", await fixture.Page.HtmlAsync());
     }
 
@@ -1268,20 +935,464 @@ public sealed class BranchActivityPanelTests
         Task ShowAsync(string version, string? text, BranchActivityFollow? follow = null) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
             { ["Script"] = fixture.Script, ["Version"] = version, ["Search"] = text is null ? null : new BranchActivitySearch(text, 250, -1, [], 250), ["Follow"] = follow })));
         string LastRead() => fixture.Browser.Commands.Last(c => c.StartsWith("outline(", StringComparison.Ordinal));
-        Assert.Equal("outline(200, 100)", LastRead());
+        Assert.Equal("outline(130, 120)", LastRead());
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(5000, 520));
 
         await ShowAsync("2", "f");
-        Assert.Equal("outline(0, 100)", LastRead());
+        Assert.Equal("outline(0, 101)", LastRead());
         await fixture.OnPageAsync(() => outline.OnKeyAsync(new() { Key = "End" }));
         await ShowAsync("3", "f1");
-        Assert.Equal("outline(0, 100)", LastRead());
+        Assert.Equal("outline(0, 101)", LastRead());
         await ShowAsync("4", null);
-        Assert.Equal("outline(200, 100)", LastRead());
+        Assert.Matches("data-scroll-to=\"\\d+:5000\"", await fixture.Page.HtmlAsync());
         Assert.Matches("branch-activity-outline__active[^>]*>(?:(?!role=\"treeitem\").)*<bdi>f249</bdi>", (await fixture.Page.HtmlAsync()).ReplaceLineEndings(" "));
 
         // A goal that comes with the text wins.
         await ShowAsync("5", "f", new(7, 120, false, true));
-        Assert.Equal("outline(100, 100)", LastRead());
+        Assert.Equal("outline(70, 101)", LastRead());
+    }
+
+    // One list, of which only a part is in the page.
+
+    private static async Task<(BranchActivityOutline Outline, List<BranchActivityCommit> Commits)> LongAsync(MapFixture fixture, int count = 1000)
+    {
+        var commits = Enumerable.Range(0, count).Select(i => Moment with { Sha = "c" + i, Subject = "commit " + i, IsCurrent = false }).ToList();
+        fixture.Browser.Answer("commits", args => new BranchActivityPart<BranchActivityCommit>(commits.Count, commits.Skip((int)args[0]!).Take((int)args[1]!).ToList()));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1", ["ShowsCommits"] = true });
+        var outline = Assert.Single(fixture.Components.Created.OfType<BranchActivityOutline>());
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(0, 520));
+        return (outline, commits);
+    }
+
+    private static Task GiveAsync(MapFixture fixture, BranchActivityOutline outline, string version, BranchActivityFollow? follow = null) => fixture.OnPageAsync(() =>
+        outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = true, ["Follow"] = follow })));
+
+    private static Task PressAsync(MapFixture fixture, BranchActivityOutline outline, string key) => fixture.OnPageAsync(async () =>
+    {
+        await outline.OnKeyAsync(new KeyboardEventArgs { Key = key });
+        await outline.SetParametersAsync(ParameterView.Empty);
+    });
+
+    /// <summary>The places of the rows that are in the page, from 1 on, and the rows that the empty places before and after them stand for.</summary>
+    private static async Task<(int First, int Last, int Before, int After, string Html)> PartAsync(MapFixture fixture)
+    {
+        var html = await fixture.Page.HtmlAsync();
+        var places = Regex.Matches(html, "aria-posinset=\"(\\d+)\"").Select(m => int.Parse(m.Groups[1].Value)).ToList();
+        Assert.Equal(Enumerable.Range(places[0], places.Count), places);
+        var empty = Regex.Matches(html, "<div style=\"height:(\\d+)px\" aria-hidden=\"true\">").Select(m => int.Parse(m.Groups[1].Value) / 26).ToList();
+        Assert.Equal(2, empty.Count);
+        return (places[0], places[^1], empty[0], empty[1], html);
+    }
+
+    [Fact]
+    public async Task The_outline_is_one_list_that_reads_its_rows_as_it_is_scrolled()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, _) = await LongAsync(fixture);
+        var part = await PartAsync(fixture);
+        Assert.Equal((1, 0, 1000), (part.First, part.Before, part.Last + part.After));
+        Assert.InRange(part.Last, 21, 150);
+        Assert.DoesNotContain("<button", part.Html);
+        Assert.Contains("aria-setsize=\"1000\"", part.Html);
+
+        // A little further, and all that is in view is there already.
+        fixture.Browser.Forget();
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 10, 520));
+        Assert.Empty(fixture.Browser.Commands);
+
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
+        Assert.Single(fixture.Browser.Commands);
+        part = await PartAsync(fixture);
+        Assert.InRange(part.First, 401, 481);
+        Assert.InRange(part.Last, 541, 621);
+        Assert.Equal((part.First - 1, 1000 - part.Last), (part.Before, part.After));
+        // The list itself asked for nothing: where it stands is what the person chose.
+        Assert.DoesNotContain("data-scroll-to", part.Html);
+
+        // At the end, and from there to the start by the scrollbar.
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 980, 520));
+        Assert.Equal((1000, 0), ((await PartAsync(fixture)).Last, (await PartAsync(fixture)).After));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(0, 520));
+        Assert.Equal(1, (await PartAsync(fixture)).First);
+    }
+
+    /// <summary>The browser keeps what is in view at its place when rows come above it. Here it has to stay in the page, with the mark of the keyboard.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(200)]
+    public async Task New_commits_above_leave_what_is_in_view_where_it_is(int added)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, commits) = await LongAsync(fixture);
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
+        await PressAsync(fixture, outline, "ArrowDown"); // from the first row
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 521));
+        var before = (await PartAsync(fixture)).Html;
+        var jump = Regex.Match(before, "data-scroll-to=\"[^\"]*\"").Value;
+
+        commits.InsertRange(0, Enumerable.Range(0, added).Select(i => Moment with { Sha = "new" + i }));
+        await GiveAsync(fixture, outline, "2");
+
+        var part = await PartAsync(fixture);
+        Assert.InRange(500 + added + 1, part.First, part.Last);
+        Assert.InRange(520 + added + 1, part.First, part.Last);
+        Assert.Equal(1000 + added, part.Last + part.After);
+        Assert.Equal(jump, Regex.Match(part.Html, "data-scroll-to=\"[^\"]*\"").Value);
+        // The marked row is the same commit, also while it is far away.
+        await PressAsync(fixture, outline, "ArrowDown");
+        Assert.Matches($"-{2 + added}\"[^>]*branch-activity-outline__active[^>]*>(?:(?!role=\"option\").)*<bdi>commit 2</bdi>", (await fixture.Page.HtmlAsync()).ReplaceLineEndings(" "));
+    }
+
+    /// <summary>A far row comes into view in the same render as its rows. A near one is scrolled to through rows that are there.</summary>
+    [Fact]
+    public async Task Following_shows_no_empty_place()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, _) = await LongAsync(fixture);
+        await GiveAsync(fixture, outline, "2", new(1, 30, true));
+        Assert.DoesNotContain("data-scroll-to", (await PartAsync(fixture)).Html);
+        Assert.Contains(fixture.Browser.Commands, c => c.StartsWith("revealFollowed", StringComparison.Ordinal));
+
+        var states = new List<string>();
+        fixture.Page.OnDrawn = states.Add;
+        await GiveAsync(fixture, outline, "3", new(2, 700, true));
+        var part = await PartAsync(fixture);
+        var top = int.Parse(Regex.Match(part.Html, "data-scroll-to=\"\\d+:(\\d+)\"").Groups[1].Value) / 26;
+        Assert.InRange(top, part.First - 1, 700);
+        Assert.InRange(top + 20, 700, part.Last - 1);
+        // The rows and the place never change apart from each other.
+        Assert.All(states, html => Assert.Equal(html.Contains("commit 700<", StringComparison.Ordinal), html.Contains("data-scroll-to", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_key_brings_the_marked_row_back_that_was_scrolled_away()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, _) = await LongAsync(fixture);
+        await PressAsync(fixture, outline, "PageDown");
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 800, 520));
+        Assert.DoesNotContain("aria-activedescendant", (await PartAsync(fixture)).Html);
+
+        fixture.Browser.Forget();
+        await PressAsync(fixture, outline, "Enter");
+
+        Assert.Contains("goTo(1, \"c10\")", fixture.Browser.Commands);
+        Assert.Matches("aria-activedescendant=\"[^\"]*-10\"", (await PartAsync(fixture)).Html);
+    }
+
+    [Fact]
+    public async Task The_left_arrow_finds_the_folder_far_above()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        List<BranchActivityOutlineRow> rows = [Rows[0], Rows[1] with { IsExpanded = true }, .. Enumerable.Range(0, 900).Select(i => new BranchActivityOutlineRow { RepositoryId = 1, Path = "src/f" + i, Name = "f" + i, Kind = BranchActivityNodeKind.File, Depth = 2 })];
+        fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows.Skip((int)args[0]!).Take(Math.Min(200, (int)args[1]!)).ToList())); // as MOST_ROWS of the script
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
+        var outline = Assert.Single(fixture.Components.Created.OfType<BranchActivityOutline>());
+        await PressAsync(fixture, outline, "End");
+        Assert.Matches("aria-activedescendant=\"[^\"]*-901\"", await fixture.Page.HtmlAsync());
+
+        await PressAsync(fixture, outline, "ArrowLeft");
+
+        Assert.Matches("aria-activedescendant=\"[^\"]*-1\"", await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>The rows can be others by then, or the person is somewhere else.</summary>
+    [Theory]
+    [InlineData("a key")]
+    [InlineData("other rows")]
+    public async Task What_came_while_the_folder_far_above_was_looked_for_has_the_last_word(string what)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        List<BranchActivityOutlineRow> rows = [Rows[0], Rows[1] with { IsExpanded = true }, .. Enumerable.Range(0, 900).Select(i => new BranchActivityOutlineRow { RepositoryId = 1, Path = "src/f" + i, Name = "f" + i, Kind = BranchActivityNodeKind.File, Depth = 2 })];
+        fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows.Skip((int)args[0]!).Take(Math.Min(200, (int)args[1]!)).ToList()));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
+        var outline = Assert.Single(fixture.Components.Created.OfType<BranchActivityOutline>());
+        await PressAsync(fixture, outline, "End");
+        TaskCompletionSource? held = new();
+        fixture.Browser.Wait = name => name == "outline" && held is not null ? held.Task : Task.CompletedTask;
+        var leaving = PressAsync(fixture, outline, "ArrowLeft");
+
+        // It is read again at once, and the question of the arrow is answered after that.
+        var asked = held;
+        held = null;
+        if (what == "a key")
+            await PressAsync(fixture, outline, "ArrowUp");
+        else
+            await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = "2" })));
+        asked.SetResult();
+        await leaving;
+
+        Assert.Matches($"aria-activedescendant=\"[^\"]*-{(what == "a key" ? 900 : 901)}\"", await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>The place of the list is an attribute of it, so that the browser scrolls before it draws the rows of the same render.</summary>
+    [Fact]
+    public void The_script_scrolls_a_list_to_the_place_that_the_list_names()
+    {
+        var engine = new Engine();
+        engine.Execute("""
+            var window = globalThis, observers = [];
+            function MutationObserver(heard) { this.observe = function (e, o) { this.on = e; this.what = o.attributeFilter.join(); observers.push(this); }; this.disconnect = function () { observers.splice(observers.indexOf(this), 1); }; this.heard = heard; }
+            function requestAnimationFrame() { return 1; } function cancelAnimationFrame() {}
+            var list = { scrollTop: 0, clientHeight: 500, to: null, addEventListener: function () {}, removeEventListener: function () {}, getAttribute: function (n) { return n === 'data-scroll-to' ? this.to : null; } };
+            var net = { said: [], invokeMethodAsync: function (n, top, height) { this.said.push(top + '/' + height); return Promise.resolve(); } };
+            """);
+        engine.Execute(System.IO.File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "virtual-scroll.js")));
+        engine.Execute("grayMoonVirtualScroll.attach(list, net, 0, 260); grayMoonVirtualScroll.attach(list, net, 0, 260);");
+        Assert.Equal("260/500 1 data-scroll-to,data-scroll-shift,data-scroll-row", engine.Evaluate("net.said[0] + ' ' + observers.length + ' ' + observers[0].what").AsString());
+        Assert.Equal(5200, engine.Evaluate("list.to = '3:5200', observers[0].heard([{ target: list }]), list.scrollTop").AsNumber());
+        Assert.Equal(5200, engine.Evaluate("list.to = null, observers[0].heard([{ target: list }]), list.scrollTop").AsNumber());
+        Assert.Equal(0, engine.Evaluate("grayMoonVirtualScroll.detach(list), observers.length").AsNumber());
+    }
+
+    /// <summary>Rows came above: the place goes along with them from wherever the person is by now, also when two renders are heard as one.</summary>
+    [Fact]
+    public void The_script_keeps_the_rows_in_view_and_says_which_rows_the_place_is_about()
+    {
+        var engine = new Engine();
+        engine.Execute("""
+            var window = globalThis, observers = [], frames = [];
+            function MutationObserver(heard) { this.observe = function () { observers.push(this); }; this.disconnect = function () {}; this.heard = heard; }
+            function requestAnimationFrame(f) { frames.push(f); return frames.length; } function cancelAnimationFrame(n) { frames[n - 1] = function () {}; }
+            var has = { 'data-scroll-shift': '0' }, scrolled = null;
+            var list = { scrollTop: 0, clientHeight: 520, addEventListener: function (n, f) { scrolled = f; }, removeEventListener: function () {}, getAttribute: function (n) { return n in has ? has[n] : null; } };
+            var net = { said: [], invokeMethodAsync: function () { this.said.push(Array.prototype.slice.call(arguments, 1).join('/')); return { catch: function () { return { finally: function () {} }; } }; } };
+            function hear() { observers[0].heard([{ target: list }]); }
+            """);
+        engine.Execute(System.IO.File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "virtual-scroll.js")));
+        engine.Execute("grayMoonVirtualScroll.attach(list, net, 0, 0);");
+        Assert.Equal("0/520/0", engine.Evaluate("net.said[0]").AsString());
+
+        engine.Execute("list.scrollTop = 100; has['data-scroll-shift'] = '780'; hear();");
+        Assert.Equal(880, engine.Evaluate("list.scrollTop").AsNumber());
+        engine.Execute("has['data-scroll-shift'] = '806'; hear(); hear();");
+        Assert.Equal(906, engine.Evaluate("list.scrollTop").AsNumber());
+
+        // In the middle when it is out of view, and not at all when it is in view.
+        engine.Execute("has['data-scroll-row'] = '1:5200:26'; hear();");
+        Assert.Equal(5200 - (520 - 26) / 2, engine.Evaluate("list.scrollTop").AsNumber());
+        engine.Execute("list.scrollTop = 5000; hear(); has['data-scroll-row'] = '2:5200:26'; hear();");
+        Assert.Equal(5000, engine.Evaluate("list.scrollTop").AsNumber());
+        // The same row at another place, because others came above it: it was shown already.
+        engine.Execute("has['data-scroll-row'] = '2:9000:26'; hear();");
+        Assert.Equal(5000, engine.Evaluate("list.scrollTop").AsNumber());
+    }
+
+    /// <summary>A hidden list has no height and cannot be scrolled. What it was asked for waits, and it is told nothing meanwhile.</summary>
+    [Fact]
+    public void The_script_does_what_waited_when_a_hidden_list_is_shown_and_says_another_height()
+    {
+        var engine = new Engine();
+        engine.Execute("""
+            var window = globalThis, places = null, sizes = null, watched = 0, frames = [], scrolled = null, place = 0;
+            function MutationObserver(heard) { this.observe = function () { places = heard; }; this.disconnect = function () {}; }
+            function ResizeObserver(heard) { this.observe = function () { sizes = heard; watched++; }; this.disconnect = function () { watched--; }; }
+            function requestAnimationFrame(f) { frames.push(f); return frames.length; } function cancelAnimationFrame(n) { frames[n - 1] = function () {}; }
+            var has = { 'data-scroll-size': '', 'data-scroll-shift': '0' };
+            var list = { isConnected: true, clientHeight: 0, addEventListener: function (n, f) { scrolled = f; }, removeEventListener: function () {}, getAttribute: function (n) { return n in has ? has[n] : null; } };
+            Object.defineProperty(list, 'scrollTop', { get: function () { return place; }, set: function (v) { if (list.clientHeight) place = v; } });
+            var net = { said: [], invokeMethodAsync: function () { this.said.push(Array.prototype.slice.call(arguments, 1).join('/')); return { catch: function () { return { finally: function (f) { f(); } }; } }; } };
+            function hear() { places([{ target: list }]); }
+            function size(h) { list.clientHeight = h; sizes([{ target: list }]); }
+            function said() { frames.splice(0).forEach(function (f) { f(); }); return net.said.splice(0).join(); }
+            """);
+        engine.Execute(System.IO.File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "virtual-scroll.js")));
+        string Said(string script) => engine.Evaluate(script + "; said()").AsString();
+
+        // It began hidden, at a place.
+        Assert.Equal("", Said("grayMoonVirtualScroll.attach(list, net, 0, 260)"));
+        Assert.Equal("260/520/0", Said("size(520)"));
+        Assert.Equal("", Said("size(520)"));
+        Assert.Equal("260/1800/0", Said("size(1800)"));
+
+        // Hidden: rows come above, and a row is asked for.
+        Assert.Equal("", Said("size(0); scrolled({ currentTarget: list }); has['data-scroll-shift'] = '780'; hear()"));
+        Assert.Equal("1040/520/780", Said("size(520)"));
+        Assert.Equal("", Said("size(0); has['data-scroll-row'] = '1:5200:26'; hear()"));
+        Assert.Equal("4953/520/780", Said("size(520)"));
+        Assert.Equal("", Said("size(0); has['data-scroll-to'] = '1:26'; hear()"));
+        Assert.Equal("26/520/780", Said("size(520)"));
+
+        // It went away, and nobody says so.
+        Assert.Equal(1, engine.Evaluate("watched").AsNumber());
+        Assert.Equal("", Said("list.isConnected = false; size(0)"));
+        Assert.Equal(0, engine.Evaluate("watched").AsNumber());
+    }
+
+    /// <summary>What an answer waits for is said with the rows that it was about.</summary>
+    [Fact]
+    public async Task A_place_that_waits_for_its_turn_is_said_with_its_own_rows()
+    {
+        var engine = new Engine();
+        engine.Execute("""
+            var window = globalThis, observer = null, frames = [], ended = null;
+            function MutationObserver(heard) { this.observe = function () { observer = this; }; this.disconnect = function () {}; this.heard = heard; }
+            function requestAnimationFrame(f) { frames.push(f); return frames.length; } function cancelAnimationFrame() {}
+            var shift = '0', scrolled = null;
+            var list = { scrollTop: 0, clientHeight: 520, addEventListener: function (n, f) { scrolled = f; }, getAttribute: function (n) { return n === 'data-scroll-shift' ? shift : null; } };
+            var net = { said: [], invokeMethodAsync: function () { this.said.push(Array.prototype.slice.call(arguments, 1).join('/')); return { catch: function () { return { finally: function (f) { ended = f; } }; } }; } };
+            """);
+        engine.Execute(await System.IO.File.ReadAllTextAsync(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "virtual-scroll.js")));
+
+        engine.Execute("grayMoonVirtualScroll.attach(list, net, 0, 0); list.scrollTop = 52; scrolled({ currentTarget: list }); frames[0](); shift = '780'; observer.heard([{ target: list }]); ended();");
+
+        Assert.Equal("0/520/0,52/520/0", engine.Evaluate("net.said.join()").AsString());
+        Assert.Equal(832, engine.Evaluate("list.scrollTop").AsNumber());
+    }
+
+    [Fact]
+    public void One_answer_of_the_script_has_as_many_rows_as_the_page_asks_for() =>
+        Assert.Contains($"MOST_ROWS = {BranchActivityOutline.MostRows};", System.IO.File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js")));
+
+    [Theory]
+    [InlineData(true, "This commit changed no files.")]
+    [InlineData(false, "Nothing to list yet.")]
+    public async Task A_commit_without_files_says_so_in_place_of_the_tree(bool isOfCommit, string text)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("outline", _ => BranchActivityPart<BranchActivityOutlineRow>.Empty);
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1", ["Commit"] = isOfCommit ? "1/a" : "" });
+        Assert.Contains(text, await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>The files of a commit, below their repository. The list is 20 rows high.</summary>
+    private static async Task<(BranchActivityOutline Outline, Func<string, string, IEnumerable<string>, BranchActivitySearch?, Task<string>> ShowAsync)> CommitsAsync(MapFixture fixture, params string[] files)
+    {
+        void Give(IEnumerable<string> names)
+        {
+            List<BranchActivityOutlineRow> rows = [new() { RepositoryId = 1, Name = "api", Kind = BranchActivityNodeKind.Repository, CanExpand = true, IsExpanded = true },
+                .. names.Select(n => new BranchActivityOutlineRow { RepositoryId = 1, Path = n, Name = n, Kind = BranchActivityNodeKind.File, Depth = 1, Change = 2 })];
+            fixture.Browser.Answer("outline", args => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows.Skip((int)args[0]!).Take((int)args[1]!).ToList()));
+        }
+
+        Give(files);
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1", ["Commit"] = "1/a" });
+        var outline = Assert.Single(fixture.Components.Created.OfType<BranchActivityOutline>());
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(0, 520));
+        return (outline, async (version, commit, names, search) =>
+        {
+            Give(names);
+            await fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["Commit"] = commit, ["Search"] = search })));
+            return await fixture.Page.HtmlAsync();
+        });
+    }
+
+    /// <summary>Nothing follows, or a hand is in the list: the next commit is another tree all the same.</summary>
+    [Fact]
+    public async Task Another_commit_begins_at_its_first_row_wherever_the_list_was()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, showAsync) = await CommitsAsync(fixture, [.. Enumerable.Range(0, 60).Select(i => "a" + i)]);
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 5, 520));
+
+        var html = await showAsync("2", "1/b", Enumerable.Range(0, 420).Select(i => "b" + i), null);
+        Assert.Matches("data-scroll-to=\"\\d+:0\"", html);
+        Assert.Contains("<bdi>api</bdi>", html);
+        Assert.Contains("<bdi>b0</bdi>", html);
+
+        // The same commit with other rows stays where the person reads.
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 100, 520));
+        var jump = Regex.Match(await fixture.Page.HtmlAsync(), "data-scroll-to=\"[^\"]*\"").Value;
+        html = await showAsync("3", "1/b", Enumerable.Range(0, 421).Select(i => "b" + i), null);
+        Assert.Contains(jump, html);
+        Assert.Contains("<bdi>b100</bdi>", html);
+    }
+
+    /// <summary>The row with the same number is another file, which nobody chose and a screen reader did not say.</summary>
+    [Fact]
+    public async Task A_key_during_a_replay_acts_on_no_file_of_the_next_commit()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (outline, showAsync) = await CommitsAsync(fixture, "a", "b", "c");
+        async Task PressAsync(string key) => await fixture.OnPageAsync(async () =>
+        {
+            await outline.OnKeyAsync(new KeyboardEventArgs { Key = key });
+            await outline.SetParametersAsync(ParameterView.Empty);
+        });
+        await PressAsync("ArrowDown");
+        await PressAsync("ArrowDown");
+        Assert.Matches("aria-activedescendant=\"[^\"]*-2\"", await fixture.Page.HtmlAsync());
+
+        // 'b' is in the next commit too, at another place, and not in the one after that.
+        Assert.Matches("aria-activedescendant=\"[^\"]*-1\"", await showAsync("2", "1/b", ["b", "x", "y"], null));
+        var html = await showAsync("3", "1/c", ["x", "y", "z"], null);
+        Assert.DoesNotMatch("aria-activedescendant=\"[^\"]+\"", html);
+        Assert.DoesNotContain("branch-activity-outline__active", html);
+        fixture.Browser.Forget();
+        await PressAsync("Enter");
+        Assert.DoesNotContain(fixture.Browser.Commands, c => c.StartsWith("visit(", StringComparison.Ordinal));
+        Assert.Matches("aria-activedescendant=\"[^\"]*-0\"", await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>A replay with a search changes the number with every commit. A screen reader hears it once for a text.</summary>
+    [Fact]
+    public async Task What_a_search_found_is_said_once_and_not_with_every_commit()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var (_, showAsync) = await CommitsAsync(fixture, "a", "b");
+        static BranchActivitySearch Found(int files, string text = "x") => new(text, 9, -1, [], files, 1);
+        var html = await showAsync("2", "1/a", ["a", "b"], Found(2));
+        Assert.Matches("role=\"status\"[^>]*>Only what matches: 2 files</p>", html);
+
+        html = await showAsync("3", "1/b", ["c"], Found(1));
+        Assert.Matches("role=\"status\"[^>]*>Only what matches: 2 files</p>", html);
+        Assert.Matches("branch-activity-panel__quiet\"[^>]*>Only what matches: 1 file</p>", html);
+
+        html = await showAsync("4", "1/b", ["c"], Found(1, "xy"));
+        Assert.Matches("role=\"status\"[^>]*>Only what matches: 1 file</p>", html);
+    }
+
+    [Theory]
+    [InlineData("1/b", "Nothing matches in this commit.")]
+    [InlineData("", "Nothing matches.")]
+    public async Task Nothing_matches_says_where(string commit, string text)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("outline", _ => BranchActivityPart<BranchActivityOutlineRow>.Empty);
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1", ["Commit"] = commit, ["Search"] = new BranchActivitySearch("x", 3, -1, [], 0, 0) });
+        Assert.Contains($">{text}</p>", await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>The letter is what the commit did, also where the branch as a whole did something else.</summary>
+    [Fact]
+    public async Task With_this_commit_a_file_has_the_letter_of_the_commit()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var file = new BranchActivityOutlineRow { RepositoryId = 1, Path = "a.cs", Name = "a.cs", Kind = BranchActivityNodeKind.File, Depth = 1, Place = 1, Siblings = 1, Net = 1, Change = 3 };
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [file]));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1", ["Commit"] = "1/a" });
+        var html = await fixture.Page.HtmlAsync();
+        Assert.Contains(">D</span>", html);
+        Assert.Contains("aria-label=\"Repositories, folders and files of this commit\"", html);
+    }
+
+    /// <summary>What an open folder has is below it. The numbers of a repository are about all of it.</summary>
+    [Fact]
+    public async Task Only_a_closed_folder_has_numbers_and_a_repository_always()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var folder = Rows[1] with { Path = "src/app/parts", Name = "src/app/parts", TouchedCount = 8, Uncommitted = new(3, "Known") };
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9, Uncommitted = new(4, "Known") }, folder]));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
+        var html = await fixture.Page.HtmlAsync();
+        Assert.Contains("8 files", html);
+        Assert.Contains("9 files", html);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(html, "class=\"branch-activity-uncommitted\""));
+        // Without room the way is cut off, and never the last name.
+        Assert.Matches("class=\"file-path\"[^>]*title=\"src/app/parts\"[^>]*><bdi class=\"file-path__folder\"[^>]*>src/app/</bdi><bdi class=\"file-path__name\"[^>]*>parts</bdi>", html);
+
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9, Uncommitted = new(4, "Known") }, folder with { IsExpanded = true }]));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "2" });
+        html = await fixture.Page.HtmlAsync();
+        Assert.DoesNotContain("8 files", html);
+        Assert.Contains("9 files", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "class=\"branch-activity-uncommitted\""));
+
+        // Files that are not listed have no row in it, so nothing else would say that they are there.
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [folder with { IsExpanded = true, Uncommitted = new(53, "Known", NotListed: 50) }]));
+        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "3" });
+        Assert.Contains("50 not listed", await fixture.Page.HtmlAsync());
     }
 
     /// <summary>The empty place of an arrow belongs to the row: a click on it selects the file.</summary>
@@ -1333,10 +1444,8 @@ public sealed class BranchActivityPanelTests
         Assert.Equal("0 toggleOutline(1, \"\")", await PressAsync("ArrowLeft"));
         Assert.Equal("1 ", await PressAsync("ArrowRight"));
         Assert.Equal("1 visit(1, \"src\")", await PressAsync("Enter"));
-        Assert.Equal("99 ", await PressAsync("End"));
-        Assert.Contains("101 - 200", await fixture.Page.HtmlAsync());
+        Assert.Equal("199 ", await PressAsync("End"));
         Assert.Equal("0 ", await PressAsync("Home"));
-        Assert.Contains("1 - 100", await fixture.Page.HtmlAsync());
         Assert.Equal("10 ", await PressAsync("PageDown"));
         Assert.Equal("0 ", await PressAsync("PageUp"));
         Assert.Equal("0 ", await PressAsync("ArrowUp"));

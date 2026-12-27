@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Serialization;
 using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Services.BranchActivity;
@@ -79,6 +80,37 @@ public sealed class BranchActivityViewTests
         host.Run("calls = []; host.review(null, null);");
         Read<BranchActivityReview>("named('OnReview')[0]");
         Read<BranchActivityLastSeen>("(host.goLive(), 1) && { repositoryId: 1, sha: 'a', time: 1 }");
+    }
+
+    [Fact]
+    public async Task The_speaker_shows_what_is_reported_and_asks_for_the_other_choice()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+
+        var html = await fixture.ReportAsync(Open);
+        Assert.Matches("aria-label=\"Sound\"[^>]*aria-pressed=\"false\"", html);
+        await fixture.Page.ClickLabelledAsync("Sound");
+        html = await fixture.ReportAsync(Open with { IsSoundOn = true, SoundProblem = "Not yet." });
+        Assert.Matches("title=\"Sound \\(M\\)\\. Not yet\\.\"[^>]*aria-pressed=\"true\"", html);
+        await fixture.Page.ClickLabelledAsync("Sound");
+        Assert.Equal(["setSound(true)", "setSound(false)"], fixture.Browser.Commands.Where(c => c.StartsWith("setSound", StringComparison.Ordinal)));
+        Assert.Contains("M switches the sound", html);
+
+        // The theme.
+        await fixture.ReportAsync(Open with { SoundTheme = "Deep" });
+        await fixture.Page.ClickLabelledAsync("Sound theme");
+        Assert.Matches("aria-checked=\"true\"[^>]*>\\s*<i[^>]*></i>Deep\\s*</button>", await fixture.Page.HtmlAsync());
+        await fixture.Page.ClickAsync("Glass");
+        Assert.Equal("setSoundTheme(\"Glass\")", fixture.Browser.Commands.Last(c => c.StartsWith("setSound", StringComparison.Ordinal)));
+
+        // A press or the focus somewhere else closes the menu, and chooses nothing.
+        var commands = fixture.Browser.Commands.Count;
+        await fixture.Page.ClickLabelledAsync("Sound theme");
+        Assert.Contains("role=\"menu\"", await fixture.Page.HtmlAsync());
+        await fixture.OnPageAsync(() => { fixture.Components.Created.OfType<BranchActivitySound>().Single().CloseMenuFromOutside(); return Task.CompletedTask; });
+        Assert.DoesNotContain("role=\"menu\"", await fixture.Page.HtmlAsync());
+        Assert.DoesNotContain(fixture.Browser.Commands.Skip(commands), c => c.StartsWith("setSound", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -397,7 +429,7 @@ public sealed class BranchActivityViewTests
         { "failed", new() { Phase = BranchActivityPhase.Failed, Error = "The database is busy." }, ["The history could not be loaded.", "The database is busy.", "Try again"] },
         { "empty", new() { Phase = BranchActivityPhase.Empty }, ["No repositories"] },
         { "gone", new() { Phase = BranchActivityPhase.Gone }, ["This Feature is not here any more"] },
-        { "waiting", new() { Phase = BranchActivityPhase.Waiting, WaitingFor = Enumerable.Range(1, 10).Select(i => new BranchActivityName(i, "repository-" + i)).ToList() }, ["Reading the history of 10 repositories", "repository-8", "and 2 more", "Refresh", "Show the map now"] },
+        { "waiting", new() { Phase = BranchActivityPhase.Waiting, WaitingFor = Enumerable.Range(1, 10).Select(i => new BranchActivityName(i, "repository-" + i)).ToList() }, ["Reading the history of 10 repositories", "repository-8", "and 2 more"] },
         { "no renderer", Open with { RendererError = "No renderer is loaded." }, ["The map cannot be drawn.", "No renderer is loaded.", "Try again", "Show the outline"] },
         { "newer data failed", Open with { LoadError = "GrayMoon did not answer." }, ["Newer commits could not be loaded.", "Try again"] },
         { "rewritten", Open with { Notice = "rewritten" }, ["no longer on the branch", "Close"] },
@@ -418,6 +450,18 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("Worker", html, StringComparison.Ordinal);
     }
 
+    /// <summary>What is read is read already, and the map opens by itself.</summary>
+    [Fact]
+    public async Task While_the_histories_are_read_there_is_nothing_to_press()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        var html = await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting, WaitingFor = [new(1, "api")] });
+        var state = html[html.IndexOf("branch-activity__state-title", StringComparison.Ordinal)..html.IndexOf("branch-activity-timeline", StringComparison.Ordinal)];
+        Assert.Contains("Reading the history of 1 repository", state, StringComparison.Ordinal);
+        Assert.DoesNotContain("<button", state, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task The_buttons_reach_the_map()
     {
@@ -426,12 +470,42 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsFollowing = true });
         fixture.Browser.Forget();
 
-        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "Show all dependencies", "Reset the layout", "Play", "Stop", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
+        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Stop", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
             await fixture.Page.ClickLabelledAsync(label);
         await fixture.Page.SelectAsync(a => a.GetValueOrDefault("aria-label") as string == "Speed", "4");
 
-        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setAllDependencies(true)", "resetLayout()", "play()", "pause()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
+        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "pause()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
             fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
+    }
+
+    /// <summary>What the map shows is chosen on the map. Its title says what is on and what a press does.</summary>
+    [Fact]
+    public async Task One_commit_or_the_branch_is_a_switch_beside_the_one_that_follows()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        static string ToolsOf(string html) => Regex.Match(html, "<div class=\"branch-activity__tools\"[\\s\\S]*?</div>").Value;
+        static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
+
+        var off = await fixture.ReportAsync(Open);
+        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Details and outline"],
+            Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
+        Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
+        Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);
+        Assert.Contains("title=\"The branch up to the shown commit is shown. Press to let only the files of that commit stand out.\"", Button(off), StringComparison.Ordinal);
+
+        var on = await fixture.ReportAsync(Open with { ShowsCommit = true });
+        Assert.Contains("aria-pressed=\"true\"", Button(on), StringComparison.Ordinal);
+        Assert.Contains(" active", Button(on), StringComparison.Ordinal);
+        Assert.Contains("title=\"Only the files of the shown commit stand out. Press to show the branch up to it.\"", Button(on), StringComparison.Ordinal);
+
+        var live = await fixture.ReportAsync(Open with { ShowsCommit = true, Playback = Open.Playback with { State = BranchActivityPlaybackState.Live } });
+        Assert.Contains("title=\"Live shows what is being changed. When Live ends, only the files of the shown commit stand out. Press to show the branch up to it then.\"", Button(live), StringComparison.Ordinal);
+        Assert.Contains("title=\"Live shows what is being changed. When Live ends, the branch up to the shown commit is shown. Press for only the files of that commit then.\"", Button(await fixture.ReportAsync(Open with { Playback = Open.Playback with { State = BranchActivityPlaybackState.Live } })), StringComparison.Ordinal);
+        // Live ends, and the title is about the map again.
+        Assert.Equal(Button(off), Button(await fixture.ReportAsync(Open)));
+        Assert.Equal(Button(on), Button(await fixture.ReportAsync(Open with { ShowsCommit = true })));
+        Assert.DoesNotContain("branch-activity-switch", live[live.IndexOf("<div class=\"branch-activity-timeline\"", StringComparison.Ordinal)..], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -488,16 +562,16 @@ public sealed class BranchActivityViewTests
         await using var _f = fixture;
         fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
         await fixture.UntilAsync(() => fixture.Browser.Count("load") == 1);
-        await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting, WaitingFor = [new(1, "api")] });
+        await fixture.ReportAsync(Open);
 
         fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await fixture.ClickAsync("Refresh");
+        await fixture.OnPageAsync(() => fixture.View.RefreshAsync());
         await fixture.Rig.SettleAsync();
         Assert.Equal(1, fixture.Notice.Attention); // the Worker card says it, and nothing else does
         Assert.Empty(fixture.Rig.WorkspaceCheckout.Requests);
 
         fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
-        await fixture.ClickAsync("Refresh");
+        await fixture.OnPageAsync(() => fixture.View.RefreshAsync());
         await fixture.UntilAsync(() => fixture.Rig.WorkspaceCheckout.Requests.Count == 1);
     }
 

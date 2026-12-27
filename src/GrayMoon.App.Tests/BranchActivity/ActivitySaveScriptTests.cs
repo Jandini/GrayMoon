@@ -1,10 +1,10 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
-/// <summary>A listed file that is saved again: a soft pulse at its dot, and the camera that follows goes to what was saved in the last seconds.</summary>
+/// <summary>A listed file that is saved again: a ring around its dot, and the camera that follows goes to what was saved in the last seconds.</summary>
 public sealed class ActivitySaveScriptTests
 {
     [Fact]
-    public void A_change_is_a_new_entry_another_kind_another_staging_or_a_newer_stamp()
+    public void A_change_is_a_new_entry_another_kind_or_a_newer_stamp_and_not_the_staging()
     {
         var scripts = new HostScripts().Run("""
             var State = window.grayMoonActivity.state;
@@ -15,13 +15,19 @@ public sealed class ActivitySaveScriptTests
         Assert.Equal("", scripts.Text("changed(undefined, null)"));
         Assert.Equal("b", scripts.Text("changed([['a', 'M']], [['a', 'M'], ['b', 'A']])"));
         Assert.Equal("a", scripts.Text("changed([['a', 'M'], ['b', 'M']], [['a', 'D'], ['b', 'M']])"));
-        Assert.Equal("a", scripts.Text("changed([['a', 'M']], [['a', 'M', true]])"));
+        Assert.Equal("", scripts.Text("changed([['a', 'M']], [['a', 'M', true]])"));
         Assert.Equal("a", scripts.Text("changed([['a', 'M']], [['a', 'M', false, true]])"));
         Assert.Equal("a", scripts.Text("changed([['a', 'M', false, false, '1-5']], [['a', 'M', false, false, '2-5']])"));
         // Known only on one side, the same, or gone.
         Assert.Equal("", scripts.Text("changed([['a', 'M', false, false, '1-5']], [['a', 'M']])"));
         Assert.Equal("", scripts.Text("changed([['a', 'M']], [['a', 'M', false, false, '1-5']])"));
         Assert.Equal("", scripts.Text("changed([['a', 'M', false, false, '1-5'], ['b', 'M']], [['a', 'M', false, false, '1-5']])"));
+
+        // Gone from the list: thrown away at the same commit, committed at another one. The old path of a rename is in the new entry.
+        scripts.Run("function gone(a, b, head) { var before = Object.assign(entry(a), { headSha: 'h' }), after = Object.assign(entry(b), { headSha: head }); (b[0] || {}).from && (after.files.get(b[0][0]).oldPath = b[0].from); return State.goneFiles(before, after).map(function (f) { return f.path + f.isCommitted; }).join(); }");
+        Assert.Equal("btrue", scripts.Text("gone([['a', 'M'], ['b', 'M']], [['a', 'M']], 'i')"));
+        Assert.Equal("bfalse", scripts.Text("gone([['a', 'M'], ['b', 'M']], [['a', 'M']], 'h')"));
+        Assert.Equal("", scripts.Text("gone([['a', 'D']], [Object.assign(['b', 'R'], { from: 'a' })], 'h')"));
     }
 
     private const string Map = """
@@ -33,30 +39,38 @@ public sealed class ActivitySaveScriptTests
         """;
 
     [Theory]
-    [InlineData(3, "file")]
-    [InlineData(0.02, "repository")]
-    public void The_pulse_is_soft_and_at_the_dot_that_is_drawn(double zoom, string where)
+    [InlineData(9)]
+    [InlineData(3)]
+    [InlineData(0.4)]
+    [InlineData(0.02)]
+    public void The_ring_goes_out_from_the_middle_of_the_dot_that_is_drawn(double zoom)
     {
         var scripts = new ActivityScripts().Run(Map).With("zoom", System.Text.Json.JsonSerializer.Serialize(zoom)).Run("""
             var view = viewAt(zoom); S.update(scene, view, 0); S.touch(scene, [file], 1000);
-            var e = scene.list.edits, node = zoom > 1 ? file : 0, i = 0; while (i < e.count && e.node[i] !== node) i++;
-            var r = e.r[i] * view.k, dot = S.dotOf(r), x = e.x[i] + dot.away / view.k, y = e.y[i] - dot.away / view.k, seen = [], times = 0;
-            for (var t = 0; t < 1000; t += 20) { S.update(scene, view, 1000 + t); if (p.count) { times = t; seen.push([p.count, Math.hypot(p.x[0] - x, p.y[0] - y) * view.k, p.r[0] * view.k - dot.r, p.width[0], p.alpha[0], S.PULSE_STYLES[p.style[0]]]); } }
+            // The mark is the nearest one with a dot: that of the file, or of a part of its folder, of the folder, of the repository.
+            var e = scene.list.edits, seen = [], times = 0, best = 0, at = scene.spots.get(file) || scene.sums.get(-1) || scene.sums.get(layout.bubbleOf[file]);
+            for (var i = 1; i < e.count; i++) if (Math.hypot(e.x[i] - at.x, e.y[i] - at.y) < Math.hypot(e.x[best] - at.x, e.y[best] - at.y)) best = i;
+            var r = Math.max(3, e.r[best] * view.k);
+            for (var t = 0; t < 1200; t += 20) { S.update(scene, view, 1000 + t); if (p.count) { times = t; seen.push([p.count, Math.hypot(p.x[0] - e.x[best], p.y[0] - e.y[best]) * view.k, p.r[0] * view.k - r, p.width[0], p.alpha[0], S.PULSE_STYLES[p.style[0]]]); } }
+            var end = seen[seen.length - 1];
             """);
-        Assert.True(scripts.Is("i < e.count"), where);
-        Assert.True(scripts.Is("seen.every(function (s) { return s[0] === 1 && s[1] < 0.01 && s[2] >= 0 && s[2] <= 9 && s[3] <= 2 && s[4] <= 0.7 && s[5] === 'saved'; })"), scripts.Text("JSON.stringify(seen.slice(0, 3))"));
-        Assert.InRange(scripts.Number("times"), 500, 700);
+        Assert.True(scripts.Is("seen.every(function (s, i) { return s[0] === 1 && s[1] < 0.01 && s[2] >= -0.001 && (!i || s[2] > seen[i - 1][2]) && s[3] <= 3 && s[3] >= 1 && s[4] <= 0.91 && s[5] === 'saved'; })"), scripts.Text("JSON.stringify(seen.slice(0, 3))"));
+        // Clearly beyond the dot, and it begins strong.
+        Assert.True(scripts.Is("end[2] > 21 && end[2] >= Math.min(56, r * 0.35) - 1 && seen[0][3] === 3 && Math.abs(seen[0][4] - 0.9) < 0.01"), scripts.Text("JSON.stringify([r, end, seen[0]])"));
+        Assert.InRange(scripts.Number("times"), 860, 900);
         Assert.False(scripts.Is("S.isAnimating(scene, 2000)"));
     }
 
     [Fact]
-    public void One_file_pulses_at_most_once_in_two_seconds()
+    public void One_file_rings_at_most_once_in_two_seconds_and_again_as_long_as_it_is_saved()
     {
         var scripts = new ActivityScripts().Run(Map).Run("""
             var view = viewAt(3), begins = [], was = 0; S.update(scene, view, 0);
             for (var t = 1000; t < 6000; t += 100) { S.touch(scene, [file], t); S.update(scene, view, t); if (p.count > was) begins.push(t); was = p.count; }
             """);
         Assert.Equal([1000, 3000, 5000], scripts.Get<int[]>("begins"));
+        // The one that was saved while the last ring ran has its own afterwards, and then it is over.
+        Assert.True(scripts.Is("scene.live.length === 2 && scene.live[1].start === 7000 || scene.live.length === 1 && scene.live[0].start === 7000"), scripts.Text("JSON.stringify(scene.live)"));
     }
 
     [Fact]
@@ -113,7 +127,7 @@ public sealed class ActivitySaveScriptTests
         var host = Host(isFollowing).Run("var before = drawing.at, seen = 0; save(1, ['M src/api.cs']);");
         for (var i = 0; i < 250; i++) host.Go(16).Run("if (drawing.list.pulses.count) seen++;");
         Assert.Equal([1], host.Get<int[]>("touched"));
-        Assert.InRange(host.Number("seen"), 25, 45);
+        Assert.InRange(host.Number("seen"), 45, 62);
         Assert.Equal(isFollowing, host.Is("before.k !== drawing.at.k"));
         if (isFollowing) Assert.True(host.Is("holds([[1, 'src/api.cs']]) && drawing.at.k > 1.5 * before.k"));
         Assert.Equal(0, host.Number("world.frames.size"));
@@ -172,33 +186,31 @@ public sealed class ActivitySaveScriptTests
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
-    /// <summary>What is saved during the walk from file to file waits, however many presses follow. Go live shows the newest commit first, and then that.</summary>
+    /// <summary>What is saved during the walk from file to file waits, however many presses follow. Go live shows all that is not committed.</summary>
     [Theory]
     [InlineData("host.stepFile(1);", "host.goLive();", true)]
     [InlineData("host.stepFile(1); host.stepFile(1); host.stepFile(-1);", "host.goLive();", true)]
     [InlineData("host.stepFile(1);", "host.clearSelection();", false)]
-    public void A_save_during_the_walk_waits_for_its_end(string presses, string end, bool isCommitFirst)
+    public void A_save_during_the_walk_waits_for_its_end(string presses, string end, bool isAll)
     {
         var host = Host().Run("host.stepFile(1);").Go(5000).Run("save(1, ['M src/api.cs']);").Go(1000);
         foreach (var press in presses.Split(' ')) host.Run(press).Go(1500);
         host.Run("var one = goalNow(); function zoom() { return C.snapshot(camera).view.k; }").Run(end).Go(1500);
-        Assert.True(host.Is(isCommitFirst ? "holds([[3, 'src/lib.cs']]) && !holds([[1, 'src/api.cs']])" : "holds([[1, 'src/api.cs']]) && zoom() > 2"), host.Text("JSON.stringify([one, goalNow()])"));
-        host.Go(5000);
-        Assert.True(host.Is("holds([[1, 'src/api.cs']]) && !holds([[3, 'src/lib.cs']]) && zoom() > 2"), host.Text("goalNow()"));
+        Assert.True(host.Is(isAll ? "holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])" : "holds([[1, 'src/api.cs']]) && zoom() > 2"), host.Text("JSON.stringify([one, goalNow()])"));
+        host.Run("one = goalNow();").Go(5000);
+        Assert.True(host.Is("goalNow() === one"), host.Text("goalNow()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
-    /// <summary>The walk went back to earlier commits: Go live plays what is after them, and then the camera goes to the save.</summary>
+    /// <summary>The walk went back to earlier commits: Go live plays what is after them, and then the camera goes to what is not committed.</summary>
     [Fact]
     public void A_save_during_a_walk_through_earlier_commits_waits_for_those_after_them()
     {
         var host = Host().Run("host.stepFile(1);").Go(3000).Run("save(1, ['M src/api.cs']);").Go(1000);
         for (var i = 0; i < 4; i++) host.Run("host.stepFile(-1);").Go(800);
         Assert.False(host.Is("last().playback.atEnd"));
-        host.Run("host.goLive();").Go(1000);
-        Assert.False(host.Is("holds([[1, 'src/api.cs']]) && C.snapshot(camera).view.k > 2"), host.Text("goalNow()"));
-        host.Go(10_000);
-        Assert.True(host.Is("last().playback.atEnd && holds([[1, 'src/api.cs']]) && C.snapshot(camera).view.k > 2"), host.Text("JSON.stringify([goalNow(), last().playback])"));
+        host.Run("host.goLive();").Go(11_000);
+        Assert.True(host.Is("last().playback.atEnd && holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("JSON.stringify([goalNow(), last().playback])"));
     }
 
     /// <summary>The walk can end without Go live: the camera goes to what was saved then too, as the outline does.</summary>
@@ -288,20 +300,21 @@ public sealed class ActivitySaveScriptTests
         Assert.True(host.Is("goalNow() !== one && holds([[3, 'src/lib.cs']])"));
     }
 
+    /// <summary>In Live following is about all that is not committed, and not about the last save.</summary>
     [Fact]
-    public void Follow_off_and_on_at_once_drops_too()
+    public void Follow_off_and_on_at_once_goes_to_all_of_them()
     {
         var host = Host().Run("save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(500).Run("host.setFollowing(false); host.setFollowing(true);").Go(8000);
-        Assert.True(host.Is("holds([[3, 'src/lib.cs']]) && !holds([[1, 'src/api.cs']])"), host.Text("goalNow()"));
+        Assert.True(host.Is("holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("goalNow()"));
     }
 
-    /// <summary>Follow off drops what waits. Switched on again, both go to the newest commit, and to what is saved after that.</summary>
+    /// <summary>Follow off drops what waits. Switched on again, the camera goes to all that is not committed, the outline to the newest commit, and both to what is saved after that.</summary>
     [Fact]
     public void Follow_off_drops_the_save_that_waits()
     {
         var host = Host().Run("gmList('files', 30); host.outlineShown(); save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(500);
         host.Run("host.setFollowing(false);").Go(500).Run("host.setFollowing(true);").Go(8000);
-        Assert.True(host.Is("holds([[3, 'src/lib.cs']]) && !holds([[1, 'src/api.cs']])"), host.Text("JSON.stringify([goalNow(), [1, 2, 3].map(function (i) { return holds([[i, 'src/' + ['api', 'web', 'lib'][i - 1] + '.cs']]); })])"));
+        Assert.True(host.Is("holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("JSON.stringify([goalNow(), [1, 2, 3].map(function (i) { return holds([[i, 'src/' + ['api', 'web', 'lib'][i - 1] + '.cs']]); })])"));
         Assert.Contains("lib", host.Text("gmGoal()"));
         host.Run("save(1, ['M src/api.cs']);").Go(6000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']])"));
@@ -314,7 +327,7 @@ public sealed class ActivitySaveScriptTests
     {
         var host = Host().Run("save(1, ['M src/api.cs']);").Go(1000).Run("save(2, ['M src/web.cs']);").Go(1000).Run("host.stepFile(1);").Go(5000);
         host.Run("host.goLive();").Go(6000);
-        Assert.False(host.Is("holds([[2, 'src/web.cs']]) && drawing.at.k > 1.2"), host.Text("goalNow()"));
+        Assert.True(host.Is("holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("goalNow()"));
     }
 
     // Work begins in a clean repository.
@@ -329,7 +342,7 @@ public sealed class ActivitySaveScriptTests
     public void The_first_save_in_a_clean_repository_is_followed(string first, string then, string saved, string name)
     {
         var host = Host(first: first).Run("host.pause(); host.goLive(); gmList('files', 30); host.outlineShown();").Go(6000).Run(then).Go(6000);
-        host.Run($"var one = goalNow(); save(1, ['{saved}']);").Go(6000);
+        host.Run($"var one = goalNow(); touched = []; save(1, ['{saved}']);").Go(6000);
         Assert.Equal([1], host.Get<int[]>("touched"));
         Assert.True(host.Is($"goalNow() !== one && holds([[1, '{saved[2..]}']])"));
         Assert.Equal(name, host.Text("gmGoal()"));

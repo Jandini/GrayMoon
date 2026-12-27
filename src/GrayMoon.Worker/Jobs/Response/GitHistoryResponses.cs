@@ -94,9 +94,6 @@ public sealed class QueryCodeSymbolsResponse : ICommandOutcome
     [JsonPropertyName("outcome")]
     public CodeSymbolOutcome Outcome { get; set; }
 
-    [JsonPropertyName("freshness")]
-    public CodeSymbolFreshness Freshness { get; set; } = CodeSymbolFreshness.NotVerified;
-
     [JsonPropertyName("symbols")]
     public List<CodeSymbol> Symbols { get; set; } = [];
 

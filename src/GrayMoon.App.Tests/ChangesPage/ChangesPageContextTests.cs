@@ -216,6 +216,58 @@ public sealed class ChangesPageContextTests
         }
     }
 
+    /// <summary>The preview is empty until the document is drawn. "No change" in that time would take the person past it.</summary>
+    [Fact]
+    public async Task Next_change_does_not_pass_a_document_that_is_not_drawn_yet()
+    {
+        await using var page = await ChangesPageFixture.CreateAsync();
+        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
+        {
+            Success = true,
+            Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "old", ModifiedContent = "text of " + args[4] },
+        });
+        await page.ScanAsync(files: [ChangesPageFixture.Changed("one.md"), ChangesPageFixture.Changed("two.md")]);
+        await page.OpenListAsync();
+        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
+        var slow = page.Hold();
+        page.Browser.Wait = name => name == "setDiff" ? slow.Task : Task.CompletedTask;
+        var click = page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "one.md"), false, false)));
+        await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the text is there, and the preview comes after it");
+
+        var step = page.CallAsync("GoToNextChangeAsync");
+        await page.Renderer.HtmlAsync();
+        var open = page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath;
+        slow.SetResult();
+        await click;
+        await step;
+        Assert.Equal("one.md", open);
+
+        await page.CallAsync("GoToNextChangeAsync");
+        Assert.Equal("two.md", page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath);
+    }
+
+    /// <summary>A viewer that cannot show the file holds nobody in it.</summary>
+    [Fact]
+    public async Task Next_change_goes_on_from_a_document_that_the_viewer_could_not_show()
+    {
+        await using var page = await ChangesPageFixture.CreateAsync();
+        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
+        {
+            Success = true,
+            Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "old", ModifiedContent = "text of " + args[4] },
+        });
+        await page.ScanAsync(files: [ChangesPageFixture.Changed("one.md"), ChangesPageFixture.Changed("two.md")]);
+        await page.OpenListAsync();
+        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
+        page.Browser.Failures["setDiff"] = new Microsoft.JSInterop.JSException("no");
+        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "one.md"), false, false)));
+        Assert.Equal("Failed to load diff.", page.Field<string?>("_diffError"));
+
+        await page.CallAsync("GoToNextChangeAsync");
+
+        Assert.Equal("two.md", page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath);
+    }
+
     /// <summary>The files of a context that is slow to read never show up under the name of the next one, and nothing starts from them.</summary>
     [Fact]
     public async Task A_context_that_is_chosen_while_another_one_is_read_gets_its_own_files()

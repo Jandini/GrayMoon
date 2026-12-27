@@ -68,6 +68,16 @@ public sealed record GitChangesTreeRow
     /// <summary>Large-mode: children for this folder/repo are being fetched from Layer B.</summary>
     public bool IsLoadingChildren { get; init; }
 
+    /// <summary>What a Repository row of the review says at its right end when it has no files to show: that they are being read, or why there are none.</summary>
+    public string? StateText { get; init; }
+    public string? StateTitle { get; init; }
+
+    /// <summary>The files of the repository could not be read, and the row offers to read them again.</summary>
+    public bool CanRetry { get; init; }
+
+    /// <summary>Read only: the files are read again because the person asked for it.</summary>
+    public bool IsRetrying { get; init; }
+
     /// <summary>Repo-relative folder prefix ("" = repository root) a <see cref="GitChangesTreeRowKind.More"/> row pages.</summary>
     public string? PathPrefix { get; init; }
 }
@@ -521,7 +531,8 @@ public static class GitChangesTreeBuilder
 
         return new GitChangesTreeRow
         {
-            Key = $"{parentKey}/{entry.Path}",
+            // No folder has an empty name, so this is never the key of one: a commit can put a folder in the place of a file.
+            Key = $"{parentKey}//{entry.Path}",
             Kind = GitChangesTreeRowKind.File,
             Depth = depth,
             Label = fileName,

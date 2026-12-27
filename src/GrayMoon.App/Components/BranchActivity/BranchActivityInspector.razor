@@ -132,10 +132,6 @@
                 {
                     <p class="branch-activity-panel__quiet" role="status">@_openProblem</p>
                 }
-                @if (selection.Kind == BranchActivityNodeKind.File)
-                {
-                    <BranchActivitySymbols ContextId="ContextId" RepositoryName="@selection.RepositoryName" Path="@selection.Path" Sha="@selection.Sha" IsLive="Report.IsAtNow" IsMoving="Report.Playback.IsPlaying && !Report.IsAtNow" />
-                }
                 <BranchActivityDetails Summary="Commits up to this moment" IsOpen="true">
                     <BranchActivityRows TRow="BranchActivityCommit" Subject="@(selection.RepositoryId + "/" + selection.Path)" Version="@Report.OutlineVersion" Label="Commits that changed it, the newest first" EmptyText="No commit changed it up to this moment."
                                         Load="(offset, count) => Script.HistoryAsync(selection.RepositoryId, selection.Path, offset, count)">
@@ -190,7 +186,7 @@
             }
             @for (var net = 4; net < BranchActivityText.Nets.Count; net++)
             {
-                <li><BranchActivityLetter Net="net" HasWord="true" /> @BranchActivityText.Nets[net]@(net == 5 ? ", \u00D7 on the map" : "")</li>
+                <li><BranchActivityLetter Net="net" HasWord="true" /> @BranchActivityText.Nets[net]</li>
             }
             @if (Report.IsAtNow)
             {

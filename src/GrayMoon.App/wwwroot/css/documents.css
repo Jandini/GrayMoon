@@ -8,27 +8,6 @@
     height: calc(100vh - var(--topbar-height) - 120px);
 }
 
-/* The document has the whole page: the header is gone and the body takes its place. The page (a column already)
-   becomes as high as the space below the top bar, so the body needs no fixed number for the height of what is hidden. */
-.documents-page--expanded {
-    box-sizing: border-box;
-    /* 2rem: the padding above the page, and the same space below it. */
-    height: calc(100vh - var(--topbar-height) - 2rem);
-    overflow: hidden;
-}
-
-.documents-page--expanded .grid-page-header {
-    display: none;
-}
-
-.documents-page--expanded .grid-page-body {
-    flex: 1 1 0;
-    height: auto;
-    /* app.css caps every grid page body at the height it has below a header. */
-    max-height: none;
-    min-height: 0;
-}
-
 /* Status filter: one toggle per status letter the documents carry, inside the search box at its right end.
    The toggles fill the height of the box, and the gap to its edge is the same above, below and on both sides. */
 .documents-status-filter {

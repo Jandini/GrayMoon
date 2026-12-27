@@ -37,7 +37,7 @@ public sealed class ChangesPageMemoryTests
         await page.ScanAsync(files: [Changed(FileName), Changed("src/b.cs"), Changed("docs/c.md")]);
         page.Reviews.Answers["GetChangeTreeAsync"] = args => new FakeHistory()
             .Changed(FakeHistory.ApiRange, FakeHistory.Change("src/x.cs"), FakeHistory.Change("docs/y.cs"))
-            .GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (CancellationToken)args[2]!);
+            .GetChangeTreeAsync((HistoricalMoment)args[0]!, (HistoricalComparison)args[1]!, (IReadOnlyList<int>?)args[2], (CancellationToken)args[3]!);
         page.Reviews.Answers["GetFileDiffAsync"] = _ => Task.FromResult(new HistoricalAnswer<GitRevisionFileDiff>(HistoricalOutcome.Failed, Error: "not here"));
         var memory = page.KeepInBrowser();
         if (isList)
@@ -107,8 +107,13 @@ public sealed class ChangesPageMemoryTests
         await using var ending = page;
         await page.ReviewAsync();
         await page.WhenAsync(h => ShowsReview(h) && h.Contains("2 files"));
+        page.Browser.Forget();
         await page.OnPageAsync(() => page.Review.ComparisonChanged.InvokeAsync(HistoricalComparison.BranchToHere));
         await page.WhenAsync(h => ShowsReview(h) && h.Contains("2 files"));
+        // It is about this review: the map hears nothing of it.
+        Assert.Equal(HistoricalComparison.BranchToHere, page.Review.Comparison);
+        lock (page.Browser.Calls)
+            Assert.DoesNotContain(page.Browser.Calls, c => c.Name.StartsWith("grayMoonActivity.", StringComparison.Ordinal));
         await page.OnPageAsync(() => page.Tree.OnToggleExpand.InvokeAsync(page.Tree.Rows.Single(r => r.Label == "docs")));
         await page.TypeInSearchAsync("cs");
         Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == "docs/y.cs");
@@ -660,9 +665,9 @@ public sealed class ChangesPageMemoryTests
         Assert.Matches("aria-pressed=\"true\"[^>]*>Details<", await page.Renderer.HtmlAsync());
     }
 
-    private static Task ReportAsync(ChangesPageFixture page, BranchActivityPanelTabs panel) => page.OnPageAsync(() => page.Map.OnReport(
+    private static Task ReportAsync(ChangesPageFixture page, BranchActivityPanelTabs panel, BranchActivityPhase phase = BranchActivityPhase.Open) => page.OnPageAsync(() => page.Map.OnReport(
         (int)typeof(BranchActivityView).GetField("_mapNumber", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page.Map)!,
-        new BranchActivityReport { Phase = BranchActivityPhase.Open, RepositoryCount = 1, Panel = panel }));
+        new BranchActivityReport { Phase = phase, RepositoryCount = 1, Panel = panel }));
 
     // ---- Back by the keyboard
 
@@ -687,6 +692,76 @@ public sealed class ChangesPageMemoryTests
         page.Browser.Forget();
         await page.OnPageAsync(() => page.Page.BackFromEscapeAsync());
         Assert.Equal(0, page.Browser.Count("grayMoonActivity.host.remember"));
+    }
+
+    // ---- the whole page for the map
+
+    private const string Expanded = "git-changes-page grid-page--expanded";
+
+    /// <summary>As the Documents page: the same icon and words, Escape gives the header back, and after another view it is so again.</summary>
+    [Fact]
+    public async Task The_map_can_have_the_whole_page_until_Escape()
+    {
+        var (page, _) = await OpenAsync();
+        await using var ending = page;
+        await ReportAsync(page, new(false, false));
+        var html = await page.WhenAsync(h => h.Contains("Give the map the whole page"));
+        Assert.DoesNotContain(Expanded, html);
+        // The two have not the same icon.
+        Assert.Matches("title=\"Give the map the whole page\"[^>]*aria-pressed=\"false\"[^>]*><i class=\"bi bi-arrows-fullscreen\"", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "bi-arrows-fullscreen"));
+
+        await page.Renderer.ClickLabelledAsync("Give the map the whole page");
+        html = await page.WhenAsync(h => h.Contains(Expanded));
+        Assert.Matches("title=\"Show the page header \\(Esc\\)\"[^>]*aria-label=\"Show the page header\"[^>]*aria-pressed=\"true\"[^>]*><i class=\"bi bi-fullscreen-exit\"", html);
+        await page.UntilAsync(() => page.Browser.Count("graymoonGitChangesBindReviewEscape") == 1, "Escape is heard");
+
+        // The review has its header, and Escape there goes back to the map as it was.
+        await page.ReviewAsync();
+        Assert.DoesNotContain(Expanded, await page.WhenAsync(ShowsReview));
+        await page.OnPageAsync(() => page.Page.BackFromEscapeAsync());
+        await page.WhenAsync(h => ShowsActivity(h) && h.Contains(Expanded));
+
+        // A search that nobody can see in the header goes first.
+        await page.TypeInSearchAsync("api");
+        await page.OnPageAsync(() => page.Page.BackFromEscapeAsync());
+        Assert.Contains(Expanded, await page.Renderer.HtmlAsync());
+        Assert.Equal("", page.Map.SearchText);
+        page.Browser.Forget();
+        await page.OnPageAsync(() => page.Page.BackFromEscapeAsync());
+        Assert.DoesNotContain(Expanded, await page.Renderer.HtmlAsync());
+        await page.UntilAsync(() => page.Browser.Count("graymoonGitChangesUnbindDiffReviewEscape") == 1, "Escape is not heard any more");
+    }
+
+    [Fact]
+    public async Task The_key_of_the_search_brings_the_header_back()
+    {
+        var (page, _) = await OpenAsync();
+        await using var ending = page;
+        await ReportAsync(page, new(false, false));
+        await page.Renderer.ClickLabelledAsync("Give the map the whole page");
+        await page.WhenAsync(h => h.Contains(Expanded));
+
+        await page.OnPageAsync(() => page.Map.OnSearchRequested.InvokeAsync());
+
+        Assert.DoesNotContain(Expanded, await page.Renderer.HtmlAsync());
+        Assert.Contains(page.Browser.Commands, c => c.StartsWith("focusElement", StringComparison.Ordinal));
+    }
+
+    /// <summary>A map that is not there has no tools, and the way out stays.</summary>
+    [Fact]
+    public async Task The_header_can_come_back_while_the_map_is_read_again()
+    {
+        var (page, _) = await OpenAsync();
+        await using var ending = page;
+        await ReportAsync(page, new(false, false));
+        await page.Renderer.ClickLabelledAsync("Give the map the whole page");
+        await ReportAsync(page, new(false, false), BranchActivityPhase.Failed);
+        Assert.DoesNotContain("Zoom in", await page.WhenAsync(h => h.Contains(Expanded)));
+
+        await page.Renderer.ClickLabelledAsync("Show the page header");
+
+        Assert.DoesNotContain(Expanded, await page.Renderer.HtmlAsync());
     }
 
     /// <summary>With the tree hidden the button is not there: Escape shows the tree, as in the working changes, and then goes back.</summary>

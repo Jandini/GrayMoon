@@ -45,7 +45,6 @@ public sealed partial class WorkspaceGitChanges
     private BranchActivityStatus? _latestActivityStatus; // of whatever context the bridge spoke last
     private BranchActivityView? _activityView;
     private bool _areHistoriesShown;
-    private bool _historyCheckFailed;
 
     /// <summary>Nothing is known about the context but its working files. The place of the map stays empty below the message; the list is one click away.</summary>
     private bool _hasActivityFailed;
@@ -75,6 +74,8 @@ public sealed partial class WorkspaceGitChanges
 
     private bool _wasWorkingShown;
     private bool _wasReviewShown;
+    private bool _wasMapExpanded;
+    private bool _isMapExpanded;
     private bool _hasViewChanged;
 
     /// <summary>
@@ -89,6 +90,9 @@ public sealed partial class WorkspaceGitChanges
     private bool IsMapKept => IsViewKnown && _mode.View != ChangesPageView.Working;
 
     private bool IsActivityShown => IsViewKnown && _mode.View == ChangesPageView.Activity;
+
+    /// <summary>The map has the whole page, as a document can have on the Documents page. As there, it is so again after another view or context.</summary>
+    private bool IsMapExpanded => _isMapExpanded && IsActivityShown && !_hasActivityFailed;
 
     /// <summary>"No changes", or the scan that looks for some. It has its own progress and Abort.</summary>
     private bool IsEmptyBodyShown => IsWorkingShown && _view != null && ChangedRepositoryCount == 0;
@@ -150,6 +154,12 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task FocusSearchAsync()
     {
+        if (IsMapExpanded)
+        {
+            _isMapExpanded = false; // the box is in the header
+            StateHasChanged();
+        }
+
         if (!await FocusAsync(FilterInputId))
             ToastService.ShowWarning("The search box could not be reached. Click it to search.");
     }
@@ -193,7 +203,7 @@ public sealed partial class WorkspaceGitChanges
         _openedContext = null;
         _isBridgeOpen = _isIntentKnown = false;
         _activityStatus = null;
-        _historyCheckFailed = _hasActivityFailed = false;
+        _hasActivityFailed = false;
         TakeRememberedSearches();
         _activityMatches = null;
         _activityFileSteps = default;
@@ -380,11 +390,12 @@ public sealed partial class WorkspaceGitChanges
         }
 
         var isOtherBody = _wasWorkingShown != IsWorkingShown;
-        if (!isOtherBody && _wasReviewShown == _mode.IsHistorical)
+        if (!isOtherBody && _wasReviewShown == _mode.IsHistorical && _wasMapExpanded == IsMapExpanded)
             return;
 
         _wasWorkingShown = IsWorkingShown;
         _wasReviewShown = _mode.IsHistorical;
+        _wasMapExpanded = IsMapExpanded;
         await SyncDiffReviewEscListenerAsync();
         if (isOtherBody && IsWorkingShown)
             await RestoreWorkingBodyAsync();
@@ -416,10 +427,9 @@ public sealed partial class WorkspaceGitChanges
             await PushMarkdownPreviewAsync();
     }
 
+    /// <summary>Whether the last check failed is in the status of the bridge, which knows about every check: this one, Refresh and the renewal.</summary>
     private async Task CheckHistoriesAsync()
     {
-        var context = _modeContext;
-        _historyCheckFailed = false;
         try
         {
             await ActivityBridge.ShowActivityAsync();
@@ -427,10 +437,6 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "The histories could not be checked. WorkspaceId={WorkspaceId}", WorkspaceId);
-            if (_disposed || _modeContext != context)
-                return;
-            _historyCheckFailed = true;
-            StateHasChanged();
         }
     }
 
@@ -683,11 +689,11 @@ public sealed partial class WorkspaceGitChanges
 
     private void OnMomentClosedChanged(IReadOnlyCollection<string> folders) => RememberReview(r => r with { ClosedFolders = folders });
 
-    private Task ChangeComparisonAsync(HistoricalComparison comparison)
+    /// <summary>Of this review only: the map keeps its own choice.</summary>
+    private void ChangeComparison(HistoricalComparison comparison)
     {
         _comparison = comparison;
         RememberReview(r => r with { Comparison = comparison });
-        return RememberAsync(null, comparison == HistoricalComparison.BranchToHere ? BranchComparison : "commit");
     }
 
     // ---- what the tab remembers, until a reload
@@ -774,17 +780,17 @@ public sealed partial class WorkspaceGitChanges
     private Task RememberIntentAsync()
     {
         Remember(v => v with { Review = null });
-        return RememberAsync(_mode.Intent, null);
+        return RememberAsync(_mode.Intent);
     }
 
-    private async Task RememberAsync(ChangesPageIntent? intent, string? comparison)
+    private async Task RememberAsync(ChangesPageIntent intent)
     {
         if (_disposed || _modeContext is not { } context)
             return;
 
         try
         {
-            await Js.InvokeAsync<bool>("grayMoonActivity.host.remember", context.WorkspaceId, context.ContextId.Value, new { intent = intent?.ToString(), comparison });
+            await Js.InvokeAsync<bool>("grayMoonActivity.host.remember", context.WorkspaceId, context.ContextId.Value, new { intent = intent.ToString() });
         }
         catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or OperationCanceledException)
         {

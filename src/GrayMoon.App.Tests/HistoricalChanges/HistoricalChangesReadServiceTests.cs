@@ -122,6 +122,28 @@ public sealed class HistoricalChangesReadServiceTests
         static (string?, string?) Range(JsonElement args) => (args.GetProperty("fromSha").GetString(), args.GetProperty("toSha").GetString());
     }
 
+    /// <summary>With reads that hang, what is asked first is all that a person has for minutes.</summary>
+    [Fact]
+    public async Task The_repositories_are_read_in_the_order_that_the_view_asks_for_and_no_others()
+    {
+        Assert.Equal(["graymoon-api", "web"], await AskedAsync((api, web) => null));
+        Assert.Equal(["web", "graymoon-api"], await AskedAsync((api, web) => [web, api]));
+        Assert.Equal(["web"], await AskedAsync((api, web) => [web]));
+
+        static async Task<List<string?>> AskedAsync(Func<int, int, IReadOnlyList<int>?> choose)
+        {
+            var (reading, web) = await TwoRepositoriesAsync();
+            await using var _ = reading;
+            var moment = (await reading.OpenAsync(2)).Value!;
+            var repositories = choose(moment.Commit.RepositoryId, web);
+            List<int> read = [];
+            await foreach (var changes in reading.Service.GetChangeTreeAsync(moment, HistoricalComparison.BranchToHere, repositories))
+                read.Add(changes.Range.RepositoryId);
+            Assert.Equal((repositories ?? [moment.Commit.RepositoryId, web]).Order(), read.Order());
+            return [.. reading.Compared.Select(c => c.GetProperty("repositoryName").GetString())];
+        }
+    }
+
     [Fact]
     public async Task At_most_two_comparisons_run_in_the_whole_App_and_nothing_is_read_twice()
     {
@@ -329,7 +351,7 @@ public sealed class HistoricalChangesReadServiceTests
         using var stop = new CancellationTokenSource();
         var listening = Task.Run(async () =>
         {
-            await foreach (var _ in reading.Service.GetChangeTreeAsync(moment, HistoricalComparison.BranchToHere, stop.Token))
+            await foreach (var _ in reading.Service.GetChangeTreeAsync(moment, HistoricalComparison.BranchToHere, cancellationToken: stop.Token))
             {
             }
         });

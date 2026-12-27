@@ -111,6 +111,33 @@ public sealed class UncommittedReviewTests
         Assert.Equal("This file changed. Refresh", await LineAsync(rig));
     }
 
+    /// <summary>The viewer never had the file, so there is no place in it to keep, and it cannot answer for it yet.</summary>
+    [Fact]
+    public async Task Refresh_after_a_file_that_could_not_be_read_shows_it_as_a_new_one()
+    {
+        await using var rig = await OpenAsync();
+        _files.FileError = "in use";
+        await rig.ClickFileAsync("b.cs").WaitAsync(Limit);
+        _files.FileError = null;
+        _files.Save("b.cs", "two").Save("c.cs", "new");
+        await UpdateAsync(rig);
+        var held = rig.Js.HeldDiff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = rig.Renderer.ClickAsync("Refresh");
+        for (var i = 0; i < 400 && rig.Js.Diffs.Count < 2; i++)
+            await Task.Delay(25);
+        Assert.Equal([false, false], rig.Js.Named("setDiff").Select(a => (bool)a[5]!));
+
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        var open = rig.Tree.SelectedRow?.FilePath;
+        rig.Js.HeldDiff = null;
+        held.SetResult();
+        await refresh.WaitAsync(Limit);
+
+        Assert.Equal("b.cs", open);
+        await rig.DoAsync(v => v.GoToNextChangeAsync()).WaitAsync(Limit);
+        Assert.Equal("c.cs", rig.Tree.SelectedRow?.FilePath);
+    }
+
     [Fact]
     public async Task The_document_stays_until_the_newest_one_is_read_and_when_it_cannot_be()
     {

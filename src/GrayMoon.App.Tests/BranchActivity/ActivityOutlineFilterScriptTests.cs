@@ -13,26 +13,26 @@ public sealed class ActivityOutlineFilterScriptTests
             { id: 3, name: 'lib', dependsOn: [], commits: [{ sha: 'l1', at: 5000, subject: 'Library', by: 'Cyd', files: ['A x.c'] }] }], 1000)
         """).Open(9000).Run($"host.goLive(); host.goLive(); gmList('{kind}', 30);").Go(3000);
 
-    private const string Reader = "0 api, 1 readers, 1 src, 2 core, 3 reader.cs, 0 web, 1 pages, 2 reader.ts";
+    private const string Reader = "0 api, 1 readers, 1 src/core, 2 reader.cs, 0 web, 1 pages, 2 reader.ts";
 
     [Fact]
     public void The_tree_holds_what_was_found_and_the_way_to_it_and_afterwards_it_is_as_before()
     {
         var host = Host().Run("host.setFollowing(false); host.toggleOutline(1, ''); host.toggleOutline(1, 'docs');").Go();
         var before = host.Text("gmRows()");
-        Assert.DoesNotContain("core", before);
+        Assert.DoesNotContain("reader.cs", before);
 
         host.Run("host.search('reader');").Go();
         Assert.Equal(Reader, host.Text("gmRows().replaceAll('*', '')"));
-        Assert.True(host.Is("host.outline(0, 99).rows.filter(function (r) { return r.name === 'core'; })[0].isExpanded"));
+        Assert.True(host.Is("host.outline(0, 99).rows.filter(function (r) { return r.name === 'src/core'; })[0].isExpanded"));
 
         // What the person closes and opens meanwhile is about the search only.
         host.Run("host.toggleOutline(1, 'src/core');").Go();
-        Assert.Contains("2 core, 0 web", host.Text("gmRows().replaceAll('*', '')"));
+        Assert.Contains("1 src/core, 0 web", host.Text("gmRows().replaceAll('*', '')"));
         host.Run("host.toggleOutline(1, 'src/core');").Go();
         Assert.Equal(Reader, host.Text("gmRows().replaceAll('*', '')"));
-        host.Run("host.toggleOutline(1, 'src'); host.search('reader.');").Go();
-        Assert.Contains("1 src, 0 web", host.Text("gmRows().replaceAll('*', '')"));
+        host.Run("host.toggleOutline(1, 'src/core'); host.search('reader.');").Go();
+        Assert.Contains("1 src/core, 0 web", host.Text("gmRows().replaceAll('*', '')"));
 
         host.Run("host.search('');").Go();
         Assert.Equal(before, host.Text("gmRows()"));

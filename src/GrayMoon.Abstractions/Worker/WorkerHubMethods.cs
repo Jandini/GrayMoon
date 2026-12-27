@@ -107,7 +107,7 @@ public static class WorkerHubMethods
     /// <summary>App -&gt; Worker, read only: the bytes of one file as a commit has it; never the file on disk.</summary>
     public const string GetGitRevisionFile = "GetGitRevisionFile";
 
-    /// <summary>App -&gt; Worker, read only: symbols from an existing CodeGraph index; never builds one.</summary>
+    /// <summary>App -&gt; Worker, read only: finds symbols of the current code by name in an existing CodeGraph index; never builds one.</summary>
     public const string QueryCodeSymbols = "QueryCodeSymbols";
 
     /// <summary>App → Worker: list the folders directly under the workspace root (candidates for Import from disk).</summary>

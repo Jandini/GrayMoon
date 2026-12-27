@@ -327,6 +327,20 @@ public sealed class ActivityFileWalkScriptTests
         Assert.Equal("1 c4 w.ts false", host.Text("[named('OnReview').length, named('OnReview')[0].sha, named('OnReview')[0].path, named('OnReview')[0].isUncommitted].join(' ')"));
     }
 
+    /// <summary>The newer commit deleted the file, so the branch as a whole did not change it. Up to the commit of the walk it did, and that is what is opened.</summary>
+    [Theory]
+    [InlineData("host.review(null, null);")]
+    [InlineData("var p = gmScreen(2, 'w.ts'); press(p); release(p); press(p); release(p);")]
+    public void The_review_during_the_walk_compares_as_at_its_commit(string open)
+    {
+        var host = Host("host.goLive(); host.goLive();");
+        Press(host, 1);
+        host.Run(NewCommit.Replace("A far/away.ts", "D w.ts")).Go(9000);
+        Assert.Equal("c5", host.Text("last().moment.sha"));
+        host.Run(open).Go(1000);
+        Assert.Equal("1 c4 w.ts branch", host.Text("[named('OnReview').length, named('OnReview')[0].sha, named('OnReview')[0].path, named('OnReview')[0].comparison].join(' ')"));
+    }
+
     [Theory]
     [InlineData("host.goLive();")]
     [InlineData("key('l');")]

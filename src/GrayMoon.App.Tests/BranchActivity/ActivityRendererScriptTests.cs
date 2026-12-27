@@ -32,9 +32,9 @@ public sealed class ActivityRendererScriptTests
         Assert.True(scripts.Is("theme.nodes.length === S.NODE_STYLES.length && theme.edges.length === S.EDGE_STYLES.length && theme.rings.length === S.RING_STYLES.length && theme.labels.length === S.LABEL_STYLES.length"));
         Assert.True(scripts.Is("theme.pulses.length === S.PULSE_STYLES.length && theme.heat.colors.length === M.NETS && R.LETTERS.length === M.NETS + S.SIGNS.length - 1 && theme.letters.looks.length === R.LETTERS.length && R.FIRST_SIGN === M.NETS - 1"));
         // Curves have an arrow head, straight lines have none. Rings can be told apart, and so can the states of an area.
-        Assert.True(scripts.Is("theme.edges.every(function (e, i) { return e.width > 0 && !!e.arrow === (i >= 2) && (i < 2 || e.back === [0, 14][i - 2]); })"));
+        Assert.True(scripts.Is("theme.edges.every(function (e, i) { return e.width > 0 && !!e.arrow === (i >= 2) && (i < 2 || e.back === [0, 14, 0, 0][i - 2]); })"));
         Assert.True(scripts.Is("theme.rings.every(function (r) { return r.width > 0; }) && new Set(theme.rings.map(function (r) { return r.color.join(); })).size === 2"));
-        Assert.Equal(6, scripts.Number("new Set(theme.nodes.slice(24, 30).map(function (n) { return n.stroke.join(); })).size"));
+        Assert.Equal(7, scripts.Number("new Set(theme.nodes.slice(30, 37).map(function (n) { return n.stroke.join(); })).size"));
         // Without colors: files have a letter for each net state, and a small dot of what is gone is hollow.
         Assert.True(scripts.Is("theme.nodes.every(function (n, i) { return n.letter === (i >= 12 && i < 18 ? i - 12 : 0); })"));
         Assert.Equal([15], scripts.Get<int[]>("[12, 13, 14, 15, 16, 17].filter(function (i) { return theme.nodes[i].fill.join() !== theme.nodes[i].stroke.join(); })"));
@@ -53,9 +53,14 @@ public sealed class ActivityRendererScriptTests
         Assert.Equal([TokenOf("added"), TokenOf("modified"), TokenOf("deleted")], scripts.Get<string[]>("[1, 2, 3].map(function (net) { return tokenOf(own.pulses[net].color); })"));
         Assert.True(scripts.Is("own.pulses.slice(0, M.NETS).every(function (p, net) { return tokenOf(p.color) !== '--info' && (net === 2 || tokenOf(p.color) !== tokenOf(own.pulses[2].color)); })"));
         Assert.Equal("--info", scripts.Text("tokenOf(own.labels[2].color)")); // what is active
-        // What is found has that blue too, because gold is lost among the modified files; what is selected is light, and edits that are not committed are changes.
-        Assert.Equal(["--info", "--text-primary"], scripts.Get<string[]>("own.rings.map(function (r) { return tokenOf(r.color); })"));
-        Assert.Equal(["match", "selected"], scripts.Get<string[]>("S.RING_STYLES"));
+        // What is found has that blue too, because gold is lost among the modified files; what is selected is light, and so is what was changed just now, with a thinner line.
+        // A selected repository is gold, with its arrows and its name, and what the shown commit is at is blue. They have the same lines and heads. All other dependencies are gray.
+        Assert.Equal(["--text-secondary", "--info"], scripts.Get<string[]>("['dependency', 'dependency-shown'].map(function (s) { return tokenOf(own.edges[S.EDGE_STYLES.indexOf(s)].color); })"));
+        Assert.True(scripts.Is("(function () { var a = own.edges[S.EDGE_STYLES.indexOf('dependency-shown')], b = own.edges[S.EDGE_STYLES.indexOf('dependency-selected')]; return a.width === b.width && a.arrow === b.arrow && a.back === 0 && b.back === 0; })()"));
+        Assert.True(scripts.Is("(function () { var a = own.nodes[S.NODE_STYLES.indexOf('area-active')], b = own.nodes[S.NODE_STYLES.indexOf('area-selected')]; return a.width === b.width && a.stroke[3] === b.stroke[3] && a.fill.join() === b.fill.join() && tokenOf(b.stroke) === '--warning'; })()"));
+        Assert.Equal(["--info", "--text-primary", "--text-primary"], scripts.Get<string[]>("own.rings.map(function (r) { return tokenOf(r.color); })"));
+        Assert.Equal(["match", "selected", "fresh"], scripts.Get<string[]>("S.RING_STYLES"));
+        Assert.Equal(["--warning", "--info", "--warning", "--accent-blue-hover"], scripts.Get<string[]>("[own.edges[S.EDGE_STYLES.indexOf('dependency-selected')].color, own.labels[S.LABEL_STYLES.indexOf('highlighted')].color, own.labels[S.LABEL_STYLES.indexOf('selected')].color, own.nodes[S.NODE_STYLES.indexOf('area-active')].stroke].map(tokenOf)"));
         Assert.Equal(["--text-secondary", "--text-secondary"], scripts.Get<string[]>("[4, 5].map(function (net) { return tokenOf(own.pulses[net].color); })"));
         // A renamed file has a color of its own there, and a copied one or one of another type is as one that is modified.
         Assert.Equal([TokenOf("renamed"), TokenOf("renamed")], scripts.Get<string[]>("[own.renamed.fill, own.pulses[S.PULSE_STYLES.indexOf('renamed')].color].map(tokenOf)"));
@@ -76,11 +81,9 @@ public sealed class ActivityRendererScriptTests
 
         // By number: the net states, then renamed, copied and type changed, which a file has that is there and not the same.
         var letters = Enumerable.Range(1, 5).Select(net => BranchActivityText.LetterOfNet(net, 0)).Concat(Enumerable.Range(1, 3).Select(sign => BranchActivityText.LetterOfNet(2, sign))).Select(l => l.Letter);
-        // One exception: a file that came and went is a cross, because what the panel says has no room in a dot. The legend has both.
-        Assert.Equal("A+D", BranchActivityText.AddedAndRemoved);
-        Assert.Equal(letters.Select(l => l == BranchActivityText.AddedAndRemoved ? "\u00d7" : l).Prepend(""), scripts.Get<string[]>("R.LETTERS"));
-        var legend = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityInspector.razor"));
-        Assert.Contains("""@BranchActivityText.Nets[net]@(net == 5 ? ", \u00D7 on the map" : "")</li>""", legend, StringComparison.Ordinal);
+        Assert.Equal(letters.Prepend(""), scripts.Get<string[]>("R.LETTERS"));
+        // A file that came and went has a letter as the others: of the same font, as high, and on a dot of the same radius.
+        Assert.Equal("X", scripts.Text("R.LETTERS[M.NET.transient]"));
 
         // The panel has the same rule: a deleted file says that it is deleted.
         Assert.Equal(BranchActivityText.LetterOfNet(3, 0), BranchActivityText.LetterOfNet(3, 1));
@@ -96,11 +99,13 @@ public sealed class ActivityRendererScriptTests
         var scripts = Open();
         var shader = scripts.Text("gl.sources.join('\\n')");
 
-        Assert.Contains("if (origin == 1 && isOther) vStyle = 31; else if (isOther) vStyle += 2 - net;", shader, StringComparison.Ordinal);
-        Assert.Contains("vKind = vStyle == 31 ? 6 : vStyle % 6;", shader, StringComparison.Ordinal);
-        Assert.Equal(31, scripts.Number("S.NODE_STYLES.length"));
+        Assert.Contains("if (origin == 1 && isOther) vStyle = 38; else if (isOther) vStyle += 2 - net;", shader, StringComparison.Ordinal);
+        Assert.Contains("vKind = vStyle == 38 ? 6 : vStyle % 6;", shader, StringComparison.Ordinal);
+        Assert.Equal(38, scripts.Number("S.NODE_STYLES.length"));
+        Assert.Equal(0, scripts.Number("S.NODE_STYLES.indexOf('aggregate-live') % 6")); // the shader takes the kind of a change from the number
+        Assert.True(scripts.Is("theme.nodes.slice(24, 30).every(function (n, i) { return n.fill.join() === theme.heat.colors[i].join() && n.stroke.join() === n.fill.join(); })"));
         // The looks and the glows of the card have it at that place.
-        Assert.True(scripts.Is("(function () { function sent(name) { return Array.from(gl.uniforms[name]); } var f = sent('uFill'), h = sent('uHeat'), c = theme.renamed.fill; return f.length === 32 * 4 && h.length === 7 * 4 && [0, 1, 2].every(function (i) { return Math.abs(f[124 + i] - c[i]) < 0.001 && Math.abs(h[24 + i] - c[i]) < 0.001; }); })()"));
+        Assert.True(scripts.Is("(function () { function sent(name) { return Array.from(gl.uniforms[name]); } var f = sent('uFill'), h = sent('uHeat'), c = theme.renamed.fill; return f.length === 39 * 4 && h.length === 7 * 4 && [0, 1, 2].every(function (i) { return Math.abs(f[152 + i] - c[i]) < 0.001 && Math.abs(h[24 + i] - c[i]) < 0.001; }); })()"));
     }
 
     [Fact]
@@ -126,7 +131,7 @@ public sealed class ActivityRendererScriptTests
     {
         var scripts = Open();
 
-        Assert.Equal(["A", "M", "D", "=", "\u00d7", "R", "C", "T", "!"], scripts.Get<string[]>("letters.map(function (l) { return l.text; })"));
+        Assert.Equal(["A", "M", "D", "=", "X", "R", "C", "T", "!"], scripts.Get<string[]>("letters.map(function (l) { return l.text; })"));
         Assert.True(scripts.Is("letters.every(function (l) { return l.font.indexOf('600 ') === 0 && l.font.indexOf(theme.font) > 0; })"));
         // Clearly smaller than the dot.
         Assert.True(scripts.Is("theme.letters.height > 0.38 && theme.letters.height < 0.46"));
@@ -233,11 +238,24 @@ public sealed class ActivityRendererScriptTests
         var scripts = Open().Run("gl.uploads.length = 0; r.draw(list, at);");
 
         // Areas first, below the edges; then the others: x, y, r, alpha, ((style * 5 + heat) * 2 + new) * 4 + sign, and how far it steps back, now and before.
-        Assert.Equal([1, 2, 30, 1, 29 * 40, 1, 1], scripts.Get<double[]>("gl.uploads[0]"));
+        Assert.Equal([1, 2, 30, 1, 35 * 40, 1, 1], scripts.Get<double[]>("gl.uploads[0]"));
         Assert.Equal([10, 20, 4, 1, ((13 * 5 + 3) * 2 + 0) * 4 + 1, 0, 0, 30, 20, 4, 0.5, ((15 * 5) * 2 + 1) * 4, 2, 0.5], scripts.Get<double[]>("gl.uploads[1]"));
         // The pulses use the styles behind those of the rings.
         Assert.Equal([10, 20, 9, 0.5, 8 + 2, 3.5], scripts.Get<double[]>("gl.uploads[gl.uploads.length - 1]"));
-        Assert.True(scripts.Is("gl.draws.length === 8 && gl.draws.every(function (d) { return d[1] > 0; })"));
+        Assert.True(scripts.Is("gl.draws.length === 7 && gl.draws.every(function (d) { return d[1] > 0; })"));
+    }
+
+    /// <summary>All lines first and then all heads would put the gray head of one dependency over the blue line of another.</summary>
+    [Fact]
+    public void A_dependency_is_drawn_with_its_head_before_the_next_one()
+    {
+        var scripts = Open().Run("r.draw(list, at); var curves = gl.draws[2], shape = gl.shapes.find(function (s) { return s.length === 2 * curves[0]; });");
+        // The two curves are drawn once. The corners go along the line from 0 to 1, and the last three are the head: its tip and the two behind, moved by 3.
+        Assert.True(scripts.Is("curves[1] === 2 && gl.draws.filter(function (d) { return d[1] === 2 && d[0] !== 6; }).length === 1"), scripts.Text("JSON.stringify(gl.draws)"));
+        Assert.Equal([3, 0, 2, 0.45, 2, -0.45], scripts.Get<double[]>("shape.slice(-6).map(function (n) { return Math.round(n * 100) / 100; })"));
+        Assert.True(scripts.Is("shape.slice(0, -6).every(function (n, i) { return i % 2 ? Math.abs(n) === 1 : n >= 0 && n <= 1; })"));
+        // Written once too, with the bend and the end that the head takes its direction from.
+        Assert.Equal(1, scripts.Number("gl.uploads.filter(function (u) { return u.join() === '0,0,10,10,5,0,2,1,0,0,0,0,10,10,5,0,3,1,0,0'; }).length"));
     }
 
     /// <summary>The one more draw call is there only with something uncommitted, after the rings: the dot is cut out of the ring of a selection too.</summary>
@@ -256,9 +274,9 @@ public sealed class ActivityRendererScriptTests
     public void The_dots_of_uncommitted_files_are_one_draw_call_and_none_without_them()
     {
         var scripts = Open().Run("r.draw(list, at); var none = gl.draws.length; gl.draws.length = gl.uploads.length = 0; list.edits = { count: 3, node: [3, 4, 5], x: [10, 30, 1], y: [20, 21, 2], r: [4, 5, 6], kind: [S.EDIT_KINDS.indexOf('M'), S.EDIT_KINDS.indexOf('!'), 0], isUnknown: [0, 1, 0] }; list.version++; r.draw(list, at);");
-        Assert.Equal(8, scripts.Number("none"));
-        Assert.Equal(9, scripts.Number("gl.draws.length"));
-        Assert.Equal(3, scripts.Number("gl.draws[7][1]"));
+        Assert.Equal(7, scripts.Number("none"));
+        Assert.Equal(8, scripts.Number("gl.draws.length"));
+        Assert.Equal(3, scripts.Number("gl.draws[6][1]"));
         // x, y, r, 1 when it is not known, and the number of the letter in the texture: that of M is 2, and a conflict is the last one.
         Assert.True(scripts.Is("gl.uploads.some(function (u) { return u.join() === '10,20,4,0,2,30,21,5,1,9,1,2,6,0,0'; })"), scripts.Text("JSON.stringify(gl.uploads)"));
 
@@ -295,10 +313,11 @@ public sealed class ActivityRendererScriptTests
         var scripts = Open().Run("list.fade = 0.25; r.draw(list, at); gl.uploads.length = 0; list.fade = 0.5; r.draw(list, at);");
         Assert.Equal(1, scripts.Number("gl.uploads.length")); // the pulses, as in every frame
         Assert.Equal(0.5, scripts.Number("gl.uniforms.uFade"));
-        Assert.Equal(8, scripts.Number("gl.draws.length / 2")); // two frames
+        Assert.Equal(7, scripts.Number("gl.draws.length / 2")); // two frames
         // A little: what steps back can still be read.
-        Assert.True(scripts.Is("theme.strengths.length === 3 && theme.strengths[0] === 1 && theme.strengths[1] < 1 && theme.strengths[2] < theme.strengths[1] && theme.strengths[2] >= 0.4"));
-        Assert.Equal(3, scripts.Number("gl.uniforms.uStrengths.length"));
+        Assert.True(scripts.Is("[theme.strengths.marks, theme.strengths.names].every(function (s) { return s.length === 4 && s[0] === 1 && s[1] < 1 && s[2] < s[1] && s[2] >= 0.55; }) && theme.strengths.marks[3] === 0.25 && theme.strengths.names[3] === 0"));
+        // The programs come one after the other: that of the text is the last one that got them.
+        Assert.Equal([1, 0.7f, 0.6f, 0], scripts.Get<double[]>("gl.uniforms.uStrengths").Select(v => (float)v));
     }
 
     [Theory]
@@ -312,7 +331,7 @@ public sealed class ActivityRendererScriptTests
         var scripts = Open().With("radius", System.Text.Json.JsonSerializer.Serialize(radius)).Run("""
             r.draw(list, at);
             var source = gl.sources.join('\n'), found = /vPoint = length\(aCorner\) > 1\.5 \? aCorner \* 0\.5 \* \(vRadius \+ vHalf \+ 1\.0\) \* ([0-9.]+) : aCorner \* max\(0\.0, vRadius - vHalf - 1\.0\);/.exec(source);
-            var half = 1.5, ring = gl.draws[5][0], pulse = gl.draws[6][0], shape = gl.shapes.find(function (s) { return s.length === 2 * ring; }), sum = 0, missed = 0, points = [];
+            var half = 1.5, ring = gl.draws[4][0], pulse = gl.draws[5][0], shape = gl.shapes.find(function (s) { return s.length === 2 * ring; }), sum = 0, missed = 0, points = [];
             // What the shader does with the corners.
             if (found) for (var i = 0; i < shape.length; i += 2) {
                 var far = Math.hypot(shape[i], shape[i + 1]) > 1.5, size = far ? 0.5 * (radius + half + 1) * Number(found[1]) : Math.max(0, radius - half - 1);
@@ -362,6 +381,8 @@ public sealed class ActivityRendererScriptTests
         var scripts = Create().Run("function light(c) { return [0.2126, 0.7152, 0.0722].reduce(function (sum, share, i) { return sum + share * (c[i] <= 0.04045 ? c[i] / 12.92 : Math.pow((c[i] + 0.055) / 1.055, 2.4)); }, 0); }");
 
         Assert.True(scripts.Number("(light(theme.labels[1].color) + 0.05) / (light(theme.background) + 0.05)") >= 4.5);
+        // A large name of a repository that steps back is still as good. The small ones do not step back in the dark (see the scene).
+        Assert.True(scripts.Number("(light(theme.labels[0].color.map(function (c, i) { return theme.background[i] + (c - theme.background[i]) * theme.strengths.names[2]; })) + 0.05) / (light(theme.background) + 0.05)") >= 4.5);
     }
 
     [Fact]
@@ -376,23 +397,33 @@ public sealed class ActivityRendererScriptTests
     }
 
     [Fact]
+    public void A_name_that_goes_first_has_a_plate_that_hides_the_marks_below_it()
+    {
+        var scripts = Open().Run("function plate(style) { list.labels.style = [style]; list.version++; r.draw(list, at); return gl.uploads[gl.uploads.length - 2][10] - theme.labels.length; }");
+
+        // Repository, file, highlighted, selected.
+        Assert.Equal([0, 0, 1, 1], scripts.Get<int[]>("[plate(0), plate(1), plate(2), plate(3)]"));
+        Assert.True(scripts.Is("theme.firstPlate[3] > theme.plate[3]"));
+    }
+
+    [Fact]
     public void Text_that_needs_the_text_engine_stays_in_one_piece()
     {
         // Letters with a mark of their own, right to left, a joined emoji. The others are put together from single characters.
         var scripts = Open().Run("list.labels.text = ['ab a', 'e\\u0301x', '\\u0645\\u0644\\u0641', '\\ud83d\\udc68\\u200d\\ud83d\\udc69', '\\u6587\\u4ef6']; list.labels.count = 5; r.draw(list, at);");
 
         Assert.Equal(["a", "b", " ", "e\u0301x", "\u0645\u0644\u0641", "\ud83d\udc68\u200d\ud83d\udc69", "\u6587", "\u4ef6"], scripts.Get<string[]>("written"));
-        Assert.Equal(5 + 3 + 1 + 1 + 1 + 2, scripts.Number("gl.draws[7][1]")); // plates and pieces; a space is not drawn
+        Assert.Equal(5 + 3 + 1 + 1 + 1 + 2, scripts.Number("gl.draws[6][1]")); // plates and pieces; a space is not drawn
     }
 
     private const string Names = """
         function names(from, count) { list.labels.count = 40; list.labels.text = []; for (var i = 0; i < 40; i++) { list.labels.text.push(Array.from({ length: count }, function (_, n) { return String.fromCharCode(0x4e00 + from + i * count + n); }).join('')); } list.version++; return go(); }
         function go() { gl.draws.length = 0; return r.draw(list, at); }
-        function shown() { return gl.draws.length > 7 ? gl.draws[7][1] : 0; }
+        function shown() { return gl.draws.length > 6 ? gl.draws[6][1] : 0; }
         // The text a person reads: what the texture has at the places of the pieces. The pulses are written after the text.
         function read() {
             var d = gl.uploads[gl.uploads.length - 2], text = '';
-            for (var i = 0; i < d.length; i += 13) if (d[i + 10] !== 3) { var x = Math.round(d[i + 6] * 4096), y = Math.round(d[i + 7] * gl.heights[gl.heights.length - 1]); text += gl.bound.cells.filter(function (c) { return c.y === y && c.x >= x && c.x < x + d[i + 4]; }).map(function (c) { return c.text; }).join('') || '?'; }
+            for (var i = 0; i < d.length; i += 13) if (d[i + 10] < theme.labels.length) { var x = Math.round(d[i + 6] * 4096), y = Math.round(d[i + 7] * gl.heights[gl.heights.length - 1]); text += gl.bound.cells.filter(function (c) { return c.y === y && c.x >= x && c.x < x + d[i + 4]; }).map(function (c) { return c.text; }).join('') || '?'; }
             return text;
         }
         """;
@@ -523,7 +554,7 @@ public sealed class ActivityRendererScriptTests
             list.edits = { count: 1, node: [3], x: [10], y: [20], r: [4], kind: [S.EDIT_KINDS.indexOf('M')], isUnknown: [0] }; list.version++; r.draw(list, at); var before = gl.draws.length;
             var canvas = stage.children[0]; canvas.fire('webglcontextlost', { preventDefault: function () { } }); gl.draws.length = gl.uploads.length = 0; canvas.fire('webglcontextrestored', {}); r.draw(list, at);
             """);
-        Assert.True(scripts.Is("before === 9 && gl.draws.length === 9 && gl.draws[7][1] === 1 && gl.uploads.some(function (u) { return u.join() === '10,20,4,0,2'; })"), scripts.Text("JSON.stringify([before, gl.draws, gl.uploads])"));
+        Assert.True(scripts.Is("before === 8 && gl.draws.length === 8 && gl.draws[6][1] === 1 && gl.uploads.some(function (u) { return u.join() === '10,20,4,0,2'; })"), scripts.Text("JSON.stringify([before, gl.draws, gl.uploads])"));
     }
 
     [Fact]
@@ -536,7 +567,7 @@ public sealed class ActivityRendererScriptTests
         scripts.Run("gl.uploads.length = 0; canvas.fire('webglcontextrestored', {});");
         Assert.Equal([1, 0], scripts.Get<int[]>("[asked, timers.size]"));
         scripts.Run("r.draw(list, at);");
-        Assert.True(scripts.Is("gl.draws.length === 8 && gl.uploads.length === 8 && gl.made.program === 12"));
+        Assert.True(scripts.Is("gl.draws.length === 7 && gl.uploads.length === 7 && gl.made.program === 10"));
         Assert.Equal([2, 2, 2], scripts.Get<double[]>("gl.views[gl.views.length - 1]"));
     }
 
@@ -691,7 +722,7 @@ public sealed class ActivityRendererScriptTests
             var zeros = Array(40).fill(0), ones = Array(40).fill(1);
             return {
                 version: 1, buildScale: 1, fade: 1,
-                nodes: { count: 3, under: 1, x: [1, 10, 30], y: [2, 20, 20], r: [30, 4, 4], style: [29, 13, 15], heat: [0, 3, 0], alpha: [1, 1, 0.5], sign: [0, 1, 0], isNew: [0, 0, 1], level: [1, 0, 2], was: [1, 0, 0.5] },
+                nodes: { count: 3, under: 1, x: [1, 10, 30], y: [2, 20, 20], r: [30, 4, 4], style: [35, 13, 15], heat: [0, 3, 0], alpha: [1, 1, 0.5], sign: [0, 1, 0], isNew: [0, 0, 1], level: [1, 0, 2], was: [1, 0, 0.5] },
                 edges: { count: 1, x1: [0], y1: [0], x2: [10], y2: [10], style: [1], alpha: [1], level: [1], was: [0] },
                 curves: { count: 2, x1: [0, 0], y1: [0, 0], cx: [5, 5], cy: [0, 0], x2: [10, 10], y2: [10, 10], style: [2, 3], alpha: [1, 1], level: [0, 0], was: [0, 0] },
                 rings: { count: 1, x: [10], y: [20], r: [6], style: [1], alpha: [1] },

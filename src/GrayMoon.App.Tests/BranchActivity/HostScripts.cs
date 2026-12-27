@@ -13,6 +13,7 @@ internal sealed class HostScripts
     public HostScripts(string data = "gmThree('g1', 6)")
     {
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-state.js")));
+        Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-sound.js")));
         Scripts.Run(Page);
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js")));
         Scripts.Run($"server.data = {data};");
@@ -180,7 +181,8 @@ internal sealed class HostScripts
         function middle() { return { x: (500 - drawing.at.x) / drawing.at.k, y: (350 - drawing.at.y) / drawing.at.k }; }
         /** The list of the outline is in the page: 'files' or 'commits', with room for so many rows. */
         function gmList(kind, rows) {
-            return world.outline = Object.assign(gmElement('data-activity-outline'), { getAttribute: function () { return kind; }, clientHeight: 20 * rows, firstElementChild: { offsetHeight: 20 } });
+            // First stands the place of the rows that are scrolled away, as high as all of them.
+            return world.outline = Object.assign(gmElement('data-activity-outline'), { getAttribute: function () { return kind; }, clientHeight: 20 * rows, firstElementChild: { offsetHeight: 50000 }, querySelector: function (s) { return s === '[role="treeitem"]' ? { offsetHeight: 20 } : null; } });
         }
         /** The rows of the outline, with their depth, and a star for what the shown commit changed. */
         function gmRows() { return host.outline(0, 200).rows.map(function (r) { return r.depth + ' ' + r.name + (r.isCurrent ? '*' : ''); }).join(', '); }

@@ -1,6 +1,5 @@
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.Ui;
-using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.Components;
 
 namespace GrayMoon.App.Components.BranchActivity;
@@ -10,7 +9,6 @@ public sealed partial class BranchActivityInspector(WorkerNoticeService workerNo
 {
     [Parameter, EditorRequired] public BranchActivityReport Report { get; set; } = new();
     [Parameter, EditorRequired] public BranchActivityScript Script { get; set; } = null!;
-    [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
 
     /// <summary>Whether the histories can change now; null while that is not known.</summary>
     [Parameter] public BranchActivityMonitoring? Monitoring { get; set; }

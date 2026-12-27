@@ -59,11 +59,23 @@ public sealed record BranchActivityReport
     public int StepCount { get; init; }
     public BranchActivityTimelineStatus Playback { get; init; } = new();
 
-    /// <summary>The newest commits are shown and nothing is on the way to them. Only then the current code and what is not committed are about what the map shows.</summary>
+    /// <summary>The newest commits are shown and nothing is on the way to them. Only then what is not committed is about what the map shows.</summary>
     public bool IsAtNow { get; init; }
     public bool IsFollowing { get; init; } = true;
     public bool IsInspectorOpen { get; init; } = true;
     public bool ShowsAllDependencies { get; init; }
+
+    /// <summary>"This commit": what the shown commit did not touch is dark. Else "Branch to here". The browser keeps it with the context.</summary>
+    public bool ShowsCommit { get; init; }
+
+    /// <summary>The person chose to hear the replay. The browser keeps it for every context.</summary>
+    public bool IsSoundOn { get; init; }
+
+    /// <summary>What it sounds like, one of <see cref="BranchActivitySound.Themes"/>. Kept as <see cref="IsSoundOn"/> is.</summary>
+    public string SoundTheme { get; init; } = "";
+
+    /// <summary>Why nothing is heard although it is on, or empty.</summary>
+    public string SoundProblem { get; init; } = "";
 
     /// <summary>The commit that was applied last; null before the first one.</summary>
     public BranchActivityCommit? Moment { get; init; }
@@ -74,6 +86,9 @@ public sealed record BranchActivityReport
 
     /// <summary>Another text means that the outline and the lists have to be read again.</summary>
     public string OutlineVersion { get; init; } = "";
+
+    /// <summary>The outline has the files of the shown commit alone ("This commit", and not Live). Another text is another commit; empty for all files up to this moment.</summary>
+    public string OutlineCommit { get; init; } = "";
 
     /// <summary>There is a file after the selected one, in this commit, a later one, or in what is not committed.</summary>
     public bool CanNextFile { get; init; }
@@ -156,9 +171,6 @@ public sealed record BranchActivitySelection
     public int RepositoryId { get; init; }
     public string Repository { get; init; } = "";
 
-    /// <summary>The name for a question; <see cref="Repository"/> is what is shown.</summary>
-    public string RepositoryName { get; init; } = "";
-
     /// <summary>Empty for the repository itself.</summary>
     public string Path { get; init; } = "";
     public string Title { get; init; } = "";
@@ -186,8 +198,6 @@ public sealed record BranchActivitySelection
     public bool IsOpen { get; init; }
     public bool HasMore { get; init; }
 
-    /// <summary>Where the repository is at the moment; null when that is the empty tree.</summary>
-    public string? Sha { get; init; }
     public BranchActivityRepositoryInfo? About { get; init; }
 
     /// <summary>What is not committed in a repository or a folder; null without any, and at an earlier moment.</summary>
@@ -281,8 +291,15 @@ public sealed record BranchActivityOutlineRow
     public string Name { get; init; } = "";
     public BranchActivityNodeKind Kind { get; init; }
     public int Depth { get; init; }
+
+    /// <summary>Which one it is among the <see cref="Siblings"/> rows of the same folder, from 1 on.</summary>
+    public int Place { get; init; }
+    public int Siblings { get; init; }
     public int Net { get; init; }
     public int Sign { get; init; }
+
+    /// <summary>What the shown commit did to the file (<c>ActivityEventKind</c>), when the outline is of that commit alone. <see cref="TouchedCount"/> is then of the commit too.</summary>
+    public int? Change { get; init; }
     public int TouchedCount { get; init; }
     public bool CanExpand { get; init; }
     public bool IsExpanded { get; init; }

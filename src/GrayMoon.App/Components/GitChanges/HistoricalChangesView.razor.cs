@@ -94,7 +94,16 @@ public sealed partial class HistoricalChangesView
     private HistoricalComparison _shownComparison;
     private string? _shownFilter;
     private bool _areFoldersChosen;
-    private bool _isLoading;
+
+    /// <summary>The repositories whose files are being read.</summary>
+    private readonly HashSet<int> _reading = [];
+    private readonly HashSet<int> _readAgain = []; // those of "Try again"
+    private bool _isLoading => _reading.Count > 0;
+    private bool _isFirstReading;
+    private object _list = new(); // of another moment or comparison it is another list, which begins at its start
+    private int _arrivals;
+    private bool _isTouched; // the person opened or closed something in it
+    private bool _isReadAgain; // by the person: that opens and scrolls nothing, but the list is no longer held at its start
     private string? _loadError;
     private HistoricalFileKey? _wanted;
 
@@ -104,9 +113,8 @@ public sealed partial class HistoricalChangesView
     private HistoricalFileKey? _missed;
     private HistoricalFileKey? FileOfTheNews => KeyOf(_selected?.File) ?? _missed;
 
-    /// <summary>The tree still has to scroll to <see cref="_selected"/>.</summary>
-    private bool _isRevealing;
-    private int _revealAttempts;
+    /// <summary>The tree has to scroll to <see cref="_selected"/>.</summary>
+    private GitChangesTreeReveal _reveal;
     private GitRevisionFileDiff? _diff;
     private Linked? _linked;
     private readonly Stack<(Selection File, Linked? Linked)> _back = new();
@@ -116,6 +124,8 @@ public sealed partial class HistoricalChangesView
     private bool _isDiffNotRead;
     private string? _diffError;
     private bool _isPreviewLoading;
+    private bool _isContentOwed; // the viewer does not have what is selected yet: it can still hold the file before
+    private bool _isContentShown; // the viewer has the selected file, perhaps an older text of it
     private string? _previewError;
     private bool _preferPreview = true;
     private MarkdownProsePreviewMode _preferredMode;
@@ -186,7 +196,22 @@ public sealed partial class HistoricalChangesView
 
     private string LoadingText => Moment.IsUncommitted ? "Reading the files..." : Shown == HistoricalComparison.ThisCommit
         ? "Reading the commit..."
-        : $"Reading {_loaded.Count} of {Moment.RangesOf(Shown).Count} repositories...";
+        : $"Reading {ReadCount.Read} of {ReadCount.All} repositories...";
+
+    /// <summary>Without those that were read and could not be.</summary>
+    private (int Read, int All) ReadCount
+    {
+        get
+        {
+            var ranges = Moment.RangesOf(Shown);
+            return (_isLoading ? ranges.Count(r => !_reading.Contains(r.RepositoryId)) : ranges.Count(r => AnswerOf(r.RepositoryId)?.Outcome == HistoricalOutcome.Ok), ranges.Count);
+        }
+    }
+
+    /// <summary>How much of the comparison the files are of; null when it is all of it, and for one repository.</summary>
+    private string? Missing => Shown == HistoricalComparison.BranchToHere && ReadCount is var (read, all) && read < all ? $"{read} of {all} repositories" : null;
+
+    private HistoricalRepositoryChanges? AnswerOf(int repositoryId) => _loaded.Find(l => l.Range.RepositoryId == repositoryId);
 
     /// <summary>
     /// Why there is no file to show although it is not known that nothing changed; null when there are files, and when every
@@ -294,49 +319,57 @@ public sealed partial class HistoricalChangesView
         // A file that was ready before the viewers were there.
         if (firstRender && IsReady)
             await ShowContentAsync();
-        await RevealSelectionAsync();
     }
 
     // ---- the tree
 
+    /// <summary>Another list, from its start. The row of every repository is there at once.</summary>
     private async Task LoadAsync()
     {
-        var selecting = await ReadTreeAsync();
+        var cancellation = Restart(ref _load);
+        _loaded.Clear();
+        _rowsOf.Clear();
+        (_files, _found) = (null, null);
+        _loadError = null;
+        _list = new object();
+        _isTouched = _isReadAgain = false;
+        _isFirstReading = true;
+        ClearSelection();
+        _reading.Clear();
+        _readAgain.Clear();
+        _reading.UnionWith(Moment.RangesOf(Shown).Select(r => r.RepositoryId));
+        BuildRows();
+        await SummaryChanged.InvokeAsync(null);
+        if (!cancellation.IsCancellationRequested)
+            await ReadAsync([.. _reading], cancellation);
+    }
+
+    private async Task ReadAsync(IReadOnlyList<int> repositories, CancellationToken cancellation)
+    {
+        var selecting = await ReadAnswersAsync(repositories, cancellation);
         await selecting;
         // The list can be another one since it was read, and a check that came meanwhile had nothing to compare it with.
         await CheckNewsAsync();
     }
 
     /// <returns>The selection of the file that was asked for. It goes on beside the reads, and its errors are those of the load.</returns>
-    private async Task<Task> ReadTreeAsync()
+    private async Task<Task> ReadAnswersAsync(IReadOnlyList<int> repositories, CancellationToken cancellation)
     {
         var selecting = Task.CompletedTask;
-        var cancellation = Restart(ref _load);
-        _loaded.Clear();
-        _rowsOf.Clear();
-        (_files, _found) = (null, null);
-        _rows = [];
-        _loadError = null;
-        _isLoading = true;
-        ClearSelection();
-        await SummaryChanged.InvokeAsync(null);
+        var unanswered = repositories.ToHashSet();
+        // What the person looks for comes first: with others that do not answer it could be minutes later.
+        var order = repositories.OrderByDescending(id => id == _wanted?.RepositoryId).ThenByDescending(id => id == Moment.Commit.RepositoryId).ToList();
         try
         {
-            await foreach (var answer in Source.GetChangeTreeAsync(Moment, Shown, cancellation))
+            await foreach (var answer in Source.GetChangeTreeAsync(Moment, Shown, order, cancellation))
             {
                 if (cancellation.IsCancellationRequested)
                     return selecting;
-                _loaded.Add(answer);
-                (_files, _found) = (null, null);
-                if (answer.Files.Count > CollapsedAbove && !_areFoldersChosen)
-                    _collapsed.Add(RepositoryKey(answer.Range.RepositoryId));
-                BuildRows();
-                if (_wanted is { } wanted && wanted.RepositoryId == answer.Range.RepositoryId)
-                {
-                    if (FindRow(answer, wanted.Path) is { } row)
-                        selecting = SelectRowAsync(row, reveal: true);
-                }
-
+                unanswered.Remove(answer.Range.RepositoryId);
+                Take(answer);
+                // Nothing is opened or scrolled for the person who already does that.
+                if (_wanted is { } wanted && wanted.RepositoryId == answer.Range.RepositoryId && FindRow(answer, wanted.Path) is { } row)
+                    selecting = SelectAsync(row, heading: null, reveal: !_isTouched, isAsked: false);
                 StateHasChanged();
                 if (answer.Files.Count > 0)
                     await SummaryChanged.InvokeAsync(Summary);
@@ -355,13 +388,18 @@ public sealed partial class HistoricalChangesView
 
         if (cancellation.IsCancellationRequested)
             return selecting;
-        _isLoading = false;
+        // Also those that got no answer. One that got it can be with another read by now, of "Try again".
+        _reading.ExceptWith(unanswered);
+        // The card says why; here is only what is missing.
+        if (NotRead.Any(n => repositories.Contains(n.Range.RepositoryId)))
+            WorkerNotice.RefuseIfUnavailable();
+        Arrive();
+        StateHasChanged();
+        if (_isLoading)
+            return selecting;
+        _isFirstReading = false;
         if (!HasFiles)
             await SummaryChanged.InvokeAsync(Summary);
-        // The card says why; here is only what is missing.
-        if (NotRead.Count > 0)
-            WorkerNotice.RefuseIfUnavailable();
-        StateHasChanged();
         // The page took the counts meanwhile, and what is wanted can be of another moment by now.
         if (cancellation.IsCancellationRequested)
             return selecting;
@@ -381,23 +419,79 @@ public sealed partial class HistoricalChangesView
         return selecting;
     }
 
-    private Task RetryAsync()
+    /// <summary>The files of one more repository. What is in view stays where it is.</summary>
+    private void Take(HistoricalRepositoryChanges answer)
+    {
+        var repositoryId = answer.Range.RepositoryId;
+        _reading.Remove(repositoryId);
+        _loaded.RemoveAll(l => l.Range.RepositoryId == repositoryId);
+        _loaded.Add(answer);
+        (_files, _found) = (null, null);
+        if (answer.Files.Count > CollapsedAbove && !_areFoldersChosen)
+            _collapsed.Add(RepositoryKey(repositoryId));
+        Arrive();
+    }
+
+    private void Arrive()
+    {
+        BuildRows();
+        _arrivals++;
+    }
+
+    /// <summary>Reads what is missing, of all repositories or of this one. The list, the selection and the place stay.</summary>
+    private Task RetryAsync(int? repositoryId = null)
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
-        _wanted ??= KeyOf(_selected?.File);
-        // What was read already comes from memory.
-        return LoadAsync();
+        List<int> missing = [.. Moment.RangesOf(Shown).Select(r => r.RepositoryId)
+            .Where(id => (repositoryId is null || id == repositoryId) && !_reading.Contains(id) && AnswerOf(id)?.Outcome != HistoricalOutcome.Ok)];
+        if (missing.Count == 0)
+            return Task.CompletedTask;
+        _isReadAgain = true;
+        _loadError = null;
+        _reading.UnionWith(missing);
+        _readAgain.UnionWith(missing);
+        Arrive();
+        return ReadAsync(missing, _load.Token);
     }
 
     private void BuildRows()
     {
-        _rows = _loaded
-            .Where(l => l.Files.Count > 0)
-            .OrderBy(l => l.Range.RepositoryName, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(l => _rowsOf.TryGetValue(l.Range.RepositoryId, out var rows) ? rows : _rowsOf[l.Range.RepositoryId] = RowsOf(l, _collapsed, FilterQuery))
-            .ToList();
+        // That nothing changed is said once, and not by every repository.
+        _rows = !_isLoading && !HasFiles && _loadError is null && WhyUnknown is null
+            ? []
+            : Moment.RangesOf(Shown).OrderBy(r => r.RepositoryName, StringComparer.OrdinalIgnoreCase).SelectMany(r => RowsOf(r)).ToList();
         _shownFileCount = Found?.Count ?? FileCount;
+    }
+
+    /// <summary>The files of a repository, or its row alone, which says why there are none.</summary>
+    private List<GitChangesTreeRow> RowsOf(HistoricalRange range)
+    {
+        var answer = AnswerOf(range.RepositoryId);
+        if (_reading.Contains(range.RepositoryId))
+            return [State("Reading...") with { IsLoadingChildren = true, IsRetrying = _readAgain.Contains(range.RepositoryId) }];
+        if (answer is not { Outcome: HistoricalOutcome.Ok })
+            return [State(answer is null or { Outcome: HistoricalOutcome.WorkerUnavailable } ? "Not read yet" : "Could not be read") with { StateTitle = Said(answer?.Error), CanRetry = true }];
+        if (answer.Files.Count == 0)
+            return string.IsNullOrWhiteSpace(FilterQuery) ? [State("0 files")] : [];
+        if (_rowsOf.TryGetValue(range.RepositoryId, out var rows))
+            return rows;
+        rows = RowsOf(answer, _collapsed, FilterQuery);
+        // Always, and not only while it is closed: what it has can be more than the list is high.
+        if (string.IsNullOrWhiteSpace(FilterQuery))
+            rows[0] = rows[0] with { Count = answer.Files.Count };
+        return _rowsOf[range.RepositoryId] = rows;
+
+        GitChangesTreeRow State(string text) => new()
+        {
+            Key = RepositoryKey(range.RepositoryId),
+            Kind = GitChangesTreeRowKind.Repository,
+            Depth = 0,
+            Label = range.RepositoryName,
+            RepositoryName = range.RepositoryName,
+            WorkspaceRepositoryId = range.RepositoryId,
+            StateText = text,
+        };
     }
 
     /// <summary>Every file in the order of the list, also those that the search hides.</summary>
@@ -446,40 +540,14 @@ public sealed partial class HistoricalChangesView
 
     private Task ToggleExpanded(GitChangesTreeRow row)
     {
+        if (!row.HasChildren)
+            return Task.CompletedTask;
+        _isTouched = true;
         if (!_collapsed.Remove(row.Key))
             _collapsed.Add(row.Key);
         _rowsOf.Remove(row.WorkspaceRepositoryId);
         BuildRows();
         return ClosedChanged.InvokeAsync([.. _collapsed]);
-    }
-
-    /// <summary>
-    /// Scrolls the tree to a file that was not selected by a click in it. As in the working changes it goes by the index of the
-    /// row, which need not be in the page yet, and it is tried again on the next renders until the row is in view.
-    /// </summary>
-    private async Task RevealSelectionAsync()
-    {
-        const int MaxAttempts = 12;
-        if (!_isRevealing || _disposed || _selected is not { } selected)
-            return;
-
-        var index = _rows.FindIndex(r => r.Key == selected.Row.Key);
-        var isInView = false;
-        try
-        {
-            if (index >= 0)
-                isInView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, FileTree.RowHeightPx);
-        }
-        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
-        {
-            Logger.LogDebug(ex, "The tree could not be scrolled to the selected file");
-            _isRevealing = false;
-            return;
-        }
-
-        // While repositories still come in, their rows can push the file out of view again.
-        if (ReferenceEquals(_selected, selected) && !_isLoading && (isInView || ++_revealAttempts >= MaxAttempts))
-            _isRevealing = false;
     }
 
     /// <summary>The row of a changed file. Also of one that the search hides: it is there, and only the tree does not show it.</summary>
@@ -502,6 +570,8 @@ public sealed partial class HistoricalChangesView
                 .SelectMany(l => l.Files.Select(f => f.Path))
                 .Where(p => p.StartsWith(prefix, StringComparison.Ordinal))
                 .ToList();
+        if (paths.Count == 0)
+            return;
         try
         {
             await Js.InvokeVoidAsync("navigator.clipboard.writeText", string.Join('\n', paths));
@@ -530,17 +600,19 @@ public sealed partial class HistoricalChangesView
         _isDiffLoading = false;
         _isDiffNotRead = false;
         _isPreviewLoading = false;
+        _isContentOwed = _isContentShown = false;
         _news = null;
     }
 
-    private Task SelectRowAsync(GitChangesTreeRow row, bool reveal)
+    private Task SelectRowAsync(GitChangesTreeRow row)
     {
         _back.Clear();
-        return SelectAsync(row, heading: null, reveal);
+        return SelectAsync(row, heading: null, reveal: false);
     }
 
     /// <param name="reveal">Opens the folders of the file and scrolls to it. Not for a row that was clicked.</param>
-    private async Task SelectAsync(GitChangesTreeRow row, string? heading, bool reveal, bool revealLast = false)
+    /// <param name="isAsked">The person goes there now, and does not only find it there after opening the review.</param>
+    private async Task SelectAsync(GitChangesTreeRow row, string? heading, bool reveal, bool revealLast = false, bool isAsked = true)
     {
         var changes = _loaded.FirstOrDefault(l => l.Range.RepositoryId == row.WorkspaceRepositoryId);
         if (changes?.Files.FirstOrDefault(f => f.Path == row.FilePath) is not { } change)
@@ -555,10 +627,9 @@ public sealed partial class HistoricalChangesView
         _missed = null;
         _news = null;
         _seen = (changes.Range.FromSha, UncommittedOf(file)?.Mark);
-        _isRevealing = reveal;
-        _revealAttempts = 0;
         if (reveal)
         {
+            _reveal = new(_reveal.Number + 1, isAsked);
             var closed = _collapsed.Count;
             _collapsed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOf(row.FilePath!, row.WorkspaceRepositoryId, isStagedSection: false));
             if (_collapsed.Count != closed)
@@ -573,6 +644,7 @@ public sealed partial class HistoricalChangesView
         _diffError = null;
         _previewError = null;
         _isPreviewLoading = false;
+        _isContentShown = false;
         _isDiffNotRead = false;
         _isDiffLoading = true;
         StateHasChanged();
@@ -610,19 +682,42 @@ public sealed partial class HistoricalChangesView
         WorkerNotice.RefuseIfUnavailable() || _selected is not { } selected ? Task.CompletedTask : SelectAsync(selected.Row, heading: null, reveal: false);
 
     /// <summary>Gives what is selected to the viewer that is shown.</summary>
-    /// <param name="keepPlace">It is a newer text of what the viewer has: the person goes on reading where they are.</param>
+    /// <param name="keepPlace">It is a newer text: the person goes on reading where they are, if the viewer has this file.</param>
     private async Task ShowContentAsync(string? heading = null, bool revealLast = false, bool keepPlace = false)
     {
         var cancellation = Restart(ref _content);
         if (!IsReady || _selected is not { } selected)
-            return;
-
-        if (!ShowPreview)
         {
-            await PushAsync(() => _diffViewer?.SetDiffAsync(_diff!.Document, revealLast, keepPlace), cancellation);
+            _isContentOwed = _isContentShown = false;
             return;
         }
 
+        keepPlace &= _isContentShown;
+        (_isContentOwed, _isContentShown) = (!keepPlace, keepPlace);
+        var isShown = false;
+        try
+        {
+            if (ShowPreview)
+            {
+                isShown = await ShowPreviewAsync(selected, heading, keepPlace, cancellation) && _linked is null;
+            }
+            else
+            {
+                await PushAsync(() => _diffViewer?.SetDiffAsync(_diff!.Document, revealLast, keepPlace), cancellation);
+                isShown = true;
+            }
+        }
+        finally
+        {
+            // Also after an error: nobody stays in a file that no viewer has. What replaced this one says it for itself.
+            if (!cancellation.IsCancellationRequested)
+                (_isContentOwed, _isContentShown) = (false, isShown);
+        }
+    }
+
+    /// <summary>False when the document could not be rendered, and when something else is shown by now.</summary>
+    private async Task<bool> ShowPreviewAsync(Selection selected, string? heading, bool keepPlace, CancellationToken cancellation)
+    {
         _isPreviewLoading = !keepPlace;
         _previewError = null;
         StateHasChanged();
@@ -636,13 +731,13 @@ public sealed partial class HistoricalChangesView
         catch (Exception ex)
         {
             if (cancellation.IsCancellationRequested)
-                return;
+                return false;
             Logger.LogError(ex, "A historical document could not be rendered. ContextId={ContextId}", Moment.ContextId.Value);
             result = new MarkdownProseDiffResult { Success = false, ErrorMessage = "The document could not be rendered. See the log for details." };
         }
 
         if (cancellation.IsCancellationRequested)
-            return;
+            return false;
         // A name for the text on screen is what lets the viewer keep the place. A commit has one text, and needs none.
         var name = Moment.IsUncommitted && _linked is null ? $"{selected.File.Range.RepositoryId}/{Mode}/{selected.File.Change.Path}" : null;
         await PushAsync(
@@ -651,10 +746,11 @@ public sealed partial class HistoricalChangesView
                 : _markdownViewer?.SetHtmlAsync(result.Html ?? string.Empty, heading, name),
             cancellation);
         if (cancellation.IsCancellationRequested)
-            return;
+            return false;
         _previewError = result.Success ? null : result.ErrorMessage;
         _isPreviewLoading = false;
         StateHasChanged();
+        return result.Success;
     }
 
     /// <summary>The person asked for it, so a selection that is in the way of an update is lost. The document keeps its place then too.</summary>
@@ -694,7 +790,7 @@ public sealed partial class HistoricalChangesView
 
     private async Task<HistoricalRepositoryChanges?> ReadUncommittedAsync(HistoricalMoment moment, CancellationToken cancellationToken)
     {
-        await foreach (var answer in Uncommitted.GetChangeTreeAsync(moment, HistoricalComparison.ThisCommit, cancellationToken))
+        await foreach (var answer in Uncommitted.GetChangeTreeAsync(moment, HistoricalComparison.ThisCommit, cancellationToken: cancellationToken))
             return answer;
         return null;
     }
@@ -1002,7 +1098,7 @@ public sealed partial class HistoricalChangesView
 
         if (cancellation.IsCancellationRequested)
             return;
-        _isPreviewLoading = false;
+        _isPreviewLoading = _isContentOwed = false; // this read took the place of a text that was on its way
         if (answer.Value is not { } file)
         {
             Toasts.ShowError(answer.Error ?? "The document could not be read.");
@@ -1047,6 +1143,10 @@ public sealed partial class HistoricalChangesView
     /// <summary>To the next change of the file, and from the last one to the next file under the filter. The filter can hide the file itself.</summary>
     private async Task StepAsync(int direction)
     {
+        // Whether the file has a change is not known while it is read, and the viewer would answer for the file before.
+        if (_linked is null && (_isDiffLoading || _isContentOwed))
+            return;
+
         if (_linked is null && IsReady && (!ShowPreview || Mode == MarkdownProsePreviewMode.Changes))
         {
             var moved = (ShowPreview, direction) switch

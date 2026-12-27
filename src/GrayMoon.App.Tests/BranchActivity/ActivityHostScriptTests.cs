@@ -135,15 +135,17 @@ public sealed class ActivityHostScriptTests
     }
 
     [Fact]
-    public void It_waits_for_the_first_histories_by_name_and_can_begin_without_them()
+    public void It_waits_for_the_first_histories_by_name_and_opens_by_itself_when_each_has_an_answer()
     {
         var host = new HostScripts("gmThree('g1', 3, { lib: { state: 'Loading', coverage: null, commits: [] } })").Run("server.data.manifest.repositories[2].coverage = null;").Open();
         Assert.Equal("waiting lib", host.Text("last().phase + ' ' + last().waitingFor.map(function (r) { return r.name; }).join()"));
         host.Run("reports = []; host.load();").Go();
         Assert.Equal(0, host.Number("reports.length"));
 
-        host.Run("host.showNow();").Go();
+        // Any answer is one, also that it could not be read.
+        host.Run("server.data.manifest.repositories[2].state = 'Failed'; host.load();").Go();
         Assert.Equal("open 6", host.Text("last().phase + ' ' + last().stepCount"));
+        Assert.True(host.Is("host.showNow === undefined"));
     }
 
     [Fact]
@@ -313,6 +315,24 @@ public sealed class ActivityHostScriptTests
 
         host.Run("host.play(); scrollAway(root); from = shown.length;").Go(3000);
         Assert.Equal([0, 0], host.Get<int[]>("[shown.length - from, world.frames.size]"));
+    }
+
+    /// <summary>After a click on a button it has the focus. It needs Space, Enter and the arrows, and no letter.</summary>
+    [Fact]
+    public void The_letters_work_while_a_button_has_the_focus_and_no_key_does_in_a_field()
+    {
+        var host = Rested().Run("""
+            function told() { return [last().isFollowing, last().isSoundOn].join(); }
+            var before = told(), log = [], button = gmElement('button'), at = shown.length;
+            [' ', 'Enter', 'Home', 'ArrowLeft', '[', '+', '0'].forEach(function (k) { log.push(key(k, button).defaultPrevented); });
+            var calm = shown.length === at && calls.every(function (c) { return c[0] !== 'OnReview'; });
+            """);
+        Assert.True(host.Is("calm && !log.some(Boolean)"));
+
+        Assert.Equal("true true", host.Run("var one = key('f', button).defaultPrevented, two = key('M', button).defaultPrevented;").Go().Text("one + ' ' + two"));
+        Assert.True(host.Is("told() !== before && last().isSoundOn"));
+        host.Run("before = told(); ['input', 'select', 'textarea'].forEach(function (tag) { key('f', gmElement(tag)); key('m', gmElement(tag)); }); key('m', button, { ctrlKey: true });").Go();
+        Assert.True(host.Is("told() === before"));
     }
 
     [Fact]
@@ -731,11 +751,14 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void Reset_clears_the_arrangement_and_not_the_time()
     {
-        var host = Rested().Run("host.goTo(2, 'web2'); host.select(2, '');").Go(3000).Run("var from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y }); release({ x: from.x + 90, y: from.y });").Go().Run("host.resetLayout();").Go(3000);
+        var host = Rested().Run("host.goTo(2, 'web2'); host.select(2, '');").Go(3000).Run("var from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y }); release({ x: from.x + 90, y: from.y });").Go();
+        Assert.True(host.Is("last().selection.isPinned"));
+        host.Run("host.resetLayout();").Go(3000);
 
         Assert.Equal("web2 false", host.Text("last().moment.sha + ' ' + last().selection.isPinned"));
         Assert.Equal(0, host.Number("host.outline(0, 9).rows.length - 3"));
-        Assert.Equal(1, host.Number("drawing.list.rings.count"));
+        // It is still selected: one circle is gold.
+        Assert.Equal(1, host.Number("Array.from(drawing.list.nodes.style.subarray(0, drawing.list.nodes.count)).filter(function (s) { return window.grayMoonActivity.scene.NODE_STYLES[s] === 'area-selected'; }).length"));
     }
 
     private const string PullAway = """
@@ -784,7 +807,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void Review_waits_and_says_which_commit_and_file()
     {
-        var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { comparison: 'branch' }); host.goTo(1, 'api2'); host.select(1, 'src/api.cs'); host.play(); host.review(null, null);").Go();
+        var host = Rested().Run("host.goTo(1, 'api2'); host.select(1, 'src/api.cs'); host.play(); host.review(null, null);").Go();
         Assert.Equal("Paused", host.Text("last().playback.state"));
         Assert.Equal("g1 1 api src/api.cs branch", host.Text("(function (r) { return [r.generation, r.repositoryId, r.sha.slice(0, 3), r.path, r.comparison].join(' '); })(named('OnReview')[0])"));
 
@@ -970,7 +993,7 @@ public sealed class ActivityHostScriptTests
     public void The_outline_opens_the_way_to_what_the_commit_changed_and_closes_it_later()
     {
         var host = Trail();
-        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs*, 3 two.cs*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 src/core, 2 one.cs*, 2 two.cs*, 0 web", host.Text("gmRows()"));
         Assert.Equal("one.cs", host.Text("gmGoal()"));
 
         host.Run("host.next();").Go(); // w1
@@ -980,18 +1003,18 @@ public sealed class ActivityHostScriptTests
         // Three commits later nothing needed src any more; the person opened docs, and that stays.
         host.Run("host.goTo(2, 'w2');").Go().Run("host.toggleOutline(1, ''); host.toggleOutline(1, ''); host.toggleOutline(1, 'docs');").Go();
         host.Run("host.next();").Go().Run("host.next();").Go().Run("host.previous();").Go();
-        Assert.Equal("0 api, 1 docs, 2 guide.md, 1 src, 0 web, 1 pages, 2 end.ts*, 2 home.ts", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 docs, 2 guide.md, 1 src/core, 0 web, 1 pages, 2 end.ts*, 2 home.ts", host.Text("gmRows()"));
     }
 
     [Fact]
     public void What_the_person_closed_is_not_opened_again_until_following_begins_anew()
     {
         var host = Trail().Run("host.toggleOutline(1, 'src/core');").Go().Run("host.goTo(1, 'a3');").Go();
-        Assert.Equal("0 api, 1 docs, 1 src, 2 core*, 0 web", host.Text("gmRows()"));
-        Assert.Equal("core", host.Text("gmGoal()"));
+        Assert.Equal("0 api, 1 docs, 1 src/core*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("src/core", host.Text("gmGoal()"));
 
         host.Run("host.setFollowing(false); host.setFollowing(true);").Go();
-        Assert.Contains("2 core, 3 one.cs*", host.Text("gmRows()"));
+        Assert.Contains("1 src/core, 2 one.cs*", host.Text("gmRows()"));
     }
 
     [Fact]
@@ -1002,6 +1025,7 @@ public sealed class ActivityHostScriptTests
         var rows = host.Text("gmRows()");
         // web, many and its 10 folders are 13 rows with api and pages; each folder has six files.
         Assert.Contains("2 f0, 3 0.ts*", rows);
+        Assert.Matches("2 f1, 3 \\d+\\.ts\\*", rows); // the height of a row counts, not that of the empty place that stands before the rows
         Assert.Contains("2 f9*", rows);
         Assert.InRange(host.Number("host.outline(0, 200).total"), 14, 34);
         Assert.Equal("0.ts", host.Text("gmGoal()"));
@@ -1143,7 +1167,7 @@ public sealed class ActivityHostScriptTests
     public void Without_following_the_outline_stays_and_goes_there_when_it_begins_again()
     {
         var host = Trail().Run("host.setFollowing(false);").Go().Run("host.goTo(2, 'w1');").Go();
-        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs, 3 two.cs, 0 web*", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 src/core, 2 one.cs, 2 two.cs, 0 web*", host.Text("gmRows()"));
         Assert.True(host.Is("last().outlineFollow === null"));
 
         host.Run("root.fire('wheel', { target: world.outline }); host.setFollowing(true);").Go(100);

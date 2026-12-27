@@ -11,7 +11,7 @@ namespace GrayMoon.App.Components.BranchActivity;
 /// The page opens the context in <see cref="BranchActivityBridge"/> and says there whether Activity is in view; this component listens to the bridge itself,
 /// loads newer commits, and tells it which commits were seen. A change of <see cref="ContextId"/> starts another map.
 /// </summary>
-/// <remarks>The scripts of <c>wwwroot/js/activity</c> have to be in the page, not prerendered: model, layout, scene, camera, playback, state, renderer, host.</remarks>
+/// <remarks>The scripts of <c>wwwroot/js/activity</c> have to be in the page, not prerendered: model, layout, scene, camera, playback, state, sound, renderer, host.</remarks>
 public sealed partial class BranchActivityView(
     IJSRuntime js, BranchActivityBridge bridge, WorkerNoticeService workerNotice, ILogger<BranchActivityView> logger) : IAsyncDisposable
 {
@@ -25,6 +25,12 @@ public sealed partial class BranchActivityView(
     /// everything is as it was afterwards. The page hides the element around this component.
     /// </summary>
     [Parameter] public bool IsShown { get; set; } = true;
+
+    /// <summary>The map has the whole page, without the page header.</summary>
+    [Parameter] public bool IsExpanded { get; set; }
+
+    /// <summary>The button for <see cref="IsExpanded"/> was pressed. The page also ends it with Escape.</summary>
+    [Parameter] public EventCallback OnToggleExpanded { get; set; }
 
     /// <summary>The text of the search box of the page. Empty ends the search, and the map goes back to where it was before it.</summary>
     [Parameter] public string SearchText { get; set; } = "";
@@ -90,6 +96,8 @@ public sealed partial class BranchActivityView(
 
     private string WaitingTitle => _status?.Monitoring switch
     {
+        // Nobody reads them. The page says why, and has the button that asks again.
+        _ when _status is { HasCheckFailed: true } => "Not read yet",
         BranchActivityMonitoring.Paused => "GrayMoon is creating or removing these folders",
         // That the Worker is away is said by its card.
         BranchActivityMonitoring.WorkerAway => "Not read yet",

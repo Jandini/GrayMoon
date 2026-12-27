@@ -10,8 +10,9 @@ public interface IReviewSource
     /// What the comparison changed, one answer for each repository that takes part, as they come in; the one of the
     /// selected commit is asked first. A repository that cannot be read is an answer too and does not stop the others.
     /// </summary>
+    /// <param name="repositories">Only these of <see cref="HistoricalMoment.RangesOf"/>, asked in this order; all of them when it is null.</param>
     IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
-        HistoricalMoment moment, HistoricalComparison comparison, CancellationToken cancellationToken = default);
+        HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, CancellationToken cancellationToken = default);
 
     Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default);
 

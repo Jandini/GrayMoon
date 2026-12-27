@@ -86,6 +86,10 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     public Task SelectAsync(Func<IReadOnlyDictionary<string, object?>, bool> select, string value) =>
         DispatchAsync("onchange", (name, attributes, _) => name == "select" && select(attributes), new ChangeEventArgs { Value = value });
 
+    /// <summary>Presses a key in the one element that listens for keys and matches.</summary>
+    public Task PressAsync(string key, Func<IReadOnlyDictionary<string, object?>, bool> select) =>
+        DispatchAsync("onkeydown", (_, attributes, _) => select(attributes), new KeyboardEventArgs { Key = key });
+
     private Task DispatchAsync(string eventName, Func<string, IReadOnlyDictionary<string, object?>, string, bool> matches, EventArgs args) =>
         Dispatcher.InvokeAsync(async () =>
         {
@@ -145,7 +149,15 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
         componentActivator.CreateInstance(componentType);
 
     // The base never completes a display, so no component would get its after-render call.
-    protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
+    protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)
+    {
+        if (OnDrawn is { } drawn && _root is { } root)
+            drawn(System.Net.WebUtility.HtmlDecode(root.ToHtmlString()));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Hears the page after every render, so a test sees what is there only for a moment too.</summary>
+    public Action<string>? OnDrawn { get; set; }
 }
 #pragma warning restore BL0006
 

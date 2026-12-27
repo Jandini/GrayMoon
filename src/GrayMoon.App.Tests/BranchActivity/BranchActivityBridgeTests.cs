@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading.Channels;
+using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
@@ -26,7 +27,8 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// </summary>
 public sealed class BranchActivityBridgeTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+    /// <summary>Only ends a wait that would never end. A busy computer can hold up a test for half a minute.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(2);
 
     [Fact]
     public async Task The_first_update_says_everything_and_a_scan_that_found_nothing_new_says_nothing()
@@ -749,6 +751,166 @@ public sealed class BranchActivityBridgeTests
         Assert.Equal(0, SubscriptionsIn(rig));
     }
 
+    /// <summary>The map waits for the first answer about every repository. These are answers without a commit, so nothing of the history itself changes.</summary>
+    [Theory]
+    [InlineData("the Worker cannot read it", "Failed", null)]
+    [InlineData("a merge is in progress", "Deferred", "Deferred")]
+    [InlineData("there is no checkout", "Stale", "Unavailable")]
+    [InlineData("the monitoring is paused", "Stale", null)]
+    public async Task A_first_read_that_ends_without_commits_is_news_for_the_map(string end, string state, string? coverage)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var held = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkout = fixture.Rig.WorkspaceCheckout;
+        checkout.Override = (_, _) => held.Task;
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        await page.NextAsync();
+        var isPaused = end == "the monitoring is paused";
+        using var lease = isPaused ? fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, fixture.Rig.Workspace.Value) : null;
+        await fixture.Bridge.ShowActivityAsync();
+        while (!isPaused && (await page.NextAsync()).Status.Repositories[0].State != "Loading")
+        {
+        }
+
+        checkout.Coverage = coverage is null ? checkout.Coverage : Enum.Parse<GitHistoryCoverage>(coverage);
+        held.SetResult(coverage is null ? new WorkerCommandResponse(false, null, "Worker command timed out.") : Rig.Success(checkout.Answer(new GitBranchHistoryRequest())));
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+
+        var last = page.TakeAll().Last(u => u.HistoryChanged);
+        Assert.Equal((state, coverage), (last.Status.Repositories[0].State, last.Status.Repositories[0].Coverage));
+    }
+
+    [Fact]
+    public async Task A_repository_that_joins_while_Activity_is_shown_is_read_at_once()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        await page.NextAsync();
+        await fixture.Bridge.ShowActivityAsync();
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+        Assert.Empty(fixture.Cache.Refreshes);
+
+        var joined = await fixture.Rig.AddRepositoryAsync("joined");
+        fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(fixture.WorkspaceId, fixture.Rig.Workspace.Value);
+        await fixture.AdvanceUntilAsync(() => fixture.Rig.Checkout("test-ws", "joined").Requests.Count == 1);
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+
+        Assert.Equal((fixture.Rig.Workspace, joined.RepositoryId.ToString(System.Globalization.CultureInfo.InvariantCulture)), Assert.Single(fixture.Cache.Refreshes));
+        Assert.All(page.TakeAll()[^1].Status.Repositories, r => Assert.DoesNotContain(r.State, new[] { "Missing", "Loading" }));
+    }
+
+    [Fact]
+    public async Task A_check_that_failed_is_a_state_until_one_works()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        Assert.False((await page.NextAsync()).Status.HasCheckFailed);
+
+        fixture.Cache.Failure = new InvalidOperationException("The database failed.");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Bridge.ShowActivityAsync());
+        Assert.True((await page.NextAsync()).Status.HasCheckFailed);
+
+        fixture.Cache.Failure = null;
+        await fixture.Bridge.ShowActivityAsync();
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+        Assert.False(page.TakeAll()[^1].Status.HasCheckFailed);
+    }
+
+    /// <summary>Two checks run together: showing Activity, the renewal, Refresh. What counts is the one that began last, not the one that ended last.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_late_end_of_an_older_check_does_not_replace_the_result_of_a_newer_one(bool isOlderFailed)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        await page.NextAsync();
+
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Cache.Next = () => held.Task;
+        var older = fixture.Bridge.ShowActivityAsync();
+        fixture.Cache.Failure = isOlderFailed ? null : new InvalidOperationException("The database failed.");
+        var newer = await Record.ExceptionAsync(() => fixture.Bridge.ShowActivityAsync());
+        Assert.Equal(!isOlderFailed, newer is not null);
+        fixture.Cache.Failure = null;
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+        var updates = page.TakeAll();
+
+        if (isOlderFailed)
+            held.SetException(new InvalidOperationException("The database was busy for too long."));
+        else
+            held.SetResult();
+        Assert.Equal(isOlderFailed, await Record.ExceptionAsync(() => older) is not null);
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+
+        Assert.Equal(!isOlderFailed, updates.Concat(page.TakeAll()).Last().Status.HasCheckFailed);
+    }
+
+    /// <summary>Refresh only asks for reads then. That it worked does not say that the context counts as viewed.</summary>
+    [Fact]
+    public async Task Refresh_during_a_check_does_not_hide_that_the_check_failed()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        await page.NextAsync();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Cache.Next = () => held.Task;
+        var check = fixture.Bridge.ShowActivityAsync();
+
+        await fixture.Bridge.RefreshAsync();
+        held.SetException(new InvalidOperationException("The database was busy for too long."));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => check);
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+
+        Assert.True(page.TakeAll()[^1].Status.HasCheckFailed);
+    }
+
+    /// <summary>Refresh alone does not count as looking at the context: the cleanup of the start would delete the row below the read, and no event would read it again.</summary>
+    [Fact]
+    public async Task Refresh_after_a_check_that_failed_does_that_check()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Rig.WorkspaceCheckout.Commits = [At("one", 100)];
+        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
+        await fixture.Rig.SetRowAsync(fixture.Rig.Workspace, row => (row.State, row.LastViewedAtUtc) = (BranchHistoryState.Missing, fixture.Rig.Clock.GetUtcNow().UtcDateTime.AddDays(-91)));
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        await page.NextAsync();
+        fixture.Cache.Failure = new InvalidOperationException("The database failed.");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Bridge.ShowActivityAsync());
+        fixture.Cache.Failure = null;
+
+        var checkout = fixture.Rig.WorkspaceCheckout;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        checkout.Override = async (request, _) =>
+        {
+            await held.Task;
+            return checkout.Answer(request);
+        };
+        var before = checkout.Requests.Count;
+        await fixture.Bridge.RefreshAsync();
+        await fixture.AdvanceUntilAsync(() => checkout.Requests.Count > before);
+        await fixture.Rig.Store.DeleteUnusedAsync(CancellationToken.None);
+        held.SetResult();
+        await fixture.Rig.SettleAsync();
+        await fixture.SettleAsync();
+
+        var status = page.TakeAll()[^1].Status;
+        Assert.Equal((false, "Ready", null), (status.HasCheckFailed, status.Repositories[0].State, status.Repositories[0].Error));
+    }
+
     // Subscribers.
 
     [Fact]
@@ -1330,13 +1492,16 @@ public sealed class BranchActivityBridgeTests
             Rig.Ctx.Resolve<IWorkspaceGitChangesNotifier>().Publish(WorkspaceId, contextId.Value);
         }
 
-        /// <summary>Lets the time to collect events pass, again and again, until something is so. The wait itself decides nothing.</summary>
+        /// <summary>
+        /// Lets the time to collect events pass, again and again, until something is so. The wait itself decides nothing. The limit counts turns too:
+        /// time in which this process did not run is no answer.
+        /// </summary>
         public async Task AdvanceUntilAsync(Func<bool> isSo)
         {
-            var deadline = DateTime.UtcNow + Patience;
-            while (!isSo())
+            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(1);
+            for (var turns = 0; !isSo(); turns++)
             {
-                Assert.True(DateTime.UtcNow < deadline, "It did not happen.");
+                Assert.True(turns < 1000 || DateTime.UtcNow < deadline, $"It did not happen. Reading: {Bridge.IsReading}, busy: {Bridge.IsBusy}, next timer: {Rig.Clock.NextTimerDelay}.");
                 if (Bridge.IsReading && Rig.Clock.NextTimerDelay <= BranchActivityBridge.CollectTime)
                     Rig.Clock.Advance(BranchActivityBridge.CollectTime);
                 await Task.Delay(1);
@@ -1430,10 +1595,30 @@ public sealed class BranchActivityBridgeTests
         public List<(WorkspaceFeatureContextId Context, string Repositories)> Refreshes { get; } = [];
 
         public bool WaitForEver { get; set; }
+        public Exception? Failure { get; set; }
+
+        /// <summary>What the next check does in place of its work.</summary>
+        public Func<Task>? Next { get; set; }
+
+        public bool HasUnstoredRead(BranchHistoryKey key) => inner.HasUnstoredRead(key);
+
+        public event Action<int>? UnstoredReadsChanged
+        {
+            add => inner.UnstoredReadsChanged += value;
+            remove => inner.UnstoredReadsChanged -= value;
+        }
 
         public Task EnsureWatchedAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? firstRepositoryIds = null, CancellationToken cancellationToken = default)
         {
             Calls.Add((contextId, string.Join(',', firstRepositoryIds ?? [])));
+            if (Next is { } next)
+            {
+                Next = null;
+                return next();
+            }
+
+            if (Failure is not null)
+                return Task.FromException(Failure);
             return WaitForEver ? Task.Delay(Timeout.Infinite, cancellationToken) : inner.EnsureWatchedAsync(contextId, firstRepositoryIds, cancellationToken);
         }
 

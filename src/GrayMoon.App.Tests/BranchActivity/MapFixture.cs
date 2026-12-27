@@ -46,7 +46,7 @@ internal sealed class MapBrowser : IJSRuntime, IJSObjectReference
         get
         {
             lock (Calls)
-                return Calls.Where(c => c.Name != "import" && c.Name != "grayMoonActivity.host.mount").Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
+                return Calls.Where(c => c.Name is not ("import" or "grayMoonActivity.host.mount" or "grayMoonVirtualScroll.attach")).Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
         }
     }
 
@@ -94,20 +94,19 @@ internal sealed class MapBrowser : IJSRuntime, IJSObjectReference
     }
 }
 
-/// <summary>Answers what a test says about symbols, and can hold an answer back.</summary>
+/// <summary>Answers a search for symbols with what a test says, and can hold an answer back.</summary>
 internal sealed class FakeSymbols : ICodeSymbolWorkerClient
 {
     public List<string> Asked { get; } = [];
-    public CodeSymbolResult File { get; set; } = new(CodeSymbolAvailability.NotIndexed);
-    public CodeSymbolResult Other { get; set; } = new(CodeSymbolAvailability.NotIndexed);
+    public CodeSymbolResult Answer { get; set; } = new(CodeSymbolAvailability.NotIndexed);
     public TaskCompletionSource? Held { get; set; }
-    public Exception? Failure { get; set; }
     public bool IgnoresCancellation { get; set; }
     public int Cancelled { get; private set; }
 
-    private async Task<CodeSymbolResult> AnswerAsync(string question, CodeSymbolResult result, CancellationToken cancellationToken)
+    public async Task<CodeSymbolResult> SearchAsync(WorkspaceFeatureContextId contextId, string text, CancellationToken cancellationToken)
     {
-        Asked.Add(question);
+        var answer = Answer;
+        Asked.Add("search " + text);
         try
         {
             if (Held is { } held)
@@ -119,13 +118,8 @@ internal sealed class FakeSymbols : ICodeSymbolWorkerClient
             throw;
         }
 
-        return Failure is null ? result : throw Failure;
+        return answer;
     }
-
-    public Task<CodeSymbolResult> SearchAsync(WorkspaceFeatureContextId contextId, string text, CancellationToken cancellationToken) => AnswerAsync("search " + text, Other, cancellationToken);
-    public Task<CodeSymbolResult> GetFileSymbolsAsync(WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string? sha, CancellationToken cancellationToken) => AnswerAsync($"file {repositoryName} {filePath} {sha}", File, cancellationToken);
-    public Task<CodeSymbolResult> GetCallersAsync(WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken) => AnswerAsync("callers " + symbol, Other, cancellationToken);
-    public Task<CodeSymbolResult> GetCalleesAsync(WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken) => AnswerAsync("callees " + symbol, Other, cancellationToken);
 }
 
 /// <summary>The real cache, whose refresh a test can hold.</summary>
@@ -141,6 +135,14 @@ internal sealed class HeldCache(IBranchHistoryCache cache) : IBranchHistoryCache
         if (Held is { } held)
             await held.Task;
         await cache.RequestRefreshAsync(contextId, repositoryIds, cancellationToken);
+    }
+
+    public bool HasUnstoredRead(BranchHistoryKey key) => cache.HasUnstoredRead(key);
+
+    public event Action<int>? UnstoredReadsChanged
+    {
+        add => cache.UnstoredReadsChanged += value;
+        remove => cache.UnstoredReadsChanged -= value;
     }
 }
 
@@ -171,8 +173,6 @@ internal sealed class MapFixture : IAsyncDisposable
     public BranchActivityBridge Bridge { get; private set; } = null!;
     public BranchActivityScript Script { get; private set; } = null!;
     public WorkerNoticeService Notice { get; private set; } = null!;
-    /// <summary>The time of the components. That of the bridge is the one of the rig.</summary>
-    public ManualClock Clock { get; } = new();
     public CapturingLogger<BranchActivityView> Log { get; } = new();
 
     public static async Task<MapFixture> CreateAsync()
@@ -185,7 +185,6 @@ internal sealed class MapFixture : IAsyncDisposable
             .AddSingleton<ICodeSymbolWorkerClient>(fixture.Symbols)
             .AddSingleton<ILogger<BranchActivityView>>(fixture.Log)
             .AddSingleton(fixture.Bridge)
-            .AddSingleton<TimeProvider>(fixture.Clock)
             .AddSingleton(fixture.Notice = new WorkerNoticeService(context.Resolve<WorkerConnectionTracker>(), context.WorkerBridge))
             .AddSingleton<IComponentActivator>(sp => fixture.Components = new KeepingActivator(sp))
             .BuildServiceProvider();
@@ -209,13 +208,6 @@ internal sealed class MapFixture : IAsyncDisposable
     {
         var texts = Regex.Matches(await Page.HtmlAsync(), "<button\\b[^>]*>(.*?)</button>", RegexOptions.Singleline).Select(m => Regex.Replace(m.Groups[1].Value, "<(?!/?i\\b)[^>]*>", "").Trim());
         await Page.ClickAsync(Assert.Single(texts, text => Regex.Replace(Regex.Replace(text, "<[^>]*>", ""), "\\s+", " ").Trim() == label));
-    }
-
-    /// <summary>The components have what they do after this time behind them.</summary>
-    public async Task PassAsync(TimeSpan time)
-    {
-        await OnPageAsync(() => { Clock.Advance(time); return Task.CompletedTask; });
-        await OnPageAsync(() => Task.CompletedTask);
     }
 
     /// <summary>Lets the bridge read, until something is so.</summary>

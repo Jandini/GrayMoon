@@ -53,6 +53,7 @@ internal sealed class ActivityServer : IAsyncDisposable
             store,
             sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<RevisionTreeWorkerClient>(),
             sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<PendingFilesReader>(),
+            rig.Cache,
             rig.Ctx.Resolve<IServiceScopeFactory>()));
         var app = builder.Build();
         // In front of every request, as in Program.cs.

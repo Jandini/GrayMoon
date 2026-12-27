@@ -12,6 +12,12 @@ internal static class FileTree
     /// <summary>Deeper rows are not moved further to the right: their names would have no room.</summary>
     private const int DeepestIndent = 12;
 
+    /// <summary>The style of the place of rows that are not in the page, so that the scrollbar has the length of the whole list.</summary>
+    public static string Space(double heightPx) => $"height:{Px(heightPx)}px";
+
+    /// <summary>A number as CSS and scripts read it.</summary>
+    public static string Px(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>The style of a row at <paramref name="depth"/>.</summary>
     public static string Indent(int depth) => $"padding-left: {Math.Min(depth, DeepestIndent)}rem";
 }

@@ -39,13 +39,13 @@ public sealed class ActivityStateScriptTests
         }
         // Everything set to something that is not the default.
         function gmFull() {
-            return { intent: 'ExplicitActivity', cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isPlaying: true, followCamera: false, speed: 4, comparison: 'branch', camera: { cx: 1.5, cy: -2, k: 0.75 },
+            return { intent: 'ExplicitActivity', cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isPlaying: true, followCamera: false, speed: 4, camera: { cx: 1.5, cy: -2, k: 0.75 },
                 layout: { version: 1, repositories: [{ id: 1, x: 1 / 3, y: -7, commits: 2, sha: 'a1', earlier: [{ path: 'src', x: 1 / 7, y: 2, since: 1, until: 2 }] }, { id: 2, x: 5, y: 6, commits: 0, sha: null },
                     { id: 3, x: 7, y: 8, commits: null, sha: null }],
                     pins: [{ repositoryId: 1, path: '', x: 1 / 3, y: -7, since: 2 }, { repositoryId: 1, path: '__proto__/constructor', x: 3, y: 4, since: 0 }] },
                 expanded: [{ repositoryId: 1, path: 'src' }, { repositoryId: 2, path: '' }], selected: { repositoryId: 1, path: 'src/a.cs' },
                 lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true,
-                showsOutline: true, listsCommits: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }] };
+                showsOutline: true, listsCommits: true, showsCommit: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }], outlineShut: [{ repositoryId: 1, path: 'docs' }] };
         }
         function gmReopen(storage) { return T.open(storage, 1, 1); }
         // Without whose state it is, and of `begin` only what it says about the start.
@@ -133,6 +133,35 @@ public sealed class ActivityStateScriptTests
     }
 
     [Fact]
+    public void The_sound_is_off_until_it_is_switched_on_and_is_the_choice_of_the_browser()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(), told = [T.hasSound(storage)];
+            told.push(T.keepSound(storage, true), T.hasSound(function () { return storage; }));
+            for (var c = 1; c <= 31; c++) T.save(T.open(storage, 1, c), gmFull(), c); // the oldest context goes, the choice stays
+            told.push(T.hasSound(storage), T.open(storage, 1, 31).problem === null);
+            told.push(T.keepSound(storage, false), T.hasSound(storage));
+            storage.setItem(T.PREFIX + 'sound', 'true'); told.push(T.hasSound(storage));
+            """);
+
+        Assert.Equal([false, true, true, true, true, true, false, false], scripts.Get<bool[]>("told"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("undefined")]
+    [InlineData("function () { throw new Error('blocked'); }")]
+    [InlineData("{ getItem: function () { throw new Error('blocked'); }, setItem: function () { throw new Error('blocked'); } }")]
+    [InlineData("gmStorage(0)")]
+    public void Without_a_storage_the_sound_is_off_and_it_says_that_it_does_not_remember(string source)
+    {
+        var scripts = Scripts().Run($"var source = {source}, kept = T.keepSound(source, true);");
+
+        Assert.False(scripts.Is("kept"));
+        Assert.False(scripts.Is("T.hasSound(source)"));
+    }
+
+    [Fact]
     public void A_state_that_did_not_change_is_not_written_again()
     {
         var scripts = Scripts().Run("""
@@ -156,7 +185,6 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.camera = [null, 0, 1]", "camera")]
     [InlineData("raw.camera = [0, 0, 0]", "camera")]
     [InlineData("raw.camera = [1e300, 0, 1]", "camera")]
-    [InlineData("delete raw.comparison", "comparison")]
     [InlineData("raw.selected = { repositoryId: 1 }", "selected")]
     [InlineData("raw.selected = [1, 'x'.repeat(5000)]", "selected")]
     [InlineData("raw.expanded = { length: 1e9 }", "expanded")]
@@ -164,7 +192,9 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.showAllEdges = 'yes'", "showAllEdges")]
     [InlineData("raw.showsOutline = 1", "showsOutline")]
     [InlineData("delete raw.listsCommits", "listsCommits")]
+    [InlineData("raw.showsCommit = 'yes'", "showsCommit")]
     [InlineData("raw.outlineOpen = 'src'", "outlineOpen")]
+    [InlineData("raw.outlineShut = 'src'", "outlineShut")]
     [InlineData("raw.places = [[1, null, 0, 0, null]], raw.pins = []", "places", "layout")]
     [InlineData("raw.layoutVersion = 2", "places,pins", "layout")]
     public void A_damaged_part_falls_back_to_its_default_and_the_rest_stays(string damage, string parts, string? field = null)
@@ -344,11 +374,12 @@ public sealed class ActivityStateScriptTests
             function many(count, make) { return Array.from({ length: count }, function (_, i) { return make(i); }); }
             var storage = gmStorage(), state = gmFull();
             state.expanded = many(2003, function (i) { return { repositoryId: 1, path: 'e' + i }; });
+            state.outlineShut = many(2001, function (i) { return { repositoryId: 1, path: 's' + i }; });
             state.layout.pins = many(2002, function (i) { return { repositoryId: 1, path: 'p' + i, x: i, y: 0, since: 0 }; });
             var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage).state;
             """);
 
-        Assert.Equal("""{"expanded":3,"outlineOpen":0,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
+        Assert.Equal("""{"expanded":3,"outlineOpen":0,"outlineShut":1,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
         Assert.Equal("2000 e3 e2002 2000 p2 p2001", scripts.Text(
             "[found.expanded.length, found.expanded[0].path, found.expanded[1999].path, found.layout.pins.length, found.layout.pins[0].path, found.layout.pins[1999].path].join(' ')"));
     }
@@ -557,7 +588,7 @@ public sealed class ActivityStateScriptTests
         Assert.True(scripts.Is("T.begin(state, incomplete) === null"));
         Assert.Equal("""{"how":{"firstVisit":true},"notice":null}""", scripts.Text("gmJson(T.begin(state, waiting))"));
         scripts.Run("loading.manifest.repositories[1].state = 'Loading';");
-        Assert.True(scripts.Is("T.begin(state, waiting) === null && T.begin(state, waiting, { noWait: true }).how.firstVisit"));
+        Assert.True(scripts.Is("T.begin(state, waiting) === null"));
         // The page stores what the person clicked before Activity was ever open.
         scripts.Run("loading.manifest.repositories[1].state = 'Ready'; state = T.capture(state, { intent: 'ExplicitWorking' });");
         Assert.True(scripts.Is("T.begin(state, waiting).how.firstVisit === true"));

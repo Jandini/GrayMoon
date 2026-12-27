@@ -41,7 +41,7 @@ public sealed class ActivityUncommittedScriptTests
         Assert.True(scripts.Is("isAtMarks()"));
         Assert.True(scripts.Is("S.EDIT_KINDS.join() === ',A,M,D,R,C,T,!'"));
         // It has no ring any more.
-        Assert.Equal(["match", "selected"], scripts.Get<string[]>("S.RING_STYLES"));
+        Assert.Equal(["match", "selected", "fresh"], scripts.Get<string[]>("S.RING_STYLES"));
         Assert.Equal(0, scripts.Number("scene.list.rings.count"));
 
         scripts.Run("show({ pending: new Map(), edits: new Map() });");

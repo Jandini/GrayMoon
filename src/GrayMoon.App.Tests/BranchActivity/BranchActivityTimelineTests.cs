@@ -5,27 +5,32 @@ using GrayMoon.App.Tests.Conventions;
 using Jint;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>The playback controls: what the component shows and raises, and the scrubber, which the browser handles alone.</summary>
 public sealed class BranchActivityTimelineTests
 {
-    private static readonly string[] Commands = ["OnFirst", "OnPrevious", "OnPlay", "OnPause", "OnNext", "OnLast", "OnReplay", "OnGoLive"];
+    private static readonly string[] Commands = ["OnFirst", "OnPrevious", "OnPlay", "OnPause", "OnNext", "OnLast", "OnReplay", "OnGoLive", "OnSound"];
 
     private static readonly BranchActivityTimelineStatus Paused = new() { State = BranchActivityPlaybackState.Paused, StepCount = 340, AtStart = false, AtEnd = false };
 
     private static string Component(string extension) =>
         File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor" + extension));
 
-    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false)
+    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false, bool isSoundOn = false, string soundProblem = "", string soundTheme = "Blade")
     {
-        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new MapBrowser()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
         var raised = new List<string>();
         var parameters = Commands.ToDictionary(name => name, name => (object?)EventCallback.Factory.Create(raised, () => raised.Add(name)));
         parameters["Status"] = status;
         parameters["IsWaiting"] = isWaiting;
+        parameters["IsSoundOn"] = isSoundOn;
+        parameters["SoundProblem"] = soundProblem;
+        parameters["SoundTheme"] = soundTheme;
+        parameters["OnSoundThemeChanged"] = EventCallback.Factory.Create<string>(raised, theme => raised.Add("theme " + theme));
         parameters["OnSpeedChanged"] = EventCallback.Factory.Create<double>(raised, speed => raised.Add(FormattableString.Invariant($"speed {speed}")));
         await renderer.RenderAsync<BranchActivityTimeline>(parameters);
         var html = await renderer.HtmlAsync();
@@ -40,12 +45,29 @@ public sealed class BranchActivityTimelineTests
     public async Task All_controls_are_before_the_timeline_in_the_order_of_a_player()
     {
         var (html, _) = await RenderAsync(Paused);
-        var buttons = Regex.Matches(html[..html.IndexOf("type=\"range\"", StringComparison.Ordinal)], "aria-label=\"(?<label>[^\"]+)\"[^>]*>\\s*<i class=\"bi (?<icon>[a-z-]+)\"[^>]*></i>\\s*</button>");
+        var buttons = Regex.Matches(html[..html.IndexOf("type=\"range\"", StringComparison.Ordinal)], "aria-label=\"(?<label>[^\"]+)\"[^>]*>\\s*(?:<i class=\"bi (?<icon>[a-z-]+)\"[^>]*></i>|<svg class=\"(?<icon>branch-activity-timeline__icon)\"[\\s\\S]*?</svg>)\\s*</button>");
         Assert.Equal(
-            ["First commit bi-skip-backward", "Previous commit bi-skip-start", "Play bi-play", "Stop bi-stop", "Next commit bi-skip-end", "Last commit bi-skip-forward", "Replay bi-arrow-counterclockwise"],
+            [.. Labels.Take(6).Select(label => label + " branch-activity-timeline__icon"), "Replay bi-arrow-counterclockwise", "Sound bi-volume-mute"],
             buttons.Select(b => b.Groups["label"].Value + " " + b.Groups["icon"].Value));
         Assert.DoesNotMatch("<(button|select)", html[html.IndexOf("type=\"range\"", StringComparison.Ordinal)..]);
         Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<select[^>]*aria-label=\"Speed\"[\\s\\S]*bi-broadcast", html);
+    }
+
+    /// <summary>One family: a triangle to where it goes, with a bar at the ends, filled for "Play", and a hollow square of the same size. Two triangles look like fast forward.</summary>
+    [Fact]
+    public async Task The_steps_have_the_agreed_shapes()
+    {
+        var (html, _) = await RenderAsync(Paused);
+        string Shapes(string label)
+        {
+            var icon = Regex.Match(html, $"aria-label=\"{label}\"[^>]*>\\s*<svg(?<head>[^>]*)>(?<shapes>[\\s\\S]*?)</svg>\\s*</button>");
+            foreach (var attribute in new[] { "viewBox=\"0 0 16 16\"", "width=\"16\"", "height=\"16\"", "fill=\"none\"", "stroke=\"currentColor\"", "stroke-width=\"1.25\"", "stroke-linejoin=\"round\"", "stroke-linecap=\"round\"", "aria-hidden=\"true\"", "focusable=\"false\"" })
+                Assert.Contains(attribute, icon.Groups["head"].Value, StringComparison.Ordinal);
+            return string.Join(" + ", Regex.Matches(icon.Groups["shapes"].Value, "<(?:path|rect) (?<what>[^>]*?)\\s*/?>").Select(m => Regex.Replace(m.Groups["what"].Value, " b-[a-z0-9]+", "")));
+        }
+        Assert.Equal(
+            ["d=\"M13 3v10l-8-5z\" + d=\"M3 3v10\"", "d=\"M11.5 3v10l-8-5z\"", "d=\"M4.5 3v10l8-5z\" fill=\"currentColor\"", "x=\"3.5\" y=\"3.5\" width=\"9\" height=\"9\" rx=\".5\"", "d=\"M4.5 3v10l8-5z\"", "d=\"M3 3v10l8-5z\" + d=\"M13 3v10\""],
+            Labels.Take(6).Select(Shapes));
     }
 
     /// <summary>The timeline takes what the controls leave, so none of them may change its width: not with "Live", and not with the number of new commits.</summary>
@@ -53,7 +75,6 @@ public sealed class BranchActivityTimelineTests
     public void The_number_of_new_commits_takes_no_room_from_the_timeline()
     {
         Assert.Matches("__unseen \\{[^}]*position: absolute;", Component(".css"));
-        Assert.Matches("__live::after \\{[^}]*content: \"Go live\";", Component(".css"));
         Assert.Contains("class=\"btn btn-sm text-nowrap flex-shrink-0 position-relative ", Component(""), StringComparison.Ordinal);
     }
 
@@ -101,16 +122,94 @@ public sealed class BranchActivityTimelineTests
     {
         var (paused, _) = await RenderAsync(Paused);
         Assert.Matches("<button[^>]*title=\"Go to the newest commit and follow new ones\"[^>]*aria-pressed=\"false\"", paused);
-        Assert.Matches("bi-broadcast[^>]*></i> <span class=\"branch-activity-timeline__live\" aria-hidden=\"true\"[^>]*>Go live</span>\\s*<", paused);
+        Assert.Matches("<button[^>]*btn-outline-secondary[^>]*>\\s*<i class=\"bi bi-broadcast\"", paused);
 
         var (live, _) = await RenderAsync(Paused with { State = BranchActivityPlaybackState.Live, AtEnd = true });
         Assert.Matches("<button[^>]*title=\"New commits appear as they are made. Press to stay at the commit that is shown.\"[^>]*aria-pressed=\"true\"", live);
-        Assert.Matches("bi-broadcast[^>]*></i> <span class=\"branch-activity-timeline__live\" aria-hidden=\"true\"[^>]*>Live</span>\\s*<", live);
-        // It is one switch: the state is in aria-pressed, never in the name. The name has the visible text in it, and after it the number of new
+        // Blue while it is on, as the other buttons of that color.
+        Assert.Matches("<button[^>]*btn-primary[^>]*>\\s*<i class=\"bi bi-broadcast\"", live);
+        // It is one switch: the state is in aria-pressed, never in the name. The name is not visible, and after it comes the number of new
         // commits that the browser writes. A label would hide that.
         foreach (var html in new[] { paused, live })
-            Assert.Matches("<span class=\"visually-hidden\"[^>]*>Go live</span>[\\s\\S]*<span class=\"visually-hidden\" data-activity-timeline=\"unseenText\"", html);
+            Assert.Matches("bi-broadcast\"[^>]*></i><span class=\"visually-hidden\"[^>]*>Go live</span>\\s*<span class=\"badge [^>]*></span><span class=\"visually-hidden\" data-activity-timeline=\"unseenText\"", html);
         Assert.DoesNotMatch("aria-label=\"(Go live|Live)", paused + live);
+    }
+
+    [Fact]
+    public async Task The_speaker_is_between_speed_and_live_and_says_whether_it_is_on()
+    {
+        static string Of(string html) => Regex.Match(html, "<button[^>]*aria-label=\"Sound\"[^>]*>[\\s\\S]*?</button>").Value;
+        var (off, raised) = await RenderAsync(Paused, r => r.ClickLabelledAsync("Sound"));
+        Assert.Equal(["OnSound"], raised);
+        Assert.Matches("aria-label=\"Speed\"[\\s\\S]*</select>\\s*<div[^>]*>\\s*<button[^>]*aria-label=\"Sound\"[^>]*>\\s*<i[^>]*></i>\\s*</button>\\s*<button[^>]*aria-label=\"Sound theme\"[^>]*></button>\\s*</div>\\s*<button[^>]*>\\s*<i class=\"bi bi-broadcast\"", off);
+        Assert.Matches("btn-outline-secondary\" title=\"Sound \\(M\\)\"[^>]*aria-pressed=\"false\"[^>]*>\\s*<i class=\"bi bi-volume-mute\"", Of(off));
+
+        var (on, _) = await RenderAsync(Paused, isSoundOn: true);
+        Assert.Matches("btn-primary\" title=\"Sound \\(M\\)\"[^>]*aria-pressed=\"true\"[^>]*>\\s*<i class=\"bi bi-volume-up\"", Of(on));
+        // Only an icon: why it is silent although it is on is in the title.
+        const string Problem = "The browser has not started the sound yet.";
+        Assert.Contains($"title=\"Sound (M). {Problem}\"", Of((await RenderAsync(Paused, isSoundOn: true, soundProblem: Problem)).Html));
+        Assert.Contains("title=\"Sound (M)\"", Of((await RenderAsync(Paused, soundProblem: Problem)).Html));
+    }
+
+    private static readonly Func<IReadOnlyDictionary<string, object?>, bool> SoundControl = attributes => ((string?)attributes.GetValueOrDefault("class"))?.Contains("btn-group", StringComparison.Ordinal) == true;
+
+    [Fact]
+    public async Task The_arrow_beside_the_speaker_opens_the_themes_upwards_and_the_chosen_one_has_the_mark()
+    {
+        Assert.DoesNotContain("role=\"menu\"", (await RenderAsync(Paused)).Html);
+        var open = "";
+        var (_, raised) = await RenderAsync(Paused, async r =>
+        {
+            await r.ClickLabelledAsync("Sound theme");
+            open = await r.HtmlAsync();
+            await r.ClickAsync("Sparse");
+            Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+        }, soundTheme: "Deep");
+
+        Assert.Equal(["theme Sparse"], raised);
+        Assert.Matches("aria-label=\"Sound theme\"[^>]*aria-haspopup=\"menu\"[^>]*aria-expanded=\"true\"", open);
+        Assert.Matches("<ul class=\"dropdown-menu show [^\"]*gm-split-menu--up\"[^>]*role=\"menu\"[^>]*tabindex=\"-1\"", open);
+        Assert.Equal(["Glass false", "Deep true", "Sparse false", "Blade false"],
+            Regex.Matches(open, "role=\"menuitemradio\" aria-checked=\"(?<on>\\w+)\"[^>]*>\\s*<i[^>]*></i>(?<name>\\w+)").Select(m => m.Groups["name"].Value + " " + m.Groups["on"].Value));
+        Assert.Matches("gm-split-menu--up \\{[^}]*top: auto;[^}]*bottom: 100%;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "split-button.css")));
+    }
+
+    [Fact]
+    public async Task The_themes_close_with_escape_the_speaker_and_the_arrow_and_nothing_is_chosen()
+    {
+        var (_, raised) = await RenderAsync(Paused, async r =>
+        {
+            foreach (var close in new Func<Task>[] { () => r.PressAsync("Escape", SoundControl), () => r.ClickLabelledAsync("Sound"), () => r.ClickLabelledAsync("Sound theme") })
+            {
+                await r.ClickLabelledAsync("Sound theme");
+                await r.PressAsync("a", SoundControl);
+                Assert.Contains("role=\"menu\"", await r.HtmlAsync());
+                await close();
+                Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+            }
+        });
+        Assert.Equal(["OnSound"], raised);
+
+        // Before there is a playback nothing opens.
+        await RenderAsync(new(), async r =>
+        {
+            await r.ClickLabelledAsync("Sound theme");
+            Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+        }, isWaiting: true);
+    }
+
+    /// <summary>The subject goes to the right end of its line when nothing comes after it.</summary>
+    [Fact]
+    public async Task The_subject_is_on_the_right_when_there_is_no_note()
+    {
+        static string LineOf(string html) => Regex.Match(html, "<div class=\"branch-activity-timeline__position[\\s\\S]*?</div>").Value;
+        Assert.Matches("data-activity-timeline=\"subject\"[^>]*></bdi>\\s*</div>", LineOf((await RenderAsync(Paused)).Html));
+        Assert.Matches("data-activity-timeline=\"subject\"[^>]*></bdi>\\s*<span class=\"[^\"]*ms-auto\"[^>]*>New commits appear here</span>\\s*</div>", LineOf((await RenderAsync(AtNow)).Html));
+        Assert.Matches("__subject:last-child \\{\\s*margin-left: auto;\\s*\\}", Component(".css"));
+        // A long one is shortened, and pushes nothing.
+        Assert.Matches("__subject \\{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*\\}", Component(".css"));
+        Assert.Matches("__subject \\{[^}]*flex: 0 1 auto;[^}]*min-width: 0;", Component(".css"));
     }
 
     private static readonly BranchActivityTimelineStatus AtNow = Paused with { State = BranchActivityPlaybackState.Live, IsPlaying = true, AtEnd = true };
@@ -149,7 +248,7 @@ public sealed class BranchActivityTimelineTests
         }, isWaiting: true);
         Assert.Empty(raised);
         // Not disabled: who has the focus on one keeps it, and it works with the first status.
-        Assert.Equal(8, Regex.Count(html, "<button\\b[^>]*aria-disabled=\"true\""));
+        Assert.Equal(10, Regex.Count(html, "<button\\b[^>]*aria-disabled=\"true\""));
         Assert.DoesNotMatch("<button\\b[^>]*\\sdisabled", html);
 
         // Everything that takes place later has it already.
@@ -157,7 +256,7 @@ public sealed class BranchActivityTimelineTests
         Assert.Equal(Elements((await RenderAsync(Paused)).Html), Elements(html));
     }
 
-    private static Task PressLiveAsync(ComponentTestRenderer page) => page.ClickWhereAsync(attributes => attributes.ContainsKey("aria-pressed") && !attributes.ContainsKey("aria-label"));
+    private static Task PressLiveAsync(ComponentTestRenderer page) => page.ClickWhereAsync(attributes => attributes.ContainsKey("aria-pressed") && !attributes.ContainsKey("aria-label") && ((string)attributes["class"]!).StartsWith("btn ", StringComparison.Ordinal));
 
     [Fact]
     public async Task Pressing_live_again_stays_at_the_commit()

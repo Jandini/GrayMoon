@@ -16,16 +16,16 @@
     'use strict';
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
-    const NODE_STYLES = 32, FEW_STYLES = 8, SEGMENTS = 48, RING_SEGMENTS = 64; // room for styles in the shaders; pieces of a curve and of a ring
+    const NODE_STYLES = 40, FEW_STYLES = 8, SEGMENTS = 48, RING_SEGMENTS = 64; // room for styles in the shaders; pieces of a curve and of a ring
     const LETTER_CELL = 64, LETTER_CAPITAL = 32, LETTER_REACH = 4, LETTER_FINE = 3; // the texture of the letters in its own pixels: a cell, a capital, how far from an edge it knows the distance; and how much finer it is drawn first
     const FIRST_ATLAS = 256, GOOD_ATLAS = 1024, LAST_ATLAS = 4096, MOST_LAYOUTS = 5000, SLICE_MS = 6, LOST_MS = 10000;
 
     // The signs in the dots by number: none, then the net states added, modified, deleted, the same again, came and went; and, for a file that is there and not
     // the same, how it came to be what it is: renamed, copied, type changed. They are the letters of the Changes tree, as in BranchActivityText.LetterOfNet.
-    const LETTERS = ['', 'A', 'M', 'D', '=', '\u00d7', 'R', 'C', 'T'];
+    const LETTERS = ['', 'A', 'M', 'D', '=', 'X', 'R', 'C', 'T'];
     const DRAWN = LETTERS.concat('!'); // what the texture has: a conflict only in the dot of an uncommitted file
     const FIRST_SIGN = 5; // nodes.sign 1 is LETTERS[6]
-    const RENAMED = 31; // the look after those of the scene: a renamed file has its own color, as in the Changes tree, and a copied one is as a modified one
+    const RENAMED = 38; // the look after those of the scene: a renamed file has its own color, as in the Changes tree, and a copied one is as a modified one
 
     // Text whose characters stand side by side, each by itself. Any other (marks, joiners, right to left) is drawn in one piece, by the text engine of the browser.
     const SIMPLE = /^[ -\u02af\u0370-\u0482\u048a-\u052f\u2010-\u2027\u2423\u3001-\u3029\u3041-\u3096\u30a1-\u30fe\u4e00-\u9fff\uac00-\ud7a3\ufffd]*$/;
@@ -57,27 +57,31 @@
         /** A dot with its letter, for the color of its kind. The gray one has no tint: it would only make the letter harder to read. */
         function withLetter(c) { return { fill: paint(c === quiet ? back : mix(back, c, 0.12), 1), stroke: paint(c, 1), width: 1.1, color: paint(c, 1) }; }
         const aggregate = changes.map(function (c) { return look(paint(mix(back, c, 0.55), 1), paint(c, 0.8), 1); });
-        const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2]].map(function (a) { return look(paint(card, 0.6), paint(a[0], a[1]), 1); });
+        // The mark that stands for a live file is that file as far as anyone can see: the full color.
+        const live = changes.map(function (c) { return look(paint(c, 1), paint(c, 1), 1); });
+        const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2], [warning, 0.8]].map(function (a) { return look(paint(card, 0.6), paint(a[0], a[1]), 1); });
         return {
             background: paint(back, 1), font: '"Segoe UI", system-ui, sans-serif',
-            nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1),
+            nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1),
             // from: the radius of a dot, in device pixels, from which on it has its letter. Over the pixel below that the dot becomes a ring. height: of a capital, as a part of the dot.
             // eye: the middle of the ink is not the middle for the eye when a letter is heavy on one side; it is moved so much, in parts of its height, right and down. looks: by LETTERS. dashes: how many the ring of a new file has, and which part of the way they are.
             letters: { from: 8, height: 0.42, dashes: [6, 0.62], weight: 600, eye: { A: [0, -0.04], D: [0.03, 0], R: [0.02, 0], T: [0, 0.04] }, looks: [withLetter(quiet)].concat(changes.slice(1).concat([info, warning, warning]).map(withLetter)) },
             heat: { colors: changes.map(function (c) { return paint(c, 1); }), alpha: [0, 0.1, 0.18, 0.28, 0.4], radius: 1.55 },
             // arrow: its length in pixels; back: how far before the end of the curve its tip is, in the world
-            edges: [{ color: paint(border, 1), width: 1.2 }, { color: paint(border, 1), width: 0.8 }, { color: paint(info, 1), width: 1.3, arrow: 7, back: 0 }, { color: paint(quiet, 1), width: 1, arrow: 6, back: 14 }],
-            // Found: the blue of what is active, gold is lost among modified files. Selected: light.
-            rings: [{ color: paint(info, 1), width: 2 }, { color: paint(text, 1), width: 2 }],
+            edges: [{ color: paint(border, 1), width: 1.2 }, { color: paint(border, 1), width: 0.8 }, { color: paint(quiet, 1), width: 1.3, arrow: 7, back: 0 }, { color: paint(quiet, 1), width: 1, arrow: 6, back: 14 }, { color: paint(warning, 1), width: 1.3, arrow: 7, back: 0 }, { color: paint(info, 1), width: 1.3, arrow: 7, back: 0 }],
+            // Found: the blue of what is active, gold is lost among modified files. A selected file or folder: light, for the same reason, and its name is gold. A selected
+            // repository has no ring: its own circle, its arrows and its name are gold, with the lines that the shown commit has in blue. Fresh: thin and light.
+            rings: [{ color: paint(info, 1), width: 2 }, { color: paint(text, 1), width: 2 }, { color: paint(text, 1), width: 1 }],
             // Uncommitted: a dot in the light of the text, which is no color of a kind, cut out of its mark by a gap in pixels. height: of its letter, as a part of the dot.
             // unknown: how strong it is, against the background, when nobody knows whether it is so now.
             edits: { color: paint(text, 1), letter: paint(back, 1), gap: 1.5, height: 0.525, unknown: 0.5 },
             pulses: changes.concat([info, text]).map(function (c) { return { color: paint(c, 1) }; }), // the last two: renamed and saved
-            labels: [{ color: paint(text, 1), size: 13, weight: 600 }, { color: paint(quiet, 1), size: 11, weight: 400 }, { color: paint(info, 1), size: 13, weight: 600 }],
-            plate: paint(back, 0.72),
+            labels: [{ color: paint(text, 1), size: 13, weight: 600 }, { color: paint(quiet, 1), size: 11, weight: 400 }, { color: paint(info, 1), size: 13, weight: 600 }, { color: paint(warning, 1), size: 13, weight: 600 }],
+            plate: paint(back, 0.72), firstPlate: paint(back, 0.92), // the second one below the names that go first, which can lie over other marks
             // While something is lit: how strong the rest is, by the level of activity-scene.js, between the background and its own color. First what is lit itself,
-            // then the other files of its repositories, then the other repositories.
-            strengths: [1, 0.7, 0.55]
+            // then the other files of its repositories, then the other repositories. The last one is in the dark of Live. names: the same for text. At the third a name of
+            // a repository has a contrast of 4.5 to 1 with the background, and at the last there is none.
+            strengths: { marks: [1, 0.7, 0.55, 0.25], names: [1, 0.7, 0.6, 0] }
         };
     }
 
@@ -91,8 +95,11 @@
         vec4 toClip(vec2 s) { return vec4(s.x / uSize.x * 2.0 - 1.0, 1.0 - s.y / uSize.y * 2.0, 0.0, 1.0); }`;
     // How strong a mark is: by its level now, and by the one before while `uFade` goes from 0 to 1.
     const STRENGTH = `
-        uniform vec3 uStrengths; uniform float uFade; uniform vec3 uBack;
-        float strengthOf(vec2 levels) { float level = mix(levels.y, levels.x, uFade); return level < 1.0 ? mix(uStrengths.x, uStrengths.y, level) : mix(uStrengths.y, uStrengths.z, level - 1.0); }
+        uniform vec4 uStrengths; uniform float uFade; uniform vec3 uBack;
+        float strengthOf(vec2 levels) {
+            float level = mix(levels.y, levels.x, uFade);
+            return level < 1.0 ? mix(uStrengths.x, uStrengths.y, level) : level < 2.0 ? mix(uStrengths.y, uStrengths.z, level - 1.0) : mix(uStrengths.z, uStrengths.w, level - 2.0);
+        }
         vec4 toBack(vec4 c, float strength) { return vec4(mix(uBack * c.a, c.rgb, strength), c.a); }`;
     const CIRCLE = 'layout(location=1) in vec3 aCircle; layout(location=2) in float aAlpha; layout(location=3) in float aCode;';
     const LINE = 'layout(location=1) in vec4 aEnds; layout(location=2) in vec2 aControl; layout(location=3) in vec2 aLook; layout(location=4) in vec2 aLevels;';
@@ -151,9 +158,9 @@
                 }
                 color = vec4(mix(uBack * c.a, c.rgb, vStrength), c.a) * vAlpha;
             }`],
-        // A straight line is a curve whose control point is its middle.
+        // A straight line is a curve whose control point is its middle. The corners of a head are behind those of its line, 3 further along (see `bent`).
         line: [VERTEX + LINE + STRENGTH + `
-            uniform vec4 uColor[${FEW_STYLES}]; uniform float uWidth[${FEW_STYLES}];
+            uniform vec4 uColor[${FEW_STYLES}]; uniform float uWidth[${FEW_STYLES}]; uniform vec2 uArrow[${FEW_STYLES}];
             out float vSide; flat out float vHalf; flat out vec4 vColor;
             void main() {
                 int style = int(aLook.x + 0.5); vec2 a = toScreen(aEnds.xy), b = toScreen(aEnds.zw), m = toScreen(aControl);
@@ -162,17 +169,14 @@
                 along = along / max(length(along), 0.0001);
                 vHalf = uWidth[style] * uDpr * 0.5; vSide = aCorner.y * (vHalf + 1.0); vColor = toBack(uColor[style], strengthOf(aLevels)) * aLook.y;
                 gl_Position = toClip(p + vec2(-along.y, along.x) * vSide);
+                if (t > 1.5) {
+                    vec2 d = normalize(aEnds.zw - aControl + vec2(0.00001)), n = vec2(-d.y, d.x), tip = toScreen(aEnds.zw - d * uArrow[style].y);
+                    vHalf = 1.0; vSide = 0.0;
+                    gl_Position = toClip(tip + (d * (t - 3.0) + n * aCorner.y) * uArrow[style].x * uDpr);
+                }
             }`, COMMON + `
             in float vSide; flat in float vHalf; flat in vec4 vColor; out vec4 color;
             void main() { color = vColor * clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0) * min(1.0, vHalf * 2.0); }`],
-        arrow: [VERTEX + LINE + STRENGTH + `
-            uniform vec4 uColor[${FEW_STYLES}]; uniform vec2 uArrow[${FEW_STYLES}]; flat out vec4 vColor;
-            void main() {
-                int style = int(aLook.x + 0.5);
-                vec2 d = normalize(aEnds.zw - aControl + vec2(0.00001)), n = vec2(-d.y, d.x), tip = toScreen(aEnds.zw - d * uArrow[style].y);
-                vColor = toBack(uColor[style], strengthOf(aLevels)) * aLook.y;
-                gl_Position = toClip(tip + (d * aCorner.x + n * aCorner.y) * uArrow[style].x * uDpr);
-            }`, COMMON + 'flat in vec4 vColor; out vec4 color; void main() { color = vColor; }'],
         // Only a band around the line is drawn: a ring can be larger than the canvas, and many of them at once. The corners outside have the length 2, those inside 1.
         // The straight pieces outside go around the line, so they are a little further away. The styles of the pulses follow those of the rings.
         ring: [VERTEX + CIRCLE + `
@@ -268,7 +272,7 @@
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            [[p.node, m.under], [p.line, m.edges, m.curves], [p.arrow, m.arrows], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.dot, m.dots], [p.text, m.text]].forEach(function (pass) {
+            [[p.node, m.under], [p.line, m.edges, m.curves], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.dot, m.dots], [p.text, m.text]].forEach(function (pass) {
                 const program = pass[0];
                 gl.useProgram(program.program);
                 gl.uniform3f(program.at('uView'), transform.x * dpr, transform.y * dpr, transform.k * dpr);
@@ -371,7 +375,6 @@
             writeDots(m.dots, list.edits);
             writeLines(m.edges, list.edges);
             writeLines(m.curves, list.curves);
-            writeLines(m.arrows, list.curves);
         }
 
         /** False when some of the labels are not ready. They are left out. */
@@ -387,7 +390,7 @@
             const pad = Math.round(3 * dpr), beside = Math.round(activity.scene.BESIDE_PX * dpr);
             function leftOf(i, t) { return labels.align[i] === 0 ? -Math.round(t.width / 2) : labels.align[i] > 0 ? beside : -beside - t.width; }
             function topOf(i) { return Math.round(labels.offset[i] * dpr); }
-            texts.forEach(function (t, i) { if (t) quad(i, leftOf(i, t) - pad, topOf(i) - dpr, t.width + 2 * pad, (look.labels[labels.style[i]].size + 4) * dpr, solid, plate); });
+            texts.forEach(function (t, i) { if (t) quad(i, leftOf(i, t) - pad, topOf(i) - dpr, t.width + 2 * pad, (look.labels[labels.style[i]].size + 4) * dpr, solid, labels.style[i] < 2 ? plate : plate + 1); });
             texts.forEach(function (t, i) {
                 if (t) t.pieces.forEach(function (p, n) { quad(i, t.at[n] + leftOf(i, t), topOf(i) - 2, p.width, p.height, atlas.place(p), labels.style[i]); });
             });
@@ -402,6 +405,7 @@
     function build(gl, look) {
         const programs = {}, quad = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], straight = [0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1], bent = [], band = [];
         for (let s = 0; s < SEGMENTS; s++) { const a = s / SEGMENTS, b = (s + 1) / SEGMENTS; bent.push(a, -1, b, -1, b, 1, a, -1, b, 1, a, 1); }
+        bent.push(3, 0, 2, 0.45, 2, -0.45); // the head is of the same shape as its line: a line that comes later in the list lies over both
         for (let s = 0; s < RING_SEGMENTS; s++) {
             const [a, b] = [s, (s + 1) % RING_SEGMENTS].map(function (n) { return [Math.cos(n / RING_SEGMENTS * 2 * Math.PI), Math.sin(n / RING_SEGMENTS * 2 * Math.PI)]; });
             band.push(a[0], a[1], b[0], b[1], 2 * b[0], 2 * b[1], a[0], a[1], 2 * b[0], 2 * b[1], 2 * a[0], 2 * a[1]);
@@ -414,7 +418,7 @@
         }
         function floats(list) { return ['uniform1fv', new Float32Array(list)]; }
         function colors(list) { return ['uniform4fv', premultiplied(list)]; }
-        const edges = { uColor: colors(each(look.edges, 'color')) }, none = [0, 0, 0, 0], rings = look.rings.slice();
+        const none = [0, 0, 0, 0], rings = look.rings.slice();
         while (rings.length < FEW_STYLES) rings.push({ color: none, width: 0 });
         const circles = rings.concat(look.pulses), nodes = look.nodes.concat(look.renamed), letters = look.letters;
         set(programs.node, {
@@ -425,8 +429,7 @@
             uLetterField: ['uniform4fv', new Float32Array([LETTER_CELL, LETTER_CAPITAL, LETTER_REACH, letters.height])],
             uHeat: colors(look.heat.colors.concat([look.renamed.fill])), uHeatAlpha: floats(look.heat.alpha), uHeatRadius: ['uniform1f', look.heat.radius]
         });
-        set(programs.line, { uColor: edges.uColor, uWidth: floats(each(look.edges, 'width')) });
-        set(programs.arrow, { uColor: edges.uColor, uArrow: ['uniform2fv', new Float32Array(look.edges.flatMap(function (e) { return [e.arrow || 0, e.back || 0]; }))] });
+        set(programs.line, { uColor: colors(each(look.edges, 'color')), uWidth: floats(each(look.edges, 'width')), uArrow: ['uniform2fv', new Float32Array(look.edges.flatMap(function (e) { return [e.arrow || 0, e.back || 0]; }))] });
         set(programs.ring, { uColor: colors(each(circles, 'color')) });
         const dot = activity.scene.DOT, edits = look.edits;
         set(programs.dot, {
@@ -434,10 +437,10 @@
             uDotShape: ['uniform4fv', new Float32Array([dot.share, dot.nearShare, dot.out, dot.near])], uDotSize: ['uniform3fv', new Float32Array([dot.least, dot.most, edits.gap])],
             uLetters: ['uniform1i', 1], uLetterField: ['uniform4fv', new Float32Array([LETTER_CELL, LETTER_CAPITAL, LETTER_REACH, letters.height])], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))]
         });
-        set(programs.text, { uColor: colors(each(look.labels, 'color').concat([look.plate])) });
+        set(programs.text, { uColor: colors(each(look.labels, 'color').concat([look.plate, look.firstPlate])) });
 
-        [programs.node, programs.line, programs.arrow, programs.text].forEach(function (p) {
-            set(p, { uStrengths: ['uniform3fv', new Float32Array(look.strengths)], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))] });
+        [programs.node, programs.line, programs.text].forEach(function (p) {
+            set(p, { uStrengths: ['uniform4fv', new Float32Array(p === programs.text ? look.strengths.names : look.strengths.marks)], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))] });
         });
 
         writeLetters(gl, look);
@@ -446,7 +449,7 @@
             programs: programs, atlas: null, version: null, isReady: true,
             marks: {
                 under: createMark(gl, quad, node), nodes: createMark(gl, quad, node), rings: createMark(gl, band, circle.concat(1)), pulses: createMark(gl, band, circle.concat(1)), dots: createMark(gl, quad, circle),
-                edges: createMark(gl, straight, line), curves: createMark(gl, bent, line), arrows: createMark(gl, [0, 0, -1, 0.45, -1, -0.45], line),
+                edges: createMark(gl, straight, line), curves: createMark(gl, bent, line),
                 text: createMark(gl, quad, [2, 4, 4, 1, 2])
             }
         };

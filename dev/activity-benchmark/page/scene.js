@@ -17,9 +17,9 @@
 (function () {
     'use strict';
     var activity = window.grayMoonActivity = window.grayMoonActivity || {};
-    var TYPE = { repository: 0, folder: 1, file: 2, aggregate: 3, cluster: 4 };
+    var TYPE = { repository: 0, folder: 1, file: 2, aggregate: 3, cluster: 5 }; // 4: the live ones, which are not in the measured picture
     var CHANGES = 6;
-    var MARGIN = 0.18, SCALE_RATIO = 1.12, MAX_LABELS = 260, MAX_PULSES = 96, PULSE_MS = 900, SECOND_MS = 180, SAVED_MS = 600, FADE_MS = 200, SAVED = 7, MOST_AT_ONCE = 24;
+    var MARGIN = 0.18, SCALE_RATIO = 1.12, MAX_LABELS = 260, MAX_PULSES = 96, PULSE_MS = 900, SECOND_MS = 180, SAVED_MS = 900, FADE_MS = 200, SAVED = 7, MOST_AT_ONCE = 24;
     var FILE_R = 4, FOLDER_R = 5, REPOSITORY_R = 11;
     var MIN_FILE_PX = 2.2, MIN_SUBTREE_PX = 6, FILE_EDGE_SCALE = 1.2, FILE_LABEL_SCALE = 2.6;
 
@@ -278,7 +278,7 @@
         p.x[i] = x; p.y[i] = y; p.r[i] = r; p.style[i] = style; p.alpha[i] = alpha; p.width[i] = width;
     }
 
-    /** Uncommitted files were saved again: a calm ring at the light dot of the first ones of the view. */
+    /** Uncommitted files were saved again: one ring around the first ones of the view. */
     function touch(scene, now) {
         var e = scene.list.edits;
         for (var i = 0; i < e.count && i < MOST_AT_ONCE; i++) scene.live.push({ x: e.x[i], y: e.y[i], r: e.r[i], style: SAVED, start: now });
@@ -297,9 +297,8 @@
         scene.live.forEach(function (item) {
             var t, r = item.r * k; // on the screen, with the sizes and the times of the App
             if (item.style === SAVED) {
-                var dot = Math.min(5, Math.max(1.5, 0.42 * r)), away = (r * Math.SQRT1_2 + 0.25 * dot) / k;
                 t = Math.max(0, (now - item.start) / SAVED_MS);
-                addPulse(p, item.x + away, item.y - away, (dot + 1 + 7 * t * (2 - t)) / k, SAVED, 0.7 * (1 - t * t), 1.5);
+                addPulse(p, item.x, item.y, (Math.max(3, r) + Math.max(22, Math.min(56, r * 0.35)) * t * (2 - t)) / k, SAVED, 0.9 * (1 - t * t), 3 - 2 * t);
                 return;
             }
             r = Math.max(3, r);

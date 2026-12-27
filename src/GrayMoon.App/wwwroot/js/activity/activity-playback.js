@@ -35,6 +35,7 @@
     const MAX_TICK = 250; // a frame that comes later than this, after a hidden tab for example, does not jump ahead
     const MOST_CATCH_UP = 60; // new steps that Live shows one by one; of more only the last ones
     const SHOT_MS = 1500, SHOT_STEPS = 64; // steps the camera takes together
+    const TOGETHER_MS = 300; // steps that begin within so short a time stand out together: one by one nobody could see them
     const MOST_PARTS = 24, MOST_FOCUS = 64;
     const COLUMNS = 160, MOST_BORDERS = 48;
 
@@ -75,7 +76,8 @@
             reported: null, reportedUnseen: 0, // what the last `advance` answered
             shot: 0, sight: null, // the position up to which the camera was told; what it was told last
             due: null, steady: false, flash: [], // for the next `advance`: a focus to go back to; no new focus at this position; steps to mark
-            revision: 0, known: ''
+            revision: 0, known: '',
+            lots: null // for `stepsShown`: { schedule, speed, first }
         };
         if (options && options.speed) setSpeed(p, options.speed);
         return p;
@@ -247,6 +249,8 @@
      * position stays and the new commits are counted as unseen. After a first visit that found nothing, the history plays from the start. Returns null during a drag: call it again after it. Else:
      *   exact    false: the commit at the position is gone, and the position is after the last one before it that is still there
      *   added    steps that are new, in the new numbers; removed: steps that are gone, in the old numbers
+     *   arrived  those of `added` that were made since: the others came with a history that was not read before
+     *   shown    those of `arrived` that Live goes through or marks, and not the ones before them when they are too many
      */
     function adopt(p, model) {
         const was = p.model;
@@ -288,7 +292,8 @@
         p.sight = sight === null || (sight === 'overview' && p.steady) ? sight : p.position === 0 ? 'overview' : { first: p.position - 1, last: p.position };
         p.due = p.steady && !wasDue ? null : p.sight; // the camera is not there yet: at another commit, or a cancelled drag took it away
         p.shot = 0;
-        return { exact: map.exact, added: map.added, removed: map.removed };
+        const shown = arrived.filter(function (s) { return s >= total(p) - MOST_CATCH_UP || p.flash.indexOf(s) >= 0; });
+        return { exact: map.exact, added: map.added, removed: map.removed, arrived: arrived, shown: shown };
     }
 
     function nameOf(model, step) { return model.manifest.repositories[model.stepRepo[step]].id + '/' + model.stepSha[step]; }
@@ -372,6 +377,24 @@
         while (last < start.length && last - first < SHOT_STEPS && start[last] - start[first] < SHOT_MS * p.speed) last++;
         p.shot = last;
         return { first: first, last: last };
+    }
+
+    /**
+     * The steps that are the shown commit at this position, as [first, last), or [] before the first one: one, but while it runs those that follow each other too
+     * quickly are one lot. The lots begin at the start of the history, so they do not depend on when somebody asks.
+     */
+    function stepsShown(p, position) {
+        if (position === 0) return [];
+        if (!isRunning(p)) return [position - 1, position];
+        const start = p.schedule.start, least = TOGETHER_MS * p.speed;
+        if (!p.lots || p.lots.schedule !== p.schedule || p.lots.speed !== p.speed) {
+            p.lots = { schedule: p.schedule, speed: p.speed, first: new Uint32Array(start.length) };
+            for (let s = 1, first = 0; s < start.length; s++) { if (start[s] - start[first] >= least) first = s; p.lots.first[s] = first; }
+        }
+        const lots = p.lots.first, first = lots[position - 1];
+        let last = position;
+        while (last < lots.length && lots[last] === first) last++;
+        return [first, last];
     }
 
     /**
@@ -487,7 +510,7 @@
     }
 
     activity.playback = {
-        create: create, open: open, adopt: adopt, advance: advance, isRunning: isRunning, timeToNextFocus: timeToNextFocus, play: play, pause: pause, next: next, previous: previous, seek: seek,
+        create: create, open: open, adopt: adopt, advance: advance, isRunning: isRunning, timeToNextFocus: timeToNextFocus, stepsShown: stepsShown, play: play, pause: pause, next: next, previous: previous, seek: seek,
         beginSeek: beginSeek, preview: preview, endSeek: endSeek, cancelSeek: cancelSeek, replay: replay, goLive: goLive, setSpeed: setSpeed, setReducedMotion: setReducedMotion,
         status: status, revision: revision, unseenSteps: unseenSteps, describe: describe, track: track, partsOf: partsOf, focusNodes: focusNodes,
         createSchedule: createSchedule, SPEEDS: SPEEDS

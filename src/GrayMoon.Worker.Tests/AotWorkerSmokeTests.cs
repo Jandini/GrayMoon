@@ -131,7 +131,7 @@ public sealed class AotWorkerSmokeTests
             await CheckUncommittedFilesAsync(Send, root);
 
             // No index in this Workspace: the answer says so whether CodeGraph is installed here or not.
-            var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", kind = (int)CodeSymbolQueryKind.Search, text = "Main" });
+            var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", text = "Main" });
             Assert.True(symbols.GetProperty("success").GetBoolean(), symbols.GetRawText());
             Assert.Contains((CodeSymbolOutcome)symbols.GetProperty("data").GetProperty("outcome").GetInt32(), new[] { CodeSymbolOutcome.NotInstalled, CodeSymbolOutcome.NotIndexed });
 

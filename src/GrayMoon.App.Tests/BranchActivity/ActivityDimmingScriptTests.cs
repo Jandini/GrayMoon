@@ -3,7 +3,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// <summary>While the camera follows, what the shown commit did not touch steps back: <c>activity-scene.js</c> says what and when, <c>activity-host.js</c> for which commits.</summary>
 public sealed class ActivityDimmingScriptTests
 {
-    private const string Map = """
+    internal const string Map = """
         // Three repositories, web depends on api. Step 0: a1, 1: w1, 2: a2, 3: l1.
         function gmMap() { return gmModel(gmData('g', [
             { id: 1, name: 'api', commits: [{ sha: 'a1', at: 10, files: ['A src/core/one.cs', 'A src/core/two.cs', 'A docs/read.md', 'A docs/more.md'] }, { sha: 'a2', at: 30, files: ['M src/core/one.cs', 'R docs/read.md > docs/new.md'] }] },
@@ -61,7 +61,7 @@ public sealed class ActivityDimmingScriptTests
     public void A_dependency_that_is_strong_stays_so()
     {
         var scripts = Scripts().Run("show({ lit: [2, 3], step: 2 });");
-        Assert.Equal("[[0.8,0]]", scripts.Text("JSON.stringify(Array.from({ length: scene.list.curves.count }, function (_, i) { var c = scene.list.curves; return c.style[i] === 2 ? [Math.round(c.alpha[i] * 100) / 100, c.level[i]] : null; }).filter(Boolean))"));
+        Assert.Equal("[[0.8,0]]", scripts.Text("JSON.stringify(Array.from({ length: scene.list.curves.count }, function (_, i) { var c = scene.list.curves; return S.EDGE_STYLES[c.style[i]] === 'dependency-shown' ? [Math.round(c.alpha[i] * 100) / 100, c.level[i]] : null; }).filter(Boolean))"));
     }
 
     [Fact]
@@ -145,6 +145,9 @@ public sealed class ActivityDimmingScriptTests
     public void Only_while_the_camera_follows_and_only_with_a_commit()
     {
         var host = Host();
+        // In Live it is not the last commit that stands out, but what is worked on (ActivityLiveScriptTests).
+        Assert.False(host.Is("dims()"));
+        host.Run("host.pause();").Go(1000);
         Assert.True(host.Is("last().isFollowing && dims()"));
         host.Run("host.setFollowing(false);").Go(1000);
         Assert.False(host.Is("dims()"));
@@ -154,7 +157,9 @@ public sealed class ActivityDimmingScriptTests
         Assert.False(host.Is("dims()"));
         Assert.Equal(0, host.Number("world.frames.size"));
         // A movement by hand ends following.
-        host.Run("host.last();").Go(3000).Run("host.zoom(1);").Go(1000);
+        host.Run("host.last(); host.pause();").Go(3000);
+        Assert.True(host.Is("dims()"));
+        host.Run("host.zoom(1);").Go(1000);
         Assert.False(host.Is("dims()"));
     }
 
@@ -185,7 +190,7 @@ public sealed class ActivityDimmingScriptTests
     [Fact]
     public void What_is_under_the_mouse_stands_out_while_something_steps_back()
     {
-        var host = Host().Run("""
+        var host = Host().Run("host.pause();").Go(1000).Run("""
             function level() { var n = drawing.list.nodes; for (var i = n.under; i < n.count; i++) if (n.node[i] === gmNode(1, '')) return n.level[i]; }
             var before = level(), spot = gmScreen(1, ''); move(spot);
             """).Go(500);

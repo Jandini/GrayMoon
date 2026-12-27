@@ -4,15 +4,15 @@
 @if (Count is { } count)
 {
     var words = $"{count.ToString("N0", CultureInfo.InvariantCulture)} {Title.ToLowerInvariant()}";
-    <span class="branch-activity-panel__total" role="img" aria-label="@words" title="@words"><span class="git-changes-tree__status @Sign.CssClass">@Text</span> @count.ToString("N0", CultureInfo.InvariantCulture)</span>
+    <span class="branch-activity-panel__total" role="img" aria-label="@words" title="@words"><span class="git-changes-tree__status @Sign.CssClass">@Sign.Letter</span> @count.ToString("N0", CultureInfo.InvariantCulture)</span>
 }
 else if (HasWord)
 {
-    <span class="git-changes-tree__status @Sign.CssClass" aria-hidden="true" title="@Title">@Text</span>
+    <span class="git-changes-tree__status @Sign.CssClass" aria-hidden="true" title="@Title">@Sign.Letter</span>
 }
 else
 {
-    <span class="git-changes-tree__status @Sign.CssClass" role="img" aria-label="@Title" title="@Title">@Text</span>
+    <span class="git-changes-tree__status @Sign.CssClass" role="img" aria-label="@Title" title="@Title">@Sign.Letter</span>
 }
 
 @code {
@@ -33,11 +33,6 @@ else
 
     /// <summary>So many files are that: the letter and the number are one thing, with one text.</summary>
     [Parameter] public int? Count { get; set; }
-
-    /// <summary>"Added and removed again" has two letters, each in its color.</summary>
-    private RenderFragment Text => Sign.Letter == BranchActivityText.AddedAndRemoved
-        ? @<text><span class="@BranchActivityText.LetterOfNet(1, 0).CssClass">A</span><span class="branch-activity-letter__plus">+</span><span class="@BranchActivityText.LetterOfNet(3, 0).CssClass">D</span></text>
-        : @<text>@Sign.Letter</text>;
 
     private string Title => Uncommitted is { } open ? BranchActivityText.Uncommitted(open) : Kind is { } kind ? BranchActivityText.Kind(kind) : BranchActivityText.Change(Net, Origin);
 

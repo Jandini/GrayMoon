@@ -69,7 +69,8 @@ public sealed partial class WorkspaceGitChanges
     {
         if (IsMarkdownFile && _mdSurface == MdSurface.Preview)
         {
-            if (_markdownViewerRef == null)
+            // Until the document is there the viewer is empty, and "no change" would take the person past it.
+            if (_markdownViewerRef == null || _isMarkdownPreviewLoading)
             {
                 return true;
             }

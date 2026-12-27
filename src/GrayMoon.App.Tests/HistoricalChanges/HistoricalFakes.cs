@@ -33,6 +33,9 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
     public List<HistoricalSide> FileReads { get; } = [];
     public int TreeReads { get; private set; }
 
+    /// <summary>The repositories of the last question, in the order in which they were asked.</summary>
+    public IReadOnlyList<int> Asked { get; private set; } = [];
+
     /// <summary>Awaited before the answer about a path, or before the answer of a repository ("repo:name").</summary>
     public Dictionary<string, TaskCompletionSource> Held { get; } = [];
 
@@ -56,14 +59,19 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
         Held.TryGetValue(key, out var held) ? IgnoresCancellation ? held.Task : held.Task.WaitAsync(cancellationToken) : Task.CompletedTask;
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
-        HistoricalMoment moment, HistoricalComparison comparison, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         TreeReads++;
-        var answers = Changes.Where(c => comparison == HistoricalComparison.BranchToHere || c.Range.RepositoryId == moment.Commit.RepositoryId).ToList();
-        foreach (var changes in answers)
+        Asked = repositories ?? [.. moment.RangesOf(comparison).Select(r => r.RepositoryId)];
+        // One that does not answer holds up only itself.
+        var answers = Changes.Where(c => Asked.Contains(c.Range.RepositoryId)).Select(AnswerAsync).ToList();
+        await foreach (var answer in Task.WhenEach(answers).WithCancellation(IgnoresCancellation ? default : cancellationToken))
+            yield return await answer;
+
+        async Task<HistoricalRepositoryChanges> AnswerAsync(HistoricalRepositoryChanges changes)
         {
             await WaitAsync("repo:" + changes.Range.RepositoryName, cancellationToken);
-            yield return changes with { Range = changes.Range with { ToSha = changes.Range.RepositoryId == moment.Commit.RepositoryId ? moment.Commit.Sha : changes.Range.ToSha } };
+            return changes with { Range = changes.Range with { ToSha = changes.Range.RepositoryId == moment.Commit.RepositoryId ? moment.Commit.Sha : changes.Range.ToSha } };
         }
     }
 
@@ -175,7 +183,7 @@ internal sealed class FakeUncommitted : IUncommittedChangesReadService
         Task.FromResult(fromSha == toSha ? null : End);
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
-        HistoricalMoment moment, HistoricalComparison comparison, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         await Task.CompletedTask;
         var range = new HistoricalRange(FakeHistory.ApiId, "api", Head, HistoricalRange.Folder);
@@ -231,6 +239,22 @@ internal sealed class ViewRig : IAsyncDisposable
 
     public HistoricalChangesView View => _activator.Created.OfType<HistoricalChangesView>().Last();
     public GitChangesTree Tree => _activator.Created.OfType<GitChangesTree>().Last();
+    public HistoricalChangesRows Rows => _activator.Created.OfType<HistoricalChangesRows>().Last();
+
+    /// <summary>The files that the list went to, in order.</summary>
+    public List<string?> Shown { get; } = [];
+    private string _lastShown = "";
+    private bool _isDisposed;
+
+    private void Hear(string html)
+    {
+        var place = System.Text.RegularExpressions.Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):26\"");
+        // As the script: each number once. The place of a number changes when rows come above.
+        if (!place.Success || place.Groups[1].Value == _lastShown)
+            return;
+        _lastShown = place.Groups[1].Value;
+        Shown.Add(Tree.Rows.ElementAt(int.Parse(place.Groups[2].Value) / 26).FilePath);
+    }
     private Host Page => _activator.Created.OfType<Host>().Single();
 
     public ViewRig(FakeHistory history, FakeUncommitted? uncommitted = null)
@@ -246,11 +270,15 @@ internal sealed class ViewRig : IAsyncDisposable
         services.AddSingleton(new HistoricalMarkdownRenderer(history, new MarkdownProseDiffService()));
         services.AddSingleton<IComponentActivator>(_activator);
         _services = services.BuildServiceProvider();
-        Renderer = new ComponentTestRenderer(_services);
+        Renderer = new ComponentTestRenderer(_services) { OnDrawn = Hear };
     }
 
-    public Task ShowAsync(HistoricalMoment moment, HistoricalComparison comparison = HistoricalComparison.ThisCommit, HistoricalFileKey? file = null) =>
-        Renderer.RenderAsync<Host>(new() { ["Values"] = Values(moment, comparison, file) });
+    public async Task ShowAsync(HistoricalMoment moment, HistoricalComparison comparison = HistoricalComparison.ThisCommit, HistoricalFileKey? file = null)
+    {
+        await Renderer.RenderAsync<Host>(new() { ["Values"] = Values(moment, comparison, file) });
+        if (!_isDisposed)
+            Hear(await Renderer.HtmlAsync()); // what was there from the first render on
+    }
 
     /// <summary>The page gives other parameters. Not awaited: a read of the test can be held back.</summary>
     public Task ChangeAsync(HistoricalMoment moment, HistoricalComparison comparison = HistoricalComparison.ThisCommit, HistoricalFileKey? file = null, string? filter = null, bool gone = false) =>
@@ -298,6 +326,7 @@ internal sealed class ViewRig : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _isDisposed = true;
         await Renderer.DisposeAsync();
         await _services.DisposeAsync();
     }
@@ -389,7 +418,13 @@ internal sealed class Script : IJSRuntime, IJSObjectReference
             _ => default(TValue),
         };
         var waits = identifier switch { "setDiff" => HeldDiff, "goToNextChange" => HeldStep, _ => null };
-        return waits is { } held ? new(held.Task.ContinueWith(_ => (TValue)answer!)) : ValueTask.FromResult((TValue)answer!);
+        return waits is { } held ? new(AfterAsync(held.Task)) : ValueTask.FromResult((TValue)answer!);
+
+        async Task<TValue> AfterAsync(Task held)
+        {
+            await held.ConfigureAwait(false);
+            return (TValue)answer!;
+        }
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

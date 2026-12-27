@@ -14,8 +14,6 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// <summary>The question that goes to the Worker for a context, and that no outcome of it is lost or read as another.</summary>
 public sealed class CodeSymbolWorkerClientTests
 {
-    private const string Sha = "0123456789abcdef0123456789abcdef01234567";
-
     private static readonly CodeSymbol Cart = new() { Name = "Cart", Kind = "class", Path = "shop/src/Cart.cs", Line = 3 };
 
     private readonly FakeWorkerBridge _bridge = new();
@@ -24,13 +22,12 @@ public sealed class CodeSymbolWorkerClientTests
     private CodeSymbolWorkerClient Client(int contextId = 7) =>
         new(_bridge, new FolderResolver(contextId), new FakeFeatureContextResolver(isSpecialWorkspace: false), _manifest);
 
-    private void Respond(CodeSymbolOutcome outcome, CodeSymbolFreshness freshness = CodeSymbolFreshness.Current, bool isTruncated = false) =>
+    private void Respond(CodeSymbolOutcome outcome, bool isTruncated = false) =>
         // The Worker sends enums as numbers.
         _bridge.Respond(WorkerHubMethods.QueryCodeSymbols, new
         {
             success = outcome != CodeSymbolOutcome.Failed,
             outcome = (int)outcome,
-            freshness = (int)freshness,
             symbols = new[] { new { name = Cart.Name, kind = Cart.Kind, path = Cart.Path, line = Cart.Line } },
             isTruncated,
         }, success: outcome != CodeSymbolOutcome.Failed);
@@ -43,55 +40,29 @@ public sealed class CodeSymbolWorkerClientTests
         await using var ctx = await SyncStateTestContext.CreateAsync();
         var contextId = await SeedFeatureAsync(ctx, "cart-totals", @"C:\features");
         await using var scope = ctx.CreateScope();
-        Respond(CodeSymbolOutcome.Ok, CodeSymbolFreshness.VerifiedForCommit);
+        Respond(CodeSymbolOutcome.Ok);
         var client = new CodeSymbolWorkerClient(
             _bridge,
             ActivatorUtilities.CreateInstance<GrayMoon.App.Services.Features.WorkspaceContextPathResolver>(scope.ServiceProvider),
             scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             _manifest);
 
-        await client.GetFileSymbolsAsync(contextId, "shop", "src/Cart.cs", Sha, CancellationToken.None);
+        await client.SearchAsync(contextId, "Cart", CancellationToken.None);
 
         var args = SentArgs();
         Assert.Equal(@"C:\features", args.GetProperty("workspaceRoot").GetString());
         Assert.Equal("cart-totals", args.GetProperty("workspaceName").GetString());
-        Assert.Equal("shop", args.GetProperty("repositoryName").GetString());
-        Assert.Equal("src/Cart.cs", args.GetProperty("filePath").GetString());
-        Assert.Equal(Sha, args.GetProperty("sha").GetString());
-        Assert.Equal((int)CodeSymbolQueryKind.File, args.GetProperty("kind").GetInt32());
+        Assert.Equal("Cart", args.GetProperty("text").GetString());
     }
 
     [Fact]
-    public async Task Every_question_has_its_kind_and_only_a_file_can_name_a_commit()
+    public async Task An_answer_has_its_symbols_and_says_when_there_are_more()
     {
-        Respond(CodeSymbolOutcome.Ok);
-        var context = new WorkspaceFeatureContextId(7);
-        var client = Client();
+        Respond(CodeSymbolOutcome.Ok, isTruncated: true);
 
-        await client.SearchAsync(context, "Cart", CancellationToken.None);
-        await client.GetCallersAsync(context, "shop", "src/Cart.cs", "Total", CancellationToken.None);
-        await client.GetCalleesAsync(context, "shop", "src/Cart.cs", "Total", CancellationToken.None);
+        var result = await Client().SearchAsync(new WorkspaceFeatureContextId(7), "Cart", CancellationToken.None);
 
-        var sent = _bridge.Calls.Select(call => JsonSerializer.SerializeToElement(call.Args)).ToList();
-        Assert.Equal(
-            [CodeSymbolQueryKind.Search, CodeSymbolQueryKind.Callers, CodeSymbolQueryKind.Callees],
-            sent.Select(a => (CodeSymbolQueryKind)a.GetProperty("kind").GetInt32()));
-        Assert.Equal(["Cart", "Total", "Total"], sent.Select(a => a.GetProperty("text").GetString()));
-        Assert.All(sent, a => Assert.Equal(JsonValueKind.Null, a.GetProperty("sha").ValueKind));
-        Assert.Equal(JsonValueKind.Null, sent[0].GetProperty("repositoryName").ValueKind);
-    }
-
-    [Theory]
-    [InlineData(CodeSymbolFreshness.Current)]
-    [InlineData(CodeSymbolFreshness.VerifiedForCommit)]
-    [InlineData(CodeSymbolFreshness.NotVerified)]
-    public async Task An_answer_keeps_what_it_proves(CodeSymbolFreshness freshness)
-    {
-        Respond(CodeSymbolOutcome.Ok, freshness, isTruncated: true);
-
-        var result = await Client().GetFileSymbolsAsync(new WorkspaceFeatureContextId(7), "shop", "src/Cart.cs", Sha, CancellationToken.None);
-
-        Assert.Equal((CodeSymbolAvailability.Ok, freshness, true), (result.Availability, result.Freshness, result.IsTruncated));
+        Assert.Equal((CodeSymbolAvailability.Ok, true), (result.Availability, result.IsTruncated));
         Assert.Equal([Cart], result.Symbols);
     }
 
@@ -108,7 +79,6 @@ public sealed class CodeSymbolWorkerClientTests
             Assert.Equal(outcome.ToString(), result.Availability.ToString());
             Assert.True(seen.Add(result.Availability));
             Assert.Equal(outcome == CodeSymbolOutcome.Ok, result.Symbols.Count > 0);
-            Assert.Equal(outcome == CodeSymbolOutcome.Ok, result.Freshness is not null);
         }
     }
 
@@ -122,15 +92,7 @@ public sealed class CodeSymbolWorkerClientTests
 
         var result = await Client().SearchAsync(new WorkspaceFeatureContextId(7), "Cart", CancellationToken.None);
 
-        Assert.Equal((CodeSymbolAvailability.Failed, null, 0), (result.Availability, result.Freshness, result.Symbols.Count));
-    }
-
-    [Fact]
-    public async Task An_answer_without_a_freshness_is_not_verified()
-    {
-        _bridge.Respond(WorkerHubMethods.QueryCodeSymbols, new { success = true, outcome = 0 });
-
-        Assert.Equal(CodeSymbolFreshness.NotVerified, (await Client().SearchAsync(new WorkspaceFeatureContextId(7), "Cart", CancellationToken.None)).Freshness);
+        Assert.Equal((CodeSymbolAvailability.Failed, 0), (result.Availability, result.Symbols.Count));
     }
 
     [Fact]
@@ -208,7 +170,7 @@ public sealed class CodeSymbolWorkerClientTests
 
         var result = await client.SearchAsync(new WorkspaceFeatureContextId(7), "Cart", CancellationToken.None);
 
-        Assert.Equal((CodeSymbolAvailability.Busy, null, 0), (result.Availability, result.Freshness, result.Symbols.Count));
+        Assert.Equal((CodeSymbolAvailability.Busy, 0), (result.Availability, result.Symbols.Count));
         Assert.True(withdrawn);
     }
 

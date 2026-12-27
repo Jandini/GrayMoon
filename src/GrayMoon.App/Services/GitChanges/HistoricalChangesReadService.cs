@@ -133,12 +133,24 @@ public sealed class HistoricalChangesReadService(
     }
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
-        HistoricalMoment moment, HistoricalComparison comparison, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // Not disposed: a read that is cancelled below gives its turn back a little later. It holds no handle.
         var turns = RevisionComparisonCache.TurnsOfOneView();
-        var reads = moment.RangesOf(comparison).Select(range => CompareAsync(moment, range, turns, stop.Token)).ToList();
+        var ranges = moment.RangesOf(comparison);
+        if (repositories is not null)
+            ranges = [.. repositories.SelectMany(id => ranges.Where(r => r.RepositoryId == id))];
+        // The order decides: when the first two do not answer, all others wait for them.
+        var inLine = Task.CompletedTask;
+        List<Task<HistoricalRepositoryChanges>> reads = [];
+        foreach (var range in ranges)
+        {
+            var isInLine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            reads.Add(CompareAsync(moment, range, turns, inLine, isInLine, stop.Token));
+            inLine = isInLine.Task;
+        }
+
         try
         {
             await foreach (var read in Task.WhenEach(reads).WithCancellation(cancellationToken))
@@ -161,16 +173,28 @@ public sealed class HistoricalChangesReadService(
             ? await worker.GetFileAsync(moment.ContextId, name, side, cancellationToken)
             : NoRepository<HistoricalFileContent>();
 
-    private async Task<HistoricalRepositoryChanges> CompareAsync(HistoricalMoment moment, HistoricalRange range, SemaphoreSlim turns, CancellationToken cancellationToken)
+    private async Task<HistoricalRepositoryChanges> CompareAsync(HistoricalMoment moment, HistoricalRange range, SemaphoreSlim turns, Task before, TaskCompletionSource isInLine, CancellationToken cancellationToken)
     {
-        // Before the memory is asked, which knows nothing of contexts; when its turn comes; and when there is an answer, which
-        // can be the one another view waited for. Each can be much later than the one before.
-        var answer = await FindNameAsync(moment, range.RepositoryId, cancellationToken) is null
-            ? NoRepository<IReadOnlyList<GitRevisionFileChange>>()
-            : await comparisons.GetAsync(moment.ContextId, range, turns, async ct =>
-                await FindNameAsync(moment, range.RepositoryId, ct) is { } name
-                    ? await worker.CompareAsync(moment.ContextId, range with { RepositoryName = name }, ct)
-                    : NoRepository<List<GitRevisionFileChange>>(), cancellationToken);
+        Task<HistoricalAnswer<IReadOnlyList<GitRevisionFileChange>>> asking;
+        try
+        {
+            // Before the memory is asked, which knows nothing of contexts; when its turn comes; and when there is an answer, which
+            // can be the one another view waited for. Each can be much later than the one before.
+            var isThere = await FindNameAsync(moment, range.RepositoryId, cancellationToken) is not null;
+            await before;
+            asking = !isThere
+                ? Task.FromResult(NoRepository<IReadOnlyList<GitRevisionFileChange>>())
+                : comparisons.GetAsync(moment.ContextId, range, turns, async ct =>
+                    await FindNameAsync(moment, range.RepositoryId, ct) is { } name
+                        ? await worker.CompareAsync(moment.ContextId, range with { RepositoryName = name }, ct)
+                        : NoRepository<List<GitRevisionFileChange>>(), cancellationToken);
+        }
+        finally
+        {
+            isInLine.SetResult();
+        }
+
+        var answer = await asking;
         if (answer.Value is not null && await FindNameAsync(moment, range.RepositoryId, cancellationToken) is null)
             answer = NoRepository<IReadOnlyList<GitRevisionFileChange>>();
         return new(range, answer.Outcome, answer.Value ?? [], answer.Error);

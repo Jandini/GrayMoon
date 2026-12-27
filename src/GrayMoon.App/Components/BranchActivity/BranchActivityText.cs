@@ -25,19 +25,16 @@ internal static class BranchActivityText
             ? (GitChangeStatusPresentation.Letter(Kinds[kind], false), "git-changes-tree__status--" + GitChangeStatusPresentation.CssClass(Kinds[kind], false))
             : ("", "");
 
-    /// <summary>The sign of a file that came and went. The map has no room for it and draws a cross.</summary>
-    public const string AddedAndRemoved = "A+D";
-
     /// <summary>
     /// The letter of a net state. A file that is there and another one says how it came there; one that is gone says only that. What Git has
-    /// no letter for has a plain sign and no color.
+    /// no letter for has a sign of its own and no color.
     /// </summary>
     public static (string Letter, string CssClass) LetterOfNet(int net, int sign) => net switch
     {
         1 or 2 when sign is >= 1 and <= 3 => LetterOfKind(3 + sign),
         >= 1 and <= 3 => LetterOfKind(net),
         4 => ("=", "branch-activity-letter--quiet"),
-        5 => (AddedAndRemoved, "branch-activity-letter--quiet branch-activity-letter--both"),
+        5 => ("X", "branch-activity-letter--quiet"),
         _ => ("", ""),
     };
 
@@ -104,8 +101,4 @@ internal static class BranchActivityText
         "Stale" when monitoring is BranchActivityMonitoring.WorkerAway => about.Reason ?? "It is read again when the Worker can be used.",
         _ => about.Reason,
     };
-
-    /// <summary>The label that symbols need: only a verified answer is a fact about the commit that was asked for.</summary>
-    public static string Freshness(CodeSymbolResult result, string? sha) =>
-        result.Freshness is CodeSymbolFreshness.VerifiedForCommit && sha is not null ? $"Verified for {Sha(sha)}" : "Current code";
 }

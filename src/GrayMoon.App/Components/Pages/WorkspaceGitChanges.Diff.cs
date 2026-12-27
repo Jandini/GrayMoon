@@ -165,7 +165,7 @@ public sealed partial class WorkspaceGitChanges
                 _diffReviewEscDotNetRef ??= DotNetObjectReference.Create(this);
                 await Js.InvokeVoidAsync("graymoonGitChangesBindDiffReviewEscape", _diffReviewEscDotNetRef);
             }
-            else if (_mode.IsHistorical)
+            else if (_mode.IsHistorical || IsMapExpanded)
             {
                 _diffReviewEscDotNetRef ??= DotNetObjectReference.Create(this);
                 await Js.InvokeVoidAsync("graymoonGitChangesBindReviewEscape", _diffReviewEscDotNetRef);
@@ -201,13 +201,26 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>
-    /// Invoked from JS when Escape is pressed in the review of a commit and nothing over it took the key. While the file tree is hidden the button is not
-    /// there: then the tree comes back first, as in the working changes.
+    /// Invoked from JS when Escape is pressed in the review of a commit, or while the map has the whole page, and nothing over it took the key. In the review
+    /// the button is not there while the file tree is hidden: then the tree comes back first, as in the working changes. A map with a search shows all again
+    /// first; its search box is in the header, which is hidden.
     /// </summary>
     [JSInvokable]
     public Task BackFromEscapeAsync() => InvokeAsync(async () =>
     {
-        if (_disposed || !_mode.IsHistorical || _historicalView?.ShowTree() == true)
+        if (_disposed)
+            return;
+        if (IsMapExpanded)
+        {
+            if (SearchText.Length > 0)
+                OnSearchTextChanged(string.Empty);
+            else
+                _isMapExpanded = false;
+            StateHasChanged();
+            return;
+        }
+
+        if (!_mode.IsHistorical || _historicalView?.ShowTree() == true)
             return;
         await BackToActivityAsync();
         if (!_disposed)
@@ -371,6 +384,9 @@ public sealed partial class WorkspaceGitChanges
             if (requestVersion == _diffRequestVersion)
             {
                 _isDiffReading = false;
+                // No document comes any more, and nobody waits for one.
+                if (_diffError is not null)
+                    _isMarkdownPreviewLoading = false;
                 StateHasChanged();
             }
         }

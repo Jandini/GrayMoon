@@ -10,7 +10,6 @@ namespace GrayMoon.App.Components.BranchActivity;
 public sealed partial class BranchActivityPassingButton(ILogger<BranchActivityPassingButton> logger)
 {
     [Parameter, EditorRequired] public string Text { get; set; } = "";
-    [Parameter] public string? Title { get; set; }
 
     /// <summary>There is something to click for.</summary>
     [Parameter, EditorRequired] public bool IsNeeded { get; set; }

@@ -12,7 +12,7 @@
 
 <PageTitle>Changes - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page git-changes-page">
+<div class="container-fluid page-container grid-page git-changes-page @(IsMapExpanded ? "grid-page--expanded" : null)">
     <div class="grid-page-header">
         <GitChangesHeader View="_view"
                            HasChanges="@(ChangedRepositoryCount > 0)"
@@ -69,7 +69,7 @@
     @if (IsMapKept && !_hasActivityFailed && _modeContext is { } activityContext)
     {
         <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
-            @if (_historyCheckFailed)
+            @if (_activityStatus is { HasCheckFailed: true })
             {
                 <div class="gm-strips">
                     <Callout Severity="MessageSeverity.Error" Title="The histories could not be checked." Text="The map shows what was stored before. The log has the reason." Strip="true">
@@ -81,6 +81,8 @@
                                 WorkspaceId="activityContext.WorkspaceId"
                                 ContextId="activityContext.ContextId"
                                 IsShown="IsActivityShown"
+                                IsExpanded="IsMapExpanded"
+                                OnToggleExpanded="() => _isMapExpanded = !_isMapExpanded"
                                 SearchText="@_activitySearch"
                                 OnSearchChanged="OnActivityMatchesChanged"
                                 OnFileStepsChanged="OnActivityFileStepsChanged"
@@ -93,7 +95,7 @@
         <HistoricalChangesView @ref="_historicalView"
                                Moment="moment"
                                Comparison="_comparison"
-                               ComparisonChanged="ChangeComparisonAsync"
+                               ComparisonChanged="ChangeComparison"
                                SummaryChanged="OnMomentSummaryChanged"
                                FilterQuery="@_historicalFilter"
                                InitialFile="_momentFile"

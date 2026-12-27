@@ -1,3 +1,4 @@
+using GrayMoon.App.Models;
 using GrayMoon.Application.Features;
 
 namespace GrayMoon.App.Services.BranchHistory;
@@ -23,10 +24,39 @@ public interface IBranchHistoryCache
     /// <param name="repositoryIds">RepositoryId values; null for every repository of the context.</param>
     Task RequestRefreshAsync(
         WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The database did not take the last read of this checkout, not even that it failed. Its row can say Missing or Loading then although
+    /// nobody reads it: <see cref="BranchHistoryCondition"/> is what a page shows.
+    /// </summary>
+    bool HasUnstoredRead(BranchHistoryKey key);
+
+    /// <summary>The context (WorkspaceFeatureContextId) in which <see cref="HasUnstoredRead"/> changed. Raised on a background thread.</summary>
+    event Action<int>? UnstoredReadsChanged;
+}
+
+/// <summary>The state of a history as a page shows it: as it is stored, but Failed where the database did not take the end of the read.</summary>
+public readonly record struct BranchHistoryCondition(BranchHistoryState State, string? Error)
+{
+    public const string UnstoredError = "The database did not take the history. The log has the details.";
+
+    /// <param name="stored">Null when Activity never looked at the repository.</param>
+    public static BranchHistoryCondition Of(BranchHistoryState? stored, string? error, bool hasUnstoredRead) =>
+        hasUnstoredRead && stored is (BranchHistoryState.Missing or BranchHistoryState.Loading)
+            ? new(BranchHistoryState.Failed, UnstoredError)
+            : new(stored ?? BranchHistoryState.Missing, error);
 }
 
 public sealed class BranchHistoryCache(BranchHistoryStore store, BranchHistoryHydrator hydrator) : IBranchHistoryCache
 {
+    public event Action<int>? UnstoredReadsChanged
+    {
+        add => hydrator.UnstoredReadsChanged += value;
+        remove => hydrator.UnstoredReadsChanged -= value;
+    }
+
+    public bool HasUnstoredRead(BranchHistoryKey key) => hydrator.HasUnstoredRead(key);
+
     public async Task EnsureWatchedAsync(
         WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? firstRepositoryIds = null, CancellationToken cancellationToken = default)
     {
@@ -37,7 +67,7 @@ public sealed class BranchHistoryCache(BranchHistoryStore store, BranchHistoryHy
         var rows = await store.ListAsync(contextId.Value, null, cancellationToken);
         hydrator.Enqueue(rows
             .OrderBy(r => firstRepositoryIds?.Contains(r.RepositoryId) == true ? 0 : 1)
-            .ThenBy(r => r.State == Models.BranchHistoryState.Ready ? 1 : 0)
+            .ThenBy(r => r.State == BranchHistoryState.Ready ? 1 : 0)
             .Select(r => r.Key));
         hydrator.ForgetDeleted();
     }

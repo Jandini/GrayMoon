@@ -429,6 +429,7 @@ public sealed class WorkspacePageJobDisciplineTests
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _searchInFlight"] = EndedSearch,
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _search"] = EndedSearch,
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _searchCollapsedKeys"] = EndedSearch,
+        ["WorkspaceGitChanges.BackFromEscapeAsync: _isMapExpanded"] = "The key of the person, and no result of a job. The map has the whole page in every context.",
         ["WorkspaceRepositories.WrapPageJob: _pendingRefreshAfterJob"] = "The refresh after it is about what the page shows then.",
         ["WorkspaceVersions.ReloadDefinitionFromDiskAsync: _definitionState"] = OfTheWorkspace,
         ["WorkspaceVersions.UpdateVersionsAsync: _updateCts"] = EndsWhatItBegan,

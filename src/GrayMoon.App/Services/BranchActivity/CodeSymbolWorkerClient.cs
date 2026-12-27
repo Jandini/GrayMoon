@@ -26,24 +26,16 @@ public enum CodeSymbolAvailability
 
     /// <summary>The text has characters or filters that are not passed on to CodeGraph.</summary>
     InvalidQuery,
-
-    /// <summary>The index does not hold this file or symbol. That is not the same as a file without symbols.</summary>
-    NotInIndex,
     Failed,
 
     /// <summary>The Worker answers one question at a time, and this one waited too long for the ones before it.</summary>
     Busy,
 }
 
-/// <param name="Freshness">
-/// What the answer proves; null unless <paramref name="Availability"/> is Ok. Only
-/// <see cref="CodeSymbolFreshness.VerifiedForCommit"/> may be shown as a fact about the commit that was asked for.
-/// Everything else is current code and needs that label.
-/// </param>
+/// <param name="Found">Symbols of the current code. The answer says nothing about a commit, so it is shown with that label.</param>
 /// <param name="IsTruncated">CodeGraph has more than the symbols returned here.</param>
 public sealed record CodeSymbolResult(
     CodeSymbolAvailability Availability,
-    CodeSymbolFreshness? Freshness = null,
     IReadOnlyList<CodeSymbol>? Found = null,
     bool IsTruncated = false)
 {
@@ -51,23 +43,11 @@ public sealed record CodeSymbolResult(
     public IReadOnlyList<CodeSymbol> Symbols { get; } = Found ?? [];
 }
 
-/// <summary>Reads code symbols of one context from its own CodeGraph index, through the Worker. Never builds or updates an index.</summary>
+/// <summary>Finds code symbols of one context by name in its own CodeGraph index, through the Worker. Never builds or updates an index.</summary>
 public interface ICodeSymbolWorkerClient
 {
     /// <summary>Symbols of the current code whose name matches, in every repository of the context.</summary>
     Task<CodeSymbolResult> SearchAsync(WorkspaceFeatureContextId contextId, string text, CancellationToken cancellationToken);
-
-    /// <summary>The symbols one file declares. With <paramref name="sha"/> they can be verified for that commit.</summary>
-    Task<CodeSymbolResult> GetFileSymbolsAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string? sha, CancellationToken cancellationToken);
-
-    /// <summary>Who uses the symbol that <paramref name="filePath"/> defines, in the current code.</summary>
-    Task<CodeSymbolResult> GetCallersAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken);
-
-    /// <summary>What the symbol that <paramref name="filePath"/> defines uses, in the current code.</summary>
-    Task<CodeSymbolResult> GetCalleesAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -88,24 +68,7 @@ public sealed class CodeSymbolWorkerClient(
     /// </summary>
     internal TimeSpan WaitLimit { get; init; } = TimeSpan.FromSeconds(120);
 
-    public Task<CodeSymbolResult> SearchAsync(WorkspaceFeatureContextId contextId, string text, CancellationToken cancellationToken) =>
-        QueryAsync(contextId, CodeSymbolQueryKind.Search, null, null, text, null, cancellationToken);
-
-    public Task<CodeSymbolResult> GetFileSymbolsAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string? sha, CancellationToken cancellationToken) =>
-        QueryAsync(contextId, CodeSymbolQueryKind.File, repositoryName, filePath, null, sha, cancellationToken);
-
-    public Task<CodeSymbolResult> GetCallersAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken) =>
-        QueryAsync(contextId, CodeSymbolQueryKind.Callers, repositoryName, filePath, symbol, null, cancellationToken);
-
-    public Task<CodeSymbolResult> GetCalleesAsync(
-        WorkspaceFeatureContextId contextId, string repositoryName, string filePath, string symbol, CancellationToken cancellationToken) =>
-        QueryAsync(contextId, CodeSymbolQueryKind.Callees, repositoryName, filePath, symbol, null, cancellationToken);
-
-    private async Task<CodeSymbolResult> QueryAsync(
-        WorkspaceFeatureContextId contextId, CodeSymbolQueryKind kind, string? repositoryName, string? filePath, string? text, string? sha,
-        CancellationToken cancellationToken)
+    public async Task<CodeSymbolResult> SearchAsync(WorkspaceFeatureContextId contextId, string text, CancellationToken cancellationToken)
     {
         await _oneAtATime.WaitAsync(cancellationToken);
         try
@@ -123,17 +86,7 @@ public sealed class CodeSymbolWorkerClient(
             limit.CancelAfter(WaitLimit);
             var response = await workerBridge.SendCommandAsync(
                 WorkerHubMethods.QueryCodeSymbols,
-                new
-                {
-                    workspaceRoot = paths.WorkspaceRoot,
-                    workspaceName = paths.WorkspaceFolderName,
-                    workspaceRepositoryName = paths.WorkspaceRepositoryName,
-                    repositoryName,
-                    kind = (int)kind,
-                    text,
-                    filePath,
-                    sha,
-                },
+                new { workspaceRoot = paths.WorkspaceRoot, workspaceName = paths.WorkspaceFolderName, text },
                 limit.Token);
 
             if (WorkerResponseJson.DeserializeWorkerResponse<Answer>(response.Data) is not { Outcome: { } outcome } answer)
@@ -141,7 +94,7 @@ public sealed class CodeSymbolWorkerClient(
 
             var availability = Availability(outcome);
             return availability == CodeSymbolAvailability.Ok
-                ? new CodeSymbolResult(availability, answer.Freshness ?? CodeSymbolFreshness.NotVerified, answer.Symbols, answer.IsTruncated)
+                ? new CodeSymbolResult(availability, answer.Symbols, answer.IsTruncated)
                 : new CodeSymbolResult(availability);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -163,15 +116,13 @@ public sealed class CodeSymbolWorkerClient(
         CodeSymbolOutcome.Indexing => CodeSymbolAvailability.Indexing,
         CodeSymbolOutcome.UnsupportedVersion => CodeSymbolAvailability.UnsupportedVersion,
         CodeSymbolOutcome.InvalidQuery => CodeSymbolAvailability.InvalidQuery,
-        CodeSymbolOutcome.NotInIndex => CodeSymbolAvailability.NotInIndex,
         _ => CodeSymbolAvailability.Failed,
     };
 
-    /// <summary>The Worker's answer. A value that is missing stays null, so it cannot read as "Ok" or "Current".</summary>
+    /// <summary>The Worker's answer. A value that is missing stays null, so it cannot read as "Ok".</summary>
     private sealed class Answer
     {
         public CodeSymbolOutcome? Outcome { get; set; }
-        public CodeSymbolFreshness? Freshness { get; set; }
         public List<CodeSymbol>? Symbols { get; set; }
         public bool IsTruncated { get; set; }
     }

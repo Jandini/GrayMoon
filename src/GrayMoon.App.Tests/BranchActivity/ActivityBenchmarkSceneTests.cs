@@ -40,12 +40,12 @@ public sealed class ActivityBenchmarkSceneTests
         foreach (var name in names)
             Assert.Equal($"{name} {scripts.Text($"JSON.stringify(product.{name})")}", $"{name} {scripts.Text($"String(JSON.stringify(own.{name}))")}");
 
-        string[] types = ["repository", "folder", "file", "aggregate"], changes = ["", "-added", "-modified", "-deleted", "-touched-unchanged", "-transient"];
-        Assert.Equal([0, 1, 2, 3, 6], scripts.Get<int[]>("[own.TYPE.repository, own.TYPE.folder, own.TYPE.file, own.TYPE.aggregate, own.CHANGES]"));
-        Assert.Equal([.. types.SelectMany(type => changes.Select(change => type + change)), "area", "area-active"], scripts.Get<string[]>("product.NODE_STYLES.slice(0, 26)"));
+        string[] types = ["repository", "folder", "file", "aggregate", "aggregate-live"], changes = ["", "-added", "-modified", "-deleted", "-touched-unchanged", "-transient"];
+        Assert.Equal([0, 1, 2, 3, 5, 6], scripts.Get<int[]>("[own.TYPE.repository, own.TYPE.folder, own.TYPE.file, own.TYPE.aggregate, own.TYPE.cluster, own.CHANGES]"));
+        Assert.Equal([.. types.SelectMany(type => changes.Select(change => type + change)), "area", "area-active"], scripts.Get<string[]>("product.NODE_STYLES.slice(0, 32)"));
         Assert.Equal(["folder", "file", "dependency"], scripts.Get<string[]>("product.EDGE_STYLES.slice(0, 3)"));
         Assert.Equal("match", scripts.Text("product.RING_STYLES[0]"));
-        Assert.Equal(["repository", "path", "highlighted"], scripts.Get<string[]>("product.LABEL_STYLES"));
+        Assert.Equal(["repository", "path", "highlighted"], scripts.Get<string[]>("product.LABEL_STYLES.slice(0, 3)"));
         Assert.Equal(["none", "renamed", "copied", "type-changed"], scripts.Get<string[]>("product.SIGNS"));
         Assert.Equal("saved", scripts.Text("product.PULSE_STYLES[own.SAVED]"));
     }

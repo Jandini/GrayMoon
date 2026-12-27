@@ -58,17 +58,11 @@ public sealed class BranchActivityStyleConventionTests
     public void The_icons_of_the_lists_have_the_gray_of_the_trees() =>
         Assert.Contains("color: var(--text-secondary);", Rule(".branch-activity-panel__item > .bi"), StringComparison.Ordinal);
 
-    /// <summary>Three signs where the others have one: what they need more lies outside the column on both sides, so that the letters above and below stay where they are.</summary>
+    /// <summary>In a list the letters are small and in one column. Beside its number a letter is as large as the number.</summary>
     [Fact]
-    public void Added_and_removed_again_has_the_room_of_one_letter_and_a_total_stays_in_one_piece()
+    public void In_a_total_the_letter_is_as_large_as_the_number_and_both_stay_together()
     {
-        var both = Rule(".branch-activity-letter--both");
-        Assert.DoesNotContain("letter-spacing", both, StringComparison.Ordinal);
-        Assert.Contains("width: 1.3rem;", both, StringComparison.Ordinal);
-        Assert.Contains("margin-inline: -0.1rem;", both, StringComparison.Ordinal); // 1.1rem in the row, as .git-changes-tree__status
-        Assert.Matches("margin-inline: 0\\.\\d+em;", Rule(".branch-activity-letter__plus"));
-        // In a total nothing is above or below: the number is as far away as from the other letters.
-        Assert.Contains("margin-inline: 0;", Rule(".branch-activity-panel__total > .git-changes-tree__status"), StringComparison.Ordinal);
+        Assert.Contains("font: inherit;", Rule(".branch-activity-panel__total > .git-changes-tree__status"), StringComparison.Ordinal);
         Assert.Contains("white-space: nowrap;", Rule(".branch-activity-panel__total"), StringComparison.Ordinal);
         Assert.Contains("width: auto;", Rule(".branch-activity-panel__total > .git-changes-tree__status"), StringComparison.Ordinal);
     }
@@ -119,7 +113,7 @@ public sealed class BranchActivityStyleConventionTests
         // Everything of the view is in that element, and a new kind of button has to say what its focus looks like.
         Assert.Matches("(?s)<section class=\"branch-activity\".*</section>", File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")));
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
-        Assert.Equal(["branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "gm-callout__btn"], buttons);
+        Assert.Equal(["branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
     }
 
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>
@@ -199,11 +193,12 @@ public sealed class BranchActivityStyleConventionTests
     {
         var elements = Regex.Matches(File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")), "<[^>]*data-activity=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToDictionary(m => m.Groups["name"].Value);
 
-        Assert.Equal(["author", "canvas", "map", "minimap", "progress", "progressText", "stage", "window"], elements.Keys.Order(StringComparer.Ordinal));
+        // In "tools", the buttons, it writes nothing: it reads how much of the picture they cover.
+        Assert.Equal(["author", "canvas", "map", "minimap", "progress", "progressText", "stage", "tools", "window"], elements.Keys.Order(StringComparer.Ordinal));
         foreach (var (name, element) in elements.Where(e => e.Key != "stage"))
         {
-            Assert.DoesNotContain("@", element.Value, StringComparison.Ordinal);
-            Assert.True(element.Groups["content"].Value.Trim().Length == 0, name);
+            Assert.DoesNotContain("@", element.Value[..^element.Groups["content"].Length], StringComparison.Ordinal);
+            Assert.True(name == "tools" || element.Groups["content"].Value.Trim().Length == 0, name);
         }
     }
 

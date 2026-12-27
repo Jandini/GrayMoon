@@ -18,6 +18,8 @@ public sealed class HistoricalChangesIsolationConventionTests
     /// <summary>All of the code of the historical view. A new file of it belongs here.</summary>
     private static readonly string[] Sources =
     [
+        "Components/GitChanges/HistoricalChangesRows.razor",
+        "Components/GitChanges/HistoricalChangesRows.razor.cs",
         "Components/GitChanges/HistoricalChangesView.razor",
         "Components/GitChanges/HistoricalChangesView.razor.cs",
         "Components/GitChanges/HistoricalMarker.razor",
@@ -259,7 +261,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         var tree = Regex.Match(view, @"<GitChangesTree\b.*?/>", RegexOptions.Singleline).Value;
         Assert.Contains("IsReadOnly=\"true\"", tree);
         Assert.Equal(
-            ["OnCopyPath", "OnSelectFile", "OnToggleExpand"],
+            ["OnCopyPath", "OnRetry", "OnSelectFile", "OnToggleExpand"],
             Regex.Matches(tree, @"\b(On\w+)=").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
         // Another component can bring its own services and shortcuts: look at it before adding it here.
         Assert.Equal(

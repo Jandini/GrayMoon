@@ -153,7 +153,23 @@ internal sealed class Rig : IAsyncDisposable
         await SettleAsync();
     }
 
-    public Task SettleAsync() => Hydrator.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(30));
+    /// <summary>
+    /// Waits until the hydrator has nothing to do. The limit only ends a wait that would never end. It counts turns and not only time: on a busy
+    /// computer a minute can pass in which this process hardly ran.
+    /// </summary>
+    public async Task SettleAsync()
+    {
+        var idle = Hydrator.WhenIdleAsync();
+        var began = DateTime.UtcNow;
+        for (var turns = 0; !idle.IsCompleted; turns++)
+        {
+            if (turns >= 1000 && DateTime.UtcNow - began > TimeSpan.FromMinutes(1))
+                throw new TimeoutException($"The hydrator is still busy. Its log: {string.Join(" | ", Log.Entries.Select(e => $"{e.Level} {e.Message}"))}");
+            await Task.WhenAny(idle, Task.Delay(20));
+        }
+
+        await idle;
+    }
 
     /// <summary>Stores what a status scan of the checkout saw and reports it, as the snapshot handler does.</summary>
     public async Task ScanAsync(WorkspaceFeatureContextId contextId, string? head, string? branch, bool isDetached = false, int changedFiles = 0)

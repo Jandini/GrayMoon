@@ -18,7 +18,15 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// </summary>
 public sealed class ProjectionStoreTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+    /// <summary>For a request that would wait without an end if the store were wrong. It is no measure of its speed: that depends on the threads that are free.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
+
+    /// <summary>The query has begun. A request that failed before it says why.</summary>
+    private static async Task BeganAsync(TaskCompletionSource started, Task request)
+    {
+        await await Task.WhenAny(started.Task, request).WaitAsync(Patience);
+        Assert.True(started.Task.IsCompleted, "The request ended without a query.");
+    }
 
     /// <summary>A Workspace with contexts, and histories that a test writes itself.</summary>
     private sealed class StoreRig : IAsyncDisposable
@@ -178,7 +186,7 @@ public sealed class ProjectionStoreTests
         };
 
         var first = rig.CurrentAsync(slow);
-        await started.Task.WaitAsync(Patience);
+        await BeganAsync(started, first);
         try
         {
             Assert.Equal("quick", Subjects((await rig.CurrentAsync(quick).WaitAsync(Patience))!));
@@ -235,10 +243,10 @@ public sealed class ProjectionStoreTests
             await go.Task;
         };
 
-        var requests = Enumerable.Range(0, 5).Select(_ => rig.CurrentAsync(context)).ToList();
-        await started.Task.WaitAsync(Patience);
+        var requests = Task.WhenAll(Enumerable.Range(0, 5).Select(_ => rig.CurrentAsync(context)).ToList());
+        await BeganAsync(started, requests);
         go.SetResult();
-        var answers = await Task.WhenAll(requests).WaitAsync(Patience);
+        var answers = await requests.WaitAsync(Patience);
 
         Assert.Equal(1, rig.Query.Count);
         Assert.All(answers, a => Assert.Same(answers[0]!.Projection, a!.Projection));
@@ -265,7 +273,7 @@ public sealed class ProjectionStoreTests
         };
 
         var first = rig.CurrentAsync(context, cancel.Token);
-        await started.Task.WaitAsync(Patience);
+        await BeganAsync(started, first);
         var waiting = rig.CurrentAsync(context);
         if (isCancelled)
             await cancel.CancelAsync();

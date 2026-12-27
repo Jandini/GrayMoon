@@ -70,20 +70,13 @@ public sealed class GetGitRevisionFileRequest : GitRevisionRequest
     public string? Path { get; set; }
 }
 
-public sealed class QueryCodeSymbolsRequest : GitRevisionRequest
+/// <summary>A search in the code of the whole context, so it names no repository.</summary>
+public sealed class QueryCodeSymbolsRequest : WorkspaceCommandRequest, IWorkspaceNamedRequest
 {
-    [JsonPropertyName("kind")]
-    public CodeSymbolQueryKind Kind { get; set; }
+    [JsonPropertyName("workspaceName")]
+    public string? WorkspaceName { get; set; }
 
-    /// <summary>The name to search for, or the symbol whose callers or callees are wanted.</summary>
+    /// <summary>The name to search for.</summary>
     [JsonPropertyName("text")]
     public string? Text { get; set; }
-
-    /// <summary>Path in the repository: the file whose symbols are wanted, or the one that defines the symbol. Not used by a search.</summary>
-    [JsonPropertyName("filePath")]
-    public string? FilePath { get; set; }
-
-    /// <summary>The commit the page shows; null for the current code.</summary>
-    [JsonPropertyName("sha")]
-    public string? Sha { get; set; }
 }

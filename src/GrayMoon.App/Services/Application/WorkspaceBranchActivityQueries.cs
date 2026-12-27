@@ -1,6 +1,7 @@
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.BranchActivity;
+using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.Application.BranchActivity;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
@@ -9,7 +10,7 @@ using GrayMoon.Common.Git;
 namespace GrayMoon.App.Services.Application;
 
 public sealed class WorkspaceBranchActivityQueries(
-    BranchActivityProjectionStore store, RevisionTreeWorkerClient trees, PendingFilesReader pending, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
+    BranchActivityProjectionStore store, RevisionTreeWorkerClient trees, PendingFilesReader pending, IBranchHistoryCache cache, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
 {
     private const int SideCommitPage = 500;
 
@@ -19,7 +20,7 @@ public sealed class WorkspaceBranchActivityQueries(
         var current = await store.GetCurrentAsync(workspaceId, contextId.Value, cancellationToken);
         return current is null
             ? NoContext<ActivityManifest>()
-            : Ok(BranchActivityManifest.Create(workspaceId, contextId.Value, current.Rows, current.Projection, await LoadTopologyAsync(workspaceId, contextId, cancellationToken)));
+            : Ok(BranchActivityManifest.Create(workspaceId, contextId.Value, current.Rows, current.Projection, await LoadTopologyAsync(workspaceId, contextId, cancellationToken), cache.HasUnstoredRead));
     }
 
     public Task<ActivityAnswer<ActivityPathPage>> GetPathTableAsync(

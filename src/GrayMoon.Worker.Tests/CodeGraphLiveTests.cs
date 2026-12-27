@@ -43,40 +43,22 @@ public sealed class CodeGraphLiveTests
             recorded[name] = output.Replace(CodeGraphSample.JsonRoot(sample.Root), CodeGraphSample.RootMarker, StringComparison.Ordinal);
         }
 
-        string[] Ask(CodeSymbolQueryKind kind, string? text, string? path = null) => CodeGraphSymbolReader.Arguments(kind, text, path, 1000);
         var status = CodeGraphSymbolReader.StatusArguments;
 
         Record("status-no-index.json", sample.Root, status);
         Assert.Equal(0, CodeGraphSample.Run(sample.Root, ["init", "-y"], withGit: true).ExitCode);
         Record("status-current.json", sample.Root, status);
-        Record("search.json", sample.Root, Ask(CodeSymbolQueryKind.Search, "Cart"));
-        Record("search-none.json", sample.Root, Ask(CodeSymbolQueryKind.Search, "Zebra"));
-        Record("files.json", sample.Root, ["files", "--json"]);
-        Record("files-none.txt", sample.Root, CodeGraphSymbolReader.FilesArguments("shop/docs/notes.md"));
-        Record("file.json", sample.Root, Ask(CodeSymbolQueryKind.File, null, "shop/src/Cart.cs"));
-        Record("file-small-limit.json", sample.Root, ["query", "--json", "-l", "1", "--", "path:shop/src/Zone.cs"]);
-        Record("file-without-symbols.json", sample.Root, Ask(CodeSymbolQueryKind.File, null, "shop/src/Empty.cs"));
-        Record("file-not-indexed.json", sample.Root, Ask(CodeSymbolQueryKind.File, null, "shop/docs/notes.md"));
-        Record("file-odd-name.json", sample.Root, Ask(CodeSymbolQueryKind.File, null, "shop/" + CodeGraphSample.OddFile));
-        Record("callers.json", sample.Root, Ask(CodeSymbolQueryKind.Callers, "Total", "shop/src/Cart.cs"));
-        Record("callers-of-other-file.json", sample.Root, Ask(CodeSymbolQueryKind.Callers, "Total", "shop/src/Order.cs"));
-        Record("callers-unknown-symbol.txt", sample.Root, Ask(CodeSymbolQueryKind.Callers, "Nothing", "shop/src/Cart.cs"));
-        Record("callees.json", sample.Root, Ask(CodeSymbolQueryKind.Callees, "Total", "shop/src/Cart.cs"));
-
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.ChangedCart);
-        Record("status-changed-file.json", sample.Root, status);
-        Record("status-changed-file-with-git.json", sample.Root, status, withGit: true);
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.Cart);
+        Record("search.json", sample.Root, CodeGraphSymbolReader.SearchArguments("Cart"));
+        Record("search-none.json", sample.Root, CodeGraphSymbolReader.SearchArguments("Zebra"));
 
         HistoryRepository.GitIn(sample.Root, "worktree", "add", "-q", "-b", "other", Path.Combine(sample.Root, "other"));
         Record("status-other-worktree.json", Path.Combine(sample.Root, "other"), status, withGit: true);
         Record("status-other-worktree-without-git.json", Path.Combine(sample.Root, "other"), status);
 
-        // With git, CodeGraph does not see the change: this is why the reader hides git from it.
-        Assert.Contains("\"modified\":1", recorded["status-changed-file.json"]);
-        Assert.Contains("\"modified\":0", recorded["status-changed-file-with-git.json"]);
-        // A limit below the size of the index loses the file without a word.
-        Assert.Equal("[]", recorded["file-small-limit.json"].Trim());
+        // A filter is applied after the limit, so a search with one can lose its hits without a word: the reader refuses it.
+        string Filtered(int limit) => CodeGraphSample.Run(sample.Root, ["query", "--json", "-l", $"{limit}", "--", "path:shop/src/Zone.cs"]).Output;
+        Assert.Contains("\"Zone\"", Filtered(100));
+        Assert.Equal("[]", Filtered(1).Trim());
 
         if (Environment.GetEnvironmentVariable(CodeGraphLiveFactAttribute.Variable) != "record")
             return;
@@ -110,48 +92,30 @@ public sealed class CodeGraphLiveTests
 
         // The first status after thousands of files were written takes up to a minute, with and without git, and the next
         // one a second. This test is about the state and not about that time.
-        var answer = await AskAsync(sample, CodeSymbolQueryKind.Search, "Cart", budget: TimeSpan.FromMinutes(5));
+        var answer = await SearchAsync(sample, "Cart", TimeSpan.FromMinutes(5));
 
         Assert.Equal((CodeSymbolOutcome.Indexing, null), (answer.Outcome, answer.Error));
     }
 
     /// <summary>The names are ordinary folder and file names on Windows that <c>cmd.exe</c> would act on as arguments.</summary>
     [CodeGraphLiveFact]
-    public async Task Verification_follows_the_content_in_a_folder_with_a_hostile_name()
+    public async Task The_search_works_in_a_folder_with_a_hostile_name()
     {
         using var sample = new CodeGraphSample("R&D 100% ^ 'x' (1) -y");
         // cmd.exe looks in the working directory first; the CLI must not run a program that lies in the Workspace.
         sample.Write("node.cmd", "@echo planted\r\n");
         Assert.Equal(0, CodeGraphSample.Run(sample.Root, ["init", "-y"], withGit: true).ExitCode);
 
-        var verified = await AskAsync(sample, CodeSymbolQueryKind.File, null, "src/Cart.cs", sample.FirstCommit);
-        var odd = await AskAsync(sample, CodeSymbolQueryKind.File, null, CodeGraphSample.OddFile, sample.FirstCommit);
-        var callers = await AskAsync(sample, CodeSymbolQueryKind.Callers, "Go", CodeGraphSample.OddFile);
-        var dash = await AskAsync(sample, CodeSymbolQueryKind.Search, "-Total");
+        var cart = await SearchAsync(sample, "Cart");
+        var dash = await SearchAsync(sample, "-Total");
 
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.VerifiedForCommit), (verified.Outcome, verified.Freshness));
-        Assert.Equal(["Cart", "Total", "Price"], verified.Symbols!.Select(s => s.Name));
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.VerifiedForCommit), (odd.Outcome, odd.Freshness));
-        Assert.Equal(["Go", "Spaced"], odd.Symbols!.Select(s => s.Name).Order());
-        Assert.Equal((CodeSymbolOutcome.Ok, 0), (callers.Outcome, callers.Symbols!.Count));
+        Assert.Equal((CodeSymbolOutcome.Ok, "Cart"), (cart.Outcome, cart.Symbols![0].Name));
         Assert.Contains(dash.Symbols!, s => s.Name == "Total");
-
-        // The file equals the new commit and git sees nothing to commit, but the index still has the old symbols.
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.ChangedCart);
-        var second = CodeGraphSample.Commit(sample.Shop);
-        var stale = await AskAsync(sample, CodeSymbolQueryKind.File, null, "src/Cart.cs", second);
-        var staleSearch = await AskAsync(sample, CodeSymbolQueryKind.Search, "Cart");
-
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.NotVerified), (stale.Outcome, stale.Freshness));
-        Assert.Equal(CodeSymbolFreshness.NotVerified, staleSearch.Freshness);
     }
 
-    /// <summary>
-    /// A repository can come with a <c>.codegraph</c> that is a git directory and with a <c>git.exe</c>. Neither may
-    /// hide a change from the answer, and no program that they name or are may run.
-    /// </summary>
+    /// <summary>A repository can come with a <c>.codegraph</c> that is a git directory and with a <c>git.exe</c>. No program that they name or are may run.</summary>
     [CodeGraphLiveFact]
-    public async Task What_a_repository_ships_neither_makes_a_stale_index_current_nor_runs()
+    public async Task No_program_that_a_repository_ships_runs()
     {
         using var sample = new CodeGraphSample();
         Assert.Equal(0, CodeGraphSample.Run(sample.Root, ["init", "-y"], withGit: true).ExitCode);
@@ -165,14 +129,9 @@ public sealed class CodeGraphLiveTests
             $"[core]\n\tbare = false\n\tworktree = {sample.Root.Replace('\\', '/')}\n\tfsmonitor = sh '{script.Replace('\\', '/')}'\n");
         var planted = OperatingSystem.IsWindows() ? PlantGit(outside, sample.Root, sample.Shop) : [];
 
-        var verified = await AskAsync(sample, CodeSymbolQueryKind.File, null, "src/Cart.cs", sample.FirstCommit);
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.ChangedCart);
-        var search = await AskAsync(sample, CodeSymbolQueryKind.Search, "Cart");
-        var file = await AskAsync(sample, CodeSymbolQueryKind.File, null, "src/Cart.cs");
+        var search = await SearchAsync(sample, "Cart");
 
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.VerifiedForCommit), (verified.Outcome, verified.Freshness));
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.NotVerified), (search.Outcome, search.Freshness));
-        Assert.Equal((CodeSymbolOutcome.Ok, CodeSymbolFreshness.NotVerified), (file.Outcome, file.Freshness));
+        Assert.Equal((CodeSymbolOutcome.Ok, "Cart"), (search.Outcome, search.Symbols![0].Name));
         Assert.False(File.Exists(marker), "git ran the program of a configuration that came with the Workspace.");
         Assert.All(planted, ran => Assert.False(File.Exists(ran), ran));
     }
@@ -208,35 +167,6 @@ public sealed class CodeGraphLiveTests
         }).ToArray();
     }
 
-    /// <summary>The reader takes two equal states for "nothing changed in between". That needs a new time for every change, also for one that is taken back.</summary>
-    [CodeGraphLiveFact]
-    public void A_change_that_is_indexed_and_taken_back_still_changes_the_state()
-    {
-        using var sample = new CodeGraphSample();
-        Assert.Equal(0, CodeGraphSample.Run(sample.Root, ["init", "-y"], withGit: true).ExitCode);
-        CodeGraphSymbolReader.IndexStatus State() =>
-            CodeGraphSymbolReader.ReadStatus(CodeGraphSample.Run(sample.Root, CodeGraphSymbolReader.StatusArguments).Output).Index!;
-        void Sync() => Assert.Equal(0, CodeGraphSample.Run(sample.Root, ["sync"]).ExitCode);
-        var cart = Path.Combine(sample.Shop, "src", "Cart.cs");
-        var states = new List<CodeGraphSymbolReader.IndexStatus> { State() };
-
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.ChangedCart);
-        Sync();
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.Cart);
-        Sync();
-        states.Add(State());
-        File.Delete(cart);
-        Sync();
-        states.Add(State());
-        sample.Write("shop/src/Cart.cs", CodeGraphSample.Cart);
-        Sync();
-        states.Add(State());
-
-        Assert.All(states, state => Assert.True(state.IsCurrent));
-        Assert.Equal(states.Count, states.Distinct().Count());
-        Assert.Equal((states[0].NodeCount, states[0].EdgeCount), (states[1].NodeCount, states[1].EdgeCount));
-    }
-
     [CodeGraphLiveFact]
     public async Task A_question_changes_nothing_in_the_index_folder()
     {
@@ -247,19 +177,17 @@ public sealed class CodeGraphLiveTests
             .Order().ToArray();
         var before = Files();
 
-        await AskAsync(sample, CodeSymbolQueryKind.File, null, "src/Cart.cs", sample.FirstCommit);
-        await AskAsync(sample, CodeSymbolQueryKind.Callers, "Total", "src/Cart.cs");
-        await AskAsync(sample, CodeSymbolQueryKind.Search, "Cart");
+        Assert.Equal(CodeSymbolOutcome.Ok, (await SearchAsync(sample, "Cart")).Outcome);
 
         Assert.Equal(before, Files());
     }
 
-    private static Task<CodeSymbolAnswer> AskAsync(CodeGraphSample sample, CodeSymbolQueryKind kind, string? text, string? path = null, string? sha = null, TimeSpan? budget = null)
+    private static Task<CodeSymbolAnswer> SearchAsync(CodeGraphSample sample, string text, TimeSpan? budget = null)
     {
         var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Microsoft.Extensions.Options.Options.Create(new ProcessExecutionOptions()));
         var cli = new CodeGraphCli(commandLine, new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance), NullLogger<CodeGraphCli>.Instance);
         var reader = new CodeGraphSymbolReader(cli, new BoundedProcessRunner(NullLogger<BoundedProcessRunner>.Instance), NullLogger<CodeGraphSymbolReader>.Instance) { TimeBudget = budget ?? TimeSpan.FromSeconds(60) };
-        return reader.QueryAsync(sample.Root, sample.Shop, kind, text, path, sha, CancellationToken.None);
+        return reader.SearchAsync(sample.Root, text, CancellationToken.None);
     }
 
     private static string ThisFile([CallerFilePath] string path = "") => path;

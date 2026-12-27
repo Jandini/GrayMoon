@@ -132,13 +132,6 @@
     overflow-wrap: anywhere;
 }
 
-.branch-activity__state-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.5rem;
-}
-
 .branch-activity__waiting {
     margin-right: 0.75rem;
 }
@@ -324,11 +317,6 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     margin: 0.5rem 0;
 }
 
-.branch-activity-panel__label {
-    margin-top: 0.25rem;
-    color: var(--text-secondary);
-}
-
 .branch-activity-panel__list {
     margin: 0.25rem 0;
     padding: 0;
@@ -391,6 +379,13 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     min-width: 0;
 }
 
+/* These rows have one line. A name that is longer than all of it is cut off here, and goes on in the next line elsewhere (FilePath.razor.css). */
+.branch-activity-panel__text .file-path__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .branch-activity-panel__text > .branch-activity-panel__name {
     display: block;
 }
@@ -450,9 +445,10 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     white-space: nowrap;
 }
 
+/* As large as the number beside it, as in the header of the page (.git-changes-header__summary). */
 .branch-activity-panel__total > .git-changes-tree__status {
     width: auto;
-    margin-inline: 0;
+    font: inherit;
 }
 
 .branch-activity-panel__note {
@@ -463,10 +459,6 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     margin: 0.5rem 0 0.25rem;
     font-weight: 600;
     color: var(--text-secondary);
-}
-
-.branch-activity-symbols__uses {
-    padding-left: 1rem;
 }
 
 .branch-activity-outline {
@@ -521,28 +513,9 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     opacity: 0.5;
 }
 
-.branch-activity-outline__pages {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    color: var(--text-secondary);
-}
-
-/* "The same again" and "added and removed again" have no letter in Git and no color of a change; the A and the D of the second have theirs. */
+/* "The same again" and "added and removed again" have no letter in Git and no color of a change. */
 .branch-activity-letter--quiet {
     color: var(--text-secondary);
-}
-
-/* A+D in the column of one letter: 0.1rem wider on both sides than .git-changes-tree__status, and in the row as wide as that. */
-.branch-activity-letter--both {
-    width: 1.3rem;
-    margin-inline: -0.1rem;
-}
-
-.branch-activity-letter__plus {
-    margin-inline: 0.12em;
-    font-size: 0.8em;
 }
 
 /* The panel goes below the map when there is no room beside it. Measured in the view and in rem, as the panel is: a window with large text has less room. */

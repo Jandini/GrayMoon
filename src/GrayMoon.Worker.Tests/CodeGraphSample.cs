@@ -11,9 +11,7 @@ namespace GrayMoon.Worker.Tests;
 /// </summary>
 internal sealed class CodeGraphSample : IDisposable
 {
-    public const string Cart = "namespace Shop;\n\npublic class Cart\n{\n    public int Total() => Price(2);\n\n    public int Price(int count) => count * 3;\n}\n";
-    public const string ChangedCart = "namespace Shop;\n\npublic class Cart\n{\n    public int Sum() => 1;\n}\n";
-    public const string OddFile = "src/My Shop & Co.cs";
+    private const string Cart = "namespace Shop;\n\npublic class Cart\n{\n    public int Total() => Price(2);\n\n    public int Price(int count) => count * 3;\n}\n";
 
     private readonly string _parent = TestDirectory.Create("codegraph-sample");
 
@@ -23,7 +21,6 @@ internal sealed class CodeGraphSample : IDisposable
         Root = Path.Combine(_parent, folder);
         Shop = Path.Combine(Root, "shop");
         GitTemplateCache.CopyTo("codegraph-sample", Root, Build);
-        FirstCommit = Head(Shop);
     }
 
     private static void Build(string root)
@@ -37,7 +34,7 @@ internal sealed class CodeGraphSample : IDisposable
         Put("codegraph.json", "{ \"include\": [\"shop/\"] }\n");
         Put("shop/src/Cart.cs", Cart);
         Put("shop/src/Order.cs", "namespace Shop;\n\npublic class Order\n{\n    public int Pay(Cart cart) => cart.Total();\n}\n");
-        Put("shop/" + OddFile, "namespace Shop;\n\npublic class Spaced { public void Go() { } }\n");
+        Put("shop/src/My Shop & Co.cs", "namespace Shop;\n\npublic class Spaced { public void Go() { } }\n");
         Put("shop/src/Empty.cs", "// nothing\n");
         // Sorts after ten other symbols, which is all that CodeGraph looks at with a limit of 1.
         Put("shop/src/Zone.cs", "public class Zone { }\n");
@@ -49,9 +46,6 @@ internal sealed class CodeGraphSample : IDisposable
     public string Root { get; }
     public string Shop { get; }
 
-    /// <summary>The commit of <c>shop</c> the index was built from.</summary>
-    public string FirstCommit { get; }
-
     public void Write(string path, string content) => WriteFile(Root, path, content);
 
     private static void WriteFile(string root, string path, string content)
@@ -61,14 +55,11 @@ internal sealed class CodeGraphSample : IDisposable
         File.WriteAllText(file, content);
     }
 
-    public static string Commit(string repository)
+    private static void Commit(string repository)
     {
         HistoryRepository.GitIn(repository, "add", "-A");
         HistoryRepository.GitIn(repository, "commit", "-q", "-m", "change");
-        return Head(repository);
     }
-
-    private static string Head(string repository) => HistoryRepository.GitIn(repository, "rev-parse", "HEAD").Trim();
 
     /// <summary>Makes the root look indexed, for tests that answer for the CLI themselves.</summary>
     public void PretendIndexed()
@@ -110,12 +101,7 @@ internal sealed class CodeGraphSample : IDisposable
             CreateNoWindow = true,
         };
         foreach (var (name, value) in CodeGraphSymbolReader.ReadEnvironment())
-        {
-            if (value is null)
-                start.Environment.Remove(name);
-            else
-                start.Environment[name] = value;
-        }
+            start.Environment[name] = value;
 
         if (withGit)
             start.Environment.Remove("GIT_DIR");

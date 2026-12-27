@@ -645,11 +645,55 @@
     overflow: hidden;
     white-space: nowrap;
     color: var(--text-secondary);
+    container-type: inline-size;
+}
+
+.git-changes-tree__header-count > span + span {
+    margin-left: 0.25em;
+}
+
+/* While the files are read. Without room for all of the text it is only heard, and the numbers are seen. */
+.git-changes-tree__header-count > .git-changes-tree__header-count-short {
+    display: none;
+}
+
+@container (max-width: 14rem) {
+    .git-changes-tree__header-count-long {
+        position: absolute;
+        width: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .git-changes-tree__header-count > .git-changes-tree__header-count-short {
+        display: inline;
+        margin-left: 0;
+    }
 }
 
 .git-changes-tree__header-count::before {
     content: "";
     height: 1lh;
+}
+
+/* Its rows and its place change in one step (HistoricalChangesRows): the browser must not move it a second time. */
+.git-changes-tree--kept {
+    overflow-anchor: none;
+}
+
+.git-changes-tree__retry {
+    font-size: inherit;
+}
+
+.git-changes-tree__retry[aria-disabled="true"] {
+    opacity: 0.65;
+    cursor: default;
+}
+
+/* What a repository of the review has in place of files. */
+.git-changes-tree__state {
+    flex-shrink: 0;
+    color: var(--text-secondary);
 }
 
 .git-changes-tree__empty {

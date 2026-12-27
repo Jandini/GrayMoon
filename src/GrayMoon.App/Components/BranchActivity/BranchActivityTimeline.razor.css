@@ -6,6 +6,11 @@
     gap: 0.5rem;
 }
 
+/* The icons are 2px wider than those of the font: as wide as the button beside them. Over the padding of Bootstrap's .btn-sm. */
+.branch-activity-timeline__row > .btn-group:first-child > .btn {
+    padding-inline: 0.4375rem;
+}
+
 .branch-activity-timeline__scrubber {
     position: relative;
     flex: 1 1 0; /* the buttons keep their line, and this gives way */
@@ -95,17 +100,6 @@
     color: var(--text-primary);
 }
 
-/* As wide as the longer of its two texts, so that the scrubber keeps its size. */
-.branch-activity-timeline__live {
-    display: inline-grid;
-}
-
-.branch-activity-timeline__live::after {
-    content: "Go live";
-    height: 0;
-    visibility: hidden;
-}
-
 /* Not disabled: a button that is disabled while it has the focus loses it. */
 .branch-activity-timeline__row .btn[aria-disabled="true"] {
     opacity: 0.65;
@@ -135,4 +129,9 @@
     flex: 0 1 auto;
     min-width: 0;
     color: var(--text-primary);
+}
+
+/* Without the note about new commits after it. */
+.branch-activity-timeline__subject:last-child {
+    margin-left: auto;
 }

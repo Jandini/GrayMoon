@@ -162,7 +162,7 @@
 
 /*
  * Esc on the Changes page, one listener at a time: it restores the file tree of the working changes when review-expand has hidden it, and it goes back from
- * the review of a commit.
+ * the review of a commit and gives the page header back while the map has the whole page.
  */
 (function () {
     let handler = null;

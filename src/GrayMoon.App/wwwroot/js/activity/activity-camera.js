@@ -129,6 +129,10 @@
     }
 
     function join(a, b) { return { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }; }
+    /** All of `b` is in `a`. */
+    function isWithin(a, b) { return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom; }
+    /** Framed, these bounds are as far away as the whole map. */
+    function isWholeMap(c, bounds) { return !!c.world && viewOf(c, bounds, MAX_FRAME_K).k <= Math.min(1, scaleFor(c, c.world)); }
     function meet(a, b) { return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom; }
 
     /**
@@ -458,7 +462,7 @@
 
     activity.camera = {
         create: create, setWorld: setWorld, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
-        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, boundsFor: boundsFor, boundsForSaves: boundsForSaves, limits: limits,
+        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };
 })();

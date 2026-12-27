@@ -168,14 +168,24 @@ class SimpleDiffNavigator {
         this._changes = diffEditor.getLineChanges() || [];
         this._index = -1;
         this._pendingAutoReveal = null;
+        this._isWaiting = false; // for the comparison of the models that are shown now
+        this._keptStep = null;
         this._subscription = diffEditor.onDidUpdateDiff(() => {
-            this._changes = diffEditor.getLineChanges() || [];
+            const changes = diffEditor.getLineChanges();
+            if (!changes) {
+                return; // Monaco also says that the comparison of the former models is gone.
+            }
+
+            this._changes = changes;
             this._index = -1;
+            this._isWaiting = false;
 
             const pending = this._pendingAutoReveal;
             this._pendingAutoReveal = null;
             if (typeof pending === 'function') {
                 pending();
+                this._keptStep?.();
+                this._keptStep = null;
             } else if (pending === 'last') {
                 this.previous();
             } else if (pending === 'first') {
@@ -191,6 +201,27 @@ class SimpleDiffNavigator {
     // walking backwards into the previous file. A function is called instead of going to a change.
     revealOnNextUpdate(which) {
         this._pendingAutoReveal = which;
+        this._isWaiting = true;
+        this._keptStep = null;
+    }
+
+    // Nothing is shown any more.
+    forget() {
+        this._changes = [];
+        this._index = -1;
+        this._pendingAutoReveal = null;
+        this._isWaiting = false;
+        this._keptStep = null;
+    }
+
+    // The changes are not known yet, and "none" would take the person past a file that was never seen. The viewer goes to the first
+    // or last change of the file by itself, whatever was pressed meanwhile. When the place is kept it does not, and the step is made after that.
+    _keepStep(step) {
+        if (this._isWaiting && typeof this._pendingAutoReveal === 'function') {
+            this._keptStep = step;
+        }
+
+        return this._isWaiting;
     }
 
     _revealChange(change) {
@@ -203,6 +234,10 @@ class SimpleDiffNavigator {
     // Both return false, without moving, when already on the last (next) / first (previous) change and
     // wrap is off, so the caller can continue into the adjacent file instead of circling in this one.
     next(wrap = false) {
+        if (this._keepStep(() => this.next(wrap))) {
+            return true;
+        }
+
         if (!this._changes.length || (!wrap && this._index >= this._changes.length - 1)) {
             return false;
         }
@@ -213,6 +248,10 @@ class SimpleDiffNavigator {
     }
 
     previous(wrap = false) {
+        if (this._keepStep(() => this.previous(wrap))) {
+            return true;
+        }
+
         if (!this._changes.length || (!wrap && this._index === 0)) {
             return false;
         }
@@ -482,7 +521,7 @@ export function clear(elementId) {
         return;
     }
 
-    entry.navigator.revealOnNextUpdate(null);
+    entry.navigator.forget();
     entry.editor.setModel(null);
     disposeModels(entry);
 }

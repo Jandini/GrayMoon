@@ -601,6 +601,27 @@ select:disabled,
     flex-direction: column;
 }
 
+/* A document (Documents) or the map (Changes) has the whole page: the header is gone and the body takes its place. The page
+   (a column already) becomes as high as the space below the top bar, so the body needs no fixed number for the height of
+   what is hidden. Must win over the heights that both pages give their body (documents.css, git-changes.css). */
+.grid-page.grid-page--expanded {
+    box-sizing: border-box;
+    /* 2rem: the padding above the page, and the same space below it. */
+    height: calc(100vh - var(--topbar-height) - 2rem);
+    overflow: hidden;
+}
+
+.grid-page--expanded .grid-page-header {
+    display: none;
+}
+
+.grid-page.grid-page--expanded .grid-page-body {
+    flex: 1 1 0;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+}
+
 /* Card in grid body must fill space for table flex layout */
 .grid-page-body .page-card,
 .grid-page-body .card {

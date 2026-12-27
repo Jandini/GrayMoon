@@ -5,6 +5,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Workspaces;
+using GrayMoon.Application.BranchActivity;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -317,6 +318,18 @@ public sealed class BranchHistoryMembershipTests
     /// <summary>Not the update at the start of the App, which can still run: that one changes only the state.</summary>
     private static bool StoresHistory(string sql) => sql.Contains("UPDATE") && sql.Contains("WorkspaceGitContextBranchHistories") && sql.Contains("LastError");
 
+    private static BranchHistoryKey KeyOf(Rig rig) => new(rig.Workspace.Value, rig.Ctx.WorkspaceRepositoryId);
+
+    /// <summary>The row says that it is read, and nobody reads it. The map would wait for it for ever.</summary>
+    private static async Task AssertIsShownAsFailedAsync(Rig rig)
+    {
+        await Wait.UntilAsync(() => rig.Cache.HasUnstoredRead(KeyOf(rig)));
+        await using var scope = rig.Ctx.CreateScope();
+        var manifest = await scope.ServiceProvider.GetRequiredService<IWorkspaceBranchActivityQueries>().GetManifestAsync(rig.Ctx.WorkspaceId, rig.Workspace);
+        var repository = Assert.Single(manifest.Value!.Repositories);
+        Assert.Equal(("Failed", BranchHistoryCondition.UnstoredError), (repository.State, repository.Error));
+    }
+
     /// <summary>The first read of the Workspace, by Refresh: that brings no event of its own.</summary>
     private static async Task<Rig> ReadFirstAsync(FailingReads reads, Func<string, bool> fails)
     {
@@ -339,11 +352,13 @@ public sealed class BranchHistoryMembershipTests
         Assert.Equal([LogLevel.Warning], Problems(rig));
         Assert.Equal(1, reads.Failures);
         Assert.Equal(BranchHistoryState.Missing, (await rig.RowAsync(rig.Workspace)).State);
+        await AssertIsShownAsFailedAsync(rig);
 
         reads.Fails = null;
         rig.Hydrator.RefsMayHaveMoved(int.MaxValue); // concerns nothing
         await rig.SettleAsync();
 
+        Assert.False(rig.Cache.HasUnstoredRead(KeyOf(rig)));
         Assert.Equal(BranchHistoryState.Ready, (await rig.RowAsync(rig.Workspace)).State);
         Assert.Single(Problems(rig));
     }
@@ -356,6 +371,7 @@ public sealed class BranchHistoryMembershipTests
         await Wait.UntilAsync(() => Problems(rig).Length == 1);
         Assert.Equal([LogLevel.Warning], Problems(rig));
         Assert.Equal(BranchHistoryState.Loading, (await rig.RowAsync(rig.Workspace)).State);
+        await AssertIsShownAsFailedAsync(rig);
 
         reads.Fails = null;
         rig.Hydrator.RefsMayHaveMoved(int.MaxValue);
@@ -385,6 +401,32 @@ public sealed class BranchHistoryMembershipTests
         Assert.Equal(BranchHistoryState.Ready, (await rig.RowAsync(rig.Workspace)).State);
     }
 
+    [Fact]
+    public async Task What_could_not_be_stored_for_a_checkout_that_is_gone_is_forgotten_and_the_page_is_told()
+    {
+        var reads = new FailingReads { Error = Create(Failure.Other) };
+        await using var rig = await ReadFirstAsync(reads, sql => LoadsTarget(sql) || StoresHistory(sql));
+        await rig.SettleAsync();
+        Assert.True(rig.Cache.HasUnstoredRead(KeyOf(rig)));
+        var told = new List<int>();
+        rig.Cache.UnstoredReadsChanged += told.Add;
+
+        // One that is still there keeps it.
+        rig.Hydrator.ForgetDeleted();
+        await rig.SettleAsync();
+        Assert.True(rig.Cache.HasUnstoredRead(KeyOf(rig)));
+        Assert.Empty(told);
+
+        reads.Fails = null;
+        await using (var db = await rig.OpenDbAsync())
+            await BranchHistoryRows.DeleteAsync(db, h => h.WorkspaceFeatureContextId == rig.Workspace.Value, CancellationToken.None);
+        rig.Hydrator.ForgetDeleted();
+        await rig.SettleAsync();
+
+        Assert.False(rig.Cache.HasUnstoredRead(KeyOf(rig)));
+        Assert.Equal([rig.Workspace.Value], told);
+    }
+
     [Theory]
     [InlineData(Failure.Other)]
     [InlineData(Failure.Busy)]
@@ -399,6 +441,7 @@ public sealed class BranchHistoryMembershipTests
             await rig.SettleAsync();
         Assert.Equal(2, reads.Failures);
         Assert.Equal(BranchHistoryState.Missing, (await rig.RowAsync(rig.Workspace)).State);
+        await AssertIsShownAsFailedAsync(rig);
 
         // A busy database is no reason to give up: that one goes with the next event. The other one with a Refresh.
         reads.Fails = null;

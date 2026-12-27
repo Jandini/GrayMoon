@@ -1,4 +1,4 @@
-/* Split button: a main action with a chevron that opens a small menu (Workspaces page: Add Workspace).
+/* Split button: a main action with a chevron that opens a small menu (Workspaces page: Add Workspace; Branch Activity: the sound).
    This is the shared home for the pattern. The Actions page and the Repositories header still carry their own
    scoped copies of the toggle rules; move them here (and delete them there) when those components are next changed. */
 
@@ -33,6 +33,14 @@
     left: auto;
     margin-top: 0.25rem;
     z-index: 1051;
+}
+
+/* For a button at the bottom of the page. */
+:root .gm-split-menu--up {
+    top: auto;
+    bottom: 100%;
+    margin-top: 0;
+    margin-bottom: 0.25rem;
 }
 
 :root .gm-split-menu .dropdown-item {

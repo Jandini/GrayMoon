@@ -82,6 +82,11 @@ public sealed record BranchActivityStatus
     /// <summary>By <see cref="BranchActivityRepositoryStatus.Id"/>.</summary>
     public required IReadOnlyList<BranchActivityRepositoryStatus> Repositories { get; init; }
 
+    /// <summary>
+    /// The repositories of the context could not be asked for, so those without a history are not being read. A later check that works ends it.
+    /// </summary>
+    public bool HasCheckFailed { get; init; }
+
     /// <summary>False until the context was read once.</summary>
     internal bool WasRead { get; init; } = true;
 
@@ -90,7 +95,10 @@ public sealed record BranchActivityStatus
 }
 
 /// <summary>One change for one subscriber, with everything that happened since the one before it.</summary>
-/// <param name="HistoryChanged">Load the manifest again. True in the first update of a context, unless its read failed.</param>
+/// <param name="HistoryChanged">
+/// Load the manifest again: something that it says of a repository is another one, the state of a read that ended without commits among it. True in the
+/// first update of a context, unless its read failed.
+/// </param>
 /// <param name="Changed">The repositories that are new or different. All of them in the first update.</param>
 /// <param name="IsFirst">
 /// Everything about this context: forget what was shown before. The first update for this subscriber, and after a failed first
@@ -236,6 +244,7 @@ public sealed class BranchActivityBridge(
     public async Task ShowActivityAsync(IReadOnlyCollection<int>? firstRepositoryIds = null, CancellationToken cancellationToken = default)
     {
         Session? session;
+        int check;
         lock (_gate)
         {
             if (_isDisposed)
@@ -245,6 +254,7 @@ public sealed class BranchActivityBridge(
             if (session is null)
                 return;
             StartRenewal(session);
+            check = session.BeginCheck();
         }
 
         using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Ended);
@@ -255,6 +265,30 @@ public sealed class BranchActivityBridge(
         catch (OperationCanceledException) when (session.Ended.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return; // The page left the context.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            EndCheck(session, check, hasFailed: true);
+            throw;
+        }
+
+        EndCheck(session, check, hasFailed: false);
+    }
+
+    private int BeginCheck(Session session)
+    {
+        lock (_gate)
+            return session.BeginCheck();
+    }
+
+    /// <summary>Checks can run together. One that began before another that ended already says nothing new.</summary>
+    private void EndCheck(Session session, int check, bool hasFailed)
+    {
+        lock (_gate)
+        {
+            if (check < session.LastEndedCheck)
+                return;
+            (session.LastEndedCheck, session.HasCheckFailed) = (check, hasFailed);
         }
 
         Signal(session);
@@ -280,17 +314,52 @@ public sealed class BranchActivityBridge(
 
     /// <summary>
     /// Refresh: checks the histories of the open context, or of some of its repositories, against their checkouts, and reads
-    /// the stored state again.
+    /// the stored state again. After a check that failed it does that one, for all of them: only then the context counts as viewed, and its
+    /// histories are kept and read again with later events.
     /// </summary>
     public async Task RefreshAsync(IReadOnlyCollection<int>? repositoryIds = null, CancellationToken cancellationToken = default)
     {
         Session? session;
+        int? repeated;
         lock (_gate)
+        {
             session = _session;
-        if (session is null)
-            return;
+            if (session is null)
+                return;
+            repeated = session.HasCheckFailed ? session.BeginCheck() : null;
+        }
+
         Signal(session);
-        await cache.RequestRefreshAsync(session.ContextId, repositoryIds, cancellationToken);
+        if (repeated is not { } check)
+        {
+            // Not a check: that this works says nothing about one that is under way.
+            await cache.RequestRefreshAsync(session.ContextId, repositoryIds, cancellationToken);
+            return;
+        }
+
+        await cache.EnsureWatchedAsync(session.ContextId, repositoryIds, cancellationToken);
+        EndCheck(session, check, hasFailed: false);
+    }
+
+    /// <summary>
+    /// Repositories that joined the context while Activity is shown. Nothing else asks for their history before the first Sync, and the map would wait for it.
+    /// </summary>
+    private async Task ReadJoinedAsync(Session session, IReadOnlyCollection<int> repositoryIds)
+    {
+        var check = BeginCheck(session);
+        try
+        {
+            await cache.RequestRefreshAsync(session.ContextId, repositoryIds, session.Ended);
+        }
+        catch (OperationCanceledException) when (session.Ended.IsCancellationRequested)
+        {
+            // The page left the context.
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The branch histories of new repositories could not be asked for. ContextId={ContextId}", session.ContextId);
+            EndCheck(session, check, hasFailed: true);
+        }
     }
 
     /// <summary>
@@ -347,6 +416,7 @@ public sealed class BranchActivityBridge(
     private void Listen()
     {
         history.Changed += OnHistoryChanged;
+        cache.UnstoredReadsChanged += OnUnstoredReadsChanged;
         gitChanges.Changed += OnGitChanges;
         pause.Changed += OnPauseChanged;
         workerConnection.OnStateChanged(OnWorkerStateChanged);
@@ -356,6 +426,7 @@ public sealed class BranchActivityBridge(
     private void StopListening()
     {
         history.Changed -= OnHistoryChanged;
+        cache.UnstoredReadsChanged -= OnUnstoredReadsChanged;
         gitChanges.Changed -= OnGitChanges;
         pause.Changed -= OnPauseChanged;
         workerConnection.RemoveStateChanged(OnWorkerStateChanged);
@@ -368,6 +439,8 @@ public sealed class BranchActivityBridge(
         SignalWhen(s => s.WorkspaceId == workspaceId && (contextId == IWorkspaceGitChangesNotifier.AllContexts || s.ContextId.Value == contextId));
 
     private void OnPauseChanged(int contextId) => SignalWhen(s => s.ContextId.Value == contextId);
+
+    private void OnUnstoredReadsChanged(int contextId) => SignalWhen(s => s.ContextId.Value == contextId);
 
     private void OnWorkerStateChanged(WorkerConnectionState state) => SignalWhen(_ => true);
 
@@ -412,13 +485,14 @@ public sealed class BranchActivityBridge(
                 if (session.Status is not null)
                     await Task.Delay(CollectTime, timeProvider, session.Ended);
                 IReadOnlyDictionary<int, BranchActivityLastSeen> lastSeen;
+                bool hasCheckFailed;
                 lock (_gate)
                 {
                     session.HasNews = false;
-                    lastSeen = session.LastSeen;
+                    (lastSeen, hasCheckFailed) = (session.LastSeen, session.HasCheckFailed);
                 }
 
-                status = await LoadAsync(session, lastSeen, session.Ended);
+                status = await LoadAsync(session, lastSeen, session.Ended) with { HasCheckFailed = hasCheckFailed };
             }
             catch (OperationCanceledException) when (session.Ended.IsCancellationRequested)
             {
@@ -434,6 +508,9 @@ public sealed class BranchActivityBridge(
             {
                 if (session != _session)
                     return;
+                if (_isActivityShown && status is not null && session.Status is { WasRead: true } before
+                    && status.Repositories.Where(r => r.Source == default && !before.Repositories.Any(b => b.Id == r.Id)).Select(r => r.Id).ToList() is { Count: > 0 } joined)
+                    _ = Task.Run(() => ReadJoinedAsync(session, joined));
                 session.Status = status ?? (session.Status ?? Empty(session, BranchActivityMonitoring.Active) with { WasRead = false }) with { IsReadFailed = true };
                 foreach (var subscriber in _subscribers)
                     StartDelivery(subscriber);
@@ -508,10 +585,11 @@ public sealed class BranchActivityBridge(
 
     private async Task RenewAsync(Session session)
     {
+        var check = BeginCheck(session);
         try
         {
             await cache.EnsureWatchedAsync(session.ContextId, null, session.Ended);
-            Signal(session);
+            EndCheck(session, check, hasFailed: false);
         }
         catch (OperationCanceledException) when (session.Ended.IsCancellationRequested)
         {
@@ -520,6 +598,7 @@ public sealed class BranchActivityBridge(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "The branch histories of an open page could not be kept watched. ContextId={ContextId}", session.ContextId);
+            EndCheck(session, check, hasFailed: true);
         }
     }
 
@@ -580,12 +659,14 @@ public sealed class BranchActivityBridge(
                 var history = r.History;
                 // As in the manifest: before the first answer the default of the coverage would say "complete".
                 var isAnswered = history is not null && (history.Generation > 0 || history.Coverage != GitHistoryCoverage.Complete);
+                var condition = BranchHistoryCondition.Of(
+                    history?.State, history?.LastError, history is not null && cache.HasUnstoredRead(new BranchHistoryKey(contextId, r.WorkspaceRepositoryId)));
                 return new BranchActivityRepositoryStatus(
                     r.RepositoryId,
-                    (history?.State ?? BranchHistoryState.Missing).ToString(),
+                    condition.State.ToString(),
                     isAnswered ? history!.Coverage.ToString() : null,
                     history?.Reason,
-                    history is { State: BranchHistoryState.Failed } ? history.LastError : null,
+                    condition.State == BranchHistoryState.Failed ? condition.Error : null,
                     pendingCounts[r.RepositoryId])
                 {
                     PendingState = hasCheckout ? pendingStates[r.RepositoryId] : BranchActivityPendingState.NoCheckout,
@@ -676,6 +757,15 @@ public sealed class BranchActivityBridge(
         public IReadOnlyDictionary<int, BranchActivityLastSeen> LastSeen { get; set; } = new Dictionary<int, BranchActivityLastSeen>();
         public ITimer? Renewal { get; set; }
 
+        public bool HasCheckFailed { get; set; }
+
+        /// <summary>The number of the check that <see cref="HasCheckFailed"/> is from.</summary>
+        public int LastEndedCheck { get; set; }
+        private int _checks;
+
+        /// <summary>The number of a check that begins now. Must run while holding the lock.</summary>
+        public int BeginCheck() => ++_checks;
+
         /// <summary>Something happened since the last read began, or since there was a subscriber to read for.</summary>
         public bool HasNews { get; set; }
         public bool IsReading { get; set; }
@@ -722,8 +812,11 @@ public sealed class BranchActivityBridge(
             if (!IsUnsure && changed.Count == 0 && isSameSet && before with { Repositories = status.Repositories } == status)
                 return null;
             return new BranchActivityUpdate(
-                status, !isSameSet || changed.Any(r => known[r.Id].Source != r.Source), changed, IsFirst: false);
+                status, !isSameSet || changed.Any(r => InManifest(known[r.Id]) != InManifest(r)), changed, IsFirst: false);
         }
+
+        /// <summary>What the manifest says of a repository. The first read can end without commits (it failed, or the Worker went away): then only this changes.</summary>
+        private static ((int, long) Source, string State, string? Coverage, string? Reason, string? Error) InManifest(BranchActivityRepositoryStatus r) => (r.Source, r.State, r.Coverage, r.Reason, r.Error);
 
         public void Dispose()
         {

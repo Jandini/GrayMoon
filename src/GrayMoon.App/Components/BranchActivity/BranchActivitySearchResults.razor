@@ -35,7 +35,7 @@
         @* It can get the focus from the button, and then Enter and the arrows are not keys of the map. *@
         <p @ref="_status" class="@(HasSymbols ? "branch-activity-symbols__label" : "branch-activity-panel__quiet")" role="status" tabindex="-1" data-activity-keys @onmousedown:preventDefault>@StatusText</p>
     }
-    <BranchActivityPassingButton Text="@(_isAsking ? "Searching the code..." : _symbols is null ? "Find symbols in the current code" : "Try again")" IsNeeded="_symbols is null || BranchActivitySymbols.CanAskAgain(_symbols.Availability)" IsBusy="_isAsking" OnClick="FindSymbolsAsync" Next="Next" />
+    <BranchActivityPassingButton Text="@(_isAsking ? "Searching the code..." : _symbols is null ? "Find symbols in the current code" : "Try again")" IsNeeded="_symbols is null || CanAskAgain(_symbols.Availability)" IsBusy="_isAsking" OnClick="FindSymbolsAsync" Next="Next" />
     @if (HasSymbols)
     {
         <ul class="branch-activity-panel__list" aria-label="Symbols">

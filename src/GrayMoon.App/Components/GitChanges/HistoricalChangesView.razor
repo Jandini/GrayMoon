@@ -21,13 +21,13 @@
             <Callout Strip="true" Severity="MessageSeverity.Info" Title="What this commit changed is not known."
                      Text="@("The clone is shallow and does not have the commit before it.")" />
         }
-        @if (Unreadable.Count > 0)
+        @if (Unreadable.Count > 0 && !_isFirstReading)
         {
             <Callout Strip="true" Severity="MessageSeverity.Error"
                      Title="@($"{Counted(Unreadable.Count)} could not be read.")"
                      Text="@string.Join(" ", Unreadable.Select(f => $"{f.Range.RepositoryName}: {Said(f.Error)}"))">
                 <Actions>
-                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryAsync">Try again</button>
+                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="() => RetryAsync()">Try again</button>
                 </Actions>
             </Callout>
         }
@@ -61,45 +61,36 @@
                                       IsSecond="@(Shown == HistoricalComparison.BranchToHere)" IsSecondDisabled="@(!Moment.IsWorkspaceMoment)"
                                       IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
             }
-            <span class="git-changes-tree__header-count">
-                @if (HasFiles)
+            <span class="git-changes-tree__header-count" title="@(_isLoading ? LoadingText : Missing is { } part ? $"The files of {part}" : null)">
+                @if (_isLoading)
+                {
+                    <span class="git-changes-tree__header-count-long" role="status">@LoadingText</span>
+                    <span class="git-changes-tree__header-count-short" aria-hidden="true">@(Missing is null ? "Reading..." : $"{ReadCount.Read} of {ReadCount.All}...")</span>
+                }
+                else if (HasFiles)
                 {
                     <span>@(_shownFileCount < FileCount ? $"{_shownFileCount} of " : "")@FileCount @(FileCount == 1 ? "file" : "files")</span>
+                    @if (Missing is { } missing)
+                    {
+                        <span>in @missing</span>
+                    }
                 }
             </span>
             <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_expanded ? "Back" : "Back (Esc)")" aria-label="Back to Branch Activity" aria-keyshortcuts="@(_expanded ? null : "Escape")" @onclick="OnBackToActivity">Back</button>
         </div>
-        @{ var showsEmptyTree = false; }
-        @if (_isLoading)
+        @{ var isUnknown = !_isLoading && (_loadError is not null || NotRead.Count > 0 || WhyUnknown is not null); }
+        @if (isUnknown && !HasFiles)
         {
-            <div class="text-muted small px-2 py-1" role="status">@LoadingText</div>
+            @WhatIsMissing
         }
-        else if (_loadError is not null)
+        @if (_rows.Count > 0 || !(isUnknown || _isLoading))
         {
-            <Callout Severity="MessageSeverity.Error" Text="@_loadError" Class="m-2">
-                <Actions>
-                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryAsync">Try again</button>
-                </Actions>
-            </Callout>
-        }
-        else if (NotRead.Count > 0)
-        {
-            <div class="text-muted small px-2 py-1" role="status">
-                The files of @Counted(NotRead.Count) were not read yet.
-                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="RetryAsync">Try again</button>
-            </div>
-        }
-        else if (WhyUnknown is { } why)
-        {
-            <div class="text-muted small px-2 py-1" role="status">@why</div>
-        }
-        else
-        {
-            showsEmptyTree = true;
-        }
-        @if (_rows.Count > 0 || showsEmptyTree)
-        {
-            <GitChangesTree IsReadOnly="true"
+            <GitChangesTree @key="_list"
+                            IsReadOnly="true"
+                            Arrivals="_arrivals"
+                            StaysAtStart="@(!_isTouched && !_isReadAgain && _selected is null && _wanted is null)"
+                            Reveal="_reveal"
+                            OnRetry="row => RetryAsync(row.WorkspaceRepositoryId)"
                             Rows="_rows"
                             IsFilterActive="@(!string.IsNullOrWhiteSpace(FilterQuery))"
                             HasChanges="@HasFiles"
@@ -108,8 +99,13 @@
                             IsRowMutating="(_, _) => false"
                             IsMultiSelected="_ => false"
                             OnToggleExpand="ToggleExpanded"
-                            OnSelectFile="args => SelectRowAsync(args.Row, reveal: false)"
+                            OnSelectFile="args => SelectRowAsync(args.Row)"
                             OnCopyPath="CopyPathAsync" />
+        }
+        @* Below the files, where it moves none of them. *@
+        @if (isUnknown && HasFiles)
+        {
+            @WhatIsMissing
         }
     </div>
 
@@ -259,3 +255,32 @@
         </div>
     </div>
 </div>
+
+@code {
+    private RenderFragment WhatIsMissing =>
+        @<text>
+            @if (_loadError is not null)
+            {
+                <Callout Severity="MessageSeverity.Error" Text="@_loadError" Class="m-2">
+                    <Actions>
+                        <button type="button" class="gm-callout__btn text-nowrap" @onclick="() => RetryAsync()">Try again</button>
+                    </Actions>
+                </Callout>
+            }
+            else if (NotRead.Count > 0)
+            {
+                <div class="text-muted small px-2 py-1" role="status">
+                    The files of @Counted(NotRead.Count) were not read yet.
+                    @if (NotRead.Count > 1)
+                    {
+                        @* All of them. One has this button in its row. *@
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => RetryAsync()">Try again</button>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="text-muted small px-2 py-1" role="status">@WhyUnknown</div>
+            }
+        </text>;
+}

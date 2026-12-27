@@ -36,6 +36,17 @@ public sealed class FilePathTests
         string Rule(string part) => Assert.Single(Regex.Matches(css, "\\.file-path__" + part + " \\{(?<body>[^}]*)\\}")).Groups["body"].Value;
     }
 
+    /// <summary>The panel of Branch Activity is narrow, and a single letter in a second line is no help. The title has all of it.</summary>
+    [Fact]
+    public void In_the_rows_of_the_map_a_long_name_is_cut_off()
+    {
+        var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css"));
+
+        var rule = Assert.Single(Regex.Matches(css, "\\.branch-activity-panel__text \\.file-path__name \\{(?<body>[^}]*)\\}")).Groups["body"].Value;
+
+        Assert.Matches("overflow: hidden;\\s*text-overflow: ellipsis;\\s*white-space: nowrap;", rule);
+    }
+
     /// <summary>The rest of the markup after the class, for the tests of the places that show a path.</summary>
     internal static string Parts(string folder, string name) =>
         $"title=\"{folder}{name}\">{(folder.Length > 0 ? $"<bdi class=\"file-path__folder\">{folder}</bdi>" : "")}<bdi class=\"file-path__name\">{name}</bdi></span>";

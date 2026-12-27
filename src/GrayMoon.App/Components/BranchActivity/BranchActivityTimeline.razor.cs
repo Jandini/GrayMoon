@@ -30,6 +30,18 @@ public sealed partial class BranchActivityTimeline
     /// <summary>One of <see cref="Speeds"/>.</summary>
     [Parameter] public EventCallback<double> OnSpeedChanged { get; set; }
 
+    /// <summary>The person chose to hear the replay.</summary>
+    [Parameter] public bool IsSoundOn { get; set; }
+
+    /// <summary>Why nothing is heard although it is on, or empty.</summary>
+    [Parameter] public string SoundProblem { get; set; } = "";
+
+    /// <summary>One of <see cref="BranchActivitySound.Themes"/>.</summary>
+    [Parameter] public string SoundTheme { get; set; } = "";
+
+    [Parameter] public EventCallback OnSound { get; set; }
+    [Parameter] public EventCallback<string> OnSoundThemeChanged { get; set; }
+
     /// <summary>The element the script needs.</summary>
     public ElementReference Element { get; private set; }
 

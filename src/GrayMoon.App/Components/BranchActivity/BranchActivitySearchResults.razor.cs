@@ -25,7 +25,7 @@ public sealed partial class BranchActivitySearchResults(ICodeSymbolWorkerClient 
     private bool HasSymbols => _symbols is { Availability: CodeSymbolAvailability.Ok };
 
     private string StatusText => !HasSymbols
-        ? BranchActivitySymbols.Unavailable(_symbols!.Availability)
+        ? Unavailable(_symbols!.Availability)
         : $"Current code: {BranchActivityText.Count(_symbols!.Symbols.Count, "symbol", "symbols")}{(_symbols.IsTruncated ? ", there are more" : "")}";
 
     /// <summary>What a person goes on with after the answer.</summary>
@@ -89,6 +89,19 @@ public sealed partial class BranchActivitySearchResults(ICodeSymbolWorkerClient 
     }
 
     public void Dispose() => Cancel();
+
+    private static bool CanAskAgain(CodeSymbolAvailability availability) =>
+        availability is CodeSymbolAvailability.Busy or CodeSymbolAvailability.Indexing or CodeSymbolAvailability.Failed;
+
+    private static string Unavailable(CodeSymbolAvailability availability) => availability switch
+    {
+        CodeSymbolAvailability.Busy => "CodeGraph is answering other questions.",
+        CodeSymbolAvailability.Indexing => "The code index is being built.",
+        CodeSymbolAvailability.NotInstalled or CodeSymbolAvailability.Disabled or CodeSymbolAvailability.NotIndexed => "There is no code index here.",
+        CodeSymbolAvailability.UnsupportedVersion => "This version of CodeGraph is not supported.",
+        CodeSymbolAvailability.InvalidQuery => "The code index cannot be asked for this text.",
+        _ => "The code index cannot be read now.",
+    };
 
     private static string Icon(string kind) => kind switch
     {
