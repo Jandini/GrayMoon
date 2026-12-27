@@ -360,6 +360,7 @@ public sealed class GitEvidenceFile
     [JsonPropertyName("isSubmodule")]
     public bool IsSubmodule { get; set; }
 
+    /// <summary>A link, or a file that a link above it leads to outside of the repository. Its content is never read.</summary>
     [JsonPropertyName("isSymlink")]
     public bool IsSymlink { get; set; }
 

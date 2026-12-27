@@ -66,4 +66,23 @@ public class GitNumstatParserTests
         Assert.Equal(3, totals.Insertions);
         Assert.Equal(3, totals.Deletions);
     }
+
+    [Fact]
+    public void Nul_terminated_rows_are_counted_when_the_path_is_wanted()
+    {
+        // A tab in a name, a binary file, a renamed file (its two paths follow the counts) and a file that is not wanted.
+        const string output = "1\t2\ta b\tc.txt\0-\t-\tx.bin\03\t4\t\0old/n.txt\0new/n.txt\0100\t200\tlink/s.txt\0";
+        var asked = new List<string>();
+
+        var totals = GitNumstatParser.ParseNulTerminated(output, path =>
+        {
+            asked.Add(path);
+            return !path.StartsWith("link/", StringComparison.Ordinal);
+        });
+
+        Assert.Equal(new GitNumstatTotals(4, 6), totals);
+        Assert.Equal(["a b\tc.txt", "x.bin", "new/n.txt", "link/s.txt"], asked);
+        Assert.Equal(new GitNumstatTotals(0, 0), GitNumstatParser.ParseNulTerminated(null, _ => true));
+        Assert.Equal(new GitNumstatTotals(0, 0), GitNumstatParser.ParseNulTerminated("1\t2\t\0cut", _ => true));
+    }
 }

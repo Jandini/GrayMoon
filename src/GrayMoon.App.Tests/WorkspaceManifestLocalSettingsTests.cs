@@ -82,6 +82,39 @@ public sealed class WorkspaceManifestLocalSettingsTests
         Assert.DoesNotContain(s.Fixture.Bridge.Sent, sent => sent.Command == WorkerHubMethods.WriteRepositoryFile);
     }
 
+    /// <summary>
+    /// The files of the Workspace root can be links to somewhere else. The Worker refuses to read them, and a file that was not read is
+    /// not a missing one: nothing is written over it or through the link.
+    /// </summary>
+    [Fact]
+    public async Task A_file_that_is_a_link_out_of_the_Workspace_is_not_taken_for_a_missing_one()
+    {
+        const string refusal = "The path leaves the repository through a link.";
+        await using var s = await CreateAsync();
+        s.Fixture.Bridge.Handler = (command, _) => command == "GetFileContents"
+            ? new WorkerCommandResponse(true, new { errorMessage = refusal }, null)
+            : new WorkerCommandResponse(true, new { success = true, written = true, ignored = true }, null);
+
+        foreach (var write in new Func<Task<OperationResult>>[]
+        {
+            () => s.Service.WriteAuthoritativeManifestAsync(s.WorkspaceId),
+            () => s.Service.WriteManagedGitIgnoreAsync(s.WorkspaceId),
+            () => s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId),
+            () => s.Service.WriteVersionFilesAsync(s.WorkspaceId, expectedSha256: null),
+            () => s.Service.SetCodeGraphEnabledAsync(s.WorkspaceId, true),
+            () => s.Service.SetMcpLocalAsync(s.WorkspaceId, false),
+        })
+        {
+            var result = await write();
+
+            Assert.False(result.Success);
+            Assert.Contains(refusal, result.Error, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain(s.Fixture.Bridge.Sent, sent => sent.Command == WorkerHubMethods.WriteRepositoryFile);
+        Assert.Equal(GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesStatus.Unreadable, (await s.Service.CheckVersionFilesAsync(s.WorkspaceId)).Status);
+    }
+
     [Fact]
     public async Task This_computers_off_wins_over_the_teams_on_and_reset_follows_the_team_again()
     {
@@ -117,6 +150,32 @@ public sealed class WorkspaceManifestLocalSettingsTests
 
         Assert.NotNull(setting!.LocalProblem);
         Assert.False(await StoredMcpAsync(s));
+    }
+
+    /// <summary>The team may have turned CodeGraph off in the file that nobody could read.</summary>
+    [Theory]
+    [InlineData(null, "{ \"version\": 2, \"codegraph\": fal")]
+    [InlineData("The path leaves the repository through a link.", null)]
+    public async Task A_definition_that_cannot_be_read_is_not_one_without_a_CodeGraph_switch(string? errorMessage, string? content)
+    {
+        await using var s = await CreateAsync();
+        s.Fixture.Bridge.Handler = s.Disk.Wrap((command, _) => command switch
+        {
+            "GetFileContents" => new WorkerCommandResponse(true, new { content, errorMessage }, null),
+            WorkerHubMethods.GetHostInfo => new WorkerCommandResponse(true, new { codeGraphVersion = "0.9.1" }, null),
+            _ => new WorkerCommandResponse(true, new { success = true, written = true }, null),
+        });
+        var codeGraph = new GrayMoon.App.Services.Features.FeatureCodeGraphService(
+            s.Service, s.Fixture.Bridge, null!, null!,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Features.FeatureCodeGraphService>.Instance,
+            new GrayMoon.App.Services.Worker.HostInfoCache(Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Worker.HostInfoCache>.Instance));
+
+        Assert.False(await codeGraph.ShouldIndexByDefaultAsync(s.WorkspaceId));
+        Assert.Contains("graymoon.json could not be read", (await s.Service.GetCodeGraphSettingAsync(s.WorkspaceId)).SharedProblem);
+
+        // This computer's own choice needs no shared one.
+        Assert.True((await s.Service.SetCodeGraphLocalAsync(s.WorkspaceId, true)).Success);
+        Assert.True(await codeGraph.ShouldIndexByDefaultAsync(s.WorkspaceId));
     }
 
     [Fact]

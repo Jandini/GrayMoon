@@ -299,7 +299,7 @@ public sealed class AotWorkerSmokeTests
 
         async Task<JsonElement> Contents(string filePath, bool asBase64)
         {
-            var file = await send("GetFileContents", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, filePath, asBase64, insideRepositoryOnly = true });
+            var file = await send("GetFileContents", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, filePath, asBase64 });
             Assert.True(file.GetProperty("success").GetBoolean(), file.GetRawText());
             return file.GetProperty("data");
         }

@@ -178,6 +178,28 @@ public sealed class ChangesPageContextTests
         Assert.False(page.Field<bool>("_isLoadRunning"));
     }
 
+    [Fact]
+    public async Task A_file_the_Worker_refuses_stays_in_the_list_and_its_reason_is_in_place_of_the_difference()
+    {
+        const string refusal = "The path leaves the repository through a link.";
+        await using var page = await ChangesPageFixture.CreateAsync();
+        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
+        {
+            Success = false,
+            ErrorMessage = refusal,
+            Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Error, ErrorMessage = refusal },
+        });
+        await page.ScanAsync(files: [ChangesPageFixture.Changed("shared/a.cs")]);
+        await page.OpenListAsync();
+        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "shared/a.cs"), "the file");
+
+        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "shared/a.cs"), false, false)));
+
+        await page.UntilAsync(() => page.Field<string?>("_diffError") == refusal, "the reason");
+        Assert.Contains(page.Tree.Rows, r => r.FilePath == "shared/a.cs");
+        Assert.Null(page.Field<GitDiffDocument?>("_selectedDiff"));
+    }
+
     /// <summary>The preview of a document waits for its pictures. One that waited longer than the next document is not shown over it.</summary>
     [Fact]
     public async Task The_preview_shows_the_document_that_was_chosen_last()

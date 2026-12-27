@@ -75,6 +75,52 @@ public sealed class CancelCommandDispatchTests
         }
     }
 
+    /// <summary>"Command cancelled." would say that somebody cancelled it.</summary>
+    [Fact]
+    public async Task A_command_in_a_folder_that_is_being_removed_says_so()
+    {
+        var state = new HubState();
+        await using var app = await StartHubAsync(state);
+        var options = Options.Create(new WorkerOptions { AppHubUrl = $"{app.Urls.First()}/hub/worker", MaxConcurrentReadCommands = 1 });
+        var readQueue = new ReadJobQueue(options);
+        var other = new NoQueue();
+        var provider = new HubConnectionProvider();
+        var cancellations = new CommandJobCancellationRegistry();
+        await using var connection = new SignalRConnectionHostedService(
+            provider, other, readQueue, other, other, other, new CommandJobFactory(), cancellations,
+            new FakeWorkerSecretProvider("secret"), options, NullLogger<SignalRConnectionHostedService>.Instance);
+        using var jobs = new ReadJobBackgroundService(
+            readQueue, readQueue, new RemovedFolder(), new NoNotifications(), provider, cancellations, options, NullLogger<ReadJobBackgroundService>.Instance);
+        await connection.StartAsync(CancellationToken.None);
+        await jobs.StartAsync(CancellationToken.None);
+        try
+        {
+            var connectionId = await state.Connected.Task.WaitAsync(Wait);
+            await state.VersionReported.Task.WaitAsync(Wait);
+            await app.Services.GetRequiredService<IHubContext<FakeWorkerHub>>().Clients.Client(connectionId)
+                .SendAsync(WorkerHubMethods.RequestCommand, "removed", "GetGitChangeStatus", Json("{}"), (string?)null);
+
+            var response = await state.Responses.Task.WaitAsync(Wait);
+            Assert.Equal(("removed", false, "'C:/ws/repo' is being removed."), (response.RequestId, response.Response.Success, response.Response.Error));
+        }
+        finally
+        {
+            await jobs.StopAsync(CancellationToken.None);
+            await connection.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class RemovedFolder : Abstractions.ICommandDispatcher
+    {
+        public Task<object?> ExecuteAsync(string commandName, object request, CancellationToken cancellationToken = default) =>
+            throw new Abstractions.PathUnderRemovalException("C:/ws/repo");
+    }
+
+    private sealed class NoNotifications : Abstractions.INotifySyncHandler
+    {
+        public Task ExecuteAsync(Abstractions.INotifyJob payload, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     private static System.Text.Json.JsonElement Json(string json) => System.Text.Json.JsonDocument.Parse(json).RootElement;
 
     private static async Task<WebApplication> StartHubAsync(HubState state)

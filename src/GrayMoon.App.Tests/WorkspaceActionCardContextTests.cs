@@ -105,6 +105,22 @@ public sealed class WorkspaceActionCardContextTests
         Assert.Empty(f.Changes);
     }
 
+    /// <summary>The refusal of the Worker says which path, and only the App knows which repository. The number of it helps nobody.</summary>
+    [Fact]
+    public async Task An_undo_that_was_refused_is_an_error_with_the_name_of_the_repository()
+    {
+        await using var f = await Fixture.CreateAsync();
+        const string refusal = "lib/x.txt: The path leaves the repository through a link. Nothing was undone. Remove the link and try again, or undo with \"Keep changes\".";
+        f.Syncs.Answers["UndoPushAsync"] = _ => Task.FromResult(OperationResult.Fail("Undo push failed for one or more repositories.", new Dictionary<int, string> { [f.Ctx.RepositoryId] = refusal }));
+        await f.ShowCardAsync(f.Workspace, "Undo Push Commits");
+
+        await f.ClickAsync("Undo Push Commits");
+
+        await f.UntilAsync(() => f.Toasts.Toasts.Count > 0, "the refusal is said");
+        var toast = Assert.Single(f.Toasts.Toasts);
+        Assert.Equal("graymoon-api: " + refusal, toast.Message);
+    }
+
     [Fact]
     public async Task A_start_does_not_hide_the_card_of_another_context_that_came_meanwhile()
     {
@@ -141,6 +157,7 @@ public sealed class WorkspaceActionCardContextTests
         public ToastService Toasts => (ToastService)Get<IToastService>();
         public IWorkspaceOperationLock Lock => Get<IWorkspaceOperationLock>();
         public Recorder<IWorkspaceUpdateAndPushOperations> UpdateAndPush => Of<IWorkspaceUpdateAndPushOperations>();
+        public Recorder<IWorkspaceSyncOperations> Syncs => Of<IWorkspaceSyncOperations>();
         private T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
         private Recorder<T> Of<T>() where T : class => (Recorder<T>)(object)Get<T>();
 

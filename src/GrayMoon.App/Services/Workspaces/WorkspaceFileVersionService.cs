@@ -756,6 +756,27 @@ public sealed class WorkspaceFileVersionService(
         var newStatuses = new List<WorkspaceFileLineStatus>();
         var seenStaleTokens = new Dictionary<int, HashSet<string>>();
 
+        void AddNotChecked(WorkspaceFile file, string tokenKey, string reason)
+        {
+            if (!seenStaleTokens.TryGetValue(file.RepositoryId, out var seen))
+                seenStaleTokens[file.RepositoryId] = seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!seen.Add(tokenKey)) return;
+
+            if (!repoOutOfDateTokens.TryGetValue(file.RepositoryId, out var notCheckedTokens))
+                repoOutOfDateTokens[file.RepositoryId] = notCheckedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            notCheckedTokens.Add(tokenKey);
+            newStatuses.Add(new WorkspaceFileLineStatus
+            {
+                WorkspaceId = workspaceId,
+                WorkspaceFeatureContextId = contextId.Value,
+                RepositoryId = file.RepositoryId,
+                FilePath = file.FilePath,
+                FileName = file.FileName,
+                TokenName = tokenKey,
+                NotCheckedReason = reason
+            });
+        }
+
         var items = new List<object>();
         foreach (var cfg in configs)
         {
@@ -770,24 +791,7 @@ public sealed class WorkspaceFileVersionService(
                 }
                 else if (cfg.File.IsMissingOnDisk != true && resolution.NotChecked.TryGetValue(token.TokenKey, out var reason))
                 {
-                    var repoId = cfg.File.RepositoryId;
-                    if (!seenStaleTokens.TryGetValue(repoId, out var seen))
-                        seenStaleTokens[repoId] = seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    if (!seen.Add(token.TokenKey)) continue;
-
-                    if (!repoOutOfDateTokens.TryGetValue(repoId, out var notCheckedTokens))
-                        repoOutOfDateTokens[repoId] = notCheckedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    notCheckedTokens.Add(token.TokenKey);
-                    newStatuses.Add(new WorkspaceFileLineStatus
-                    {
-                        WorkspaceId = workspaceId,
-                        WorkspaceFeatureContextId = contextId.Value,
-                        RepositoryId = repoId,
-                        FilePath = cfg.File.FilePath,
-                        FileName = cfg.File.FileName,
-                        TokenName = token.TokenKey,
-                        NotCheckedReason = reason
-                    });
+                    AddNotChecked(cfg.File, token.TokenKey, reason);
                 }
             }
             // A file whose tokens all have no value is still sent, with nothing to compare: the Worker reports whether
@@ -900,6 +904,18 @@ public sealed class WorkspaceFileVersionService(
                             if (seenStaleTokens.TryGetValue(repoId, out var seenTokens))
                                 seenTokens.Remove(dropped.TokenName);
                         }
+                    }
+
+                    continue;
+                }
+
+                // The Worker did not read the file, so none of its tokens is known to be up to date.
+                if (!string.IsNullOrWhiteSpace(fileResult.ErrorMessage))
+                {
+                    foreach (var cfg in configs.Where(c => c.File is { Repository: not null } f && f.RepositoryId == repoId && f.FilePath == fileResult.FilePath))
+                    {
+                        foreach (var token in ExtractTokens(cfg.VersionPattern))
+                            AddNotChecked(cfg.File!, token.TokenKey, fileResult.ErrorMessage);
                     }
 
                     continue;
@@ -1460,6 +1476,7 @@ public sealed class WorkspaceFileVersionService(
         [System.Text.Json.Serialization.JsonPropertyName("totalMatchedLines")] public int TotalMatchedLines { get; set; }
         [System.Text.Json.Serialization.JsonPropertyName("expectedTokenCount")] public int ExpectedTokenCount { get; set; }
         [System.Text.Json.Serialization.JsonPropertyName("fileMissing")] public bool FileMissing { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("errorMessage")] public string? ErrorMessage { get; set; }
         [System.Text.Json.Serialization.JsonPropertyName("outOfDateLines")] public List<CheckFileVersionsWorkerOutOfDateLine>? OutOfDateLines { get; set; }
         [System.Text.Json.Serialization.JsonPropertyName("notMatchedTokens")] public List<string>? NotMatchedTokens { get; set; }
     }

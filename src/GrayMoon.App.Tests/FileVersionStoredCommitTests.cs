@@ -129,6 +129,35 @@ public sealed class FileVersionStoredCommitTests
             .SingleAsync());
     }
 
+    /// <summary>For example a file behind a link that leaves the repository. It is there, so it is not "missing on disk".</summary>
+    [Fact]
+    public async Task A_file_that_the_Worker_did_not_read_shows_why_and_is_neither_missing_nor_up_to_date()
+    {
+        const string refusal = "The path leaves the repository through a link.";
+        await using var s = await EffectiveVersionScenario.CreateAsync();
+        await AddCommitVersionFileAsync(s);
+        await s.MutateStateAsync(s.ProducerLinkId, state => state.HeadCommit = EffectiveVersionScenario.MovedSha);
+        s.Ctx.WorkerBridge.Respond("CheckFileVersions", new
+        {
+            files = new[] { new { repositoryName = EffectiveVersionScenario.ConsumerName, filePath = "version.props", fileName = "version.props", errorMessage = refusal } },
+        });
+
+        await using (var scope = s.Ctx.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<WorkspaceFileVersionService>()
+                .CheckAndPersistFileVersionStatusAsync(s.Ctx.WorkspaceId, s.Special, CancellationToken.None);
+        }
+
+        var row = Assert.Single(await ReadStatusesAsync(s, s.Special));
+        Assert.Equal((CommitToken, refusal, null, null), (row.TokenName, row.NotCheckedReason, row.CurrentValue, row.ExpectedValue));
+        Assert.Equal(1, (await s.ReadStateAsync(s.ConsumerLinkId)).OutOfDateFileRepos);
+        await using var db = await s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        Assert.Null(await db.WorkspaceFileContextStates.AsNoTracking()
+            .Where(state => state.WorkspaceFeatureContextId == s.Special.Value)
+            .Select(state => state.IsMissingOnDisk)
+            .SingleAsync());
+    }
+
     [Fact]
     public async Task A_version_token_of_a_repository_without_a_version_is_not_checked_instead_of_up_to_date()
     {

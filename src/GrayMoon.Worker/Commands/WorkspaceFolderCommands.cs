@@ -106,7 +106,9 @@ public sealed class InspectWorkspaceFolderCommand(IGitRepositoryReader reader)
             if (info.Exists)
             {
                 response.DefinitionFound = true;
-                if (info.Length > MaxDefinitionBytes)
+                if (RepositoryPathContainment.GetEscapeReason(path, definitionPath) is { } escape)
+                    response.DefinitionError = escape;
+                else if (info.Length > MaxDefinitionBytes)
                     response.DefinitionError = $"{WorkspaceManifestFile.FileName} is larger than {MaxDefinitionBytes / 1024} KB and was not read.";
                 else
                     response.DefinitionContent = await File.ReadAllTextAsync(definitionPath, Encoding.UTF8, cancellationToken);

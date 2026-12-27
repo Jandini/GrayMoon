@@ -12,7 +12,7 @@ internal static class GitFileStamps
     /// <returns>The entries with their stamps, and how many files the file system refused to say anything about.</returns>
     /// <exception cref="PathUnderRemovalException">The folder is being removed.</exception>
     public static (IReadOnlyList<GitChangeEntry> Changes, int Refused) Add(
-        string repoPath, IReadOnlyList<GitChangeEntry> changes, IRepositoryAccess? access, CancellationToken cancellationToken)
+        string repoPath, IReadOnlyList<GitChangeEntry> changes, IRepositoryAccess? access, RepositoryPathContainment containment, CancellationToken cancellationToken)
     {
         if (changes.Count == 0 || GitChangePaths.Count(changes) > GitChangePaths.MostListed)
             return (changes, 0);
@@ -31,7 +31,10 @@ internal static class GitFileStamps
                     throw new PathUnderRemovalException(repoPath);
 
                 GitFileStamp? stamp = null;
-                if (HasFile(entry) && GitRepositoryPathValidator.Validate(repoPath, entry.Path) is { IsValid: true, FullPath: { } fullPath })
+                // Git for Windows lists the files below a junction. One that leads somewhere else has no stamp.
+                if (HasFile(entry)
+                    && GitRepositoryPathValidator.Validate(repoPath, entry.Path) is { IsValid: true, FullPath: { } fullPath }
+                    && containment.GetFolderEscapeReason(fullPath) is null)
                 {
                     try
                     {

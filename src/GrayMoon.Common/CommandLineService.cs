@@ -613,7 +613,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return true;
 
         // NUL-delimited output is data for a parser: commits with every path they changed, or every file of the repository.
-        if (subcommand is "log" or "ls-files" && arguments.Contains("-z"))
+        if (subcommand is "log" or "ls-files" or "ls-tree" && arguments.Contains("-z"))
             return true;
 
         if (!string.Equals(subcommand, "show", StringComparison.Ordinal))
@@ -633,8 +633,8 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
     /// format) is not useful to a human reading the live overlay terminal, and Git Changes may run it for
     /// every repository in a workspace during a single refresh - so its stdout is kept out of the overlay
     /// entirely, not just out of the DEBUG log. The command-line echo (what was scanned) still shows;
-    /// only the raw payload is hidden. The same goes for <c>git ls-files -z</c>, which names every file of a repository in one
-    /// line; without <c>-z</c> it is a list a person can read, and shown. stderr is never suppressed here so scan errors stay visible.
+    /// only the raw payload is hidden. The same goes for <c>git ls-files -z</c> and <c>git ls-tree -z</c>, which name every file of a repository
+    /// in one line; without <c>-z</c> it is a list a person can read, and shown. stderr is never suppressed here so scan errors stay visible.
     /// </summary>
     private static bool IsGitDataCommand(string fileName, string arguments)
     {
@@ -650,7 +650,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
     }
 
     private static bool IsListingForParser(string subcommandAndRest)
-        => subcommandAndRest.Split(' ') is ["ls-files", .. var rest] && rest.Contains("-z");
+        => subcommandAndRest.Split(' ') is ["ls-files" or "ls-tree", .. var rest] && rest.Contains("-z");
 
     private static bool IsGitDataCommand(string fileName, IReadOnlyList<string> arguments)
     {
@@ -658,7 +658,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             return false;
 
         var subIdx = FindGitSubcommandIndex(arguments);
-        return subIdx >= 0 && (arguments[subIdx] == "status" || (arguments[subIdx] == "ls-files" && arguments.Contains("-z")));
+        return subIdx >= 0 && (arguments[subIdx] == "status" || (arguments[subIdx] is "ls-files" or "ls-tree" && arguments.Contains("-z")));
     }
 
     /// <summary>
