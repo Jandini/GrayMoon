@@ -16,7 +16,7 @@ namespace GrayMoon.Worker.Tests;
 internal sealed class WorktreeTestServices
 {
     /// <param name="inner">What starts the processes, for a recorder; it sees only the processes the leases allowed.</param>
-    public WorktreeTestServices(ICommandLineService? inner = null, ILogger<GitWorktreeService>? logger = null)
+    public WorktreeTestServices(ICommandLineLauncher? inner = null, ILogger<GitWorktreeService>? logger = null)
     {
         var commandLine = new RepositoryAccessCommandLineService(inner ?? NewCommandLine(), Access);
         CommandLine = commandLine;

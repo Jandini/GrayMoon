@@ -24,7 +24,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     // checked out, so a fresh clone never depends on IRepositoryConfigurationInitializer having run: libgit2 (used by
     // GitVersion) refuses long paths without it. "git -c ... clone" would apply it to the clone process only.
     // Nothing is written to global or system config.
-    internal static string CloneLongPathsOption => OperatingSystem.IsWindows() ? "-c core.longpaths=true " : "";
+    internal static string[] CloneLongPathsOption => OperatingSystem.IsWindows() ? ["-c", "core.longpaths=true"] : [];
 
 
     public async Task<GitCloneResult> CloneAsync(string workingDir, string cloneUrl, string? bearerToken, CancellationToken ct)
@@ -39,7 +39,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
         // --progress forces git to report progress on stderr even though it is not a terminal; that stream is the
         // liveness signal the runner's idle timeout watches (see GitProcessOptions.CloneIdleTimeoutSeconds).
-        var args = $"clone {CloneLongPathsOption}--progress \"{cloneUrl}\"";
+        string[] args = ["clone", .. CloneLongPathsOption, "--progress", "--", cloneUrl];
 
         var cloneFolderName = CloneFolderName(cloneUrl);
         var cloneTarget = cloneFolderName == null ? null : Path.Combine(workingDir, cloneFolderName);
@@ -151,9 +151,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             return;
         }
 
-        var addArgs = $"config --global --add safe.directory \"{pathForGit.Replace("\"", "\\\"")}\"";
+        string[] addArgs = ["config", "--global", "--add", "safe.directory", pathForGit];
         var (exitCode, stdout, stderr) = await runner.SafeDirectoryPipeline.ExecuteAsync(
-            async (cancellationToken) => await runner.RunAsync("git", addArgs, repoPath, cancellationToken),
+            async (cancellationToken) => await runner.RunAsync("git", addArgs, repoPath, null, cancellationToken),
             ct);
 
         if (exitCode == 0)
@@ -198,6 +198,12 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         var (fileName, arguments) = GetGitVersionInvocation(repoPath, nonNormalize, commitSha, branchName);
         var toolName = fileName == "dotnet" ? "dotnet gitversion" : "dotnet-gitversion";
 
+        // GitVersion searches upwards for a repository and knows no boundary: in a folder without a usable .git it answers
+        // for the repository above and writes its cache there. So it starts only when git, which is held, has the commit.
+        var expected = await ReadVersionedCommitAsync(repoPath, commitSha, branchName, ct);
+        if (expected.Kind != CommitReadKind.Commit)
+            return (null, DescribeNoVersion(expected, repoPath, branchName));
+
         var sw = Stopwatch.StartNew();
         var (exitCode, stdout, stderr) = await runner.RunAsync(fileName, arguments, repoPath, ct);
         sw.Stop();
@@ -217,6 +223,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
                     return (null, $"dotnet tool restore failed: {restoreStderr?.Trim()}");
                 }
                 logger.LogInformation("dotnet tool restore succeeded in {RepoPath}. Retrying {ToolName}", repoPath, toolName);
+                expected = await ReadVersionedCommitAsync(repoPath, commitSha, branchName, ct);
+                if (expected.Kind != CommitReadKind.Commit)
+                    return (null, DescribeNoVersion(expected, repoPath, branchName));
                 var (retryExitCode, retryStdout, retryStderr) = await runner.RunAsync(fileName, arguments, repoPath, ct);
                 if (retryExitCode != 0)
                 {
@@ -229,14 +238,6 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             }
             else
             {
-                // A repository without commits has no version. That is its normal state, not a tool failure, so the
-                // row gets one sentence and the log one line instead of GitVersion's stack trace.
-                if (GitVersionFailureText.IsNoCommits(stderr, stdout))
-                {
-                    logger.LogInformation("{ToolName} found no commits on the current branch of {RepoPath}; the version stays unresolved.", toolName, repoPath);
-                    return (null, GitVersionFailureText.NoCommits);
-                }
-
                 var error = GitVersionFailureText.Summarize(stderr, stdout)
                     ?? BuildProcessError(stderr, stdout, $"{toolName} exited with code {exitCode}");
                 if (manifestExists)
@@ -248,15 +249,53 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         }
         logger.LogDebug("{ToolName} completed in {ElapsedMs}ms for {RepoPath}", toolName, sw.ElapsedMilliseconds, repoPath);
 
+        GitVersionResult? result;
         try
         {
-            return (JsonSerializer.Deserialize(stdout ?? "", WorkerJsonContext.Default.GitVersionResult), null);
+            result = JsonSerializer.Deserialize(stdout ?? "", WorkerJsonContext.Default.GitVersionResult);
         }
         catch (JsonException ex)
         {
             runner.ReportOverlayStderr($"Failed to parse {toolName} JSON: {ex.Message}");
             return (null, $"Failed to parse {toolName} output: {ex.Message}");
         }
+
+        if (GitVersionBranchPoint.DescribeOtherCommit(result, branchName, expected.Sha!) is not { } mismatch)
+            return (result, null);
+
+        // HEAD or the branch can have moved while GitVersion ran; a commit that was asked for by its id cannot.
+        if (string.IsNullOrWhiteSpace(commitSha)
+            && (await ReadVersionedCommitAsync(repoPath, commitSha, branchName, ct)).Sha is { } moved
+            && GitVersionBranchPoint.DescribeOtherCommit(result, branchName, moved) is null)
+        {
+            return (result, null);
+        }
+
+        logger.LogWarning("The version of {RepoPath} is not used: {Reason}", repoPath, mismatch);
+        return (null, mismatch);
+    }
+
+    /// <summary>The commit a GitVersion run has to answer for: <c>/c</c>, else the tip of <c>/b</c>, else HEAD.</summary>
+    private Task<CommitRead> ReadVersionedCommitAsync(string repoPath, string? commitSha, string? branchName, CancellationToken ct) =>
+        !string.IsNullOrWhiteSpace(commitSha) ? reader.ReadCommitAsync(repoPath, commitSha.Trim(), ct)
+        : !string.IsNullOrWhiteSpace(branchName) ? reader.ReadLocalBranchCommitAsync(repoPath, branchName.Trim(), ct)
+        : reader.ReadHeadCommitAsync(repoPath, ct);
+
+    private string DescribeNoVersion(CommitRead commit, string repoPath, string? branchName)
+    {
+        // A repository without commits has no version. That is its normal state, not a failure.
+        if (commit.Kind == CommitReadKind.None)
+        {
+            logger.LogInformation("There is no commit to version in {RepoPath}; the version stays unresolved.", repoPath);
+            return string.IsNullOrWhiteSpace(branchName)
+                ? GitVersionFailureText.NoCommits
+                : $"There is no local branch '{branchName.Trim()}', so it has no version.";
+        }
+
+        var error = commit.Error ?? "The commit could not be read, so there is no version.";
+        // A warning, not an error: the repository keeps syncing with an unresolved version.
+        logger.LogWarning("GitVersion was not started in {RepoPath}: {Error}", repoPath, error);
+        return error;
     }
 
     private static (string FileName, string Arguments) GetGitVersionInvocation(string repoPath, bool nonNormalize, string? commitSha, string? branchName)
@@ -1393,7 +1432,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         if (!Directory.Exists(targetDir))
             Directory.CreateDirectory(targetDir);
 
-        var args = $"clone {CloneLongPathsOption}--progress \"{cloneUrl}\" .";
+        string[] args = ["clone", .. CloneLongPathsOption, "--progress", "--", cloneUrl, "."];
 
         if (Directory.EnumerateFileSystemEntries(targetDir).Any())
         {
@@ -1433,7 +1472,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
     public async Task<(bool Success, string? Error)> AddRemoteAsync(string repoPath, string name, string url, CancellationToken ct)
     {
-        var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"remote add \"{name}\" \"{url}\"", repoPath, ct);
+        var (exitCode, stdout, stderr) = await runner.RunAsync("git", ["remote", "add", "--", name, url], repoPath, null, ct);
         if (exitCode != 0)
         {
             logger.LogError("Git remote add failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);

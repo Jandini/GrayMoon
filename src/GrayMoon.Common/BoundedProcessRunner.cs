@@ -67,16 +67,7 @@ public sealed class BoundedProcessRunner(ILogger<BoundedProcessRunner> logger) :
         };
         foreach (var argument in request.Arguments)
             startInfo.ArgumentList.Add(argument);
-        if (request.Environment is not null)
-        {
-            foreach (var (key, value) in request.Environment)
-            {
-                if (value is null)
-                    startInfo.Environment.Remove(key);
-                else
-                    startInfo.Environment[key] = value;
-            }
-        }
+        CommandLineService.ApplyEnvironment(startInfo, request.Environment);
 
         Process process;
         try

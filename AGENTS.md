@@ -667,7 +667,10 @@ runs on the thread pool while the dispatcher may be rendering the page.
    is not an option; use `:(literal)` pathspecs. [21, GitCliRepositoryReader]
 3. **Launch every process through `ICommandLineService` /
    `IBoundedProcessRunner`** and take an `IRepositoryAccess` lease for a new
-   LibGit2Sharp handle or file walk.
+   LibGit2Sharp handle or file walk. The decorators of both keep git inside
+   the repository (`RepositoryBoundary`), so start a process in the root of
+   the working tree, never in a folder below it, and pass git another folder
+   only as `-C` in front of the subcommand of an argument list.
 4. **Never assume `.git` is a directory.** In a Feature worktree it is a
    file. Resolve git-internal files with `git rev-parse --git-path <name>`
    (`MERGE_HEAD`, `index.lock`, hooks), never

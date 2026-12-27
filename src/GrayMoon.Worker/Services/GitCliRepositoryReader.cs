@@ -89,7 +89,7 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
 
     public async Task<CommitRead> ReadHeadCommitAsync(string repoPath, CancellationToken ct)
     {
-        var read = await ReadCommitAsync(repoPath, "HEAD", ct);
+        var read = await ReadRevisionAsync(repoPath, "HEAD", ct);
         if (read.Kind != CommitReadKind.None)
             return read;
 
@@ -107,17 +107,20 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
             return new CommitRead(CommitReadKind.NotReadable);
 
         var branchRef = $"refs/heads/{branch}";
-        var read = await ReadCommitAsync(repoPath, branchRef, ct);
+        var read = await ReadRevisionAsync(repoPath, branchRef, ct);
         return read.Kind == CommitReadKind.None ? await NoneUnlessItHadCommitsAsync(repoPath, branchRef, ct) : read;
     }
 
-    private async Task<CommitRead> ReadCommitAsync(string repoPath, string revision, CancellationToken ct)
+    public async Task<CommitRead> ReadCommitAsync(string repoPath, string sha, CancellationToken ct) =>
+        GitRefArgument.IsFullCommitId(sha) ? await ReadRevisionAsync(repoPath, sha, ct) : new CommitRead(CommitReadKind.NotReadable);
+
+    private async Task<CommitRead> ReadRevisionAsync(string repoPath, string revision, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
             return new CommitRead(CommitReadKind.NotReadable);
 
         // ^{commit} makes git open the commit: without it git prints the id of a commit that is missing.
-        var (exitCode, stdout, _) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", $"{revision}^{{commit}}"], repoPath, ct);
+        var (exitCode, stdout, stderr) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", $"{revision}^{{commit}}"], repoPath, ct);
         var sha = (stdout ?? "").Trim();
         if (exitCode == 0 && GitRefArgument.IsFullCommitId(sha))
             return new CommitRead(CommitReadKind.Commit, sha);
@@ -125,7 +128,7 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         // Exactly 1 is git's "not there"; a timeout is -1 and an unusable repository 128. The second read tells a ref
         // that is not there from a ref whose commit is missing.
         if (exitCode != 1)
-            return new CommitRead(CommitReadKind.NotReadable);
+            return new CommitRead(CommitReadKind.NotReadable, Error: string.IsNullOrWhiteSpace(stderr) ? null : stderr.Trim());
         var (refExit, _, _) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", revision], repoPath, ct);
         return new CommitRead(refExit == 1 ? CommitReadKind.None : CommitReadKind.NotReadable);
     }

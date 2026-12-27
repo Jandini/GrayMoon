@@ -597,8 +597,8 @@ public sealed class GitWorktreeService(
     /// <c>git worktree add</c> itself runs, or GrayMoon's record while the separate checkout of
     /// <see cref="CreateWorktreeAsync"/> runs (git leaves no lock then, measured with git 2.55; a stale
     /// <c>index.lock</c> proves nothing, any git command can leave one).
-    /// The <c>.git</c> file is looked for first: git started in a folder without one answers for the repository above it, and
-    /// a Feature folder can be inside the Workspace repository.
+    /// The <c>.git</c> file is looked for first: without one the folder is no worktree any more, and git only says that it
+    /// is not a repository.
     /// Git is started in the main repository: the check also runs while a removal holds the worktree exclusively.
     /// </summary>
     private async Task<(CreateState State, string? Error)> ReadCreateStateAsync(string mainRepositoryPath, string worktreePath, CancellationToken ct)
@@ -1475,7 +1475,7 @@ public sealed class GitWorktreeService(
     private async Task<string?> ReadLockReasonAsync(
         string mainRepositoryPath, GitWorktreeInfo registration, string worktreePath, CancellationToken ct)
     {
-        // Without a .git of its own the folder would be answered for by the worktree above it, and that can be locked too.
+        // Without a .git of its own the folder has no git directory to look into.
         var gitDir = Path.Exists(Path.Combine(worktreePath, ".git"))
             ? await GitDirectoryLocator.ResolveGitDirAsync(runner, worktreePath, ct, runFrom: mainRepositoryPath)
             : null;
@@ -1529,7 +1529,7 @@ public sealed class GitWorktreeService(
     /// The checks a removal needs on top of git's own, under the exclusive claim and right before the command. Null
     /// when the removal may go on.
     /// <list type="bullet">
-    /// <item>A folder that is no working tree of its own is never asked about: git would answer for the repository above it.
+    /// <item>A folder that is no working tree of its own is never asked about: git has no answer there.
     /// Empty or gone, it may go, unless its drive is missing or a folder nearby still uses the entry: what is staged there would be
     /// lost with it. With files, as a link, or with a <c>.git</c> file that leads nowhere, it is kept.</item>
     /// <item>A nested repository anywhere in the worktree stops the removal, with or without force: it may hold
@@ -2120,7 +2120,7 @@ public sealed class GitWorktreeService(
             isRemovalLeftover = CheckDisconnectedFolder(canonicalWorktreePath) is null;
         }
 
-        // Git started in a folder that is no working tree of its own answers for the repository above it, so it is not asked.
+        // Git has no answer for a folder that is no working tree of its own, so it is not asked.
         CreateState? state = isRegistered ? (await ReadCreateStateAsync(mainRepositoryPath, canonicalWorktreePath, ct)).State : null;
         if (state is CreateState.NoFolder or CreateState.Disconnected || (!isRegistered && !Path.Exists(Path.Combine(canonicalWorktreePath, ".git"))))
         {

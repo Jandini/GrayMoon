@@ -46,11 +46,15 @@ internal sealed class WorkerProcesses : IDisposable
 
     /// <summary>The processes that opened the working tree <paramref name="repository"/>, by git's own account.</summary>
     public IReadOnlyList<string> Opened(string repository)
+        => [.. _starts
+            .Where(start => Opened(start, repository))
+            .Select(start => $"{Path.GetFileNameWithoutExtension(start.FileName)} {start.Arguments}")];
+
+    /// <summary>True when <paramref name="start"/>, or a git it started, opened <paramref name="repository"/>.</summary>
+    public static bool Opened(ProcessStart start, string repository)
     {
         var wanted = Normalize(repository);
-        return [.. _starts
-            .Where(start => start.TraceFolder is not null && Worktrees(start.TraceFolder).Any(tree => SamePath(Normalize(tree), wanted)))
-            .Select(start => $"{Path.GetFileNameWithoutExtension(start.FileName)} {start.Arguments}")];
+        return Worktrees(start.TraceFolder).Any(tree => SamePath(Normalize(tree), wanted));
     }
 
     public void Dispose() => TestDirectory.Delete(_traces);
@@ -58,12 +62,28 @@ internal sealed class WorkerProcesses : IDisposable
     private static bool SamePath(string left, string right) =>
         string.Equals(left, right, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).Replace('\\', '/');
+    private static string Normalize(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).Replace('\\', '/');
+        // The administrative share of this computer is the same folder as the drive.
+        const string local = "//localhost/";
+        return full.StartsWith(local, StringComparison.OrdinalIgnoreCase) && full.Length > local.Length + 2 && full[local.Length + 1] == '$'
+            ? full[local.Length] + ":" + full[(local.Length + 2)..]
+            : full;
+    }
+
+    /// <summary>A program that git started can still have its trace open when the command has its answer.</summary>
+    private static IEnumerable<string> ReadLines(string file)
+    {
+        using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        while (reader.ReadLine() is { } line)
+            yield return line;
+    }
 
     /// <summary>Git writes one <c>def_repo</c> event with the working tree for every repository a command opens.</summary>
     private static IEnumerable<string> Worktrees(string folder)
     {
-        foreach (var line in Directory.EnumerateFiles(folder).SelectMany(File.ReadLines))
+        foreach (var line in Directory.EnumerateFiles(folder).SelectMany(ReadLines))
         {
             using var json = JsonDocument.Parse(line);
             if (json.RootElement.GetProperty("event").GetString() == "def_repo"
@@ -85,37 +105,24 @@ internal sealed class WorkerProcesses : IDisposable
     }
 
     /// <summary>One process start. <paramref name="TraceFolder"/> holds what git and its child processes reported.</summary>
-    internal sealed record ProcessStart(string FileName, string Arguments, string? WorkingDirectory, string? TraceFolder);
+    internal sealed record ProcessStart(string FileName, string Arguments, string? WorkingDirectory, string TraceFolder);
 
-    private sealed class RecordingCommandLine(ICommandLineService inner, WorkerProcesses owner) : ICommandLineService
+    private sealed class RecordingCommandLine(ICommandLineLauncher inner, WorkerProcesses owner) : PassingCommandLine(inner)
     {
-        public async Task<CommandLineResult> RunAsync(string fileName, string arguments, string? workingDirectory = null, string? stdin = null,
-            CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        protected override async Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
         {
-            var start = owner.Record(fileName, [arguments], workingDirectory);
+            var start = owner.Record(call.FileName, [call.Arguments], call.WorkingDirectory);
             if (owner.AnswerInstead?.Invoke(start) is { } answer)
                 return answer;
             using var trace = Trace(start);
-            return await inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
-        }
-
-        public async Task<CommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null,
-            CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-        {
-            var start = owner.Record(fileName, arguments, workingDirectory);
-            if (owner.AnswerInstead?.Invoke(start) is { } answer)
-                return answer;
-            using var trace = Trace(start);
-            return await inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+            return await run(cancellationToken);
         }
 
         /// <summary>Adds the trace to the variables the product set, and never replaces one of them.</summary>
         private static GitProcessEnvironmentScope Trace(ProcessStart start) =>
             new(new Dictionary<string, string>(GitProcessEnvironmentAmbient.Current.Value ?? new Dictionary<string, string>())
             {
-                ["GIT_TRACE2_EVENT"] = start.TraceFolder!,
+                ["GIT_TRACE2_EVENT"] = start.TraceFolder,
             });
     }
 

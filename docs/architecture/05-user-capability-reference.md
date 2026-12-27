@@ -606,7 +606,7 @@ When a local branch of that name is already in a repository, nothing is created 
 
 A repository without commits has no base to branch from (git answers "'main' is not a commit"). When HEAD is unborn and the base does not exist either, the Worker runs `git checkout -b <new>` without a start point: the new branch takes the place of the unborn one, and the index and the files stay. The base is not used. Git runs no post-checkout hook there, so New Branch for one repository (`WorkspaceBranchOperations.CreateBranchAsync`) records the branch the Worker reports checked out itself, as a checkout does. A checkout in such a repository (`GitService.CheckoutBranchAsync`) is a success for the branch it is already on and moves the unborn HEAD for any other name.
 
-GitVersion cannot compute a version for such a repository. The Version cell shows "unresolved" and the row shows one sentence, "Repository has no commits yet, so it has no version.", instead of GitVersion's output. For any other GitVersion failure the row shows the message of the exception GitVersion printed ("GitVersion: ..."), without the log lines and the stack trace (`GitVersionFailureText`); the full output is in the Worker log.
+GitVersion cannot compute a version for such a repository. The Version cell shows "unresolved" and the row shows one sentence, "Repository has no commits yet, so it has no version.", instead of GitVersion's output. For any other GitVersion failure the row shows the message of the exception GitVersion printed ("GitVersion: ..."), without the log lines and the stack trace (`GitVersionFailureText`); the full output is in the Worker log. GitVersion is not started for a repository without commits, nor when git cannot read the commit; the row then shows what git said.
 
 ### Switch Branch
 
@@ -1621,7 +1621,7 @@ Those are future architecture projects and must not be described as current prod
 
 ```text
 "Versions from default" (section 32) needs the local default branch to contain the origin/<default> tip:
-  GitVersion versions the local branch, so a default branch that is behind fails with "Pull <default>"
+  GitVersion versions the local branch, so a default branch that is behind fails with the advice to pull it
 bulk New Branch / Switch Branch (BranchModal) has no worktree-occupancy awareness; a bulk switch can hit
   "already checked out" for a branch held by a Feature
 the context selector has no type-to-filter
@@ -1782,7 +1782,7 @@ GrayMoon never looks for or ends the programs using a Feature (other than CodeGr
 
 ### Versions from default
 
-Inside a Feature, merge the deepest PRs first, then Sync: for repositories whose Feature PR is merged, `WorkspaceGitService.ApplyDefaultTipVersionsForMergedFeatureReposAsync` runs Worker `GetGitVersionAtDefaultTip` (GitVersion at the tip of `origin/<base>`, no checkout, where the base is the branch the pull request merged into: the parent branch the Feature was created from (`branch` in the request), else the default branch) with `/b <base> /c <sha> /nocache`; the answer counts only when GitVersion versioned that branch at that commit, so a local branch that is behind `origin/<base>` gives a failure with "Pull <base> and try again" instead of another version) and replaces the context GitVersion, so Update Dependencies writes the merged versions into higher levels. The wrap of a Feature (`gm_merge` `wrap`) pulls the main checkouts on that base after each wave for this reason. Only when the profile uses repository versioning. This is why per-level Return to Default is not needed in a Feature (see the known gap in section 31).
+Inside a Feature, merge the deepest PRs first, then Sync: for repositories whose Feature PR is merged, `WorkspaceGitService.ApplyDefaultTipVersionsForMergedFeatureReposAsync` runs Worker `GetGitVersionAtDefaultTip` (GitVersion at the tip of `origin/<base>`, no checkout, where the base is the branch the pull request merged into: the parent branch the Feature was created from (`branch` in the request), else the default branch) with `/b <base> /c <sha> /nocache`; the answer counts only when GitVersion versioned that branch at that commit, so a local branch that is behind `origin/<base>` gives a failure that names both commits and says to pull `<base>` when it does not contain the commit, instead of another version) and replaces the context GitVersion, so Update Dependencies writes the merged versions into higher levels. The wrap of a Feature (`gm_merge` `wrap`) pulls the main checkouts on that base after each wave for this reason. Only when the profile uses repository versioning. This is why per-level Return to Default is not needed in a Feature (see the known gap in section 31).
 
 ### Branch ownership
 
