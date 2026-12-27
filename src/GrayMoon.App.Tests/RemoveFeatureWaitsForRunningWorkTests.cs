@@ -518,6 +518,37 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
         await s.AssertFeatureUnchangedAsync();
     }
 
+    [Theory]
+    [InlineData(true)] // the host cancels the start before the background work has a thread: it never runs
+    [InlineData(false)] // the host never got as far as starting the queue
+    public async Task A_stop_drops_the_removals_of_a_queue_whose_background_work_never_ran(bool isStarted)
+    {
+        await using var s = await Scenario.CreateAsync(start: false);
+        await s.ConfirmRemovalAsync();
+        var other = await s.AddFeatureAsync("feat-other");
+        var work = s.Start(Commit, OperationScope.Context(s.WorkspaceId, other));
+        Assert.True(await s.Queue.TryEnqueueAsync(other, new RemoveFeatureOptions()));
+        if (isStarted)
+        {
+            // The same state as a stop right after the start, without having to win that race.
+            await s.Queue.StartAsync(new CancellationToken(canceled: true));
+            Assert.Equal(TaskStatus.Canceled, s.Queue.ExecuteTask!.Status);
+        }
+
+        await s.Queue.StopAsync(CancellationToken.None).WaitAsync(Patience);
+
+        Assert.False(s.Queue.IsPending(s.Feature));
+        Assert.False(s.Queue.IsPending(other));
+        Assert.Empty(s.Queue.ListWaiting());
+        work.Release.SetResult();
+        await s.SettledAsync(work.Id);
+        Assert.True(s.TryStart(Commit, OperationScope.Context(s.WorkspaceId, s.Feature)).Admitted);
+        Assert.True(s.TryStart(Commit, OperationScope.Context(s.WorkspaceId, other)).Admitted);
+        Assert.False(s.Refresh.RunStarted.Task.IsCompleted);
+        Assert.Empty(s.Ctx.WorkerBridge.Calls);
+        await s.AssertFeatureUnchangedAsync();
+    }
+
     [Fact]
     public async Task An_App_shutdown_while_the_queue_still_starts_drops_the_removals_in_line_and_those_that_wait()
     {
