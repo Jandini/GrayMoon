@@ -40,6 +40,15 @@ public sealed class MenuScriptTests
         Assert.Equal(0, engine.Evaluate("document.list.length + window.list.length").AsNumber());
     }
 
+    /// <summary>Two menus of one page: the one that opens takes the focus, and the other one closes.</summary>
+    [Fact]
+    public void Opening_another_menu_closes_the_first()
+    {
+        var engine = Open();
+        engine.Execute("var second = Object.assign({}, menu, { _gmAiOutside: null, _gmAiViewport: null, parentElement: { parentElement: page, contains: function (e) { return e === second; } }, style: Object.assign({}, menu.style) }), other = 0; window.gmAiMenu.watch(second, { invokeMethodAsync: function () { other++; } }); document.fire('focusin', { target: second });");
+        Assert.Equal("1 0", engine.Evaluate("closed + ' ' + other").AsString());
+    }
+
     [Fact]
     public void A_menu_that_is_gone_hears_nothing_any_more()
     {

@@ -46,7 +46,7 @@ internal sealed class MapBrowser : IJSRuntime, IJSObjectReference
         get
         {
             lock (Calls)
-                return Calls.Where(c => c.Name is not ("import" or "grayMoonActivity.host.mount" or "grayMoonVirtualScroll.attach")).Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
+                return Calls.Where(c => c.Name is not ("import" or "grayMoonActivity.host.mount" or "grayMoonVirtualScroll.attach" or "gmAiMenu.watch" or "Blazor._internal.domWrapper.focus")).Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
         }
     }
 

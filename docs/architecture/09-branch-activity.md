@@ -139,7 +139,7 @@ With something live, everything else steps far back: the folders and the reposit
 
 ## Sound
 
-The speaker button beside Live, or `M`, lets the map be heard. In a replay there are a quiet bed, one bell for each commit, and a layer that follows the movement of the camera; in Live there is a quieter form of it that comes with the work (below). It is off by default. The arrow beside the speaker opens a menu with the themes Glass, Deep, Sparse and Blade (`BranchActivitySound.razor`); Blade is the one until the person chooses. Choosing a theme switches the sound on, and in a replay it changes at once: the old engine fades out and a new one is made. Both choices are for the browser (`graymoon.activity.v1.sound` and `.soundTheme`), not for a context. Everything is made in `activity-sound.js` with Web Audio; there are no sound files.
+The speaker button beside Live, or `M`, lets the map be heard. In a replay there are a quiet bed, one bell for each commit, and a layer that follows the movement of the camera; in Live there is a quieter form of it that comes with the work (below). It is off by default. The arrow beside the speaker opens a menu with the themes Glass, Deep, Sparse and Blade (`BranchActivitySound.razor`; the speed has the same menu, `BranchActivityMenu.razor`); Blade is the one until the person chooses. Choosing a theme switches the sound on, and in a replay it changes at once: the old engine fades out and a new one is made. Both choices are for the browser (`graymoon.activity.v1.sound` and `.soundTheme`), not for a context. Everything is made in `activity-sound.js` with Web Audio; there are no sound files.
 
 - Only a story that the person starts with Play or Replay is heard, or one that runs when the sound is switched on. One that starts by itself is silent. Next is one bell.
 - The same history gives the same notes: they are counted in the time of the story, not of the frames. At most 6 bells in a second.
@@ -183,7 +183,7 @@ It opens with the choice of the map, "This commit" or "Branch to here". A file t
 
 ## Keys
 
-With the focus on the map or the page, and no dialog, menu or overlay over it. While a button of the map has the focus, for example after a click on it, only the letters work: Space, Enter and the arrows are for the button. A field, a select or a slider keeps every key.
+With the focus on the map or the page, and no dialog, menu or overlay over it. While a button of the map has the focus, for example after a click on it, only the letters work: Space, Enter and the arrows are for the button. A field that takes keys itself, such as the search box or the slider of the playback, keeps every key (`input`, `select`, `textarea`, `[contenteditable]`).
 
 ```text
 arrows       pan              [  ]        previous, next commit

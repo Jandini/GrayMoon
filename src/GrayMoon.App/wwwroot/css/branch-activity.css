@@ -217,18 +217,41 @@
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
    Here nothing stays after a click, and a line below says where the keyboard is, as in the search box (.git-changes-header__segment). For every button
    of the map, and of the line that the read-only Changes have too. As strong as those rules, so this stylesheet has to come after them. */
-:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option):focus {
+:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
     outline: none;
     box-shadow: none;
 }
 
-:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option):focus-visible {
+:is(.branch-activity, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
     box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
 }
 
 :is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
     background-color: var(--bg-tertiary);
     border-color: var(--border-color);
+}
+
+/* One button with the look of two: its parts are .btn, and have the line of the focus that only the button itself can get. */
+.branch-activity-menu__button {
+    padding: 0;
+    border: 0;
+    background: none;
+}
+
+/* As Bootstrap's .btn:disabled, which a part of a button cannot be. */
+.branch-activity-menu__button:disabled > .btn {
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+/* As wide as the longest speed, so that nothing beside it moves. */
+.branch-activity-menu__value {
+    min-width: calc(3.5ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
+}
+
+/* As wide as its entries, over the 10rem of Bootstrap's .dropdown-menu. */
+.branch-activity-menu__button ~ .dropdown-menu {
+    min-width: max-content;
 }
 
 .branch-activity-details__summary {

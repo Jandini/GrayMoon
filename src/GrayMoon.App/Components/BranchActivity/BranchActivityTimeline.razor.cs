@@ -13,6 +13,7 @@ public sealed partial class BranchActivityTimeline
 {
     /// <summary>The same values as <c>activity.playback.SPEEDS</c>.</summary>
     internal static readonly IReadOnlyList<double> Speeds = [0.5, 1, 2, 4, 8];
+    private static readonly IReadOnlyList<string> SpeedTexts = [.. Speeds.Select(SpeedText)];
 
     [Parameter, EditorRequired] public BranchActivityTimelineStatus Status { get; set; } = new();
 
@@ -61,13 +62,9 @@ public sealed partial class BranchActivityTimeline
 
     private Task RaiseAsync(EventCallback command) => IsWaiting ? Task.CompletedTask : command.InvokeAsync();
 
-    private async Task ChangeSpeedAsync(ChangeEventArgs e)
-    {
-        if (double.TryParse(e.Value as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var speed) && Speeds.Contains(speed))
-            await OnSpeedChanged.InvokeAsync(speed);
-    }
+    private Task ChooseSpeedAsync(string text) => OnSpeedChanged.InvokeAsync(Speeds.Single(speed => SpeedText(speed) == text));
 
-    private static string Invariant(double value) => value.ToString(CultureInfo.InvariantCulture);
+    private static string SpeedText(double speed) => speed.ToString(CultureInfo.InvariantCulture) + "x";
 
     /// <summary>ARIA states need the word; Blazor leaves out an attribute that is false.</summary>
     private static string AriaBool(bool value) => value ? "true" : "false";

@@ -50,7 +50,8 @@ public sealed class BranchActivityTimelineTests
             [.. Labels.Take(6).Select(label => label + " branch-activity-timeline__icon"), "Replay bi-arrow-counterclockwise", "Sound bi-volume-mute"],
             buttons.Select(b => b.Groups["label"].Value + " " + b.Groups["icon"].Value));
         Assert.DoesNotMatch("<(button|select)", html[html.IndexOf("type=\"range\"", StringComparison.Ordinal)..]);
-        Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<select[^>]*aria-label=\"Speed\"[\\s\\S]*bi-broadcast", html);
+        Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<button[^>]*aria-label=\"Speed 1x\"[\\s\\S]*bi-broadcast", html);
+        Assert.DoesNotContain("<select", html);
     }
 
     /// <summary>One family: a triangle to where it goes, with a bar at the ends, filled for "Play", and a hollow square of the same size. Two triangles look like fast forward.</summary>
@@ -111,8 +112,8 @@ public sealed class BranchActivityTimelineTests
         {
             foreach (var label in Labels)
                 await r.ClickLabelledAsync(label);
-            await r.SelectAsync(attributes => attributes.GetValueOrDefault("aria-label") as string == "Speed", "0.5");
-            await r.SelectAsync(attributes => attributes.GetValueOrDefault("aria-label") as string == "Speed", "1000");
+            await r.ClickLabelledAsync("Speed 1x");
+            await r.ClickAsync("0.5x");
         });
         Assert.Equal(["OnFirst", "OnPrevious", "OnPlay", "OnPause", "OnNext", "OnLast", "OnReplay", "speed 0.5"], paused);
     }
@@ -141,7 +142,7 @@ public sealed class BranchActivityTimelineTests
         static string Of(string html) => Regex.Match(html, "<button[^>]*aria-label=\"Sound\"[^>]*>[\\s\\S]*?</button>").Value;
         var (off, raised) = await RenderAsync(Paused, r => r.ClickLabelledAsync("Sound"));
         Assert.Equal(["OnSound"], raised);
-        Assert.Matches("aria-label=\"Speed\"[\\s\\S]*</select>\\s*<div[^>]*>\\s*<button[^>]*aria-label=\"Sound\"[^>]*>\\s*<i[^>]*></i>\\s*</button>\\s*<button[^>]*aria-label=\"Sound theme\"[^>]*></button>\\s*</div>\\s*<button[^>]*>\\s*<i class=\"bi bi-broadcast\"", off);
+        Assert.Matches("aria-label=\"Speed 1x\"[\\s\\S]*?</button>\\s*</div>\\s*<div[^>]*>\\s*<button[^>]*aria-label=\"Sound\"[^>]*>\\s*<i[^>]*></i>\\s*</button>\\s*<button[^>]*aria-label=\"Sound theme\"[^>]*></button>\\s*</div>\\s*<button[^>]*>\\s*<i class=\"bi bi-broadcast\"", off);
         Assert.Matches("btn-outline-secondary\" title=\"Sound \\(M\\)\"[^>]*aria-pressed=\"false\"[^>]*>\\s*<i class=\"bi bi-volume-mute\"", Of(off));
 
         var (on, _) = await RenderAsync(Paused, isSoundOn: true);
@@ -199,6 +200,84 @@ public sealed class BranchActivityTimelineTests
         }, isWaiting: true);
     }
 
+    private static string MenuOf(string html) => Regex.Match(html, "<ul[^>]*role=\"menu\"[\\s\\S]*?</ul>").Value;
+
+    /// <summary>One button with the look of the two of the speaker: the speed is its first part, and the whole of it opens the menu.</summary>
+    [Fact]
+    public async Task The_speed_is_one_button_that_looks_like_the_speaker_and_says_its_value()
+    {
+        var html = (await RenderAsync(Paused with { Speed = 0.5 })).Html;
+        var speed = Regex.Match(html, "<button[^>]*aria-label=\"Speed 0.5x\"[^>]*>(?<parts>[\\s\\S]*?)</button>");
+        Assert.Matches("title=\"Speed\"[^>]*aria-haspopup=\"menu\"[^>]*aria-expanded=\"false\"", speed.Value);
+        var parts = Regex.Matches(speed.Groups["parts"].Value, "<span class=\"(?<class>[^\"]*)\"[^>]*>(?<text>[^<]*)</span>");
+        Assert.Equal(["0.5x", ""], parts.Select(p => p.Groups["text"].Value));
+        // The classes of the speaker, so that every rule for it is one for this too.
+        var speaker = Regex.Matches(html, "<button[^>]*class=\"(?<class>[^\"]*)\"[^>]*aria-label=\"Sound(?: theme)?\"").Select(b => b.Groups["class"].Value.Split(' ').Order()).ToList();
+        Assert.Equal(speaker, parts.Select(p => p.Groups["class"].Value.Split(' ').Where(c => c is not "text-nowrap" && !c.StartsWith("branch-activity", StringComparison.Ordinal)).Order()));
+        // As wide as the longest one, so that nothing beside it moves. Its menu is as wide as the entries.
+        var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css"));
+        Assert.Matches("__value \\{\\s*min-width: calc\\(3\\.5ch \\+ 1rem \\+ 2px\\);[^}:]*\\}", css);
+        Assert.Matches("\\.branch-activity-menu__button ~ \\.dropdown-menu \\{\\s*min-width: max-content;", css);
+    }
+
+    [Fact]
+    public async Task The_speeds_are_the_same_menu_as_the_themes()
+    {
+        string speeds = "", themes = "";
+        var (_, raised) = await RenderAsync(Paused with { Speed = 2 }, async r =>
+        {
+            await r.ClickLabelledAsync("Speed 2x");
+            speeds = MenuOf(await r.HtmlAsync());
+            await r.ClickAsync("8x");
+            Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+            await r.ClickLabelledAsync("Sound theme");
+            themes = MenuOf(await r.HtmlAsync());
+        }, soundTheme: "Deep");
+
+        Assert.Equal(["speed 8"], raised);
+        Assert.Equal(["0.5x false", "1x false", "2x true", "4x false", "8x false"],
+            Regex.Matches(speeds, "role=\"menuitemradio\" aria-checked=\"(?<on>\\w+)\"[^>]*>\\s*<i[^>]*></i>(?<name>[\\w.]+)").Select(m => m.Groups["name"].Value + " " + m.Groups["on"].Value));
+        static string[] Shapes(string menu, string name) => [.. Regex.Matches(menu.Replace($"aria-label=\"{name}\"", "", StringComparison.Ordinal), "<ul[^>]*>|<li[\\s\\S]*?</li>").Select(e => Regex.Replace(e.Value, "</i>[^<]*", "</i>")).Distinct().Order()];
+        Assert.Equal(Shapes(themes, "Sound theme"), Shapes(speeds, "Speed"));
+    }
+
+    [Fact]
+    public async Task The_speeds_close_with_escape_and_the_button_and_nothing_is_chosen()
+    {
+        var (_, raised) = await RenderAsync(Paused, async r =>
+        {
+            foreach (var close in new Func<Task>[] { () => r.PressAsync("Escape", attributes => (attributes.GetValueOrDefault("class") as string)?.StartsWith("dropup", StringComparison.Ordinal) == true), () => r.ClickLabelledAsync("Speed 1x") })
+            {
+                await r.ClickLabelledAsync("Speed 1x");
+                Assert.Contains("role=\"menu\"", await r.HtmlAsync());
+                await close();
+                Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+            }
+        });
+        Assert.Empty(raised);
+
+        // Before there is a playback nothing opens, and on an empty map nothing can be pressed.
+        await RenderAsync(new(), async r =>
+        {
+            await r.ClickLabelledAsync("Speed 1x");
+            Assert.DoesNotContain("role=\"menu\"", await r.HtmlAsync());
+        }, isWaiting: true);
+        Assert.Matches("<button[^>]*aria-label=\"Speed 1x\"[^>]*\\sdisabled", (await RenderAsync(new())).Html);
+    }
+
+    /// <summary>What is not there yet is grey, also in the controls that are components of their own.</summary>
+    [Fact]
+    public void All_controls_are_grey_while_there_is_no_playback() =>
+        Assert.Matches("__row ::deep :is\\(\\.btn\\[aria-disabled=\"true\"\\], \\[aria-disabled=\"true\"\\] > \\.btn\\) \\{\\s*opacity: 0\\.65;", Component(".css"));
+
+    [Fact]
+    public async Task The_details_have_room_above_them_and_the_time_is_as_bright_as_the_subject()
+    {
+        Assert.Matches("<span class=\"[^\"]*branch-activity-timeline__time[^\"]*\" data-activity-timeline=\"time\"", (await RenderAsync(Paused)).Html);
+        Assert.Matches("__time,\\s*\\.branch-activity-timeline__subject \\{\\s*color: var\\(--text-primary\\);", Component(".css"));
+        Assert.Matches("__position \\{[^}]*margin-top: 0\\.375rem;[^}]*min-height: 1\\.5em;", Component(".css"));
+    }
+
     /// <summary>The subject goes to the right end of its line when nothing comes after it.</summary>
     [Fact]
     public async Task The_subject_is_on_the_right_when_there_is_no_note()
@@ -248,7 +327,7 @@ public sealed class BranchActivityTimelineTests
         }, isWaiting: true);
         Assert.Empty(raised);
         // Not disabled: who has the focus on one keeps it, and it works with the first status.
-        Assert.Equal(10, Regex.Count(html, "<button\\b[^>]*aria-disabled=\"true\""));
+        Assert.Equal(11, Regex.Count(html, "<button\\b[^>]*aria-disabled=\"true\""));
         Assert.DoesNotMatch("<button\\b[^>]*\\sdisabled", html);
 
         // Everything that takes place later has it already.

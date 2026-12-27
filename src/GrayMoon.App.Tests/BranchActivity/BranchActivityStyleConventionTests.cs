@@ -98,10 +98,12 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void No_button_keeps_a_frame_after_a_click_and_the_keyboard_has_a_line()
     {
-        const string All = ":is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option)";
+        const string All = ":is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button)";
+        // What looks like two buttons and is one has the line in both parts.
+        const string Line = ":is(.branch-activity, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn)";
         Assert.Contains("box-shadow: none;", Rule(All + ":focus"), StringComparison.Ordinal);
-        Assert.Contains("box-shadow: inset 0 -2px 0 var(--focus-ring-outer);", Rule(All + ":focus-visible"), StringComparison.Ordinal);
-        Assert.True(Css.IndexOf(All + ":focus {", StringComparison.Ordinal) < Css.IndexOf(All + ":focus-visible", StringComparison.Ordinal)); // as strong, so the later one wins
+        Assert.Contains("box-shadow: inset 0 -2px 0 var(--focus-ring-outer);", Rule(Line), StringComparison.Ordinal);
+        Assert.True(Css.IndexOf(All + ":focus {", StringComparison.Ordinal) < Css.IndexOf(Line + " {", StringComparison.Ordinal)); // as strong, so the later one wins
         Assert.Contains("background-color: var(--bg-tertiary);", Rule(":is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active)"), StringComparison.Ordinal);
         Assert.Single(Regex.Matches(Css, "focus-visible[^{}]*\\{[^}]*box-shadow")); // none for a single button
 
@@ -113,7 +115,7 @@ public sealed class BranchActivityStyleConventionTests
         // Everything of the view is in that element, and a new kind of button has to say what its focus looks like.
         Assert.Matches("(?s)<section class=\"branch-activity\".*</section>", File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")));
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
-        Assert.Equal(["branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
+        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
     }
 
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>

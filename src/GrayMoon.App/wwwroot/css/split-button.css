@@ -1,4 +1,4 @@
-/* Split button: a main action with a chevron that opens a small menu (Workspaces page: Add Workspace; Branch Activity: the sound).
+/* Split button: a main action with a chevron that opens a small menu (Workspaces page: Add Workspace; Branch Activity: the speed and the sound).
    This is the shared home for the pattern. The Actions page and the Repositories header still carry their own
    scoped copies of the toggle rules; move them here (and delete them there) when those components are next changed. */
 

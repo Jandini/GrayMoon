@@ -108,9 +108,24 @@ public sealed class BranchActivityViewTests
         var commands = fixture.Browser.Commands.Count;
         await fixture.Page.ClickLabelledAsync("Sound theme");
         Assert.Contains("role=\"menu\"", await fixture.Page.HtmlAsync());
-        await fixture.OnPageAsync(() => { fixture.Components.Created.OfType<BranchActivitySound>().Single().CloseMenuFromOutside(); return Task.CompletedTask; });
+        await fixture.OnPageAsync(() => { fixture.Components.Created.OfType<BranchActivityMenu>().Single(m => m.Name == "Sound theme").CloseMenuFromOutside(); return Task.CompletedTask; });
         Assert.DoesNotContain("role=\"menu\"", await fixture.Page.HtmlAsync());
         Assert.DoesNotContain(fixture.Browser.Commands.Skip(commands), c => c.StartsWith("setSound", StringComparison.Ordinal));
+    }
+
+    /// <summary>Without the first the keyboard stays on the button, and without the second a press outside does not close the menu (gm-ai-menu.js).</summary>
+    [Fact]
+    public async Task An_open_menu_has_the_focus_and_hears_what_is_pressed_outside()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open);
+        fixture.Browser.Forget();
+
+        await fixture.Page.ClickLabelledAsync("Speed 1x");
+        var focus = Assert.Single(fixture.Browser.Calls, c => c.Name == "Blazor._internal.domWrapper.focus");
+        var watch = Assert.Single(fixture.Browser.Calls, c => c.Name == "gmAiMenu.watch");
+        Assert.Equal(((ElementReference)focus.Args[0]!).Id, ((ElementReference)watch.Args[0]!).Id); // both the menu
     }
 
     [Fact]
@@ -472,7 +487,8 @@ public sealed class BranchActivityViewTests
 
         foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Stop", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
             await fixture.Page.ClickLabelledAsync(label);
-        await fixture.Page.SelectAsync(a => a.GetValueOrDefault("aria-label") as string == "Speed", "4");
+        await fixture.Page.ClickWhereAsync(a => (a.GetValueOrDefault("aria-label") as string)?.StartsWith("Speed ", StringComparison.Ordinal) == true);
+        await fixture.Page.ClickAsync("4x");
 
         Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "pause()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
             fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));

@@ -1,4 +1,4 @@
-// Closes an open AI provider menu, or the menu of the sound of Branch Activity, when the user presses outside its control
+// Closes an open AI provider menu, or a menu of Branch Activity (speed, sound), when the user presses outside its control
 // or goes out of it with the keyboard. A full-screen backdrop cannot do this
 // on the Changes page: the commit area is a CSS query container, which contains fixed-position elements, so a
 // "fixed" backdrop would only cover that area.
