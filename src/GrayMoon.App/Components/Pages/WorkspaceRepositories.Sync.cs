@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.Abstractions.Exceptions;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services;
@@ -11,7 +12,7 @@ public sealed partial class WorkspaceRepositories
     private Task SyncAsync()
     {
         if (workspace == null || !HasRepositories || IsJobRunning) return Task.CompletedTask;
-        var skipDependencyLevelPersistence = !string.IsNullOrEmpty(errorMessage);
+        var skipDependencyLevelPersistence = !string.IsNullOrEmpty(PageErrorText);
         return RunSyncJobAsync(null, "Synchronizing...", skipDependencyLevelPersistence);
     }
 
@@ -43,8 +44,7 @@ public sealed partial class WorkspaceRepositories
             ShowConfirm($"Do you want to sync {filtered.Count} repositories in this level?", () => SyncLevelAsync(filtered));
     }
 
-    private async Task FetchLevelAsync(int? levelKey) =>
-        await FetchForIdsAsync(await GetRepositoryIdsAtLevelAsync(levelKey));
+    private Task FetchLevelAsync(int? levelKey) => ForLevelAsync(levelKey, FetchForIdsAsync);
 
     /// <summary>Header-menu "Fetch Repositories" over an explicit repository id set.</summary>
     private Task FetchForIdsAsync(IReadOnlyList<int> repositoryIds)
@@ -63,14 +63,14 @@ public sealed partial class WorkspaceRepositories
                     job.ToOperationProgress(),
                     ct),
                 ct);
-            SafeInvoke(() => ApplyFetchResult(result, repoIds));
+            SafeInvoke(() => ApplyFetchResult(jobContextId, result, repoIds));
         }, new PageJobOptions
         {
             CancelToast = "Fetch cancelled.",
             OnError = ex =>
             {
                 Logger.LogError(ex, "Fetch failed for a dependency level in workspace {WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetPageError("Fetch failed. Check the logs for details."));
+                SafeInvoke(() => SetPageError(jobContextId, "Fetch failed. Check the logs for details."));
             }
         });
         return Task.CompletedTask;
@@ -100,11 +100,14 @@ public sealed partial class WorkspaceRepositories
                 await InvokeAsync(async () =>
                 {
                     if (_disposed) return;
-                    if (jobContextGeneration != _contextGeneration)
+                    var isShown = jobContextGeneration == _contextGeneration;
+                    ApplyFetchResult(jobContextId, result, isShown ? _linkByRepoId.Keys : []);
+                    if (!isShown)
                         return;
                     await ReloadWorkspaceDataFromFreshScopeAsync();
+                    if (jobContextGeneration != _contextGeneration)
+                        return;
                     ApplySyncStateFromLoadedItems();
-                    ApplyFetchResult(result, _linkByRepoId.Keys);
                     StateHasChanged();
                 });
             }
@@ -117,25 +120,24 @@ public sealed partial class WorkspaceRepositories
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Quick Fetch failed for workspace {WorkspaceId}", WorkspaceId);
-                if (jobContextGeneration == _contextGeneration)
-                    SafeInvoke(() => SetPageError("Fetch failed. Check the logs for details."));
+                SafeInvoke(() => SetPageError(jobContextId, "Fetch failed. Check the logs for details."));
                 throw;
             }
         });
         return Task.CompletedTask;
     }
 
-    private void ApplyFetchResult(OperationResult result, IEnumerable<int>? attemptedRepoIds)
+    private void ApplyFetchResult(WorkspaceFeatureContextId jobContextId, OperationResult result, IEnumerable<int>? attemptedRepoIds)
     {
         if (result.RepoErrors is { Count: > 0 })
-            ApplyRepositoryErrors(result.RepoErrors);
+            ApplyRepositoryErrors(jobContextId, result.RepoErrors);
 
         if (attemptedRepoIds != null)
         {
             foreach (var id in attemptedRepoIds)
             {
                 if (result.RepoErrors is null || !result.RepoErrors.ContainsKey(id))
-                    ClearRepositoryError(id);
+                    ClearRepositoryError(jobContextId, id);
             }
         }
 
@@ -143,7 +145,7 @@ public sealed partial class WorkspaceRepositories
             && !result.Success
             && !string.IsNullOrWhiteSpace(result.Error))
         {
-            SetPageError(result.Error);
+            SetPageError(jobContextId, result.Error);
         }
     }
 
@@ -154,7 +156,7 @@ public sealed partial class WorkspaceRepositories
 
         var jobContextGeneration = _contextGeneration;
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, jobLabel, async (job, ct) =>
+        StartStructuralJob(jobLabel, jobContextId, async (job, ct) =>
         {
             try
             {
@@ -192,14 +194,16 @@ public sealed partial class WorkspaceRepositories
                 await InvokeAsync(async () =>
                 {
                     if (_disposed) return;
+                    foreach (var (repoId, info) in repoGitInfos)
+                        ErrorsOf(jobContextId).ApplySync(repoId, info);
                     if (jobContextGeneration != _contextGeneration)
                         return;
                     await ReloadWorkspaceDataFromFreshScopeAsync();
                     // The sync may have added repositories from the Workspace definition, or found it changed.
                     InvalidateManifestDriftDetails();
+                    if (jobContextGeneration != _contextGeneration)
+                        return;
                     ApplySyncStateFromLoadedItems();
-                    foreach (var (repoId, info) in repoGitInfos)
-                        ApplyRepositorySyncResult(repoId, info);
                     StateHasChanged();
                 });
             }
@@ -219,15 +223,13 @@ public sealed partial class WorkspaceRepositories
             catch (ConnectorHealthException ex)
             {
                 Logger.LogError(ex, "Sync failed for workspace {WorkspaceId}", WorkspaceId);
-                if (jobContextGeneration == _contextGeneration)
-                    SafeInvoke(() => SetPageError($"Sync failed. {ex.Message}"));
+                SafeInvoke(() => SetPageError(jobContextId, $"Sync failed. {ex.Message}"));
                 throw;
             }
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Sync failed for workspace {WorkspaceId}", WorkspaceId);
-                if (jobContextGeneration == _contextGeneration)
-                    SafeInvoke(() => SetPageError("Sync failed. An unexpected error occurred. Check the logs for details."));
+                SafeInvoke(() => SetPageError(jobContextId, "Sync failed. An unexpected error occurred. Check the logs for details."));
                 throw;
             }
         });

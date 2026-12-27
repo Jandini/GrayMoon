@@ -235,8 +235,50 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
             }
         }
 
-        return await RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
+        if (intent != GitLockIntent.Read)
+            return await RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
+        using var ceiling = StayInRepository(workingDirectory, out var failure);
+        return failure is not null ? (-1, null, failure) : await RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
     }
+
+    /// <summary>
+    /// Without a <c>.git</c> of its own, a repository that lies inside another one (each repository of a Workspace) would
+    /// be answered for by that one: git searches upwards. A look at <c>.git</c> first leaves a gap, because the folder can
+    /// be removed at any moment. Git compares with the real path, so a link is resolved.
+    /// <paramref name="repositoryPath"/> has to be the root of the working tree: in a folder below it git finds nothing.
+    /// The variable is a list, so a path that has its separator in it (<c>;</c> on Windows, <c>:</c> elsewhere) is not protected.
+    /// <paramref name="failure"/>: a link could not be followed, for example because it was removed just now. Git is not
+    /// started then, and the caller gets the answer of a process that did not run.
+    /// </summary>
+    private static GitProcessEnvironmentScope? StayInRepository(string? repositoryPath, out string? failure)
+    {
+        failure = null;
+        if (string.IsNullOrWhiteSpace(repositoryPath))
+            return null;
+
+        var folder = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryPath)));
+        try
+        {
+            if (folder.Exists && (folder.Attributes & FileAttributes.ReparsePoint) != 0 && folder.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                folder = new DirectoryInfo(Path.TrimEndingDirectorySeparator(target.FullName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failure = ex.Message;
+            return null;
+        }
+
+        if (folder.Parent is not { } above)
+            return null;
+
+        var others = Environment.GetEnvironmentVariable(CeilingVariable);
+        return new GitProcessEnvironmentScope(new Dictionary<string, string>(GitProcessEnvironmentAmbient.Current.Value ?? new Dictionary<string, string>())
+        {
+            [CeilingVariable] = string.IsNullOrEmpty(others) ? above.FullName : above.FullName + Path.PathSeparator + others,
+        });
+    }
+
+    private const string CeilingVariable = "GIT_CEILING_DIRECTORIES";
 
     private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunCoreAsync(
         string fileName,
@@ -298,6 +340,7 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
     /// default) are serialized per-repository via <see cref="RepoLocks"/> like every other git
     /// invocation. Read-only invocations (<see cref="GitLockIntent.Read"/>) skip that lock entirely so
     /// they are never blocked by a concurrent write on the same repository - see <see cref="GitLockIntent"/>.
+    /// They also never answer for a repository above the working directory.
     /// </summary>
     internal async Task<(int ExitCode, string? Stdout, string? Stderr)> RunAsync(
         string fileName,
@@ -323,7 +366,12 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
             }
         }
 
-        return await RunCoreAsync(fileName, arguments, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
+        if (intent != GitLockIntent.Read)
+            return await RunCoreAsync(fileName, arguments, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
+        // Git goes to the folder of a leading -C before it looks for the repository.
+        var repository = arguments is ["-C", var folder, ..] ? Path.Combine(workingDirectory ?? "", folder) : workingDirectory;
+        using var ceiling = StayInRepository(repository, out var failure);
+        return failure is not null ? (-1, null, failure) : await RunCoreAsync(fileName, arguments, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
     }
 
     /// <summary>

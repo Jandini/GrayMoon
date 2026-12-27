@@ -303,17 +303,22 @@
 
 /* ---------- Corner stack ---------- */
 
+/* --gm-corner-lift: how high the playback of Branch Activity reaches while it is on the screen, written by
+   BranchActivityTimeline.razor.js. Its buttons stay free below the cards.
+   max-height is what makes an open agent request scroll (AgentDecisionCards.razor.css). Cards do not give way: with
+   more of them than a low window has room for, flex-end lets them go over that height at the top, not at the bottom. */
 .gm-corner {
     position: fixed;
     right: 1.25rem;
-    bottom: 1.25rem;
+    bottom: calc(1.25rem + var(--gm-corner-lift, 0px));
     z-index: 9990;
     display: flex;
     flex-direction: column;
+    justify-content: flex-end;
     gap: 0.5rem;
     width: 28rem;
     max-width: calc(100vw - 2.5rem);
-    max-height: calc(100vh - var(--topbar-height) - 2.5rem);
+    max-height: calc(100vh - var(--topbar-height) - 2.5rem - var(--gm-corner-lift, 0px));
     pointer-events: none;
 }
 

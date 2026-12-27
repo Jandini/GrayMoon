@@ -36,6 +36,19 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_comparison_of_two_commits_is_refused_and_not_answered_from_the_index()
+    {
+        _repo.CommitInitial("file.txt", "original\n");
+        _repo.WriteFile("file.txt", "staged\n");
+        _repo.RunGit("add", "file.txt");
+
+        var diff = await _service.GetDiffAsync(_repo.RepositoryPath, new GitDiffRequest("file.txt", GitDiffComparison.Revision), CancellationToken.None);
+
+        Assert.Equal(GitDiffContentState.Error, diff.State);
+        Assert.Null(diff.ModifiedContent);
+    }
+
+    [Fact]
     public async Task Modified_file_appears_as_unstaged_change()
     {
         _repo.CommitInitial("file.txt", "original\n");

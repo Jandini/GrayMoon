@@ -1075,7 +1075,8 @@ internal sealed class OperationsFixture : IAsyncDisposable
                 MonitoringPause,
                 NullLogger<WorkspaceRepositoryDetacher>.Instance),
             Approvals.Removed,
-            NullLogger<WorkspaceRepositoryOperations>.Instance);
+            NullLogger<WorkspaceRepositoryOperations>.Instance,
+            gitChangesListening: new(new(), MonitoringPause));
     }
 
     public static async Task<OperationsFixture> CreateAsync() => new(await ManifestTestFixture.CreateAsync());

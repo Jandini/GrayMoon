@@ -5,19 +5,27 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Queries;
 
-public sealed class WorkspaceProjectListQueryService(AppDbContext dbContext) : IWorkspaceProjectListQueryService
+/// <remarks>
+/// Every read has a database context of its own. The Projects page keeps its instance when its context changes, so the list
+/// of the context chosen last is read while the one before is still being read.
+/// </remarks>
+public sealed class WorkspaceProjectListQueryService(IDbContextFactory<AppDbContext> dbContextFactory) : IWorkspaceProjectListQueryService
 {
-    private readonly AppDbContext _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+    private readonly IDbContextFactory<AppDbContext> _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
 
-    public Task<int> CountAsync(WorkspaceProjectListFilter filter, CancellationToken cancellationToken = default) =>
-        ApplyFilters(_dbContext.WorkspaceProjects.AsNoTracking(), filter).CountAsync(cancellationToken);
+    public async Task<int> CountAsync(WorkspaceProjectListFilter filter, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter).CountAsync(cancellationToken);
+    }
 
     public async Task<WorkspaceProjectListPageResult> GetPageAsync(
         WorkspaceProjectListRequest request,
         CancellationToken cancellationToken = default)
     {
         var filter = new WorkspaceProjectListFilter(request.WorkspaceId, request.Search, request.WorkspaceFeatureContextId);
-        var query = ApplyFilters(_dbContext.WorkspaceProjects.AsNoTracking(), filter);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var query = ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter);
         query = ApplySort(query);
         query = ApplyKeyset(query, request.Cursor);
 
@@ -56,7 +64,8 @@ public sealed class WorkspaceProjectListQueryService(AppDbContext dbContext) : I
         WorkspaceProjectListFilter filter,
         CancellationToken cancellationToken = default)
     {
-        var query = ApplyFilters(_dbContext.WorkspaceProjects.AsNoTracking(), filter);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var query = ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter);
         query = ApplySort(query);
         return await query
             .Select(p => p.ProjectId)
@@ -73,7 +82,8 @@ public sealed class WorkspaceProjectListQueryService(AppDbContext dbContext) : I
         }
 
         var idSet = projectIds.ToHashSet();
-        var rows = await _dbContext.WorkspaceProjects.AsNoTracking()
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.WorkspaceProjects.AsNoTracking()
             .Where(p => idSet.Contains(p.ProjectId))
             .Select(p => new WorkspaceProjectListItemDto(
                 p.ProjectId,

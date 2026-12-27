@@ -102,6 +102,7 @@ public sealed partial class WorkspaceRepositoryOperations
                     stateFreshness?.ForgetContext(id);
                     stateDriftMonitor?.ForgetContext(id);
                     recomputeCoalescer?.Forget($"{workspaceId}:{contextId}");
+                    gitChangesListening?.ForgetContext(contextId);
                 }
 
                 stateFreshness?.ForgetWorkspace(workspaceId);

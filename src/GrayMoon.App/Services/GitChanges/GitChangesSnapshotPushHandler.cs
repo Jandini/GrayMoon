@@ -24,15 +24,16 @@ public sealed class GitChangesSnapshotPushHandler(
     IWorkspaceFeatureContextResolver contextResolver,
     IWorkspaceGitChangesNotifier notifier,
     IOptions<GitChangesOptions> gitChangesOptions,
-    GrayMoon.App.Services.Workspaces.IRepositoryStateDriftMonitor? driftMonitor = null)
+    GrayMoon.App.Services.Workspaces.IRepositoryStateDriftMonitor? driftMonitor = null,
+    WorkspaceGitChangesListening? listening = null)
 {
     /// <summary>Each id is one SQL parameter, and SQLite limits the parameters of a statement.</summary>
     private const int IdsPerDelete = 500;
 
-    public async Task HandleAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken)
+    public async Task HandleAsync(
+        GitChangesSnapshotNotification notification, CancellationToken cancellationToken, ListeningPoint heardAt = default)
     {
         var options = gitChangesOptions.Value;
-        var pathCount = notification.Snapshot.Changes.Count;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -93,6 +94,13 @@ public sealed class GitChangesSnapshotPushHandler(
             logger.Log(snapshot.Version == existingContext.SnapshotVersion ? LogLevel.Debug : LogLevel.Information,
                 "[GCDiag] GitChangesSnapshotUpdated: rejected stale or duplicate context snapshot version {IncomingVersion} <= persisted {PersistedVersion} (workspace={WorkspaceId}, repo={RepositoryId}, path={RepositoryPath})",
                 snapshot.Version, existingContext.SnapshotVersion, notification.WorkspaceId, notification.RepositoryId, notification.RepositoryPath);
+            // The answer of a scan often comes after the push of the same snapshot, and only it knows when the scan was asked for.
+            if (listening?.Note(contextId.Value.Value, notification.RepositoryId, existingContext.SnapshotVersion, heardAt) == true)
+            {
+                notifier.Publish(notification.WorkspaceId, contextId.Value.Value);
+                await ForgetIfRemovedAsync();
+            }
+
             return;
         }
 
@@ -120,6 +128,7 @@ public sealed class GitChangesSnapshotPushHandler(
         var changedCount = snapshot.Changes.Count(c => c.IsChanged);
         var conflictCount = snapshot.Changes.Count(c => c.IsConflicted);
 
+        var headBefore = existingContext?.HeadCommit;
         if (existingContext == null)
         {
             existingContext = new WorkspaceGitContextRepositoryStatus
@@ -151,7 +160,7 @@ public sealed class GitChangesSnapshotPushHandler(
             existingContext.StagedInsertions,
             existingContext.StagedDeletions);
         existingContext.ContentDigest = contentDigest;
-        existingContext.PathCount = pathCount;
+        existingContext.PathCount = GitChangePaths.Count(snapshot.Changes);
 
         if (writeLegacy)
         {
@@ -167,23 +176,29 @@ public sealed class GitChangesSnapshotPushHandler(
             ApplyLegacyStatus(existingLegacy, snapshot, stagedCount, changedCount, conflictCount);
         }
 
-        var rows = snapshot.Changes.Select(GitChangesRow.Of).ToList();
+        var files = snapshot.Changes.Select(change => (GitChangesRow.Of(change), change.Stamp)).ToList();
 
         // Everything above is computed before the transaction: while it is open, every other write of the App waits.
         // Inside it only the stored rows are read and the differences written.
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
-            await StoreContextRowsAsync(db, contextId.Value.Value, workspaceRepository.WorkspaceRepositoryId, rows, cancellationToken);
+            var isSameList = !await StoreContextRowsAsync(db, contextId.Value.Value, workspaceRepository.WorkspaceRepositoryId, files, cancellationToken);
+            // In this transaction, so nobody reads the new list with the version of the old one. Higher than every earlier one: a
+            // snapshot that is not newer than the stored one was rejected above, also when the clock of the Worker went back.
+            if (!isSameList || headBefore != snapshot.HeadCommit || existingContext.ContentVersion is null)
+                existingContext.ContentVersion = snapshot.Version;
             if (writeLegacy)
-                await StoreLegacyRowsAsync(db, workspaceRepository.WorkspaceRepositoryId, rows, cancellationToken);
+                await StoreLegacyRowsAsync(db, workspaceRepository.WorkspaceRepositoryId, files, cancellationToken);
 
             await db.SaveChangesAsync(cancellationToken);
-            // Also when no row differs: a second save of a changed file leaves its row as it was, and the readers
+            // Also when no row differs: a second save of a changed file whose stamp is not known leaves its row as it was, and the readers
             // (Documents, the check before an AI text is applied, sinceRevision) go by the revision and the scan time.
             await ContextStateRevision.BumpAsync(db, contextId.Value.Value, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
 
+        // After the commit: a reader that still has the older status must not take it for a new one.
+        var isNoted = listening?.Note(contextId.Value.Value, notification.RepositoryId, snapshot.Version, heardAt) == true;
         notifier.Publish(notification.WorkspaceId, contextId.Value.Value);
 
         await hubContext.Clients.All.SendAsync(
@@ -213,19 +228,40 @@ public sealed class GitChangesSnapshotPushHandler(
         logger.LogDebug(
             "[GCDiag] GitChangesSnapshotUpdated persisted: workspace={WorkspaceId}, context={ContextId}, repo={RepositoryId}, version={Version}",
             notification.WorkspaceId, contextId.Value.Value, notification.RepositoryId, snapshot.Version);
+
+        if (isNoted)
+            await ForgetIfRemovedAsync();
+
+        // The context can have been removed, and forgotten, since the status was stored. The last step: the status is stored and told already,
+        // so a look that fails is no failure of it.
+        async Task ForgetIfRemovedAsync()
+        {
+            try
+            {
+                if (!await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value.Value, cancellationToken))
+                    listening!.ForgetContext(contextId.Value.Value);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "[GCDiag] could not look whether the context still exists: workspace={WorkspaceId}, context={ContextId}",
+                    notification.WorkspaceId, contextId.Value.Value);
+            }
+        }
     }
 
-    private static async Task StoreContextRowsAsync(
-        AppDbContext db, int contextId, int workspaceRepositoryId, IReadOnlyList<GitChangesRow> rows, CancellationToken cancellationToken)
+    /// <returns>True when a row differed.</returns>
+    private static async Task<bool> StoreContextRowsAsync(
+        AppDbContext db, int contextId, int workspaceRepositoryId, IReadOnlyList<(GitChangesRow Row, GitFileStamp? Stamp)> files, CancellationToken cancellationToken)
     {
         var owned = db.WorkspaceGitContextChangeEntries
             .Where(e => e.WorkspaceFeatureContextId == contextId && e.WorkspaceRepositoryId == workspaceRepositoryId);
         var stored = await owned.AsNoTracking()
             .Select(e => new StoredGitChangesRow(
                 e.WorkspaceGitContextChangeEntryId,
-                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule)))
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule),
+                e.FileWriteTicks == null || e.FileLength == null ? null : new GitFileStamp(e.FileWriteTicks.Value, e.FileLength.Value)))
             .ToListAsync(cancellationToken);
-        var diff = GitChangesRowDiff.Compute(stored, rows);
+        var diff = GitChangesRowDiff.Compute(stored, files);
 
         if (diff.RemovedIds.Count > 0 && diff.RemovedIds.Count == stored.Count)
         {
@@ -237,19 +273,32 @@ public sealed class GitChangesSnapshotPushHandler(
                 await owned.Where(e => ids.Contains(e.WorkspaceGitContextChangeEntryId)).ExecuteDeleteAsync(cancellationToken);
         }
 
-        db.WorkspaceGitContextChangeEntries.AddRange(diff.Added.Select(row => row.ToContextEntry(contextId, workspaceRepositoryId)));
+        foreach (var (id, stamp) in diff.Saved)
+        {
+            var row = db.Attach(new WorkspaceGitContextChangeEntry { WorkspaceGitContextChangeEntryId = id });
+            row.Property(e => e.FileWriteTicks).CurrentValue = stamp?.WriteTicks;
+            row.Property(e => e.FileLength).CurrentValue = stamp?.Length;
+            // Said, not detected: a stamp that is not known any more is null, as in the new object.
+            row.Property(e => e.FileWriteTicks).IsModified = true;
+            row.Property(e => e.FileLength).IsModified = true;
+        }
+
+        db.WorkspaceGitContextChangeEntries.AddRange(diff.Added.Select(file => file.Row.ToContextEntry(contextId, workspaceRepositoryId, file.Stamp)));
+        return !diff.IsEmpty;
     }
 
     private static async Task StoreLegacyRowsAsync(
-        AppDbContext db, int workspaceRepositoryId, IReadOnlyList<GitChangesRow> rows, CancellationToken cancellationToken)
+        AppDbContext db, int workspaceRepositoryId, IReadOnlyList<(GitChangesRow Row, GitFileStamp? Stamp)> files, CancellationToken cancellationToken)
     {
         var owned = db.WorkspaceGitChangeEntries.Where(e => e.WorkspaceRepositoryId == workspaceRepositoryId);
         var stored = await owned.AsNoTracking()
             .Select(e => new StoredGitChangesRow(
                 e.WorkspaceGitChangeEntryId,
-                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule)))
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule),
+                null))
             .ToListAsync(cancellationToken);
-        var diff = GitChangesRowDiff.Compute(stored, rows);
+        // These tables have no stamp.
+        var diff = GitChangesRowDiff.Compute(stored, [.. files.Select(file => (file.Row, (GitFileStamp?)null))]);
 
         if (diff.RemovedIds.Count > 0 && diff.RemovedIds.Count == stored.Count)
         {
@@ -261,7 +310,7 @@ public sealed class GitChangesSnapshotPushHandler(
                 await owned.Where(e => ids.Contains(e.WorkspaceGitChangeEntryId)).ExecuteDeleteAsync(cancellationToken);
         }
 
-        db.WorkspaceGitChangeEntries.AddRange(diff.Added.Select(row => row.ToLegacyEntry(workspaceRepositoryId)));
+        db.WorkspaceGitChangeEntries.AddRange(diff.Added.Select(file => file.Row.ToLegacyEntry(workspaceRepositoryId)));
     }
 
     private static void ApplyStatus(

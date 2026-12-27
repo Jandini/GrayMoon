@@ -90,8 +90,20 @@
     private ElementReference _modalElement;
     private bool _focusOnNextRender;
 
+    /// <summary>Counts the files the dialog was opened for and its closings: what was read for another one is dropped.</summary>
+    private int _opening;
+    private int? _shownFileId;
+
     protected override void OnParametersSet()
     {
+        var shownFileId = IsVisible ? File?.FileId : null;
+        if (_shownFileId != shownFileId)
+        {
+            _shownFileId = shownFileId;
+            _opening++;
+            _wasVisible = false;
+        }
+
         if (IsVisible && !_wasVisible)
         {
             _wasVisible = true;
@@ -126,6 +138,7 @@
 
     private async Task LoadContentAsync()
     {
+        var opening = _opening;
         try
         {
             // The Worker went away after the dialog opened: the Worker card says so and the dialog closes.
@@ -152,6 +165,8 @@
                 filePath = File.FilePath
             });
 
+            if (opening != _opening)
+                return;
             if (resp.Success && resp.Data != null)
             {
                 var result = WorkerResponseJson.DeserializeWorkerResponse<WorkerGetFileContentsResponse>(resp.Data);
@@ -167,12 +182,16 @@
         }
         catch (Exception ex)
         {
-            _errorMessage = ex.Message;
+            if (opening == _opening)
+                _errorMessage = ex.Message;
         }
         finally
         {
-            _isLoading = false;
-            await InvokeAsync(StateHasChanged);
+            if (opening == _opening)
+            {
+                _isLoading = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
 
@@ -197,13 +216,15 @@
 
     private async Task ConfigureAsync()
     {
+        var opening = _opening;
         string? selectedText = null;
         try
         {
             selectedText = await JS.InvokeAsync<string?>("fileViewer.getSelection", _textareaRef);
         }
         catch { /* ignore */ }
-        await OnConfigure.InvokeAsync(selectedText);
+        if (opening == _opening)
+            await OnConfigure.InvokeAsync(selectedText);
     }
 
     private async Task CloseAsync()

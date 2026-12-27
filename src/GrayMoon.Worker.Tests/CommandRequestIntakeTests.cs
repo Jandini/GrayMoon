@@ -255,6 +255,7 @@ public sealed class SignalRReconnectShutdownTests
             queue,
             queue,
             queue,
+            queue,
             new CommandJobFactory(),
             new CommandJobCancellationRegistry(),
             new FakeWorkerSecretProvider("secret"),
@@ -262,7 +263,7 @@ public sealed class SignalRReconnectShutdownTests
             NullLogger<SignalRConnectionHostedService>.Instance);
     }
 
-    private sealed class StubQueue : IJobQueue, IReadJobQueue, IDiffJobQueue, IAiJobQueue
+    private sealed class StubQueue : IJobQueue, IReadJobQueue, IDiffJobQueue, IAiJobQueue, ICodeSymbolJobQueue
     {
         public ValueTask EnqueueAsync(JobEnvelope job, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 

@@ -50,6 +50,9 @@ public partial class AppDbContext : DbContext
     public DbSet<WorkspaceGitContextRepositoryStatus> WorkspaceGitContextRepositoryStatuses => Set<WorkspaceGitContextRepositoryStatus>();
     public DbSet<WorkspaceGitContextChangeEntry> WorkspaceGitContextChangeEntries => Set<WorkspaceGitContextChangeEntry>();
     public DbSet<WorkspaceFileContextState> WorkspaceFileContextStates => Set<WorkspaceFileContextState>();
+    public DbSet<WorkspaceGitContextBranchHistory> WorkspaceGitContextBranchHistories => Set<WorkspaceGitContextBranchHistory>();
+    public DbSet<WorkspaceGitContextCommit> WorkspaceGitContextCommits => Set<WorkspaceGitContextCommit>();
+    public DbSet<WorkspaceGitContextCommitFile> WorkspaceGitContextCommitFiles => Set<WorkspaceGitContextCommitFile>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

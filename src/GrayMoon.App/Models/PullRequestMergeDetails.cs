@@ -72,6 +72,8 @@ public sealed record PullRequestMergeDetails
     /// clone to be clean or in sync.
     /// </summary>
     public bool HasUncommittedChanges { get; init; }
+    /// <summary>False until the state of the local clone was read. Then the counts below say nothing.</summary>
+    public bool IsLocalStateKnown { get; init; }
     public int UncommittedChangesCount { get; init; }
     /// <summary>Commits ahead of the remote (not yet pushed).</summary>
     public int UnpushedCommitsCount { get; init; }

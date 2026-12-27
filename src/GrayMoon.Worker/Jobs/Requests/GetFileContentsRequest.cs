@@ -15,4 +15,9 @@ public sealed class GetFileContentsRequest : WorkspaceCommandRequest, IRepositor
     /// When false (default), return UTF-8 text in <c>content</c>.
     /// </summary>
     [JsonPropertyName("asBase64")] public bool AsBase64 { get; set; }
+
+    /// <summary>
+    /// Refuses a path that leads out of the repository through a link, and reads under a lease that a removal of the folder can take back.
+    /// </summary>
+    [JsonPropertyName("insideRepositoryOnly")] public bool InsideRepositoryOnly { get; set; }
 }

@@ -69,6 +69,34 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         Assert.Equal(featureRoot, rootRow.WorktreePath);
     }
 
+    [Theory]
+    [InlineData("WorktreeUnfinished")]
+    [InlineData("BranchOccupied")]
+    [InlineData("PathUnderRemoval")]
+    [InlineData("WorktreeUnreadable")]
+    [InlineData("DriveNotConnected")]
+    [InlineData("PendingDeleteMarkerInUse")]
+    public async Task Create_stores_why_the_Worker_kept_a_folder_and_leaves_it_alone(string errorCode)
+    {
+        const string text = "The folder was kept. Run 'git reset' in that folder, then try again.";
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedWorkspaceRepositoryAsync(ctx);
+        await AddSourceRepositoriesAsync(ctx, SourceRepoName);
+        await RespondToCreate(ctx, "graymoon-api", "graymoon-web");
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, _ =>
+            new WorkerCommandResponse(true, new { success = false, errorCode, errorMessage = text }, null));
+
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var result = await ops.CreateFeatureAsync(ctx.WorkspaceId, FeatureName, WorkspaceFeatureBaseKindApplication.CurrentWorkspace);
+
+        Assert.False(result.Success);
+        var status = await ops.GetFeatureStatusAsync(result.ContextId!.Value);
+        Assert.Equal(text, Assert.Single(status!.Repositories, r => r.LastError is not null).LastError);
+        Assert.Single(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CreateGitWorktree);
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);
+    }
+
     [Fact]
     public async Task Create_root_failure_leaves_source_rows_pending_and_feature_needs_repair()
     {
@@ -126,10 +154,13 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         Assert.Equal(FeatureRoot, WorktreePath(removeCalls[2].Args));
         Assert.DoesNotContain(removeCalls.Take(2), c => WorktreePath(c.Args) == FeatureRoot);
 
-        // The root removal deletes the directory itself: no Worker residue cleanup arguments.
+        // The Worker records what is left of the root too, so the folder cleanup may finish it.
         var rootArgs = JsonSerializer.SerializeToElement(removeCalls[2].Args);
-        Assert.Equal(JsonValueKind.Null, rootArgs.GetProperty("featureRootPath").ValueKind);
-        Assert.Equal(JsonValueKind.Null, rootArgs.GetProperty("featureStorageRoot").ValueKind);
+        Assert.Equal(FeatureRoot, rootArgs.GetProperty("featureRootPath").GetString());
+        Assert.Equal(
+            JsonSerializer.SerializeToElement(removeCalls[0].Args).GetProperty("featureStorageRoot").GetString(),
+            rootArgs.GetProperty("featureStorageRoot").GetString());
+        Assert.NotEqual(JsonValueKind.Null, rootArgs.GetProperty("featureStorageRoot").ValueKind);
     }
 
     [Fact]
@@ -165,6 +196,24 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         var rootRow = await db.WorkspaceFeatureRepositories.SingleAsync(r =>
             r.WorkspaceFeatureContextId == featureContextId.Value && r.WorkspaceRepositoryId == ctx.WorkspaceRepositoryId);
         Assert.NotEqual(WorkspaceFeatureRepositoryState.Removed, rootRow.State);
+    }
+
+    /// <summary>A source worktree created in a root folder that may be gone would make that folder unknown content.</summary>
+    [Fact]
+    public async Task Repair_leaves_the_sources_alone_while_the_root_could_not_be_checked()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRootAndSourceAsync(ctx);
+        await using var scope = ctx.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.WorkspaceFeatureRepositories.SingleAsync(r => r.WorktreePath == SourceWorktree)).State = WorkspaceFeatureRepositoryState.NeedsRepair;
+        await db.SaveChangesAsync();
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, null, success: false, error: "Worker not connected");
+
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RepairFeatureAsync(featureContextId);
+
+        Assert.False(result.Success);
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CreateGitWorktree);
     }
 
     [Fact]
@@ -257,8 +306,46 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         Assert.DoesNotContain(removeCalls.Take(2), c => WorktreePath(c.Args) == FeatureRoot);
 
         var rootArgs = JsonSerializer.SerializeToElement(removeCalls[2].Args);
-        Assert.Equal(JsonValueKind.Null, rootArgs.GetProperty("featureRootPath").ValueKind);
-        Assert.Equal(JsonValueKind.Null, rootArgs.GetProperty("featureStorageRoot").ValueKind);
+        Assert.Equal(FeatureRoot, rootArgs.GetProperty("featureRootPath").GetString());
+        Assert.Equal(
+            JsonSerializer.SerializeToElement(removeCalls[0].Args).GetProperty("featureStorageRoot").GetString(),
+            rootArgs.GetProperty("featureStorageRoot").GetString());
+        Assert.NotEqual(JsonValueKind.Null, rootArgs.GetProperty("featureStorageRoot").ValueKind);
+    }
+
+    private static IEnumerable<string?> FolderPaths(object args) =>
+        JsonSerializer.SerializeToElement(args).TryGetProperty("repositoryFolderPaths", out var paths) && paths.ValueKind == JsonValueKind.Array
+            ? paths.EnumerateArray().Select(p => p.GetString())
+            : [];
+
+    /// <summary>
+    /// Regression (measured 2026-12-26): a repository folder that no .gitignore covers made the root "uncommitted", so Roll back
+    /// refused for good. The Worker leaves out the folders that the App names.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rollback_is_refused_for_a_new_file_in_the_root_and_not_for_a_folder_of_the_Feature(bool hasNote)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedWorkspaceRepositoryAsync(ctx);
+        var sourceIds = await AddSourceRepositoriesAsync(ctx, SourceRepoName);
+        var featureContextId = await SeedFeatureAsync(
+            ctx,
+            WorkspaceFeatureLifecycleState.NeedsRepair,
+            (ctx.WorkspaceRepositoryId, FeatureRoot, WorkspaceFeatureRepositoryState.Ready),
+            (sourceIds[0], SourceWorktree, WorkspaceFeatureRepositoryState.Ready));
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(true, new { success = true }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(true,
+            ctx.WorkerBridge.Calls.Any(c => c.Command == WorkerHubMethods.RemoveGitWorktree && WorktreePath(c.Args) == WorktreePath(args)) ? new { exists = false, isRegistered = false }
+            : WorktreePath(args) == FeatureRoot ? (object)new { exists = true, isDirty = hasNote || !FolderPaths(args).SequenceEqual([SourceWorktree]) }
+            : new { exists = true, isDirty = false }, null));
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RollbackFeatureAsync(featureContextId);
+
+        Assert.Equal(hasNote ? "One or more repositories have uncommitted changes" : null, result.Error?.Split('.', ';', ':')[0]);
+        Assert.Equal(hasNote ? 0 : 2, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.RemoveGitWorktree));
     }
 
     [Fact]
@@ -290,6 +377,235 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         var db = read.ServiceProvider.GetRequiredService<AppDbContext>();
         Assert.True(await db.WorkspaceFeatureRepositories.AnyAsync(r =>
             r.WorkspaceFeatureContextId == featureContextId.Value && r.WorkspaceRepositoryId == ctx.WorkspaceRepositoryId));
+    }
+
+    /// <summary>git deletes ignored folders with the root, and the repository folders are ignored there.</summary>
+    [Fact]
+    public async Task Rollback_keeps_the_root_while_a_removed_folder_holds_files_nobody_knows()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRootAndSourceAsync(ctx);
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(true, new { success = true }, null));
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(
+            true,
+            WorktreePath(args) == SourceWorktree && ctx.WorkerBridge.Calls.Any(c => c.Command == WorkerHubMethods.RemoveGitWorktree)
+                ? new { exists = true, isRegistered = false, isRemovalLeftover = false }
+                : new { exists = true, isDirty = false, hasUpstream = true, aheadOfUpstream = 0, aheadOfDefault = 0, branch = FeatureName },
+            null));
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.False(result.Success);
+        Assert.Contains($"{SourceRepoName}: Its folder is no longer connected to its repository", result.Error, StringComparison.Ordinal);
+        Assert.EndsWith("delete it yourself, and roll back again.", result.Error, StringComparison.Ordinal);
+        var removeCall = Assert.Single(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);
+        Assert.Equal(SourceWorktree, WorktreePath(removeCall.Args));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CleanupFeatureFolder);
+        Assert.Equal(2, await CountFeatureRowsAsync(ctx, featureContextId));
+    }
+
+    /// <summary>Only a list that was read says that a worktree is not registered. Without one it may be there, with its branch.</summary>
+    [Theory]
+    [InlineData(true, "timed out")]
+    [InlineData(true, null)]
+    [InlineData(false, "timed out")]
+    [InlineData(false, null)]
+    public async Task Rollback_keeps_the_Feature_when_the_worktrees_could_not_be_listed(bool isTheRoot, string? error)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        WorkspaceFeatureContextId featureContextId;
+        if (isTheRoot)
+        {
+            featureContextId = await SeedRootAndSourceAsync(ctx);
+        }
+        else
+        {
+            featureContextId = await SeedFeatureAsync(
+                ctx, WorkspaceFeatureLifecycleState.NeedsRepair, (ctx.WorkspaceRepositoryId, FeatureRoot + @"\graymoon-api", WorkspaceFeatureRepositoryState.Ready));
+        }
+
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(true, new { success = true }, null));
+        var lists = 0;
+        var good = new object[]
+        {
+            new { worktreePath = FeatureRoot, branchName = FeatureName, isBare = false },
+            new { worktreePath = SourceWorktree, branchName = FeatureName, isBare = false },
+        };
+        // The root is asked about last.
+        ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, _ =>
+            ++lists == 1 && isTheRoot ? new WorkerCommandResponse(true, new { worktrees = good }, null)
+            : error is null ? new WorkerCommandResponse(true, new { success = true }, null)
+            : new WorkerCommandResponse(false, null, error));
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.False(result.Success);
+        Assert.Equal(FeatureRepositoryOperationOutcome.Failed, result.Repositories[^1].Outcome);
+        Assert.Contains("could not be checked", result.Error, StringComparison.Ordinal);
+        Assert.Contains(error ?? "The Worker did not answer", result.Error, StringComparison.Ordinal);
+        Assert.Equal(isTheRoot ? 1 : 0, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.RemoveGitWorktree));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.CleanupFeatureFolder);
+        Assert.Equal(isTheRoot ? 2 : 1, await CountFeatureRowsAsync(ctx, featureContextId));
+    }
+
+    /// <summary>The Worker looks at the folders once more directly before git deletes the root with them.</summary>
+    [Fact]
+    public async Task Rollback_of_the_root_names_the_repository_folders_that_have_to_be_gone()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRootAndSourceAsync(ctx);
+        RespondToRollback(ctx, args => WorktreePath(args) == SourceWorktree
+            ? new WorkerCommandResponse(true, new { success = true }, null)
+            : new WorkerCommandResponse(false, new { success = false, errorCode = "DisconnectedFolder", errorMessage = SourceRepoName + ": This folder is no longer connected. Check it and delete it yourself." }, "refused"));
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.False(result.Success);
+        Assert.Equal(SourceRepoName + ": This folder is no longer connected. Check it and delete it yourself. Then roll back again.", result.Error);
+        var removals = ctx.WorkerBridge.Calls.Where(c => c.Command == WorkerHubMethods.RemoveGitWorktree).Select(c => JsonSerializer.SerializeToElement(c.Args)).ToList();
+        Assert.Equal(JsonValueKind.Null, removals[0].GetProperty("repositoryFolderPaths").ValueKind);
+        Assert.Equal([SourceWorktree], removals[1].GetProperty("repositoryFolderPaths").EnumerateArray().Select(p => p.GetString()!));
+        Assert.Equal(2, await CountFeatureRowsAsync(ctx, featureContextId));
+    }
+
+    [Theory]
+    [InlineData("NestedRepository")]
+    [InlineData("OperationInProgress")]
+    [InlineData("UnpreservedCommits")]
+    [InlineData("ChangedSinceReview")]
+    [InlineData("DisconnectedFolder")]
+    [InlineData("WorktreeMoved")]
+    [InlineData("DriveNotConnected")]
+    [InlineData("WorktreeUnreadable")]
+    [InlineData("AKindThisAppDoesNotKnow", false)]
+    public async Task Rollback_says_that_Roll_back_comes_next(string kind, bool isKnown = true)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedRootAndSourceAsync(ctx);
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(false, new { success = false, errorCode = kind, failureKind = kind }, "Look at the folder."));
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.False(result.Success);
+        Assert.StartsWith(isKnown ? "Look at the folder. Then roll back again." : "Look at the folder. Workspace", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == "DeleteBranch");
+    }
+
+    [Fact]
+    public async Task Create_shows_the_place_a_worktree_was_moved_to_as_the_Worker_says_it()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedWorkspaceRepositoryAsync(ctx);
+        await RespondToCreate(ctx, "graymoon-api");
+        const string moved = "The worktree folder 'web' is now at 'web-old' and still uses the entry git has for the old place, so nothing was changed. Move it back, then try again.";
+        ctx.WorkerBridge.Respond(WorkerHubMethods.CreateGitWorktree, _ => new WorkerCommandResponse(false, new { success = false, errorCode = "WorktreeMoved", errorMessage = moved }, moved));
+
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        var result = await ops.CreateFeatureAsync(ctx.WorkspaceId, FeatureName, WorkspaceFeatureBaseKindApplication.CurrentWorkspace);
+
+        Assert.False(result.Success);
+        Assert.Equal(moved, Assert.Single((await ops.GetFeatureStatusAsync(result.ContextId!.Value))!.Repositories).LastError);
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.RemoveGitWorktree);
+    }
+
+    /// <summary>The Feature is gone after it, so this is the last time anyone hears about the branch.</summary>
+    [Theory]
+    [InlineData("kept", "Its local branch 'feat-two-phase' was kept. not fully merged")]
+    [InlineData("no answer", "Whether its local branch 'feat-two-phase' was deleted could not be checked. The Worker did not answer.")]
+    [InlineData("already gone", null)]
+    [InlineData("removed by a roll back whose answer was lost", "The worktree was already gone. Its local branch 'feat-two-phase' was not deleted. Delete it yourself if you no longer need it.")]
+    [InlineData("never made", null)]
+    public async Task Rollback_names_the_local_branch_it_did_not_delete(string what, string? said)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var path = FeatureRoot + @"\graymoon-api";
+        var featureContextId = await SeedFeatureAsync(
+            ctx, WorkspaceFeatureLifecycleState.NeedsRepair, (ctx.WorkspaceRepositoryId, path, WorkspaceFeatureRepositoryState.Ready));
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(true, new { success = true }, null));
+        ctx.WorkerBridge.Respond("DeleteBranch", _ => what switch
+        {
+            "kept" => new WorkerCommandResponse(false, new { success = false, failureKind = "NotFullyMerged", errorMessage = "not fully merged" }, "not fully merged"),
+            "already gone" => new WorkerCommandResponse(false, new { success = false, failureKind = "NotFound", errorMessage = "not found" }, "not found"),
+            _ => new WorkerCommandResponse(false, null, "Worker not connected"),
+        });
+        if (said is null || what.StartsWith("removed", StringComparison.Ordinal))
+        {
+            if (what != "already gone")
+                ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, new { worktrees = Array.Empty<object>() });
+        }
+
+        if (what.StartsWith("removed", StringComparison.Ordinal))
+        {
+            await using var seed = ctx.CreateScope();
+            var db = seed.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.RepositoryBranches.Add(new RepositoryBranch { WorkspaceRepositoryId = ctx.WorkspaceRepositoryId, BranchName = FeatureName });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.True(result.Success, result.Error);
+        var row = Assert.Single(result.Repositories);
+        Assert.Equal(said is null ? null : FeatureName, row.KeptBranch);
+        if (said is not null)
+            Assert.Equal(said, row.Message);
+    }
+
+    /// <summary>The branch is deleted by the path of the Workspace. Without that path nobody deletes it, and nobody asks again.</summary>
+    [Fact]
+    public async Task Rollback_names_the_local_branch_when_the_Workspace_paths_could_not_be_read()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync(configureServices: services => services.AddScoped<IWorkspaceContextPathResolver>(
+            sp => new NoWorkerArgs(ActivatorUtilities.CreateInstance<WorkspaceContextPathResolver>(sp))));
+        var featureContextId = await SeedFeatureAsync(
+            ctx, WorkspaceFeatureLifecycleState.NeedsRepair, (ctx.WorkspaceRepositoryId, FeatureRoot + @"\graymoon-api", WorkspaceFeatureRepositoryState.Ready));
+        RespondToRollback(ctx, _ => new WorkerCommandResponse(true, new { success = true }, null));
+
+        var result = await RollbackAsync(ctx, featureContextId);
+
+        Assert.True(result.Success, result.Error);
+        var row = Assert.Single(result.Repositories);
+        Assert.Equal(
+            (FeatureName, "Its local branch 'feat-two-phase' was not deleted, because the folder of the Workspace could not be determined. Delete it yourself if you no longer need it."),
+            (row.KeptBranch, row.Message));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == "DeleteBranch");
+    }
+
+    private sealed class NoWorkerArgs(IWorkspaceContextPathResolver inner) : IWorkspaceContextPathResolver
+    {
+        public Task<string> GetContextRootAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+            => inner.GetContextRootAsync(contextId, cancellationToken);
+
+        public Task<string> GetRepositoryPathAsync(WorkspaceFeatureContextId contextId, int workspaceRepositoryId, CancellationToken cancellationToken = default)
+            => inner.GetRepositoryPathAsync(contextId, workspaceRepositoryId, cancellationToken);
+
+        public Task<WorkerWorkspaceArgs> GetWorkerArgsAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("No root path.");
+    }
+
+    private static async Task<WorkspaceFeatureContextId> SeedRootAndSourceAsync(SyncStateTestContext ctx)
+    {
+        await SeedWorkspaceRepositoryAsync(ctx);
+        var sourceIds = await AddSourceRepositoriesAsync(ctx, SourceRepoName);
+        return await SeedFeatureAsync(
+            ctx,
+            WorkspaceFeatureLifecycleState.NeedsRepair,
+            (ctx.WorkspaceRepositoryId, FeatureRoot, WorkspaceFeatureRepositoryState.Ready),
+            (sourceIds[0], SourceWorktree, WorkspaceFeatureRepositoryState.Ready));
+    }
+
+    private static async Task<RollbackFeatureResult> RollbackAsync(SyncStateTestContext ctx, WorkspaceFeatureContextId featureContextId)
+    {
+        await using var scope = ctx.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RollbackFeatureAsync(featureContextId);
+    }
+
+    private static async Task<int> CountFeatureRowsAsync(SyncStateTestContext ctx, WorkspaceFeatureContextId featureContextId)
+    {
+        await using var scope = ctx.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatureRepositories
+            .CountAsync(r => r.WorkspaceFeatureContextId == featureContextId.Value);
     }
 
     [Fact]
@@ -330,7 +646,7 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
 
     private static void RespondToRollback(SyncStateTestContext ctx, Func<object, WorkerCommandResponse> removeHandler)
     {
-        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
+        RespondToInspect(ctx, removeHandler, new
         {
             exists = true,
             isDirty = false,
@@ -358,6 +674,15 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
     }
 
+    /// <summary>What there is until <paramref name="removeHandler"/> removed the worktree; afterwards the folder is gone.</summary>
+    private static void RespondToInspect(SyncStateTestContext ctx, Func<object?, WorkerCommandResponse> removeHandler, object before) =>
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(
+            true,
+            ctx.WorkerBridge.Calls.Any(c => c.Command == WorkerHubMethods.RemoveGitWorktree && WorktreePath(c.Args) == WorktreePath(args) && removeHandler(c.Args).Success)
+                ? new { exists = false, isRegistered = false }
+                : before,
+            null));
+
     private static string WorktreePath(object args) =>
         JsonSerializer.SerializeToElement(args).GetProperty("worktreePath").GetString() ?? "";
 
@@ -379,7 +704,7 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
 
     private static void RespondToRemove(SyncStateTestContext ctx, Func<object, WorkerCommandResponse> removeHandler)
     {
-        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
+        RespondToInspect(ctx, removeHandler, new
         {
             exists = true,
             isDirty = false,

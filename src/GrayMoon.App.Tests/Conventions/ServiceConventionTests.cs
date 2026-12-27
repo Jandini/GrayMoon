@@ -355,8 +355,6 @@ public sealed class BestEffortCatchConventionTests
             "A hub URL that does not parse leaves the App API base URL unset; the token provider logs that when it is needed.",
         ["GrayMoon.Worker/Commands/GetHostInfoCommand.cs: catch { return null; }"] =
             "Probes a tool's version; null is shown as \"not installed\" on the Worker page.",
-        ["GrayMoon.Worker/Commands/WriteRepositoryFileCommand.cs: catch { /* best-effort */ }"] =
-            "Deletes the temp file while the write's own exception is rethrown by the enclosing catch.",
         ["GrayMoon.Worker/Logging/OverlayStreamSerilogSink.cs: catch { }"] =
             "Runs inside a log sink; logging from it would recurse.",
         ["GrayMoon.Worker/Services/Ai/AiCliDiagnostics.cs: catch { return (category, \"unavailable\"); }"] =
@@ -367,12 +365,8 @@ public sealed class BestEffortCatchConventionTests
             "Diagnostics only (two places); null is the value written to the diagnostic log.",
         ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return Task.FromResult<CsProjFileInfo?>(null); }"] =
             "OPEN: a project file that cannot be read or parsed is dropped from the scan with no log line; the class has no logger.",
-        ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return false; }"] =
-            "OPEN: a project file that cannot be read is reported as \"not updated\" with no reason; the class has no logger.",
         ["GrayMoon.Worker/Services/CsProjFileParser.cs: catch { return null; }"] =
             "OPEN: a project file that cannot be read is reported as \"nothing to update\" with no reason; the class has no logger.",
-        ["GrayMoon.Worker/Services/FeatureFolderCleaner.cs: catch (Exception) { return false; }"] =
-            "A marker whose folder is not a valid path does not name this folder, so the folder is left alone.",
         ["GrayMoon.Worker/Services/FeatureFolderCleaner.cs: catch (Exception) { return true; }"] =
             "An unreadable .git file counts as a registered worktree, so the folder is not deleted.",
         ["GrayMoon.Worker/Services/GitService.cs: catch { /* best-effort */ }"] =

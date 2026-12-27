@@ -244,7 +244,8 @@
 @code {
     [Parameter] public int WorkspaceId { get; set; }
     [Parameter] public WorkspaceFeatureContextId? SelectedContextId { get; set; }
-    [Parameter] public EventCallback<WorkspaceFeatureContextId> SelectedContextIdChanged { get; set; }
+    /// <summary>A context was chosen. The bar stores it, has the page load it and then changes the address, for every way to choose one.</summary>
+    [Parameter] public EventCallback<WorkspaceFeatureContextInfo> OnChosen { get; set; }
     [Parameter] public EventCallback<string> OnRequestCreateFeature { get; set; }
     [Parameter] public EventCallback<WorkspaceFeatureContextId> OnRequestRemoveFeature { get; set; }
     [Parameter] public EventCallback OnRequestSettings { get; set; }
@@ -800,7 +801,17 @@
             return;
 
         // Persist selection for the target workspace so landing resolves the intended Feature.
-        await SelectedContextService.SetSelectedAsync(targetWorkspaceId, feature.ContextId);
+        try
+        {
+            await SelectedContextService.SetSelectedAsync(targetWorkspaceId, feature.ContextId);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Storing the choice of context {ContextId} failed for workspace {WorkspaceId}", feature.ContextId.Value, targetWorkspaceId);
+            ToastService.ShowError("Could not switch to the Feature.");
+            return;
+        }
+
         _open = false;
         Navigation.NavigateTo(BuildCrossWorkspaceHref(targetWorkspaceId, feature.ContextId.Value));
     }
@@ -1282,16 +1293,9 @@
         if (!CanSelect(option))
             return;
 
-        await SelectedContextService.SetSelectedAsync(WorkspaceId, option.ContextId);
-        await SelectedContextIdChanged.InvokeAsync(option.ContextId);
+        // The menu stays open while the page loads, so another choice can come before this one is through.
+        await OnChosen.InvokeAsync(option);
         _open = false;
-
-        var uri = new Uri(Navigation.Uri);
-        var path = uri.GetLeftPart(UriPartial.Path);
-        if (option.IsSpecialWorkspace)
-            Navigation.NavigateTo(path, replace: true);
-        else
-            Navigation.NavigateTo($"{path}?context={option.ContextId.Value}", replace: true);
     }
 
     private void GoToWorkspaces()

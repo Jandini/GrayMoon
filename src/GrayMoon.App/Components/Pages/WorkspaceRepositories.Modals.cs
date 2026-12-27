@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Models;
 
 namespace GrayMoon.App.Components.Pages;
@@ -38,6 +39,18 @@ public sealed partial class WorkspaceRepositories
             PendingAction = onConfirm,
         };
         StateHasChanged();
+    }
+
+    /// <summary>
+    /// A question out of a running job. The page can show another context by then, so it names the one it is about, which is
+    /// also the one <paramref name="onConfirm"/> goes on in.
+    /// </summary>
+    private async Task ShowConfirmForAsync(WorkspaceFeatureContextId contextId, string message, Func<Task> onConfirm, string confirmButtonText)
+    {
+        var info = await ScopedExecutor.ExecuteAsync<IWorkspaceFeatureContextResolver, WorkspaceFeatureContextInfo>(
+            svc => svc.GetRequiredAsync(contextId, WorkspaceId));
+        var about = info.IsSpecialWorkspace ? "Workspace" : $"Feature {info.FeatureName}";
+        SafeInvoke(() => ShowConfirm($"{about}: {message}", onConfirm, confirmButtonText));
     }
 
     private void ShowDefaultBranchWarning(string message, IReadOnlyList<DefaultBranchWarningItem> repoItems, Func<Task> onProceed)
@@ -98,13 +111,6 @@ public sealed partial class WorkspaceRepositories
         CloseReturnToDefaultOptionsModal();
         if (action != null)
             await action(deleteRemote, allowForce);
-    }
-
-    private void ShowOperationError(string title, string message)
-    {
-        var text = string.IsNullOrWhiteSpace(title) ? message : $"{title}: {message}";
-        SetPageError(text);
-        _ = InvokeAsync(StateHasChanged);
     }
 
     private void CloseOperationErrorModal()

@@ -10,6 +10,7 @@ public sealed class CsProjFileService(
     ICsProjFileParser parser,
     IGitIgnoreService ignore,
     IWorkspaceManifestFile manifestFile,
+    IRepositoryAccess access,
     ILogger<CsProjFileService> logger) : ICsProjFileService
 {
     /// <summary>
@@ -199,11 +200,20 @@ public sealed class CsProjFileService(
     public Task<CsProjFileInfo?> ParseAsync(string csprojPath, CancellationToken cancellationToken = default) =>
         parser.ParseAsync(csprojPath, cancellationToken);
 
-    public async Task<int> UpdatePackageVersionsAsync(string repoPath, IReadOnlyList<(string ProjectPath, IReadOnlyDictionary<string, string> PackageUpdates)> projectUpdates, CancellationToken cancellationToken = default)
+    public Task<int> UpdatePackageVersionsAsync(string repoPath, IReadOnlyList<(string ProjectPath, IReadOnlyDictionary<string, string> PackageUpdates)> projectUpdates, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || projectUpdates == null || projectUpdates.Count == 0)
-            return 0;
+            return Task.FromResult(0);
 
+        // One lease for all project files and Directory.Packages.props: a removal of this repository waits for the
+        // whole update, or refuses it.
+        return RepositoryAccessGuard.RunAsync(
+            access, repoPath, RepositoryAccessKind.Mutating, cancellationToken,
+            ct => UpdatePackageVersionsCoreAsync(repoPath, projectUpdates, ct));
+    }
+
+    private async Task<int> UpdatePackageVersionsCoreAsync(string repoPath, IReadOnlyList<(string ProjectPath, IReadOnlyDictionary<string, string> PackageUpdates)> projectUpdates, CancellationToken cancellationToken)
+    {
         // Entries that resolve to the same file are grouped and applied in order (each edit rewrites the file in
         // place); distinct files are updated in parallel, at most DefaultMaxParallel at a time.
         var groups = new Dictionary<string, List<IReadOnlyDictionary<string, string>>>(StringComparer.OrdinalIgnoreCase);
@@ -256,7 +266,7 @@ public sealed class CsProjFileService(
         foreach (var (props, packageUpdates) in propsUpdates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (await CentralPackageVersions.UpdateAsync(props, packageUpdates, cancellationToken))
+            if (await CentralPackageVersions.UpdateAsync(props, packageUpdates, logger, cancellationToken))
                 updatedCount++;
         }
 

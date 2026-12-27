@@ -13,7 +13,11 @@ public sealed class GetGitFileDiffRequest : WorkspaceCommandRequest, IRepository
     [JsonPropertyName("path")]
     public string? Path { get; set; }
 
-    /// <summary><see cref="GrayMoon.Common.Git.GitDiffComparison"/> as an int (0 = Staged, 1 = Unstaged).</summary>
+    /// <summary>The source of a rename or a copy, for a comparison with the working tree.</summary>
+    [JsonPropertyName("originalPath")]
+    public string? OriginalPath { get; set; }
+
+    /// <summary><see cref="GrayMoon.Common.Git.GitDiffComparison"/> as an int (0 = Staged, 1 = Unstaged, 3 = WorkingTree).</summary>
     [JsonPropertyName("comparison")]
     public int Comparison { get; set; }
 }

@@ -18,14 +18,14 @@ public sealed class GitRefArgumentTests : IDisposable
     private readonly string _root = TestDirectory.Create("ref-args");
     private readonly GitCliRepositoryReader _reader;
     private readonly GitWorktreeService _worktrees;
-    private readonly RepositoryAccess _access = new(NullLogger<RepositoryAccess>.Instance);
+    private readonly RepositoryAccess _access;
 
     public GitRefArgumentTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, _access);
+        var services = new WorktreeTestServices();
+        _access = services.Access;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
     }
 
     public void Dispose() => TestDirectory.Delete(_root);

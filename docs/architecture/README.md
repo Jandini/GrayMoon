@@ -1,6 +1,6 @@
 # GrayMoon Current Architecture
 
-**State documented:** GrayMoon with worktree-backed Features, Workspace profiles (Basic and .NET Dependency), the Workspace repository (`graymoon.json`) and a local-only workspace name, CodeGraph on New Feature, central package versions, AI-generated commit/PR text, the Documents page (markdown catalog and reader), Worker auto-update, and the Git Changes projection/tree pipeline  
+**State documented:** GrayMoon with worktree-backed Features, Workspace profiles (Basic and .NET Dependency), the Workspace repository (`graymoon.json`) and a local-only workspace name, CodeGraph on New Feature, central package versions, AI-generated commit/PR text, the Documents page (markdown catalog and reader), Worker auto-update, the Git Changes projection/tree pipeline, and Branch Activity  
 **Code baseline reviewed through:** `94f308c0bbd335e2590e0f2854cf91f1c8f4b953`  
 **Runtime:** .NET 10, ASP.NET Core / Blazor Server, EF Core 10, SQLite, GrayMoon.Worker .NET 10
 
@@ -42,6 +42,9 @@ Read these documents in order:
 
 8. [08 - Dependency Explorer](08-dependency-explorer.md)  
    The Dependencies page: repository and project graphs, selection, focus and paths, how labels fit their nodes, and what the page leaves to the IDE.
+
+9. [09 - Branch Activity](09-branch-activity.md)  
+   The map of branch commits and uncommitted files on the Git Changes page, its playback, camera, search and file walk, the review of a commit, and what the browser keeps.
 
 The companion Desktop shell is documented in `GrayMoon.Desktop/docs/architecture/` in the sibling repository.
 
@@ -160,6 +163,7 @@ GrayMoon's differentiating workflows are:
 - package availability waiting before downstream pushes;
 - configured version-file validation and update;
 - multi-repository Git Changes;
+- Branch Activity: the history of the checked-out branches of a Workspace or Feature, read in the background and kept in the database;
 - AI-generated commit messages and pull request text through locally installed CLIs (Claude, Codex, Grok Build) run by the Worker;
 - PR creation and merge across repositories;
 - live GitHub Actions visibility;

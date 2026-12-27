@@ -25,6 +25,9 @@ public sealed partial class WorkspaceActions
         public required WorkspaceRepositoryLink Link { get; set; }
         public required GitHubRepositoryEntry Repo { get; init; }
 
+        /// <summary>The context the row was loaded for, as <see cref="IWorkspaceCiProvider"/> takes it: null for the special Workspace. What is read for the row is stored for it.</summary>
+        public GrayMoon.Application.Features.WorkspaceFeatureContextId? FeatureContextId { get; init; }
+
         /// <summary>
         /// Branch whose runs the row fetches, shows and starts: the parent branch while the checked-out branch has no
         /// upstream and no commits (see <see cref="GrayMoon.App.Services.Policy.UnpublishedBranchRules.CiBranch"/>), else the checked-out branch.
@@ -70,12 +73,20 @@ public sealed partial class WorkspaceActions
 
     /// <summary>Cancelled by the overlay's Abort to end the wait for GitHub; null outside that wait.</summary>
     private CancellationTokenSource? _bulkWaitCts;
+
+    /// <summary>For workflows that were confirmed. Only leaving the page ends them: another context or a refresh does not.</summary>
+    private readonly CancellationTokenSource _bulkCts = new();
+
+    /// <summary>The Feature that is shown; null for the Workspace.</summary>
+    private string? _selectedFeatureName;
     private CancellationTokenSource _cts = new();
     private HubConnection? _hubConnection;
     private CancellationTokenSource? _syncDebounceCts;
     private CancellationTokenSource? _repositorySyncDebounceCts;
     private readonly HashSet<int> _pendingRepositorySyncIds = [];
-    private bool _autoPollRunning;
+
+    /// <summary>What the auto-poll loop runs for: null without one. A context that is left has another <see cref="_cts"/>, and its loop ends by itself.</summary>
+    private CancellationTokenSource? _autoPollOf;
     private CancellationTokenSource? _autoPollWakeCts;
     private volatile bool _disposed;
     private const int SyncDebounceMs = 500;

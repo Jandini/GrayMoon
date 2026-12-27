@@ -20,8 +20,10 @@ internal static class GitDirectoryLocator
     /// <summary>
     /// The git directory of the working tree at <paramref name="repoPath"/> as a full path: the worktree's own
     /// directory for a linked worktree, never the common one. Null when the folder is missing or git cannot say.
+    /// <paramref name="runFrom"/> is the folder git is started in when it has to be asked; a removal that holds
+    /// <paramref name="repoPath"/> exclusively passes another one, because no process may start in it.
     /// </summary>
-    internal static async Task<string?> ResolveGitDirAsync(GitProcessRunner runner, string repoPath, CancellationToken ct)
+    internal static async Task<string?> ResolveGitDirAsync(GitProcessRunner runner, string repoPath, CancellationToken ct, string? runFrom = null)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
             return null;
@@ -31,14 +33,16 @@ internal static class GitDirectoryLocator
         var fullGitDir = TryReadGitDirFromWorkTree(repoPath);
         if (fullGitDir is null)
         {
+            string[] arguments = runFrom is null ? ["rev-parse", "--git-dir"] : ["-C", repoPath, "rev-parse", "--git-dir"];
             var (exitCode, stdout, _) = await runner.RunAsync(
                 "git",
-                "rev-parse --git-dir",
-                repoPath,
+                arguments,
+                runFrom ?? repoPath,
+                null,
                 ct,
+                GitLockIntent.Read,
                 streamStderrAsStdout: true,
-                mirrorFailureOutputAsStderr: false,
-                intent: GitLockIntent.Read);
+                mirrorFailureOutputAsStderr: false);
 
             if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
                 return null;

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Operations;
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 using ModelContextProtocol.Protocol;
 
@@ -179,7 +180,8 @@ public sealed class McpOperations
 
                 var authorization = access.ReliesOn(start.Needed);
                 var request = new OperationRequest(start.Descriptor, start.Scope, Actor(start.Caller),
-                    IdempotencyKey: start.IdempotencyKey, ArgumentsFingerprint: start.ArgumentsFingerprint);
+                    IdempotencyKey: start.IdempotencyKey, ArgumentsFingerprint: start.ArgumentsFingerprint,
+                    WorkingContextId: start.ContextId is { } changed ? new WorkspaceFeatureContextId(changed) : null);
                 var mayWork = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (authorization is null)
                     mayWork.SetResult(true);
@@ -325,6 +327,11 @@ public sealed class McpOperations
                         startedBy = McpReceipt.ActorName(holder.Actor.Origin),
                         startedAt = holder.StartedAt,
                     });
+            case AdmissionRefusal.ContextRemoving:
+                return McpResult.Refused("ContextRemoving", McpNextAction.ListContexts,
+                    AdmissionRefusals.ContextRemovingText + " Nothing was started. Do not repeat the call. "
+                    + "The removal may still wait for running work: until it begins, gm_workspace_status with view contexts still shows it as before. "
+                    + "If the removal fails, the Feature stays and can be used again.");
             default:
                 return McpResult.Refused(admission.Refusal?.ToString() ?? "Refused", McpNextAction.AskUser, "GrayMoon did not start the operation.");
         }

@@ -1,5 +1,6 @@
 @page "/ai-operations"
 @page "/workspaces/{WorkspaceId:int}/ai-operations"
+@attribute [KeepsInstanceOnQueryChange]
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Components.AiOperations
 @using static GrayMoon.App.Components.AiOperations.AgentRequestText
@@ -520,7 +521,10 @@
     {
         Controls.Changed += OnControlsChanged;
         Controls.ProgressChanged += OnProgressChanged;
-        if (await ContextNavigation.TryResolveForPageAsync(WorkspaceId, ContextQuery) is { } info)
+        var asked = _contextBinding.Ask();
+        _contextBinding.OpenedWith(ContextQuery);
+        var info = await ContextNavigation.TryResolveForPageAsync(WorkspaceId, ContextQuery);
+        if (info is not null && _contextBinding.IsNewest(asked))
             SelectContext(info);
         await ReloadAsync();
     }
@@ -532,13 +536,20 @@
         if (WorkspaceId <= 0 || !_contextBinding.QueryChanged(ContextQuery))
             return;
 
-        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery);
-        if (_contextBinding.QueryChanged(ContextQuery))
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery,
+            () => !_disposed && _contextBinding.IsNewest(asked) && _contextBinding.QueryChanged(ContextQuery));
+        if (_contextBinding.IsNewest(asked) && info is not null && _contextBinding.QueryChanged(ContextQuery))
             SelectContext(info);
     }
 
     private async Task OnSelectedContextChangedAsync(WorkspaceFeatureContextId contextId)
-        => SelectContext(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId));
+    {
+        var asked = _contextBinding.Ask();
+        var info = await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId);
+        if (_contextBinding.IsNewest(asked))
+            SelectContext(info);
+    }
 
     private void SelectContext(WorkspaceFeatureContextInfo info)
     {

@@ -198,15 +198,17 @@ public sealed class WorkspaceRepository(
         }
     }
 
+    /// <summary>On a context of its own: the page goes on reading with the one of its circuit while this waits for its turn to write.</summary>
     public async Task UpdateExcludeAiWorkflowsAsync(int workspaceId, bool excludeAiWorkflows)
     {
-        var workspace = await _dbContext.Workspaces
+        await using var db = await _dbContextFactory.CreateDbContextAsync();
+        var workspace = await db.Workspaces
             .FirstOrDefaultAsync(w => w.WorkspaceId == workspaceId);
 
         if (workspace != null)
         {
             workspace.ExcludeAiWorkflows = excludeAiWorkflows;
-            await _dbContext.SaveChangesAsync();
+            await db.SaveChangesAsync();
             _logger.LogInformation("Persistence: saved Workspace. Action=UpdateExcludeAiWorkflows, WorkspaceId={WorkspaceId}, ExcludeAiWorkflows={ExcludeAiWorkflows}", workspaceId, excludeAiWorkflows);
         }
     }

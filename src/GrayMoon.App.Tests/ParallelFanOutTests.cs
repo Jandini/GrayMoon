@@ -69,6 +69,7 @@ public sealed class ParallelFanOutTests
 
         var probe = new FanOutProbe { HoldUntilActive = Limit };
         ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, new { success = true });
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { exists = false, isRegistered = false });
         ctx.WorkerBridge.RespondAsync("DeleteBranch", async (args, ct) =>
         {
             var name = JsonSerializer.SerializeToElement(args).GetProperty("repositoryName").GetString();
@@ -276,15 +277,14 @@ public sealed class ParallelFanOutTests
 
     private static void RespondToRollback(SyncStateTestContext ctx, string[] sourceNames, FanOutProbe probe, string? failingPath)
     {
-        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new
-        {
-            exists = true,
-            isDirty = false,
-            hasUpstream = true,
-            aheadOfUpstream = 0,
-            aheadOfDefault = 0,
-            branch = FeatureName,
-        });
+        string PathOf(object args) => JsonSerializer.SerializeToElement(args).GetProperty("worktreePath").GetString() ?? "";
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, args => new WorkerCommandResponse(
+            true,
+            PathOf(args) != failingPath
+                && ctx.WorkerBridge.Calls.Any(c => c.Command == WorkerHubMethods.RemoveGitWorktree && PathOf(c.Args) == PathOf(args))
+                ? new { exists = false, isRegistered = false }
+                : new { exists = true, isDirty = false, hasUpstream = true, aheadOfUpstream = 0, aheadOfDefault = 0, branch = FeatureName },
+            null));
         ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, args =>
         {
             var main = JsonSerializer.SerializeToElement(args).GetProperty("mainRepositoryPath").GetString() ?? "";

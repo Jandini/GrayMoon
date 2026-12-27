@@ -29,7 +29,9 @@ public class WorkspaceGitChangesWriteQueue(
         });
 
     /// <summary>Enqueues a notification for background processing. Always returns before any DB work begins.</summary>
-    public virtual bool Enqueue(GitChangesSnapshotNotification notification) => TryAdd(notification, completed: null);
+    /// <param name="heardAt">From <see cref="WorkspaceGitChangesListening"/>; nothing is known without it.</param>
+    public virtual bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default) =>
+        TryAdd(notification, heardAt, completed: null);
 
     /// <summary>
     /// Enqueues a notification and waits until it, or a newer one of the same checkout that replaced it, is stored.
@@ -37,17 +39,18 @@ public class WorkspaceGitChangesWriteQueue(
     /// </summary>
     public virtual async Task EnqueueAndWaitAsync(
         GitChangesSnapshotNotification notification,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ListeningPoint heardAt = default)
     {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!TryAdd(notification, completed))
+        if (!TryAdd(notification, heardAt, completed))
             throw new InvalidOperationException("Git Changes write queue is stopped.");
 
         await using var registration = cancellationToken.Register(() => completed.TrySetCanceled(cancellationToken));
         await completed.Task;
     }
 
-    private bool TryAdd(GitChangesSnapshotNotification notification, TaskCompletionSource? completed)
+    private bool TryAdd(GitChangesSnapshotNotification notification, ListeningPoint heardAt, TaskCompletionSource? completed)
     {
         var key = new CheckoutKey(notification.WorkspaceId, notification.RepositoryId, notification.RepositoryPath);
         lock (_gate)
@@ -66,6 +69,8 @@ public class WorkspaceGitChangesWriteQueue(
                 waiting.Notification = notification;
             }
 
+            // The newest one is stored, and it has what the others prove too.
+            waiting.HeardAt = waiting.HeardAt.And(heardAt);
             if (completed is not null)
                 waiting.Callers.Add(completed);
             return true;
@@ -98,7 +103,7 @@ public class WorkspaceGitChangesWriteQueue(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var handler = scope.ServiceProvider.GetRequiredService<GitChangesSnapshotPushHandler>();
-                await handler.HandleAsync(item.Notification, stoppingToken);
+                await handler.HandleAsync(item.Notification, stoppingToken, item.HeardAt);
                 item.Callers.ForEach(caller => caller.TrySetResult());
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -156,6 +161,7 @@ public class WorkspaceGitChangesWriteQueue(
     private sealed class WaitingSnapshot(GitChangesSnapshotNotification notification)
     {
         public GitChangesSnapshotNotification Notification { get; set; } = notification;
+        public ListeningPoint HeardAt { get; set; }
         public List<TaskCompletionSource> Callers { get; } = [];
         public long EnqueuedAt { get; } = Stopwatch.GetTimestamp();
     }

@@ -27,15 +27,20 @@ public interface IBackgroundJobService
     /// Otherwise creates a new handle, stores it, and launches the work.
     /// Workspace mutation keys share one process-wide run per workspace.
     /// </summary>
+    /// <param name="workingContextId">
+    /// The context the work is for, captured when it is queued. The start is refused while that Feature is being removed
+    /// (<see cref="AdmissionRefusal.ContextRemoving"/>), also when the job locks the whole Workspace.
+    /// </param>
     BackgroundJobHandle StartJob(string jobKey, string displayMessage,
-        Func<BackgroundJobHandle, CancellationToken, Task> work);
+        Func<BackgroundJobHandle, CancellationToken, Task> work, WorkspaceFeatureContextId? workingContextId = null);
 
     /// <summary>
     /// Starts a Workspace operation for one intent, as a human, with the lock <paramref name="scope"/> names. Refused
-    /// like <see cref="StartJob"/> when the key or the lock is busy.
+    /// like <see cref="StartJob"/> when the key or the lock is busy, or the Feature it is for is being removed.
     /// </summary>
+    /// <param name="workingContextId">As in <see cref="StartJob"/>; a context <paramref name="scope"/> already names it.</param>
     BackgroundJobHandle StartWorkspaceJob(string jobKey, string displayMessage, OperationDescriptor descriptor,
-        OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work);
+        OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work, WorkspaceFeatureContextId? workingContextId = null);
 
     /// <summary>
     /// Shows <paramref name="work"/> in this tab's overlay under <paramref name="jobKey"/> without taking any Workspace
@@ -134,7 +139,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     public bool HasRunningJobs => _jobs.Values.Any(job => job.State == BackgroundJobState.Running);
 
     public BackgroundJobHandle StartJob(string jobKey, string displayMessage,
-        Func<BackgroundJobHandle, CancellationToken, Task> work)
+        Func<BackgroundJobHandle, CancellationToken, Task> work, WorkspaceFeatureContextId? workingContextId = null)
     {
         if (_jobs.TryGetValue(jobKey, out var existing) && existing.State == BackgroundJobState.Running)
         {
@@ -146,7 +151,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         }
 
         if (WorkspaceJobKeys.IsMutationKey(jobKey, out var workspaceId))
-            return StartWorkspaceJob(workspaceId, jobKey, displayMessage, work);
+            return StartWorkspaceJob(workspaceId, jobKey, displayMessage, work, workingContextId);
 
         var handle = new BackgroundJobHandle(jobKey, displayMessage);
         handle.Changed += RaiseChanged;
@@ -231,7 +236,8 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         int workspaceId,
         string jobKey,
         string displayMessage,
-        Func<BackgroundJobHandle, CancellationToken, Task> work)
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        WorkspaceFeatureContextId? workingContextId)
     {
         // Context-scoped overlay keys (/workspaces/{id}/ctx/{contextId}/...) use hierarchical context locks
         // so Feature A and Feature B mutations can run concurrently.
@@ -239,7 +245,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             ? OperationScope.Context(workspaceId, new WorkspaceFeatureContextId(contextIdValue))
             : OperationScope.Structural(workspaceId);
         var descriptor = OperationDescriptors.PageJob(displayMessage) with { Structural = scope.IsStructural };
-        return StartWorkspaceJob(jobKey, displayMessage, descriptor, scope, work);
+        return StartWorkspaceJob(jobKey, displayMessage, descriptor, scope, work, workingContextId);
     }
 
     /// <summary>
@@ -251,7 +257,8 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         string displayMessage,
         OperationDescriptor descriptor,
         OperationScope scope,
-        Func<BackgroundJobHandle, CancellationToken, Task> work)
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        WorkspaceFeatureContextId? workingContextId = null)
     {
         if (_jobs.TryGetValue(jobKey, out var existing) && existing.State == BackgroundJobState.Running)
         {
@@ -263,7 +270,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         }
 
         var started = _coordinator.TryAdmit(
-            new OperationRequest(descriptor, scope, OperationActor.Human, jobKey, displayMessage),
+            new OperationRequest(descriptor, scope, OperationActor.Human, jobKey, displayMessage, WorkingContextId: workingContextId),
             async (operation, ct) =>
             {
                 var bound = Attach(jobKey, operation);
@@ -271,9 +278,24 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
                 return null;
             },
             out var operation,
-            out _);
+            out var result);
 
+        if (result.Refusal == AdmissionRefusal.ContextRemoving)
+            return RefuseRemoving(jobKey, displayMessage);
         return AttachStartResult(jobKey, operation!, started);
+    }
+
+    /// <summary>
+    /// The Feature the work is for is being removed: nothing runs that could be shown, so the handle is of an ended job, is
+    /// not kept, and this tab is told why.
+    /// </summary>
+    private BackgroundJobHandle RefuseRemoving(string jobKey, string displayMessage)
+    {
+        _logger.LogInformation("Background job {JobKey} was not started: its Feature is being removed.", jobKey);
+        _toast.ShowWarning(AdmissionRefusals.ContextRemovingText);
+        var handle = new BackgroundJobHandle(jobKey, displayMessage);
+        handle.MarkAborted();
+        return handle.AsNotStarted();
     }
 
     /// <summary>
@@ -341,14 +363,12 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
     /// </summary>
     internal static string AiConflictText(WorkspaceOperation operation)
     {
-        var label = Sentence(operation.Descriptor.DisplayText);
-        var progress = Sentence(operation.DisplayMessage);
+        var label = OperationLabel.Plain(operation.Descriptor.DisplayText);
+        var progress = OperationLabel.Plain(operation.DisplayMessage);
         var now = progress.Length == 0 || string.Equals(progress, label, StringComparison.Ordinal)
             ? ""
             : $" Now {progress}.";
         return $"{operation.Actor.Label} is running {label}.{now} Wait for it to finish and try again, or abort it.";
-
-        static string Sentence(string text) => text.Trim().TrimEnd('.', '\u2026', ' ');
     }
 
     private bool TryGetMatchingOperation(string jobKey, out WorkspaceOperation? operation)
@@ -380,8 +400,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
 
     private void RaiseChanged()
     {
-        var handler = Changed;
-        handler?.Invoke();
+        Listeners.Tell(Changed, listener => listener(), _logger);
     }
 
     public void Dispose()

@@ -1,5 +1,7 @@
 ﻿@inject IWorkspaceBranchOperations BranchOperations
 @inject ILogger<PrepareWorkspaceModal> Logger
+@implements IDisposable
+@using GrayMoon.Application.Features
 
 @if (IsVisible)
 {
@@ -144,6 +146,8 @@
     [Parameter] public bool IsVisible { get; set; }
     [Parameter] public string? WorkspaceName { get; set; }
     [Parameter] public int WorkspaceId { get; set; }
+    /// <summary>The context the dialog is about; the answer names it. Another one ends what the dialog waited for.</summary>
+    [Parameter] public WorkspaceFeatureContextId? ContextId { get; set; }
     [Parameter] public IReadOnlyList<string> CommonBranchNames { get; set; } = Array.Empty<string>();
     [Parameter] public string DefaultDisplayText { get; set; } = "multiple";
     [Parameter] public bool HasTaggedRepos { get; set; }
@@ -152,6 +156,9 @@
     [Parameter] public EventCallback<PrepareWorkspaceRequest> OnCreate { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
+    /// <summary>Counts what the dialog was opened for and its closings. What waited for something answers only for the opening it began in.</summary>
+    private int _opening;
+    private (bool IsVisible, WorkspaceFeatureContextId? ContextId) _shown;
     private string newBranchName = "";
     private string selectedBaseBranch = "__default__";
     private bool skipReposOnTags = true;
@@ -207,6 +214,13 @@
 
     protected override void OnParametersSet()
     {
+        if (_shown != (IsVisible, ContextId))
+        {
+            _shown = (IsVisible, ContextId);
+            _opening++;
+            isCreating = false;
+        }
+
         if (IsVisible && !_wasVisible)
         {
             newBranchName = "";
@@ -251,9 +265,17 @@
         errorMessage = null;
         StateHasChanged();
 
+        var opening = _opening;
         try
         {
             var count = await GetRepositoryCountWhereBranchExistsAsync(name);
+            if (opening != _opening)
+                return;
+            if (count is null)
+            {
+                errorMessage = "Whether the branch already exists could not be checked. Try again.";
+                return;
+            }
             if (count > 0)
             {
                 branchExistsConfirmMessage = count == 1
@@ -267,12 +289,11 @@
                 return;
             }
 
-            await OnCreate.InvokeAsync(new PrepareWorkspaceRequest(name, baseBranch, skipReposOnTags, updateDependencies, pushChanges, restorePackages));
+            await OnCreate.InvokeAsync(new PrepareWorkspaceRequest(name, baseBranch, skipReposOnTags, updateDependencies, pushChanges, restorePackages, ContextId));
         }
         finally
         {
-            isCreating = false;
-            StateHasChanged();
+            EndCreate(opening);
         }
     }
 
@@ -284,29 +305,48 @@
         isCreating = true;
         StateHasChanged();
 
+        var opening = _opening;
         try
         {
-            await OnCreate.InvokeAsync(new PrepareWorkspaceRequest(_pendingCreateName, _pendingCreateBaseBranch, skipReposOnTags, updateDependencies, pushChanges, restorePackages));
-            DismissBranchExistsConfirmation();
+            await OnCreate.InvokeAsync(new PrepareWorkspaceRequest(_pendingCreateName, _pendingCreateBaseBranch, skipReposOnTags, updateDependencies, pushChanges, restorePackages, ContextId));
+            if (opening == _opening)
+                DismissBranchExistsConfirmation();
         }
         finally
         {
-            isCreating = false;
-            StateHasChanged();
+            EndCreate(opening);
         }
     }
 
-    private async Task<int> GetRepositoryCountWhereBranchExistsAsync(string branchName)
+    private void EndCreate(int opening)
+    {
+        if (opening != _opening)
+            return;
+        isCreating = false;
+        StateHasChanged();
+    }
+
+    public void Dispose() => _opening++;
+
+    /// <summary>
+    /// Null when it could not be read. The branches of a repository are the same in the Workspace and in every Feature, whose
+    /// folders are worktrees of it, so the count needs no context.
+    /// </summary>
+    private async Task<int?> GetRepositoryCountWhereBranchExistsAsync(string branchName)
     {
         try
         {
             var outcome = await BranchOperations.CountReposWithLocalBranchAsync(WorkspaceId, branchName);
-            return outcome.IsSuccessStatus && outcome.Body is BranchExistsCount data ? data.Count : 0;
+            if (outcome.IsSuccessStatus && outcome.Body is BranchExistsCount data)
+                return data.Count;
+            Logger.LogError("Counting the repositories with branch {BranchName} failed: {StatusCode} {Error}", branchName, outcome.StatusCode, outcome.ErrorText);
         }
-        catch
+        catch (Exception ex)
         {
-            return 0;
+            Logger.LogError(ex, "Counting the repositories with branch {BranchName} failed", branchName);
         }
+
+        return null;
     }
 
     private async Task HandleKeyDown(KeyboardEventArgs e)

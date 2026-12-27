@@ -128,6 +128,73 @@
     color: var(--text-primary);
 }
 
+/* The Activity toggle and Refresh: segments at the end of the search box, inside its frame. */
+.git-changes-header__segment {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 0 0.75rem;
+    border: 0;
+    border-left: 1px solid var(--border-color);
+    border-radius: 0;
+    color: var(--text-secondary);
+}
+
+.git-changes-header__segment:last-child {
+    border-radius: 0 0.375rem 0.375rem 0;
+}
+
+.git-changes-header__segment:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.git-changes-header__segment[aria-pressed="true"] {
+    background-color: var(--accent-blue-light);
+    color: var(--text-primary);
+}
+
+/* Over the frame of .btn:focus and .btn:active:focus (app.css), which stays after a click. */
+.git-changes-header__segment:focus,
+.git-changes-header__segment:active:focus {
+    box-shadow: none;
+}
+
+/* Where the keyboard is: a line below, as the box itself has no frame inside. */
+.git-changes-header__segment:focus-visible,
+.git-changes-header__segment:active:focus-visible {
+    box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
+    color: var(--text-primary);
+}
+
+/* In Activity: how many files wait in Working Changes. */
+.git-changes-header__count {
+    margin-left: 0.375rem;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+}
+
+/* In Working Changes: Activity has commits nobody has seen. */
+.git-changes-header__dot {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.45rem;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 50%;
+    background-color: var(--info);
+}
+
+.git-changes-header__matches {
+    align-self: center;
+    flex: 0 0 auto;
+    padding: 0 0.75rem;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
 /* Match other workspace grids: body height matches shared max-height so the
    splitter frame ends above the viewport bottom like the repositories card. */
 .git-changes-page.page-container.grid-page {
@@ -140,7 +207,7 @@
 }
 
 /* Match workspace-repos-header-actions margins (the actions row - context selector + filter/nav -
-   is always present now; only the change-nav/refresh buttons within it are gated on HasChanges). */
+   is always present now; only the change-nav buttons within it are gated on HasChanges). */
 .git-changes-page .git-changes-header {
     margin-bottom: 0.75rem;
 }
@@ -165,14 +232,16 @@
 
 .git-changes-page .grid-page-body > .gm-callout,
 .git-changes-page .grid-page-body > .git-changes-empty,
+.git-changes-page .grid-page-body > .git-changes-activity,
 .git-changes-page .grid-page-body > .graymoon-splitter {
     flex: 1 1 0;
     min-height: 0;
 }
 
-
-.git-changes-tree > .gm-callout {
-    margin: 0.35rem 0.5rem 0.5rem;
+/* Around Branch Activity, which fills it. */
+.git-changes-activity {
+    display: flex;
+    flex-direction: column;
 }
 
 .git-changes-empty {
@@ -210,12 +279,12 @@
     color: var(--text-muted);
 }
 
-.git-changes-empty__refresh {
+.git-changes-empty__button {
     color: var(--text-muted);
     border-color: var(--border-color);
 }
 
-.git-changes-empty__refresh:hover {
+.git-changes-empty__button:hover {
     color: var(--text-primary);
 }
 
@@ -526,6 +595,17 @@
     overflow: hidden;
 }
 
+/* Seen only when Monaco takes a while: it normally starts in less than this delay. */
+.git-diff-viewer-loading {
+    padding: 0.5rem 0.75rem;
+    animation: git-diff-viewer-loading-appear 0s 0.3s both;
+}
+
+@keyframes git-diff-viewer-loading-appear {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
 .git-diff-viewer {
     flex: 1 1 auto;
     min-height: 0;
@@ -547,32 +627,73 @@
     flex: 1 1 0;
     overflow-y: auto;
     min-height: 0;
-    padding: 0.25rem 0;
-    font-size: 0.85rem;
-    scrollbar-width: thin;
-    scrollbar-color: #5a5a5a var(--bg-card, #252526);
+    font-size: 0.8125rem;
     /* Tree rows are click/select targets - disable browser text selection so Shift/Ctrl
        multi-select does not highlight labels between clicks. */
     user-select: none;
     -webkit-user-select: none;
 }
 
-.git-changes-tree::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+/* The number of files above the tree of read-only Changes, in the line that the panel of the map has too (.branch-activity-panel__switches).
+   One line high: a number that has no room goes to the next line, out of sight, and is never cut into another number. */
+.git-changes-tree__header-count {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    min-width: 0;
+    height: 1lh;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    container-type: inline-size;
 }
 
-.git-changes-tree::-webkit-scrollbar-track {
-    background: var(--bg-card, #252526);
+.git-changes-tree__header-count > span + span {
+    margin-left: 0.25em;
 }
 
-.git-changes-tree::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
-    border-radius: 4px;
+/* While the files are read. Without room for all of the text it is only heard, and the numbers are seen. */
+.git-changes-tree__header-count > .git-changes-tree__header-count-short {
+    display: none;
 }
 
-.git-changes-tree::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
+@container (max-width: 14rem) {
+    .git-changes-tree__header-count-long {
+        position: absolute;
+        width: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .git-changes-tree__header-count > .git-changes-tree__header-count-short {
+        display: inline;
+        margin-left: 0;
+    }
+}
+
+.git-changes-tree__header-count::before {
+    content: "";
+    height: 1lh;
+}
+
+/* Its rows and its place change in one step (HistoricalChangesRows): the browser must not move it a second time. */
+.git-changes-tree--kept {
+    overflow-anchor: none;
+}
+
+.git-changes-tree__retry {
+    font-size: inherit;
+}
+
+.git-changes-tree__retry[aria-disabled="true"] {
+    opacity: 0.65;
+    cursor: default;
+}
+
+/* What a repository of the review has in place of files. */
+.git-changes-tree__state {
+    flex-shrink: 0;
+    color: var(--text-secondary);
 }
 
 .git-changes-tree__empty {
@@ -580,17 +701,18 @@
     text-align: center;
 }
 
+/* The row of every file tree: Changes, the review, Documents, and the Outline of Branch Activity (which is no .git-changes-tree, see
+   FileTreeLookTests). The height is FileTree.RowHeightPx. The list beside the dependency graph has its own measures. */
 .git-changes-tree__row {
     display: flex;
     align-items: center;
-    gap: 0.35rem;
-    /* Fixed height keeps Virtualize ItemSize stable (28px). */
-    height: 28px;
+    gap: 0.375rem;
+    height: 26px;
     box-sizing: border-box;
     padding-top: 0;
     padding-bottom: 0;
-    padding-right: 0.5rem;
-    border-radius: 0.2rem;
+    padding-right: 0.375rem;
+    border-radius: 0.25rem;
     cursor: default;
     min-width: 0;
     overflow: hidden;
@@ -614,6 +736,12 @@
     background: var(--bg-active);
 }
 
+/* Changed by the shown commit of Branch Activity. The corners at the line are square: a shadow inside of the row bends with them. */
+.git-changes-tree__row--current {
+    border-radius: 0 0.25rem 0.25rem 0;
+    box-shadow: inset 2px 0 0 var(--info);
+}
+
 /* Ctrl/Shift multi-selected File rows - a lighter highlight than the single focused/diff row above,
    so both states remain visually distinguishable when a multi-selected row is also the focused one. */
 .git-changes-tree__row--multi-selected {
@@ -635,7 +763,6 @@
 }
 
 .git-changes-tree__row--repository {
-    font-weight: 600;
     color: var(--text-primary);
 }
 
@@ -654,10 +781,14 @@
     align-items: center;
     justify-content: center;
     color: var(--text-secondary);
+}
+
+/* A click on it copies the path. In the other trees it is only a picture. */
+.git-changes-tree__icon--action {
     cursor: pointer;
 }
 
-.git-changes-tree__icon:hover {
+.git-changes-tree__icon--action:hover {
     color: var(--text-primary);
 }
 
@@ -774,7 +905,6 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 0.15rem;
     opacity: 0;
     transition: opacity 0.1s ease;
 }
@@ -790,7 +920,7 @@
     opacity: 1;
 }
 
-/* Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
+/* 24 px, the least size of a target (WCAG 2.5.8), in a row of 26. Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
    spinner - or between the two different icon glyphs - never changes the button's own footprint,
    which would otherwise nudge sibling actions or the row's measured height. */
 .git-changes-tree__action-btn {
@@ -799,8 +929,8 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    width: 1.3rem;
-    height: 1.3rem;
+    width: 1.5rem;
+    height: 1.5rem;
     border: none;
     background: transparent;
     color: var(--text-secondary);
@@ -836,28 +966,29 @@
     to { transform: rotate(360deg); }
 }
 
-/* Inline commit box under a staged repository row */
-.git-changes-commit-box {
-    padding-top: 0.35rem;
-    padding-bottom: 0.6rem;
-    padding-right: 0.75rem;
-}
-
-.git-changes-commit-box__message {
-    background: var(--bg-input);
-    color: var(--text-primary);
-    border-color: var(--border-input);
-    font-size: 0.82rem;
-    resize: vertical;
-}
-
-.git-changes-commit-box__actions {
-    display: flex;
-    gap: 0.5rem;
-    margin-top: 0.4rem;
-}
-
 /* ---- Diff / markdown review chrome (Git Changes) ---- */
+
+/* The line above an uncommitted file under review. Of one height whatever it says, so that the text below stays where it is. */
+.git-changes-uncommitted {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 2rem;
+    min-width: 0;
+    padding: 0 0.35rem 0 0.5rem;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+}
+
+.git-changes-uncommitted .btn {
+    flex: 0 0 auto;
+    padding-block: 0;
+}
+
+.git-changes-uncommitted ~ .git-diff-expand-btn--float {
+    top: 2.3rem;
+}
 
 .git-diff-chrome {
     display: flex;

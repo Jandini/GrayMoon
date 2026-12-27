@@ -84,6 +84,7 @@ public sealed class GitChangesScannerPauseTests
         new(
             ctx.Resolve<IServiceScopeFactory>(),
             ctx.Resolve<IWorkspaceGitChangesMonitoringPause>(),
+            ctx.Resolve<WorkspaceGitChangesListening>(),
             Options.Create(new GitChangesOptions { MaxParallelRepositoryOperations = maxParallel }),
             logger);
 

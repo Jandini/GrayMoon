@@ -76,6 +76,8 @@ public sealed class BulkMergePrRow
     public string? MergeableState { get; set; }
     /// <summary>Local-clone git state - uncommitted changes / unpushed / incoming commits. GrayMoon-local and informational only (GitHub's own mergeability is unaffected), but must still be surfaced so a row never reads "ready to merge" while the local working copy is out of sync.</summary>
     public bool HasLocalWarning { get; set; }
+    /// <summary>True when the local state was asked for and could not be read. The counts say nothing then.</summary>
+    public bool IsLocalStateUnknown { get; set; }
     public int UncommittedChangesCount { get; set; }
     public int UnpushedCommitsCount { get; set; }
     public int IncomingCommitsCount { get; set; }

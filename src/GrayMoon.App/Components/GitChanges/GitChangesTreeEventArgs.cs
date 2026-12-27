@@ -16,3 +16,7 @@ public sealed record GitChangesStageEventArgs(int WorkspaceRepositoryId, GitChan
 /// always replacing it with a single selection.
 /// </summary>
 public sealed record GitChangesFileSelectEventArgs(GitChangesTreeRow Row, bool CtrlKey, bool ShiftKey);
+
+/// <param name="Number">Another one is another wish.</param>
+/// <param name="IsAsked">The person went to the file. Without that the list stays where the person scrolled it.</param>
+public readonly record struct GitChangesTreeReveal(int Number, bool IsAsked);

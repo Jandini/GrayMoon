@@ -26,11 +26,11 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
 
     public WorktreeRemovalSafetyTests()
     {
-        var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        _counter = new GitProcessCounter(inner);
-        var runner = new GitProcessRunner(_counter, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
+        _counter = new GitProcessCounter(WorktreeTestServices.NewCommandLine());
+        var services = new WorktreeTestServices(_counter);
+        var runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         var git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _create = new CreateGitWorktreeCommand(git, _worktrees);
         _remove = new RemoveGitWorktreeCommand(_worktrees);
@@ -80,7 +80,70 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
         Assert.False(await IsRegisteredAsync(main4, missing));
     }
 
+    [Fact]
+    public async Task Git_itself_deletes_untracked_files_that_the_configuration_hides()
+    {
+        var (main, worktree) = await NewWorktreeAsync("git-hidden", "feat-git-hidden");
+        GitConfigTestSupport.Git(main, "config status.showUntrackedFiles no");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "work.txt"), "w\n");
+
+        Assert.Equal(0, RawGitRemove(main, worktree));
+        Assert.False(Directory.Exists(worktree));
+    }
+
     // ---------------------------------------------------------------- the Worker's removal
+
+    /// <summary>
+    /// Git's own check before the delete is a <c>git status</c> that follows the setting: with it a worktree full of new files
+    /// is clean, and was deleted without a word.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task New_files_are_kept_and_reported_when_the_configuration_hides_them(bool isGlobal)
+    {
+        var (main, worktree) = await NewWorktreeAsync("hidden", "feat-hidden");
+        var global = Path.Combine(_root, "global.gitconfig");
+        await File.WriteAllTextAsync(global, isGlobal ? "[status]\n\tshowUntrackedFiles = no\n" : "");
+        if (!isGlobal)
+            GitConfigTestSupport.Git(main, "config status.showUntrackedFiles no");
+        using var configuration = new GitProcessEnvironmentScope(new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = global });
+        var work = Path.Combine(worktree, "notes", "work.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(work)!);
+        await File.WriteAllTextAsync(work, "not committed\n");
+
+        var inspection = await new InspectWorktreeCommand(_worktrees).ExecuteAsync(
+            new InspectWorktreeRequest { MainRepositoryPath = main, WorktreePath = worktree });
+        var response = await RemoveAsync(main, worktree);
+
+        Assert.True(inspection.IsDirty);
+        Assert.Equal(1, inspection.UntrackedCount);
+        Assert.False(response.Success);
+        Assert.Equal(WorktreeRemovalErrorCodes.UncommittedChanges, response.ErrorCode);
+        Assert.Equal("not committed\n", await File.ReadAllTextAsync(work));
+        Assert.True(await IsRegisteredAsync(main, worktree));
+    }
+
+    /// <summary>The removal with consent deletes what the review showed, so the review may not leave it out.</summary>
+    [Fact]
+    public async Task A_file_in_the_place_of_a_submodule_is_reported_when_the_configuration_hides_submodules()
+    {
+        var (main, worktree) = await NewWorktreeAsync("hidden-lib", "feat-hidden-lib");
+        var pointer = GitConfigTestSupport.Git(worktree, "rev-parse HEAD").Trim();
+        GitConfigTestSupport.Git(worktree, $"update-index --add --cacheinfo 160000,{pointer},lib");
+        GitConfigTestSupport.Git(worktree, "commit -q -m submodule");
+        GitConfigTestSupport.Git(main, "config diff.ignoreSubmodules all");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "lib"), "mine\n");
+        async Task<Jobs.Response.InspectWorktreeResponse> InspectAsync(bool review) => await new InspectWorktreeCommand(_worktrees).ExecuteAsync(
+            new InspectWorktreeRequest { MainRepositoryPath = main, WorktreePath = worktree, IncludeWorkingTreeFingerprint = review });
+
+        Assert.True((await InspectAsync(review: false)).IsDirty);
+        Assert.Contains((await InspectAsync(review: true)).Uncommitted!.Entries, f => f.Path == "lib");
+        var response = await RemoveAsync(main, worktree);
+
+        Assert.Equal(WorktreeRemovalErrorCodes.UncommittedChanges, response.ErrorCode);
+        Assert.Equal("mine\n", await File.ReadAllTextAsync(Path.Combine(worktree, "lib")));
+    }
 
     [Fact]
     public async Task A_clean_worktree_is_removed_with_one_inventory_read_and_one_remove()
@@ -318,7 +381,7 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
     }
 
     [Fact]
-    public async Task A_path_that_is_not_registered_is_reported_as_already_removed_and_a_foreign_folder_there_is_left_alone()
+    public async Task A_foreign_folder_at_a_path_that_is_not_registered_is_kept_and_not_reported_as_removed()
     {
         var (main, _) = await NewWorktreeAsync("foreign", "feat-foreign");
         var foreign = Path.Combine(_root, "features", "foreign", "not-a-worktree");
@@ -328,8 +391,9 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
         // No Feature storage root is given, as for any path GrayMoon does not manage: nothing may be deleted.
         var response = await RemoveAsync(main, foreign);
 
-        Assert.True(response.Success, response.ErrorMessage);
-        Assert.True(response.AlreadyRemoved);
+        Assert.False(response.Success);
+        Assert.False(response.AlreadyRemoved);
+        Assert.Equal(WorktreeRemovalErrorCodes.DisconnectedFolder, response.ErrorCode);
         Assert.True(response.ResidueRemaining);
         Assert.Equal("someone's file\n", await File.ReadAllTextAsync(Path.Combine(foreign, "mine.txt")));
     }
@@ -380,8 +444,9 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
         var (main, worktree) = await NewWorktreeAsync("force-same", "feat-force-same");
         var reviewedHead = GitConfigTestSupport.Git(worktree, "rev-parse HEAD").Trim();
         await File.WriteAllTextAsync(Path.Combine(worktree, "work.txt"), "reviewed and given up\n");
+        var reviewedChanges = await WorkingTreeReview.FingerprintAsync(_worktrees, main, worktree);
 
-        var response = await RemoveAsync(main, worktree, force: true, expectedHeadSha: reviewedHead);
+        var response = await RemoveAsync(main, worktree, force: true, expectedHeadSha: reviewedHead, expectedFingerprint: reviewedChanges);
 
         Assert.True(response.Success, response.ErrorMessage);
         Assert.False(Directory.Exists(worktree));
@@ -407,8 +472,150 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
         Assert.True(await IsRegisteredAsync(main, worktree));
     }
 
+    [Fact]
+    public async Task Uncommitted_changes_are_named_as_the_reason_of_a_refusal_without_force()
+    {
+        // Why git refused is read while the removal still holds the folder exclusively, so no process may start in it.
+        var (main, worktree) = await NewWorktreeAsync("reason", "feat-reason");
+        var work = Path.Combine(worktree, "work.txt");
+        await File.WriteAllTextAsync(work, "not committed\n");
+
+        var response = await RemoveAsync(main, worktree);
+
+        Assert.False(response.Success);
+        Assert.Equal(WorktreeRemovalErrorCodes.UncommittedChanges, response.ErrorCode);
+        Assert.Equal(nameof(WorktreeRemovalFailureKind.UncommittedChanges), response.FailureKind);
+        Assert.Equal("not committed\n", await File.ReadAllTextAsync(work));
+        Assert.True(await IsRegisteredAsync(main, worktree));
+    }
+
+    /// <summary>Git's own words for it ("not a git repository: (NULL)") tell nobody what to do.</summary>
+    [Theory]
+    [InlineData("not a git file\n", false)]
+    [InlineData("not a git file\n", true)]
+    [InlineData("", false)]
+    [InlineData("gitdir: gone/worktrees/x\n", false)]
+    [InlineData("gitdir: gone/worktrees/x\n", true)]
+    public async Task A_worktree_whose_git_file_leads_nowhere_is_kept_and_can_be_connected_again(string content, bool force)
+    {
+        var (main, worktree) = await NewWorktreeAsync("damaged", "feat-damaged");
+        var gitFile = Path.Combine(worktree, ".git");
+        File.SetAttributes(gitFile, FileAttributes.Normal); // git hides it on Windows, and a hidden file cannot be overwritten
+        await File.WriteAllTextAsync(gitFile, content);
+
+        var response = await RemoveAsync(main, worktree, force: force);
+
+        Assert.False(response.Success);
+        Assert.Equal("WorktreeUnreadable", response.ErrorCode);
+        Assert.Equal(nameof(WorktreeRemovalFailureKind.GitRefusal), response.FailureKind);
+        Assert.Contains(worktree, response.ErrorMessage);
+        Assert.Contains($"run 'git worktree repair' in '{main}'", response.ErrorMessage);
+        Assert.DoesNotContain("fatal", response.ErrorMessage);
+        Assert.DoesNotContain("again.", response.ErrorMessage);
+        Assert.True(File.Exists(Path.Combine(worktree, "README.md")));
+
+        GitConfigTestSupport.Git(main, "worktree repair");
+        Assert.True((await RemoveAsync(main, worktree)).Success);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("in use by a build")]
+    [InlineData("caf\u00e9 \"quoted\" -x")]
+    public async Task A_refusal_after_the_unlock_locks_the_worktree_again_with_its_reason(string? reason)
+    {
+        // The consent to unlock was for a removal that did not happen. Without the lock, the next plain removal
+        // would take a folder the person had protected.
+        var (main, worktree) = await NewWorktreeAsync("relock", "feat-relock");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "work.txt"), "not committed\n");
+        await Lock(main, worktree, reason);
+        var lockFile = Path.Combine(GitDirectoryLocator.TryReadGitDirFromWorkTree(worktree)!, "locked");
+        var before = await File.ReadAllTextAsync(lockFile);
+
+        var withoutForce = await RemoveAsync(main, worktree, unlock: true);
+        Assert.Equal(WorktreeRemovalErrorCodes.UncommittedChanges, withoutForce.ErrorCode);
+        Assert.Equal(before, await File.ReadAllTextAsync(lockFile));
+
+        var notReviewed = await RemoveAsync(main, worktree, force: true, unlock: true, expectedFingerprint: "other");
+        Assert.Equal(WorktreeRemovalErrorCodes.ChangedSinceReview, notReviewed.ErrorCode);
+        Assert.Equal(before, await File.ReadAllTextAsync(lockFile));
+
+        File.Delete(Path.Combine(worktree, "work.txt"));
+        var later = await RemoveAsync(main, worktree);
+        Assert.Equal(WorktreeRemovalErrorCodes.WorktreeLocked, later.ErrorCode);
+        Assert.True(Directory.Exists(worktree));
+    }
+
+    [Theory]
+    [InlineData("worktree unlock", true)]
+    [InlineData("worktree remove", false)]
+    public async Task A_removal_that_is_cancelled_after_git_unlocked_locks_the_worktree_again(string step, bool gitFinishesTheStep)
+    {
+        var (main, worktree) = await NewWorktreeAsync("relock-cancel", "feat-relock-cancel");
+        await Lock(main, worktree, "mine");
+        using var cancellation = new CancellationTokenSource();
+        var services = new WorktreeTestServices(new CancelOn(step, cancellation, gitFinishesTheStep));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => services.Worktrees.RemoveWorktreeAsync(
+            main, worktree, force: false, cancellation.Token, unlock: true));
+
+        var (_, worktrees, _, _) = await _worktrees.ListWorktreesAsync(main, CancellationToken.None);
+        var kept = GitWorktreeOccupancy.FindByPath(worktrees, worktree);
+        Assert.NotNull(kept);
+        Assert.True(kept.IsLocked);
+        Assert.Equal("mine", kept.LockReason);
+    }
+
+    [Fact]
+    public async Task A_worktree_that_was_not_locked_is_not_locked_by_a_refused_removal_with_unlock()
+    {
+        var (main, worktree) = await NewWorktreeAsync("never-locked", "feat-never-locked");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "work.txt"), "not committed\n");
+
+        var response = await RemoveAsync(main, worktree, unlock: true);
+
+        Assert.Equal(WorktreeRemovalErrorCodes.UncommittedChanges, response.ErrorCode);
+        var (_, worktrees, _, _) = await _worktrees.ListWorktreesAsync(main, CancellationToken.None);
+        Assert.False(GitWorktreeOccupancy.FindByPath(worktrees, worktree)!.IsLocked);
+    }
+
+    private async Task Lock(string main, string worktree, string? reason)
+    {
+        string[] arguments = reason is null
+            ? ["worktree", "lock", worktree]
+            : ["worktree", "lock", "--reason", reason, worktree];
+        var result = await WorktreeTestServices.NewCommandLine().RunAsync("git", arguments, main);
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    /// <summary>Cancels when a process with <paramref name="marker"/> in its arguments starts, before or after it did its work.</summary>
+    private sealed class CancelOn(string marker, CancellationTokenSource cancellation, bool afterTheWork) : ICommandLineService
+    {
+        private readonly CommandLineService _inner = WorktreeTestServices.NewCommandLine();
+
+        public Task<CommandLineResult> RunAsync(
+            string fileName, string arguments, string? workingDirectory = null, string? stdin = null, CancellationToken cancellationToken = default,
+            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+            => _inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+
+        public async Task<CommandLineResult> RunAsync(
+            string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null, CancellationToken cancellationToken = default,
+            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        {
+            if (string.Join(' ', arguments).Contains(marker, StringComparison.Ordinal))
+            {
+                if (afterTheWork)
+                    await _inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, CancellationToken.None);
+                cancellation.Cancel();
+                throw new OperationCanceledException(cancellation.Token);
+            }
+
+            return await _inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+        }
+    }
+
     private Task<Jobs.Response.RemoveGitWorktreeResponse> RemoveAsync(
-        string main, string worktree, bool force = false, bool unlock = false, string? expectedHeadSha = null)
+        string main, string worktree, bool force = false, bool unlock = false, string? expectedHeadSha = null, string? expectedFingerprint = null)
         => _remove.ExecuteAsync(new RemoveGitWorktreeRequest
         {
             MainRepositoryPath = main,
@@ -416,6 +623,7 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
             Force = force,
             Unlock = unlock,
             ExpectedHeadSha = expectedHeadSha,
+            ExpectedWorkingTreeFingerprint = expectedFingerprint,
         });
 
     private async Task<(string Main, string Worktree)> NewWorktreeAsync(string name, string branch, string? gitignore = null)

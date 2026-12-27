@@ -20,7 +20,10 @@ public sealed partial class WorkspaceRepositories
             return;
         }
 
-        var freshLinks = await GetFreshLinkStatesAsync(repositoryIds.Distinct().ToList());
+        var clicked = ShownContext;
+        var freshLinks = await GetFreshLinkStatesAsync(clicked, repositoryIds.Distinct().ToList());
+        if (!IsStillShown(clicked))
+            return;
         var nonDefaultRepoIds = freshLinks.Values
             .Where(s => s.NeedsReturnToDefault)
             .Select(s => s.Link.RepositoryId)
@@ -42,9 +45,11 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
+        var clicked = ShownContext;
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey,
+        StartStructuralJob(
             repositoryIds.Count == 1 ? "Fetching latest branch state..." : $"Fetching latest branch state for {repositoryIds.Count} repositories...",
+            jobContextId,
             async (job, ct) =>
             {
                 try
@@ -93,6 +98,8 @@ public sealed partial class WorkspaceRepositories
                     {
                         if (_disposed) return;
                         await RefreshFromSync();
+                        if (!IsStillShown(clicked, ContextLeftAfterReadMessage))
+                            return;
                         ShowReturnToDefaultOptions(dialogMessage, repoItems, (deleteRemote, allowForce) =>
                             ReturnToDefaultLevelAsync(safeRepoIds, deleteRemote, allowForce));
                         StateHasChanged();
@@ -112,10 +119,10 @@ public sealed partial class WorkspaceRepositories
             });
     }
 
-    private Task ReturnToDefaultFromModalAsync((int RepositoryId, string? RepositoryName, string CurrentBranchName, string DefaultBranch) request)
+    private Task ReturnToDefaultFromModalAsync((int RepositoryId, string? RepositoryName, string CurrentBranchName, string DefaultBranch, GrayMoon.Application.Features.WorkspaceFeatureContextId? ContextId) request)
     {
-        var (repositoryId, repositoryName, currentBranchName, defaultBranch) = request;
-        if (workspace == null || IsJobRunning)
+        var (repositoryId, repositoryName, currentBranchName, defaultBranch, answered) = request;
+        if (workspace == null || IsJobRunning || !IsAnswerForShown(answered))
             return Task.CompletedTask;
         if (_isFeatureContext)
         {
@@ -145,8 +152,10 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
 
+        var clicked = ShownContext;
         var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey, "Fetching latest branch state...", async (job, ct) =>
+        var confirmed = ConfirmedReturn(repositoryId, repositoryName, currentBranchName);
+        StartStructuralJob("Fetching latest branch state...", jobContextId, async (job, ct) =>
         {
             ReturnToDefaultRepositoryPlan? repo;
             try
@@ -199,7 +208,7 @@ public sealed partial class WorkspaceRepositories
             {
                 await InvokeAsync(() =>
                 {
-                    if (_disposed) return;
+                    if (_disposed || !IsStillShown(clicked, ContextLeftAfterReadMessage)) return;
                     ShowReturnToDefaultOptions(
                         "This will checkout the default branch, remove the current branch locally, and pull the latest.",
                         [ReturnToDefaultRepoItem.From(repo) with { BranchName = branchName }],
@@ -219,7 +228,7 @@ public sealed partial class WorkspaceRepositories
             job.ReportProgress(ReturningToDefaultMessage(defaultBranch));
             try
             {
-                await ExecuteReturnToDefaultSingleRepoCoreAsync(jobContextId, job, ct, repositoryId, deleteRemoteBranch: false, allowForceDeleteLocalBranch: !repo.PullRequestStateUnknown);
+                await ExecuteReturnToDefaultSingleRepoCoreAsync(confirmed, job, ct, repositoryId, deleteRemoteBranch: false, allowForceDeleteLocalBranch: !repo.PullRequestStateUnknown);
             }
             catch (OperationCanceledException)
             {
@@ -228,7 +237,7 @@ public sealed partial class WorkspaceRepositories
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Error returning to default branch for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline."));
+                SayFailed(confirmed, repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline.");
                 throw;
             }
         });
@@ -248,20 +257,24 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(ReturningToDefaultMessage(defaultBranchName), (job, ct) =>
-            ExecuteReturnToDefaultSingleRepoCoreAsync(jobContextId, job, ct, repositoryId, deleteRemoteBranch, allowForceDeleteLocalBranch),
+        var confirmed = ConfirmedReturn(repositoryId, repositoryName, currentBranchName);
+        StartPageJob(ReturningToDefaultMessage(defaultBranchName), jobContextId, (job, ct) =>
+            ExecuteReturnToDefaultSingleRepoCoreAsync(confirmed, job, ct, repositoryId, deleteRemoteBranch, allowForceDeleteLocalBranch),
             new PageJobOptions
             {
                 RefreshOnSuccess = false,
                 OnError = ex =>
                 {
                     Logger.LogError(ex, "Error returning to default branch for repository {RepositoryId}", repositoryId);
-                    SafeInvoke(() => SetRepositoryError(repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline."));
+                    SayFailed(confirmed, repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline.");
                 }
             });
 
         return Task.CompletedTask;
     }
+
+    private ConfirmedWork ConfirmedReturn(int repositoryId, string? repositoryName, string? branch) =>
+        Confirmed("return-to-default", "Repository was not returned to the default branch", branch, repositoryId, repositoryName);
 
     /// <summary>
     /// Return to Default on a read-only repository is a plain switch to the default branch. No branch is deleted,
@@ -270,7 +283,8 @@ public sealed partial class WorkspaceRepositories
     private Task SwitchReadOnlyRepositoryToDefaultAsync(int repositoryId, string currentBranchName, string? defaultBranchName)
     {
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(ReturningToDefaultMessage(defaultBranchName), async (job, ct) =>
+        var confirmed = ConfirmedReturn(repositoryId, null, currentBranchName);
+        StartPageJob(ReturningToDefaultMessage(defaultBranchName), jobContextId, async (job, ct) =>
         {
             var outcome = await ScopedExecutor.ExecuteAsync<IWorkspaceBranchOperations, BranchHttpOutcome>(
                 svc => svc.ReturnToDefaultAsync(
@@ -278,17 +292,13 @@ public sealed partial class WorkspaceRepositories
 
             if (outcome.IsSuccessStatus)
             {
-                SafeInvoke(() =>
-                {
-                    ClearRepositoryError(repositoryId);
-                    if (outcome.Body is ReturnToDefaultApiResult { Warning: { } warning })
-                        ToastService.ShowWarning(warning);
-                });
+                SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
+                SayWarnings(confirmed, ReturnedWithWarnings, [(outcome.Body as ReturnToDefaultApiResult)?.Warning], repositoryId: repositoryId);
                 await InvokeAsync(async () => { if (_disposed) return; await RefreshFromSync(); });
             }
             else
             {
-                SafeInvoke(() => SetRepositoryError(repositoryId, outcome.ErrorText ?? "Failed to return to default branch."));
+                SayFailed(confirmed, repositoryId, outcome.ErrorText ?? "Failed to return to default branch.");
             }
         },
         new PageJobOptions
@@ -297,23 +307,45 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error returning to default branch for repository {RepositoryId}", repositoryId);
-                SafeInvoke(() => SetRepositoryError(repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline."));
+                SayFailed(confirmed, repositoryId, "An error occurred while returning to default branch. The GrayMoon Worker may be offline.");
             }
         });
 
         return Task.CompletedTask;
     }
 
+    private const string ReturnedWithWarnings = "Return to the default branch finished with warnings";
+
     /// <summary>
     /// Says what a Return to Default that succeeded still has to report: a branch that could not be deleted (warning),
-    /// otherwise the repositories it left out (information). Call on the dispatcher.
+    /// otherwise the repositories it left out (information).
     /// </summary>
-    private void ShowReturnToDefaultNotices(OperationResult result)
+    private void ShowReturnToDefaultNotices(ConfirmedWork confirmed, OperationResult result)
     {
-        if (result.HasWarnings)
-            ToastService.ShowWarning(result.WarningSummary ?? string.Join(" ", result.Warnings!));
+        // Also beside the failures of other repositories.
+        if (result.Warnings is { Count: > 0 } warnings)
+            SayWarnings(confirmed, ReturnedWithWarnings, warnings, result.WarningSummary);
         else if (result.Success && RepositorySkipSummary.Describe(result.Skipped) is { } skipped)
-            ToastService.Show(skipped);
+            SafeInvoke(() => ToastService.Show(skipped));
+    }
+
+    /// <summary>For more than one repository: the errors at their rows or in the message corner, and no error where it worked.</summary>
+    private void ApplyReturnToDefaultErrors(ConfirmedWork confirmed, OperationResult result, IReadOnlyCollection<int> repositoryIds)
+    {
+        var errors = result.RepoErrors ?? new Dictionary<int, string>();
+        if (errors.Count > 0)
+            SayFailed(confirmed, errors);
+        else if (!result.Success)
+            SayFailed(confirmed, result.Error ?? "The repositories were not returned to the default branch.");
+        if (result.Success || errors.Count > 0)
+            SafeInvoke(() => ClearRepositoryErrorsFor(confirmed.ContextId, repositoryIds.Where(id => !errors.ContainsKey(id))));
+    }
+
+    private ConfirmedWork ConfirmedReturn(IReadOnlyCollection<int> repositoryIds)
+    {
+        var contextId = RequireSelectedContextId();
+        return ConfirmedIn((contextId, ShownContextName), "return-to-default", "Repositories were not returned to the default branch", branch: null,
+            repositoryIds.Select(id => (id, TryGetLink(id)?.Repository?.RepositoryName)));
     }
 
     private static string ReturningToDefaultMessage(string? defaultBranchName)
@@ -322,13 +354,14 @@ public sealed partial class WorkspaceRepositories
             : $"Returning to {defaultBranchName}...";
 
     private async Task ExecuteReturnToDefaultSingleRepoCoreAsync(
-        GrayMoon.Application.Features.WorkspaceFeatureContextId jobContextId,
+        ConfirmedWork confirmed,
         BackgroundJobHandle job,
         CancellationToken ct,
         int repositoryId,
         bool deleteRemoteBranch,
         bool allowForceDeleteLocalBranch)
     {
+        var jobContextId = confirmed.ContextId;
         var options = new ReturnToDefaultOptions(
             DeleteRemoteBranch: deleteRemoteBranch,
             AllowForceDeleteLocalBranch: allowForceDeleteLocalBranch,
@@ -339,20 +372,17 @@ public sealed partial class WorkspaceRepositories
 
         if (result.Success)
         {
-            SafeInvoke(() =>
-            {
-                repositoryErrors.Remove(repositoryId);
-                ShowReturnToDefaultNotices(result);
-            });
+            SafeInvoke(() => ClearRepositoryError(jobContextId, repositoryId));
+            ShowReturnToDefaultNotices(confirmed, result);
             await InvokeAsync(async () => { if (_disposed) return; await RefreshFromSync(); });
         }
         else if (result.RepoErrors != null && result.RepoErrors.TryGetValue(repositoryId, out var errMsg))
         {
-            SafeInvoke(() => SetRepositoryError(repositoryId, errMsg));
+            SayFailed(confirmed, repositoryId, errMsg);
         }
         else if (!string.IsNullOrWhiteSpace(result.Error))
         {
-            SafeInvoke(() => SetRepositoryError(repositoryId, result.Error));
+            SayFailed(confirmed, repositoryId, result.Error);
         }
     }
 
@@ -368,8 +398,9 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
         }
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Returning to default branch...", async (job, ct) =>
+        var confirmed = ConfirmedReturn(repositoryIds);
+        var jobContextId = confirmed.ContextId;
+        StartPageJob("Returning to default branch...", jobContextId, async (job, ct) =>
         {
             var options = new ReturnToDefaultOptions(
                 DeleteRemoteBranch: deleteRemoteBranch,
@@ -379,28 +410,14 @@ public sealed partial class WorkspaceRepositories
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(
                 svc => svc.ExecuteReturnToDefaultAsync(WorkspaceId, jobContextId, repositoryIds, options, job.ToOperationProgress(), ct));
 
-            SafeInvoke(() =>
-            {
-                if (result.RepoErrors is { Count: > 0 })
-                {
-                    foreach (var (repoId, errMsg) in result.RepoErrors)
-                        SetRepositoryError(repoId, errMsg);
-                }
-
-                foreach (var repoId in repositoryIds)
-                {
-                    if (result.RepoErrors == null || !result.RepoErrors.ContainsKey(repoId))
-                        repositoryErrors.Remove(repoId);
-                }
-
-                ShowReturnToDefaultNotices(result);
-            });
+            ApplyReturnToDefaultErrors(confirmed, result, repositoryIds);
+            ShowReturnToDefaultNotices(confirmed, result);
         }, new PageJobOptions
         {
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error returning to default branch for level");
-                SafeInvoke(() => SetPageError("An error occurred while returning to default branch. The GrayMoon Worker may be offline."));
+                SayFailed(confirmed, "An error occurred while returning to default branch. The GrayMoon Worker may be offline.");
             }
         });
 
@@ -422,7 +439,11 @@ public sealed partial class WorkspaceRepositories
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var clicked = ShownContext;
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(clicked);
+        if (!IsStillShown(clicked))
+            return;
         var eligibleRepos = allLinks
             .Where(wr =>
                 Allows(wr, RepositoryOperation.ReturnToDefault) &&
@@ -444,9 +465,9 @@ public sealed partial class WorkspaceRepositories
             ? "This will checkout the default branch, remove the current branch locally, and pull the latest. Uncommitted local changes can block checkout."
             : $"This will return {totalCount} repositories to their default branch: checkout default, remove the current branch locally, and pull. Uncommitted local changes can block checkout for that repo.";
 
-        var jobContextId = RequireSelectedContextId();
-        JobService.StartJob(PageJobKey,
+        StartStructuralJob(
             totalCount == 1 ? "Fetching latest branch state..." : $"Fetching latest branch state for {totalCount} repositories...",
+            jobContextId,
             async (job, ct) =>
             {
                 try
@@ -479,6 +500,8 @@ public sealed partial class WorkspaceRepositories
                     {
                         if (_disposed) return;
                         await RefreshFromSync();
+                        if (!IsStillShown(clicked, ContextLeftAfterReadMessage))
+                            return;
                         ShowReturnToDefaultOptions(dialogMessage, repoItems, (deleteRemote, allowForce) =>
                             ExecuteReturnAllToDefaultAsync(repoIds, deleteRemote, allowForce));
                         StateHasChanged();
@@ -507,8 +530,9 @@ public sealed partial class WorkspaceRepositories
             return Task.CompletedTask;
 
         var total = repositoryIds.Count;
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Returning to default branch...", async (job, ct) =>
+        var confirmed = ConfirmedReturn(repositoryIds);
+        var jobContextId = confirmed.ContextId;
+        StartPageJob("Returning to default branch...", jobContextId, async (job, ct) =>
         {
             var options = new ReturnToDefaultOptions(
                 DeleteRemoteBranch: deleteRemoteBranch,
@@ -518,35 +542,18 @@ public sealed partial class WorkspaceRepositories
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceSyncOperations, OperationResult>(
                 svc => svc.ExecuteReturnToDefaultAsync(WorkspaceId, jobContextId, repositoryIds, options, job.ToOperationProgress(), ct));
 
-            var failureCount = result.RepoErrors?.Count ?? 0;
-            var successCount = total - failureCount;
-
-            SafeInvoke(() =>
-            {
-                if (result.RepoErrors is { Count: > 0 })
-                {
-                    foreach (var (repoId, errMsg) in result.RepoErrors)
-                        SetRepositoryError(repoId, errMsg);
-                }
-
-                foreach (var repoId in repositoryIds)
-                {
-                    if (result.RepoErrors == null || !result.RepoErrors.ContainsKey(repoId))
-                        repositoryErrors.Remove(repoId);
-                }
-
-                // A branch that could not be deleted is the more important thing to say than the count.
-                if (result.HasWarnings)
-                    ShowReturnToDefaultNotices(result);
-                else if (total > 1 && failureCount == 0)
-                    ToastService.Show($"Returned {successCount} of {total} repositories to default branch.");
-            });
+            ApplyReturnToDefaultErrors(confirmed, result, repositoryIds);
+            // A branch that could not be deleted is the more important thing to say than the count.
+            if (result.Warnings is { Count: > 0 })
+                ShowReturnToDefaultNotices(confirmed, result);
+            else if (total > 1 && result is { Success: true, RepoErrors: null or { Count: 0 } })
+                SafeInvoke(() => ToastService.Show($"Returned {total} of {total} repositories to default branch."));
         }, new PageJobOptions
         {
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error returning all repositories to default branch");
-                SafeInvoke(() => SetPageError("An error occurred while returning to default branch. The GrayMoon Worker may be offline."));
+                SayFailed(confirmed, "An error occurred while returning to default branch. The GrayMoon Worker may be offline.");
             }
         });
 

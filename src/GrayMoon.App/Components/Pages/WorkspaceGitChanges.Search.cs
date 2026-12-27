@@ -127,6 +127,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task<List<GitChangesTreeRow>> CollectWalkableFilesFromSearchAsync()
     {
+        var inventory = _view!;
         var state = new SearchState(_filterQuery);
         do
         {
@@ -137,9 +138,9 @@ public sealed partial class WorkspaceGitChanges
         var byRepo = state.Hits
             .GroupBy(h => h.WorkspaceRepositoryId)
             .ToDictionary(g => g.Key, g => g.Select(h => h.Entry).ToList());
-        var view = _view! with
+        var view = inventory with
         {
-            Repositories = _view.Repositories
+            Repositories = inventory.Repositories
                 .Where(r => byRepo.ContainsKey(r.WorkspaceRepositoryId))
                 .Select(r => r with { Changes = byRepo[r.WorkspaceRepositoryId] })
                 .ToList(),
@@ -173,7 +174,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task FetchSearchPageAsync(SearchState state, CancellationToken cancellationToken)
     {
-        if (_selectedContextId is not WorkspaceFeatureContextId ctxId)
+        if (_treeContextId is not { } ctxId)
         {
             state.IsLoading = false;
             return;
@@ -238,7 +239,7 @@ public sealed partial class WorkspaceGitChanges
     /// Runs the first search page synchronously with the projection load (open / reload), so the first paint
     /// already shows results. Clears the overlay when the filter is blank.
     /// </summary>
-    private async Task LoadSearchForProjectionAsync()
+    private async Task LoadSearchForProjectionAsync(int generation)
     {
         if (string.IsNullOrWhiteSpace(_filterQuery))
         {
@@ -246,11 +247,14 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
+        // The search it ends leaves the sign to the next one, which is this load.
         CancelSearch();
+        _searchInFlight = false;
         _searchCollapsedKeys.Clear();
         var state = new SearchState(_filterQuery);
         await FetchSearchPageAsync(state, CancellationToken.None);
-        _search = state;
+        if (generation == _loadGeneration)
+            _search = state;
     }
 
     /// <summary>
@@ -269,7 +273,9 @@ public sealed partial class WorkspaceGitChanges
         while (state.HasMore && state.Hits.Count < depth)
             await FetchSearchPageAsync(state, CancellationToken.None);
 
-        _search = state;
+        // Not when the tree got the files of another context, or the filter another text, meanwhile.
+        if (ReferenceEquals(_search, previous))
+            _search = state;
     }
 
     /// <summary>

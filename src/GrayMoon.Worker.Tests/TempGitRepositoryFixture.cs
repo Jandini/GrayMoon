@@ -10,9 +10,10 @@ public sealed class TempGitRepositoryFixture : IDisposable
 {
     public string RepositoryPath { get; }
 
-    public TempGitRepositoryFixture()
+    /// <param name="path">For a test where the folders above count, such as a root and a workspace; whoever gives it deletes them. A folder in temp otherwise.</param>
+    public TempGitRepositoryFixture(string? path = null)
     {
-        RepositoryPath = Directory.CreateTempSubdirectory("graymoon-git-changes-test-").FullName;
+        RepositoryPath = path is null ? Directory.CreateTempSubdirectory("graymoon-git-changes-test-").FullName : Directory.CreateDirectory(path).FullName;
 
         // The same five setup processes for every instance, so run them once and copy the result.
         GitTemplateCache.CopyTo("temp-git-repository", RepositoryPath, template =>

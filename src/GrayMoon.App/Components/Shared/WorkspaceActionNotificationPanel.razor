@@ -147,7 +147,7 @@
                                     <li>
                                         <button class="dropdown-item" type="button" role="menuitem"
                                                 disabled="@IsWorkspaceJobRunning(n.WorkspaceId)"
-                                                @onclick="() => { ClosePushUpdatedMenu(n.WorkspaceId); _ = RunUpdateFilesAsync(n.WorkspaceId); }">
+                                                @onclick="() => { ClosePushUpdatedMenu(n.WorkspaceId); _ = RunUpdateFilesAsync(n); }">
                                             Update Files
                                         </button>
                                     </li>
@@ -220,7 +220,7 @@
                         {
                             <button class="btn btn-danger btn-sm"
                                     disabled="@IsWorkspaceJobRunning(n.WorkspaceId)"
-                                    @onclick="() => _ = RunPullAsync(n.WorkspaceId)">
+                                    @onclick="() => _ = RunPullAsync(n)">
                                 Pull
                             </button>
                         }
@@ -320,7 +320,7 @@
     {
         public bool IsVisible { get; init; }
         public PushDependencyInfoForRepo? Info { get; init; }
-        public int WorkspaceId { get; init; }
+        public CardContext? Card { get; init; }
         public int RepoId { get; init; }
         public string? BranchName { get; init; }
         public string? RepoName { get; init; }
@@ -334,6 +334,24 @@
     // means the popup stays suppressed for the whole commit(+push) job, not just while a Repositories-page
     // job is running - avoiding a mid-push flicker/resurrection of the "required actions" card.
     private static string WorkspaceGitChangesJobKey(int workspaceId) => $"/workspaces/{workspaceId}/changes";
+
+    /// <summary>
+    /// The context a card shows, which every action of the card works in. The selected context is one stored value for all
+    /// tabs, so it can be another one by the time the button is pressed. <see cref="CardContextId"/> is the card's own
+    /// value: null for the Workspace.
+    /// </summary>
+    private sealed record CardContext(int WorkspaceId, int? CardContextId, WorkspaceFeatureContextId ContextId);
+
+    /// <summary>
+    /// Starts the job of an action in the context its card shows. The card goes only when the job started; a refused start
+    /// has told the person and leaves it.
+    /// </summary>
+    private void StartCardJob(CardContext card, string title, Func<BackgroundJobHandle, CancellationToken, Task> work)
+    {
+        var job = JobService.StartJob(WorkspaceJobKey(card.WorkspaceId), title, work, workingContextId: card.ContextId);
+        if (job.WasStarted)
+            PendingActionsService.DismissContext(card.WorkspaceId, card.CardContextId);
+    }
 
     private NotificationRepo? GetHoveredRepo(WorkspaceNotification n)
     {
@@ -432,19 +450,18 @@
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
-        // Every repository of the selected context, not the popup's listed rows (those stop at the list cap).
-        var selected = await TryLoadSelectedContextLinksAsync(workspaceId, "Undo Push Commits");
-        if (selected is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
+        // Every repository of the card's context, not the popup's listed rows (those stop at the list cap).
+        var loaded = await TryLoadCardLinksAsync(n, "Undo Push Commits");
+        if (loaded is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
 
         var repos = NotificationPanelRepoSets.WithOutgoing(context.Links);
         if (repos.Count == 0) return;
 
-        var contextId = context.ContextId;
         _undoPushModal = _undoPushModal with
         {
             IsVisible = true,
             Repos = repos,
-            PendingAction = keepChanges => StartUndoPushJobAsync(workspaceId, contextId, keepChanges),
+            PendingAction = keepChanges => StartUndoPushJobAsync(context.Card, keepChanges),
         };
         StateHasChanged();
     }
@@ -463,11 +480,11 @@
         StateHasChanged();
     }
 
-    private Task StartUndoPushJobAsync(int workspaceId, WorkspaceFeatureContextId contextId, bool keepChanges)
+    private Task StartUndoPushJobAsync(CardContext card, bool keepChanges)
     {
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Reverting outgoing commits...", async (job, ct) =>
+        StartCardJob(card, "Reverting outgoing commits...", async (job, ct) =>
         {
             try
             {
@@ -581,7 +598,7 @@
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
-            var selected = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, CancellationToken.None);
+            var selected = await ResolveSelectedContextAsync(scope.ServiceProvider, workspaceId, CancellationToken.None);
             if (selected.Value != syncedContextId) return;
             await RefreshPendingActionsAsync(workspaceId);
         }
@@ -673,12 +690,11 @@
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
-        // The warning covers every repository of the selected context. The popup's own rows stop at the list cap,
+        // The warning covers every repository of the card's context. The popup's own rows stop at the list cap,
         // so a repository past it was committed to on its default branch without the warning.
-        var selected = await TryLoadSelectedContextLinksAsync(workspaceId, "Update");
-        if (selected is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
+        var loaded = await TryLoadCardLinksAsync(n, "Update");
+        if (loaded is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
 
-        var contextId = context.ContextId;
         var defaultBranchRepos = NotificationPanelRepoSets.UpdateOnDefaultBranch(context.Links)
             .Select(r => new DefaultBranchWarningItem(r.RepositoryName, r.DefaultBranchName))
             .ToList();
@@ -687,22 +703,22 @@
             ShowDefaultBranchWarning(
                 $"Update on {ScopeLabel(n)} will commit dependency changes directly to the default (protected) branch.",
                 defaultBranchRepos,
-                () => StartUpdateJobAsync(workspaceId, contextId));
+                () => StartUpdateJobAsync(context.Card));
             return;
         }
-        await StartUpdateJobAsync(workspaceId, contextId);
+        await StartUpdateJobAsync(context.Card);
     }
 
     private static string UpdateJobTitle(WorkspaceCapabilities capabilities) =>
         capabilities.UsesDependencyAwareUpdate ? "Updating dependencies..." : "Updating version files...";
 
-    private async Task StartUpdateJobAsync(int workspaceId, WorkspaceFeatureContextId contextId)
+    private async Task StartUpdateJobAsync(CardContext card)
     {
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         if (IsWorkspaceJobRunning(workspaceId)) return;
-        PendingActionsService.Dismiss(workspaceId);
         await using var titleScope = ServiceScopeFactory.CreateAsyncScope();
         var capabilities = await titleScope.ServiceProvider.GetRequiredService<IWorkspaceCapabilitiesResolver>().GetAsync(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), UpdateJobTitle(capabilities), async (job, ct) =>
+        StartCardJob(card, UpdateJobTitle(capabilities), async (job, ct) =>
         {
             try
             {
@@ -741,7 +757,7 @@
         => n.LowestLevelNeedingWork is { } level ? PrepareUpdateAndPushAsync(n, level) : Task.CompletedTask;
 
     /// <summary>
-    /// Push Updated and Level Only: captures the Feature context once, reads the default-branch warning from the full
+    /// Push Updated and Level Only: captures the card's context once, reads the default-branch warning from the full
     /// context-aware plan (not the capped notification rows), then hands one explicit command to the shared combined
     /// operation. The popup never chains the update and the push itself.
     /// </summary>
@@ -752,20 +768,21 @@
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
+        CardContext card;
         StartUpdateAndPush command;
         UpdateAndPushDefaultBranchReview defaultBranchReview;
         string title;
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
-            var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, CancellationToken.None);
+            card = await ResolveCardContextAsync(scope.ServiceProvider, n);
             defaultBranchReview = await scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>()
-                .GetDefaultBranchReviewAsync(workspaceId, contextId, maxLevel, CancellationToken.None);
+                .GetDefaultBranchReviewAsync(workspaceId, card.ContextId, maxLevel, CancellationToken.None);
             var capabilities = await scope.ServiceProvider.GetRequiredService<IWorkspaceCapabilitiesResolver>().GetAsync(workspaceId);
             title = maxLevel is { } level ? $"Updating Level {level}..." : UpdateJobTitle(capabilities);
             command = new StartUpdateAndPush(
                 workspaceId,
-                contextId,
+                card.ContextId,
                 maxLevel,
                 CommitMessage: null,
                 IncludeDepsInCommitMessage: true,
@@ -787,25 +804,24 @@
             ShowDefaultBranchWarning(
                 $"Update on {ScopeLabel(n)}{scopeText} will commit dependency changes directly to the default (protected) branch.",
                 defaultBranchReview.Targets.Select(t => new DefaultBranchWarningItem(t.RepositoryName, t.DefaultBranchName)).ToList(),
-                () => { StartUpdateAndPushJob(command, title); return Task.CompletedTask; });
+                () => { StartUpdateAndPushJob(card, command, title); return Task.CompletedTask; });
             return;
         }
 
-        StartUpdateAndPushJob(command, title);
+        StartUpdateAndPushJob(card, command, title);
     }
 
-    private void StartUpdateAndPushJob(UpdateAndPushCommand command, string title)
+    private void StartUpdateAndPushJob(CardContext card, UpdateAndPushCommand command, string title)
     {
         var workspaceId = command.WorkspaceId;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), title, async (job, ct) =>
+        StartCardJob(card, title, async (job, ct) =>
         {
             try
             {
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var operations = scope.ServiceProvider.GetRequiredService<IWorkspaceUpdateAndPushOperations>();
                 var result = await operations.ExecuteAsync(command, new UpdateAndPushObserver(ReportProgress: job.ReportProgress), ct);
-                if (!_disposed) _ = InvokeAsync(() => PresentUpdateAndPushResult(result));
+                if (!_disposed) _ = InvokeAsync(() => PresentUpdateAndPushResult(card, result));
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -818,7 +834,7 @@
     }
 
     /// <summary>The persistent outcome (shown on Repositories) is recorded by the operation; this only tells the user.</summary>
-    private void PresentUpdateAndPushResult(UpdateAndPushExecutionResult result)
+    private void PresentUpdateAndPushResult(CardContext card, UpdateAndPushExecutionResult result)
     {
         var notice = UpdateAndPushResultPresenter.Present(result, errorsShownOnGrid: false);
         switch (notice.Kind)
@@ -833,15 +849,15 @@
                 ToastService.ShowError(notice.Message);
                 break;
             case UpdateAndPushNoticeKind.Approval:
-                _normalPushConfirm = new NormalPushConfirmState(true, notice.Message, notice.Approval);
+                _normalPushConfirm = new NormalPushConfirmState(true, notice.Message, card, notice.Approval);
                 StateHasChanged();
                 break;
         }
     }
 
-    private sealed record NormalPushConfirmState(bool IsVisible, string Message, ApproveNormalPushContinuation? Approval)
+    private sealed record NormalPushConfirmState(bool IsVisible, string Message, CardContext? Card, ApproveNormalPushContinuation? Approval)
     {
-        public NormalPushConfirmState() : this(false, "", null) { }
+        public NormalPushConfirmState() : this(false, "", null, null) { }
     }
 
     private NormalPushConfirmState _normalPushConfirm = new();
@@ -854,9 +870,9 @@
 
     private async Task OnNormalPushConfirmedAsync()
     {
-        var approval = _normalPushConfirm.Approval;
+        var (card, approval) = (_normalPushConfirm.Card, _normalPushConfirm.Approval);
         CloseNormalPushConfirm();
-        if (approval == null) return;
+        if (card == null || approval == null) return;
 
         // StartJob silently starts nothing while the run that raised this confirmation still holds the lock.
         for (var i = 0; i < 100 && IsWorkspaceJobRunning(approval.WorkspaceId) && !_disposed; i++)
@@ -869,22 +885,23 @@
             return;
         }
 
-        StartUpdateAndPushJob(approval, "Preparing push...");
+        StartUpdateAndPushJob(card, approval, "Preparing push...");
     }
 
-    private Task RunUpdateFilesAsync(int workspaceId)
+    private async Task RunUpdateFilesAsync(WorkspaceNotification n)
     {
         if (WorkerNotice.RefuseIfUnavailable())
-            return Task.CompletedTask;
-        if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Updating file versions...", async (job, ct) =>
+            return;
+        var workspaceId = n.WorkspaceId;
+        if (IsWorkspaceJobRunning(workspaceId)) return;
+        if (await TryResolveCardContextAsync(n, "Update Files") is not { } card || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
+        var contextId = card.ContextId;
+        StartCardJob(card, "Updating file versions...", async (job, ct) =>
         {
             try
             {
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var fileOps = scope.ServiceProvider.GetRequiredService<IWorkspaceFileOperations>();
-                var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, ct);
                 var result = await fileOps.UpdateVersionsAsync(
                     workspaceId,
                     contextId,
@@ -908,7 +925,6 @@
                 throw;
             }
         });
-        return Task.CompletedTask;
     }
 
     private async Task RunPushAsync(WorkspaceNotification n)
@@ -918,11 +934,10 @@
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
 
-        // Same as Update: warn for every repository of the selected context, not only the listed rows.
-        var selected = await TryLoadSelectedContextLinksAsync(workspaceId, "Push");
-        if (selected is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
+        // Same as Update: warn for every repository of the card's context, not only the listed rows.
+        var loaded = await TryLoadCardLinksAsync(n, "Push");
+        if (loaded is not { } context || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
 
-        var contextId = context.ContextId;
         var defaultBranchRepos = NotificationPanelRepoSets.PushOnDefaultBranch(context.Links)
             .Select(r => new DefaultBranchWarningItem(r.RepositoryName, r.DefaultBranchName))
             .ToList();
@@ -931,17 +946,17 @@
             ShowDefaultBranchWarning(
                 $"Pushing {ScopeLabel(n)} will commit directly to the default (protected) branch.",
                 defaultBranchRepos,
-                () => StartPushJobAsync(workspaceId, contextId));
+                () => StartPushJobAsync(context.Card));
             return;
         }
-        await StartPushJobAsync(workspaceId, contextId);
+        await StartPushJobAsync(context.Card);
     }
 
-    private Task StartPushJobAsync(int workspaceId, WorkspaceFeatureContextId contextId)
+    private Task StartPushJobAsync(CardContext card)
     {
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Preparing push...", async (job, ct) =>
+        StartCardJob(card, "Preparing push...", async (job, ct) =>
         {
             try
             {
@@ -1026,7 +1041,7 @@
             return Task.CompletedTask;
         var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        return RunPullSingleRepoAsync(workspaceId, repo.RepositoryId);
+        return RunPullSingleRepoAsync(n, repo.RepositoryId);
     }
 
     private Task OnPushBadgeClickAsync(WorkspaceNotification n, NotificationRepo repo)
@@ -1057,15 +1072,16 @@
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
+            var card = await ResolveCardContextAsync(scope.ServiceProvider, n);
+            var contextId = card.ContextId;
             var capabilities = await scope.ServiceProvider.GetRequiredService<IWorkspaceCapabilitiesResolver>().GetAsync(workspaceId);
             if (!capabilities.UsesDependencyAwarePush)
             {
-                await StartPushSingleRepoJobAsync(workspaceId, repo.RepositoryId, repo.BranchName);
+                await StartPushSingleRepoJobAsync(card, repo.RepositoryId, repo.BranchName);
                 return;
             }
 
             var depService = scope.ServiceProvider.GetRequiredService<WorkspaceDependencyService>();
-            var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, CancellationToken.None);
             IReadOnlySet<int> repoIdsThatNeedPush;
             if (n.TotalActionRepoCount > n.Repos.Count)
             {
@@ -1090,7 +1106,7 @@
 
             if (depInfo == null || !WorkspaceDependencyService.ShouldShowSynchronizedPushModal(depInfo, repoIdsThatNeedPush))
             {
-                await StartPushSingleRepoJobAsync(workspaceId, repo.RepositoryId, repo.BranchName);
+                await StartPushSingleRepoJobAsync(card, repo.RepositoryId, repo.BranchName);
                 return;
             }
 
@@ -1098,7 +1114,7 @@
             {
                 IsVisible = true,
                 Info = depInfo,
-                WorkspaceId = workspaceId,
+                Card = card,
                 RepoId = repo.RepositoryId,
                 BranchName = repo.BranchName,
                 RepoName = repo.RepositoryName,
@@ -1108,7 +1124,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Notification panel push badge click failed for repository {RepositoryId}", repo.RepositoryId);
-            ToastService.ShowError("Could not load dependency info. Try again.");
+            if (!_disposed) ToastService.ShowError("Push could not be started.");
         }
     }
 
@@ -1120,9 +1136,9 @@
 
     private Task OnPushWithDependenciesProceedAsync(bool synchronizedPush)
     {
-        if (_pushWithDependenciesModal.Info == null) return Task.CompletedTask;
+        if (_pushWithDependenciesModal is not { Info: not null, Card: { } card }) return Task.CompletedTask;
 
-        var workspaceId = _pushWithDependenciesModal.WorkspaceId;
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         var repoId = _pushWithDependenciesModal.RepoId;
         var repoIds = _pushWithDependenciesModal.Info.DependencyRepoIds.Concat(new[] { repoId }).ToHashSet();
         var requiredPackageIds = _pushWithDependenciesModal.Info.PayloadForRepo.RequiredPackages
@@ -1133,14 +1149,12 @@
         ClosePushWithDependenciesModal();
 
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Preparing push...", async (job, ct) =>
+        StartCardJob(card, "Preparing push...", async (job, ct) =>
         {
             try
             {
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var pushOps = scope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>();
-                var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, ct);
                 var result = await pushOps.PushAsync(
                     workspaceId,
                     contextId,
@@ -1165,17 +1179,16 @@
         return Task.CompletedTask;
     }
 
-    private Task StartPushSingleRepoJobAsync(int workspaceId, int repositoryId, string? branchName)
+    private Task StartPushSingleRepoJobAsync(CardContext card, int repositoryId, string? branchName)
     {
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Setting upstream...", async (job, ct) =>
+        StartCardJob(card, "Setting upstream...", async (job, ct) =>
         {
             try
             {
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var pushOps = scope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>();
-                var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, ct);
                 var result = await pushOps.PushSingleAsync(
                     workspaceId,
                     contextId,
@@ -1197,19 +1210,16 @@
         return Task.CompletedTask;
     }
 
-    private Task RunPullSingleRepoAsync(int workspaceId, int repositoryId)
+    private async Task RunPullSingleRepoAsync(WorkspaceNotification n, int repositoryId)
     {
-        if (WorkerNotice.RefuseIfUnavailable())
-            return Task.CompletedTask;
-        if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Synchronizing commits...", async (job, ct) =>
+        if (await TryResolveCardContextAsync(n, "Pull") is not { } card || _disposed || IsWorkspaceJobRunning(n.WorkspaceId)) return;
+        var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
+        StartCardJob(card, "Synchronizing commits...", async (job, ct) =>
         {
             try
             {
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var syncOps = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
-                var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, ct);
                 var result = await syncOps.PullAsync(workspaceId, contextId, repositoryId, job.ToOperationProgress(), ct);
                 result.ShowRepoErrors(msg => { if (!_disposed) _ = InvokeAsync(() => ToastService.ShowError(msg)); },
                     showInformation: skipped => { if (!_disposed) _ = InvokeAsync(() => ToastService.Show(skipped)); });
@@ -1222,32 +1232,17 @@
                 throw;
             }
         });
-        return Task.CompletedTask;
     }
 
-    private async Task RunPullAsync(int workspaceId)
+    private async Task RunPullAsync(WorkspaceNotification n)
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return;
+        var workspaceId = n.WorkspaceId;
         if (IsWorkspaceJobRunning(workspaceId)) return;
-
-        // The context is fixed when the button is pressed, not when the job gets to run.
-        WorkspaceFeatureContextId contextId;
-        try
-        {
-            await using var contextScope = ServiceScopeFactory.CreateAsyncScope();
-            contextId = await ResolveOperationContextAsync(contextScope.ServiceProvider, workspaceId, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Notification panel Pull could not be prepared for workspace {WorkspaceId}", workspaceId);
-            if (!_disposed) ToastService.ShowError("Pull could not be started.");
-            return;
-        }
-
-        if (_disposed || IsWorkspaceJobRunning(workspaceId)) return;
-        PendingActionsService.Dismiss(workspaceId);
-        JobService.StartJob(WorkspaceJobKey(workspaceId), "Synchronizing commits...", async (job, ct) =>
+        if (await TryResolveCardContextAsync(n, "Pull") is not { } card || _disposed || IsWorkspaceJobRunning(workspaceId)) return;
+        var contextId = card.ContextId;
+        StartCardJob(card, "Synchronizing commits...", async (job, ct) =>
         {
             try
             {
@@ -1289,29 +1284,57 @@
             .GetAllSnapshotsAsync(workspaceId, contextId, contextInfo.IsSpecialWorkspace, ct);
     }
 
-    /// <summary>
-    /// Resolves the selected context and loads its repositories before a job is queued. Returns null, after
-    /// telling the user, when that fails: the action is then not started.
-    /// </summary>
-    private async Task<(WorkspaceFeatureContextId ContextId, IReadOnlyList<WorkspaceRepositoryLinkListItemDto> Links)?> TryLoadSelectedContextLinksAsync(
-        int workspaceId, string actionName)
+    /// <summary>The context of a card. Throws when it no longer exists: its Feature was removed since.</summary>
+    private static async Task<CardContext> ResolveCardContextAsync(IServiceProvider sp, WorkspaceNotification n)
+    {
+        var resolver = sp.GetRequiredService<IWorkspaceFeatureContextResolver>();
+        var contextId = n.ContextId is { } cardContextId
+            ? new WorkspaceFeatureContextId(cardContextId)
+            : await resolver.GetOrCreateSpecialWorkspaceContextIdAsync(n.WorkspaceId);
+        await resolver.GetRequiredAsync(contextId, n.WorkspaceId);
+        return new CardContext(n.WorkspaceId, n.ContextId, contextId);
+    }
+
+    /// <summary>The context of a card before a job is queued. Null, after telling the person, when there is none: the action is then not started.</summary>
+    private async Task<CardContext?> TryResolveCardContextAsync(WorkspaceNotification n, string actionName)
     {
         try
         {
             await using var scope = ServiceScopeFactory.CreateAsyncScope();
-            var contextId = await ResolveOperationContextAsync(scope.ServiceProvider, workspaceId, CancellationToken.None);
-            var links = await LoadContextLinksAsync(scope.ServiceProvider, workspaceId, contextId, CancellationToken.None);
-            return (contextId, links);
+            return await ResolveCardContextAsync(scope.ServiceProvider, n);
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Notification panel {Action} could not be prepared for workspace {WorkspaceId}", actionName, workspaceId);
-            if (!_disposed) ToastService.ShowError($"{actionName} could not be started.");
+            ReportNotStarted(ex, n, actionName);
             return null;
         }
     }
 
-    private static async Task<WorkspaceFeatureContextId> ResolveOperationContextAsync(
+    /// <summary>As <see cref="TryResolveCardContextAsync"/>, with the repositories of that context.</summary>
+    private async Task<(CardContext Card, IReadOnlyList<WorkspaceRepositoryLinkListItemDto> Links)?> TryLoadCardLinksAsync(
+        WorkspaceNotification n, string actionName)
+    {
+        try
+        {
+            await using var scope = ServiceScopeFactory.CreateAsyncScope();
+            var card = await ResolveCardContextAsync(scope.ServiceProvider, n);
+            return (card, await LoadContextLinksAsync(scope.ServiceProvider, card.WorkspaceId, card.ContextId, CancellationToken.None));
+        }
+        catch (Exception ex)
+        {
+            ReportNotStarted(ex, n, actionName);
+            return null;
+        }
+    }
+
+    private void ReportNotStarted(Exception ex, WorkspaceNotification n, string actionName)
+    {
+        Logger.LogError(ex, "Notification panel {Action} could not be prepared for workspace {WorkspaceId} context {ContextId}", actionName, n.WorkspaceId, n.ContextId);
+        if (!_disposed) ToastService.ShowError($"{actionName} could not be started.");
+    }
+
+    /// <summary>The context the cards are computed for. Never the context of an action: see <see cref="CardContext"/>.</summary>
+    private static async Task<WorkspaceFeatureContextId> ResolveSelectedContextAsync(
         IServiceProvider sp, int workspaceId, CancellationToken ct)
     {
         var preferred = await sp.GetRequiredService<IWorkspaceSelectedFeatureContextService>()

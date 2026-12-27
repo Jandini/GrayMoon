@@ -4,6 +4,7 @@ using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Jobs.Response;
 using GrayMoon.Worker.Services;
+using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.Worker.Commands;
 
@@ -16,11 +17,9 @@ namespace GrayMoon.Worker.Commands;
 /// <see cref="WriteRepositoryFileRequest.Delete"/> the file is deleted instead, under the same expected hash. The App
 /// sends no content with a delete, so a Worker that predates it refuses the request instead of writing an empty file.
 /// </summary>
-public sealed class WriteRepositoryFileCommand()
+public sealed class WriteRepositoryFileCommand(IRepositoryAccess access, ILogger<WriteRepositoryFileCommand>? logger = null)
     : ICommandHandler<WriteRepositoryFileRequest, WriteRepositoryFileResponse>
 {
-    private const string TempSuffix = ".graymoon-tmp";
-
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> PathGates =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -61,9 +60,13 @@ public sealed class WriteRepositoryFileCommand()
         await gate.WaitAsync(cancellationToken);
         try
         {
-            return request.Delete
-                ? await DeleteAsync(request, repoPath, target, cancellationToken)
-                : await WriteAsync(request, target, bytes, cancellationToken);
+            // A removal of this repository waits for the write, or refuses it. Without the lease the file could still
+            // appear after the removal compared the uncommitted changes with the reviewed ones.
+            return await RepositoryAccessGuard.RunAsync(
+                access, repoPath, RepositoryAccessKind.Mutating, cancellationToken,
+                ct => request.Delete
+                    ? DeleteAsync(request, repoPath, target, ct)
+                    : WriteAsync(request, target, bytes, ct));
         }
         finally
         {
@@ -123,7 +126,7 @@ public sealed class WriteRepositoryFileCommand()
         }
     }
 
-    private static async Task<WriteRepositoryFileResponse> WriteAsync(
+    private async Task<WriteRepositoryFileResponse> WriteAsync(
         WriteRepositoryFileRequest request, string target, byte[] bytes, CancellationToken cancellationToken)
     {
         try
@@ -162,18 +165,7 @@ public sealed class WriteRepositoryFileCommand()
                 Directory.CreateDirectory(directory);
             }
 
-            var temp = $"{target}.{Guid.NewGuid():N}{TempSuffix}";
-            try
-            {
-                await File.WriteAllBytesAsync(temp, bytes, cancellationToken);
-                File.Move(temp, target, overwrite: true);
-            }
-            catch
-            {
-                try { File.Delete(temp); } catch { /* best-effort */ }
-                throw;
-            }
-
+            await TextFileRewrite.ReplaceAsync(target, bytes, logger, cancellationToken);
             return new WriteRepositoryFileResponse { Success = true, Written = true };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

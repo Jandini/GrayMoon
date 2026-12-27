@@ -1,3 +1,4 @@
+using GrayMoon.Application.Features;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Queries;
 using GrayMoon.Application.Operations;
@@ -44,38 +45,17 @@ public sealed partial class WorkspaceRepositories
                 if (workspaceId != WorkspaceId || _selectedContextId?.Value != contextId) return Task.CompletedTask;
                 return RefreshPullRequestBadgesAsync(contextId);
             });
-            _hubConnection.On<int, int, string>("RepositoryError", (workspaceId, repositoryId, msg) =>
+            _hubConnection.On<int, int, int, string>("RepositoryError", (workspaceId, contextId, repositoryId, msg) =>
             {
-                if (workspaceId != WorkspaceId || string.IsNullOrWhiteSpace(msg)) return;
-                SetRepositoryError(repositoryId, msg);
-                _ = InvokeAsync(StateHasChanged);
+                if (workspaceId != WorkspaceId) return;
+                SafeInvoke(() => ShowHookError(new WorkspaceFeatureContextId(contextId), repositoryId, msg));
             });
             _hubConnection.On<int, int>("GitChangesUpdated", async (workspaceId, repositoryId) =>
             {
                 if (workspaceId != WorkspaceId) return;
-                if (IsBackgroundJobRunning)
-                {
-                    _pendingRefreshAfterJob = true;
-                    return;
-                }
-
-                if (!_linkByRepoId.ContainsKey(repositoryId))
-                    return;
-
                 try
                 {
-                    var dto = await LinkListQueryService.GetSnapshotAsync(
-                        WorkspaceId, repositoryId, _selectedContextId, !_isFeatureContext);
-                    if (dto is null || _disposed)
-                        return;
-
-                    await InvokeAsync(() =>
-                    {
-                        if (_disposed)
-                            return;
-                        CacheLink(WorkspaceRepositoryLinkListMapper.ToLink(dto), WorkspaceRepositoryLinkListMapper.ToPullRequestInfo(dto));
-                        StateHasChanged();
-                    });
+                    await InvokeAsync(() => ReadRowAgainAsync(repositoryId));
                 }
                 catch (Exception ex)
                 {
@@ -84,6 +64,29 @@ public sealed partial class WorkspaceRepositories
             });
             _ = WorkspaceSyncHubConnectionHelper.TryStartAsync(_hubConnection, Logger);
         }
+    }
+
+    /// <summary>Reads one loaded row again; its Git Changes were updated. Dispatcher only.</summary>
+    private async Task ReadRowAgainAsync(int repositoryId)
+    {
+        if (_disposed)
+            return;
+        if (IsBackgroundJobRunning)
+        {
+            _pendingRefreshAfterJob = true;
+            return;
+        }
+
+        if (!_linkByRepoId.ContainsKey(repositoryId))
+            return;
+
+        var context = ShownContext;
+        var dto = await LinkListQueryService.GetSnapshotAsync(WorkspaceId, repositoryId, context.Id, !context.IsFeature);
+        if (dto is null || !IsShown(context))
+            return;
+
+        CacheLink(WorkspaceRepositoryLinkListMapper.ToLink(dto), WorkspaceRepositoryLinkListMapper.ToPullRequestInfo(dto));
+        StateHasChanged();
     }
 
     /// <summary>
@@ -135,7 +138,7 @@ public sealed partial class WorkspaceRepositories
         try
         {
             await Task.Delay(RefreshDebounceMs, cts.Token);
-            await InvokeAsync(RefreshFromSync);
+            await InvokeAsync(() => RefreshFromSync());
         }
         catch (OperationCanceledException)
         {

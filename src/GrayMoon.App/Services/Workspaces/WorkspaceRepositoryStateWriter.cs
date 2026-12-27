@@ -2,6 +2,7 @@ using GrayMoon.Abstractions.Notifications;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -94,8 +95,17 @@ public sealed class WorkspaceRepositoryStateWriter(
     IWorkspaceFeatureContextResolver contextResolver,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     ILogger<WorkspaceRepositoryStateWriter> logger,
-    RepositoryStateFreshness? freshness = null)
+    RepositoryStateFreshness? freshness = null,
+    IBranchHistoryRefreshSignal? historySignal = null)
 {
+    /// <summary>
+    /// A snapshot that read any of these is the end of a sync, fetch, pull, push, checkout or commit, which can have
+    /// moved a branch. Raised for what was read, not for what changed: a fetch that only moved the parent of another
+    /// context's branch leaves nothing here that is different.
+    /// </summary>
+    private const RepositoryFactGroups GroupsReadWhenRefsMove =
+        RepositoryFactGroups.Identity | RepositoryFactGroups.CommitCounts | RepositoryFactGroups.Upstream | RepositoryFactGroups.Branches;
+
     /// <summary>
     /// Applies <paramref name="snapshot"/> to the special Workspace context (and mirrors onto the link).
     /// Prefer <see cref="ApplyAsync(WorkspaceFeatureContextId, int, int, RepositoryStateSnapshot, RepositoryStateWriteOptions?, CancellationToken)"/>
@@ -208,6 +218,8 @@ public sealed class WorkspaceRepositoryStateWriter(
         if (options.OperationStartedAt is { } operationStartedAt)
             freshness?.RecordOperationWrite(contextId, repositoryId, snapshot, operationStartedAt, workspaceId);
         freshness?.RecordApplied(contextId, repositoryId, snapshot, workspaceId);
+        if ((probed & GroupsReadWhenRefsMove) != 0)
+            historySignal?.RefsMayHaveMoved(wr.WorkspaceRepositoryId);
 
         // Some Worker paths return projects without being asked (return-to-default, the hook fallback
         // when capabilities cannot be resolved); a workspace that does not discover projects keeps none.
@@ -833,6 +845,11 @@ public sealed class WorkspaceRepositoryStateWriter(
             }
         }
 
+        historySignal?.RefsMayHaveMoved(passes
+            .Where(p => (RepositoryStateFreshness.ProbedGroups(p.Snapshot) & GroupsReadWhenRefsMove) != 0)
+            .Select(p => p.Wr.WorkspaceRepositoryId)
+            .ToList());
+
         if (options.ReconcilePullRequest)
             await ReconcilePullRequestsAsync(contextId, workspaceId, staged, isSpecialWorkspace, cancellationToken);
         return results;
@@ -1220,19 +1237,25 @@ public sealed class WorkspaceRepositoryStateWriter(
         row.ResolvedStartRef = Blank(resolvedStartRef) ? null : resolvedStartRef!.Trim();
         row.CreatedAtUtc = createdAtUtc;
         await dbContext.SaveChangesAsync(cancellationToken);
+        // Moves no branch, but it is what the history of this one is measured from.
+        historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
     }
 
     /// <summary>Deletes the recorded baseline of a local branch GrayMoon deleted. Returns the number of rows removed.</summary>
-    public Task<int> DeleteBranchBaselineAsync(
+    public async Task<int> DeleteBranchBaselineAsync(
         WorkspaceFeatureContextId contextId,
         int workspaceRepositoryId,
         string branchName,
         CancellationToken cancellationToken = default)
-        => dbContext.WorkspaceRepositoryBranchBaselines
+    {
+        var deleted = await dbContext.WorkspaceRepositoryBranchBaselines
             .Where(b => b.WorkspaceFeatureContextId == contextId.Value
                 && b.WorkspaceRepositoryId == workspaceRepositoryId
                 && b.BranchName == branchName)
             .ExecuteDeleteAsync(cancellationToken);
+        historySignal?.RefsMayHaveMoved(workspaceRepositoryId);
+        return deleted;
+    }
 
     private static bool Blank(string? value) => string.IsNullOrWhiteSpace(value);
 }

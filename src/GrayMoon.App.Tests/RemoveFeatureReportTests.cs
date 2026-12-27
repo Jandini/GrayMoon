@@ -655,6 +655,8 @@ public sealed class RemoveFeatureReportTests
                     WorktreeExists = true,
                     LiveStatusEstablished = true,
                     HasUncommittedChanges = true,
+                    WorkingTreeFingerprint = "what-was-shown",
+                    HeadCommit = "abc123",
                     FeatureBranchName = "feat-refresh",
                     CheckedOutBranch = "feat-refresh",
                     FeatureBranchAheadOfDefault = 0,
@@ -700,6 +702,7 @@ public sealed class RemoveFeatureReportTests
         Assert.Equal(2, removes.Count);
         var forced = Assert.Single(removes, c => GetArg(c.Args, "force") is true);
         Assert.EndsWith("graymoon-api", GetWorktreePath(forced.Args), StringComparison.Ordinal);
+        Assert.Equal("what-was-shown", GetArg(forced.Args, "expectedWorkingTreeFingerprint"));
         // The removal asks for no inspection of its own: that was about ten git processes per repository.
         Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.InspectWorktree);
 

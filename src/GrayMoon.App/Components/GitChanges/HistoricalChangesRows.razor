@@ -1,0 +1,20 @@
+@namespace GrayMoon.App.Components.GitChanges
+@using GrayMoon.App.Components.Shared
+@using GrayMoon.App.Services.GitChanges
+<div @ref="_list" class="git-changes-tree git-changes-tree--kept gm-thin-scrollbar" data-scroll-shift="@FileTree.Px(_shift)" data-scroll-row="@_shownRow" data-scroll-size @onfocusin="OnFocusIn">
+    @if (Rows.Count == 0)
+    {
+        <div class="git-changes-tree__empty text-muted">@EmptyMessage</div>
+    }
+    else
+    {
+        @Space(_first * RowHeight)
+        @RowsInPage
+        @Space((Rows.Count - End) * RowHeight + _room)
+    }
+</div>
+
+@code {
+    /// <summary>The place of rows that are not in the page.</summary>
+    private static RenderFragment Space(double height) => @<div style="@FileTree.Space(height)" aria-hidden="true"></div>;
+}

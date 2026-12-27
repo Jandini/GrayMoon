@@ -13,6 +13,7 @@ public sealed class WorkerHub(
     WorkerQueueStateService workerQueueStateService,
     WorkerSyncNotificationQueue syncNotificationQueue,
     WorkspaceGitChangesWriteQueue gitChangesWriteQueue,
+    WorkspaceGitChangesListening gitChangesListening,
     WorkerSecretService workerSecret,
     IServiceScopeFactory scopeFactory,
     ILogger<WorkerHub> logger) : Hub
@@ -131,7 +132,7 @@ public sealed class WorkerHub(
     /// on <see cref="WorkspaceGitChangesWriteQueue"/>'s background worker.</summary>
     public Task GitChangesSnapshotUpdated(GitChangesSnapshotNotification notification)
     {
-        gitChangesWriteQueue.Enqueue(notification);
+        gitChangesWriteQueue.Enqueue(notification, gitChangesListening.Over(Context.ConnectionId));
         return Task.CompletedTask;
     }
 

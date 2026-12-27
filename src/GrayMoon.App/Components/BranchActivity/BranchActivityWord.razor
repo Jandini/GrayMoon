@@ -1,0 +1,20 @@
+@* What a file is since the start of the branch, as a word: its first letter has the color that the letter alone has in the lists. How the file came there is a second word. *@
+<span class="@ClassOf(Net, 0)">@Word[..1]</span>@Word[1..]@if (How is { } how)
+{
+<text>, <span class="@ClassOf(Net, Origin)">@how[..1]</span>@how[1..]</text>
+}
+
+@code {
+    /// <summary><c>ActivityNetState</c>.</summary>
+    [Parameter] public int Net { get; set; }
+
+    /// <summary>How the file came to be what it is: 1 renamed, 2 copied, 3 type changed.</summary>
+    [Parameter] public int Origin { get; set; }
+
+    private string Word => BranchActivityText.Net(Net);
+
+    private string? How => BranchActivityText.Change(Net, Origin) is var all && all.Length > Word.Length ? all[(Word.Length + 2)..] : null;
+
+    /// <summary>"The same again" and "added and removed again" have no color of a change.</summary>
+    private static string? ClassOf(int net, int origin) => net is >= 1 and <= 3 ? BranchActivityText.LetterOfNet(net, origin).CssClass : null;
+}

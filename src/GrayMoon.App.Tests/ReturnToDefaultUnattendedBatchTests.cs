@@ -516,6 +516,83 @@ public sealed class ReturnToDefaultUnattendedBatchTests
         Assert.Equal("main", (await ctx.ReadLinkAsync()).BranchName);
     }
 
+    /// <summary>The agent was told that the branch of "api" could not be deleted, because the warning of "web-api" holds its name.</summary>
+    [Fact]
+    public async Task The_agent_hears_a_warning_only_for_the_repository_it_is_about()
+    {
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
+        var (api, webApi) = (await AddRepositoryAsync(ctx, "api", ahead: 0, hasUpstream: true), await AddRepositoryAsync(ctx, "web-api", ahead: 0, hasUpstream: true));
+        ctx.WorkerBridge.Respond("RefreshBranches", _ => new WorkerCommandResponse(true, RefreshBranchesOk(), null));
+        ctx.WorkerBridge.Respond("ReturnToDefaultBranch", args =>
+        {
+            var response = ReturnResponse();
+            if (NameOf(args) == "web-api")
+                response.RemoteBranchDeleteError = "remote: Permission denied.";
+            return new WorkerCommandResponse(true, response, null);
+        });
+        var handler = CreateHandler(ctx);
+        var (sync, _) = Mcp.McpFake<GrayMoon.Application.IWorkspaceSyncOperations>.Create(new()
+        {
+            ["ExecuteReturnToDefaultAsync"] = a => handler.ExecuteReturnToDefaultAsync(
+                (int)a[0]!, (WorkspaceFeatureContextId)a[1]!, (IReadOnlyList<int>)a[2]!, (ReturnToDefaultOptions)a[3]!, null, CancellationToken.None),
+        });
+
+        var targets = await GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.ExecuteAsync(
+            sync, ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync(), [EntryOf(api, "api"), EntryOf(webApi, "web-api")], null, CancellationToken.None);
+
+        Assert.Equal("On main; branch feature/x deleted locally.", targets.Single(t => t.RepositoryId == api).Result.Message);
+        Assert.Contains("Permission denied", targets.Single(t => t.RepositoryId == webApi).Result.Message);
+
+        static GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.Entry EntryOf(int id, string name) =>
+            new(new(id, name, "feature/x", "main", IsAlreadyOnDefault: false, IsOnTag: false, CommitsAheadOfDefault: 0, HasUpstream: true,
+                PullRequestState: null, PullRequestNumber: null, CanDiscardLocalBranchSafely: true, RemoteBranchCanBeDeleted: true,
+                RequiresExplicitDiscardConfirmation: false, BlockingReason: null),
+                GrayMoon.App.Services.Mcp.Tools.McpReturnToDefault.Kind.Safe, PullRequestMerged: false, DeleteRemote: true, Force: false, []);
+    }
+
+    /// <summary>One repository was not returned. That a branch of the other one is still there was only in the log.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_return_that_failed_in_part_still_says_which_branch_could_not_be_deleted(bool isUnattended)
+    {
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync();
+        var ids = await SeedEligibleAsync(ctx, 1);
+        ctx.WorkerBridge.Respond("RefreshBranches", _ => new WorkerCommandResponse(true, RefreshBranchesOk(), null));
+        var call = 0;
+        ctx.WorkerBridge.Respond("ReturnToDefaultBranch", _ =>
+        {
+            if (Interlocked.Increment(ref call) > 1)
+                return new WorkerCommandResponse(false, null, "boom");
+            var response = ReturnResponse();
+            response.RemoteBranchDeleteError = "remote: Permission denied.";
+            return new WorkerCommandResponse(true, response, null);
+        });
+        var handler = CreateHandler(ctx);
+        var context = await ctx.GetSpecialContextIdAsync();
+
+        IReadOnlyList<string>? warnings;
+        if (isUnattended)
+        {
+            var result = await handler.ReturnToDefaultUnattendedAsync(ctx.WorkspaceId, context, ids, null, CancellationToken.None);
+            Assert.False(result.Completed);
+            warnings = result.Warnings;
+        }
+        else
+        {
+            var result = await handler.ExecuteReturnToDefaultAsync(ctx.WorkspaceId, context, ids,
+                new ReturnToDefaultOptions(DeleteRemoteBranch: true, AllowForceDeleteLocalBranch: true, CloseOpenPullRequest: false), null, CancellationToken.None);
+            Assert.False(result.Success);
+            Assert.Single(result.RepoErrors!);
+            // A failure is not "done with a warning".
+            Assert.False(result.HasWarnings);
+            Assert.Equal(result.Warnings?.Single(), result.WarningSummary);
+            warnings = result.Warnings;
+        }
+
+        Assert.Contains("Permission denied", Assert.Single(warnings!));
+    }
+
     [Fact]
     public async Task Unattended_return_to_default_reports_the_branch_that_could_not_be_deleted_as_a_warning()
     {

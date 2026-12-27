@@ -54,6 +54,9 @@ public sealed class McpFirstOrchestrationTests
                 Seen.Add(("unstage", repositoryId, scope, paths, null, false));
             return Task.FromResult(new GitChangesMutationResult { Success = true });
         }
+
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed class RecordingPullRequests : IWorkspacePullRequestOperations

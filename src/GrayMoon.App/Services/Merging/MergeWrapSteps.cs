@@ -189,7 +189,11 @@ public sealed class MergeWrapSteps(
             var next = !review.RisksCanPass ? "A person removes it in GrayMoon."
                 : $"{(deleteRemoteBranches is null ? "The pull requests are merged. " : "")}This can pass: call gm_merge for this Feature again later to remove it. "
                     + "That call plans only the removal and needs a new authorization from the person. A person can also remove it in GrayMoon.";
-            return new WrapRemoval(false, $"The Feature was kept, because removing it could lose work: {review.RiskText}. {next}",
+            // Before the names: the journal cuts a long summary at its end.
+            var why = (review.Kinds & FeatureRemovalRiskKinds.Uncommitted) == 0
+                ? "The Feature was kept, because removing it could lose work:"
+                : $"The Feature was kept, because removing it could lose work. {WorkspaceMergeOperations.OwnFilesNote} What could be lost:";
+            return new WrapRemoval(false, $"{why} {review.RiskText}. {next}",
                 [.. review.Risks.Select(r => new OperationTargetResult(r.RepositoryName, OperationOutcomeStatus.Skipped, $"Kept: {string.Join(", ", r.Risks)}."))]);
         }
 

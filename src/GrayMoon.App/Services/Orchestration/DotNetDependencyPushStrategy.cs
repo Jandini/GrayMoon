@@ -54,6 +54,7 @@ public sealed class DotNetDependencyPushStrategy(
                 onRepoError,
                 onLevelError,
                 onAppSideComplete: null,
+                onRepoPushed: run.OnRepositoryPushed,
                 cancellationToken: cancellationToken);
             return;
         }

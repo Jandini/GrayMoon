@@ -186,9 +186,10 @@ public sealed class GitChangesPausedContextScanTests
     private sealed class DiscardingWriteQueue(IServiceScopeFactory scopeFactory)
         : WorkspaceGitChangesWriteQueue(scopeFactory, NullLogger<WorkspaceGitChangesWriteQueue>.Instance)
     {
-        public override bool Enqueue(GitChangesSnapshotNotification notification) => true;
+        public override bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default) => true;
 
-        public override Task EnqueueAndWaitAsync(GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default)
+        public override Task EnqueueAndWaitAsync(
+            GitChangesSnapshotNotification notification, CancellationToken cancellationToken = default, ListeningPoint heardAt = default)
             => Task.CompletedTask;
     }
 }

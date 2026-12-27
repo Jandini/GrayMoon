@@ -24,11 +24,11 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
 
     public FeatureWorktreeGitProcessCountTests()
     {
-        var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        _recorder = new RecordingCommandLine(inner);
-        var runner = new GitProcessRunner(_recorder, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
+        _recorder = new RecordingCommandLine(WorktreeTestServices.NewCommandLine());
+        var services = new WorktreeTestServices(_recorder);
+        var runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _create = new CreateGitWorktreeCommand(_git, _worktrees);
         _inspect = new InspectWorktreeCommand(_worktrees);

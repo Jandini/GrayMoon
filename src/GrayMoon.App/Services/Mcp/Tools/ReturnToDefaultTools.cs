@@ -237,7 +237,7 @@ public static class McpReturnToDefault
                 cancellationToken);
             var errors = result.RepoErrors ?? new Dictionary<int, string>();
             var skipped = result.Skipped.ToDictionary(s => s.RepositoryId);
-            var warnings = result.Warnings ?? [];
+            var warnings = result.RepoWarnings ?? new Dictionary<int, string>();
             foreach (var e in entries)
             {
                 var name = e.Repository.RepositoryName;
@@ -250,7 +250,7 @@ public static class McpReturnToDefault
                     targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Failed, result.Error ?? "Return to default failed.")));
                 else
                 {
-                    var warning = warnings.FirstOrDefault(w => w.Contains(name, StringComparison.OrdinalIgnoreCase));
+                    var warning = warnings.GetValueOrDefault(id);
                     var kept = !e.DeleteRemote && e.Repository.HasUpstream ? " The remote branch was kept." : "";
                     targets.Add((id, new OperationTargetResult(name, OperationOutcomeStatus.Succeeded,
                         (warning ?? $"On {e.Repository.DefaultBranch ?? "the default branch"}; branch {e.Repository.CurrentBranch} deleted locally.") + kept)));

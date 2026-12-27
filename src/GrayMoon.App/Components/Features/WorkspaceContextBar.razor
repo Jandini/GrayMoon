@@ -1,5 +1,6 @@
 @using GrayMoon.App.Services.Queries
 @using GrayMoon.Application.Features
+@implements IDisposable
 
 <div class="workspace-context-search">
     @if (WorkspaceId > 0)
@@ -7,7 +8,7 @@
         <WorkspaceFeatureSelector WorkspaceId="WorkspaceId"
                                  WorkspaceName="@WorkspaceName"
                                  SelectedContextId="SelectedContextId"
-                                 SelectedContextIdChanged="SelectedContextIdChanged"
+                                 OnChosen="@(context => SelectContextAsync(context.ContextId, context.IsSpecialWorkspace))"
                                  OnRequestCreateFeature="OpenCreateFeatureAsync"
                                  OnRequestRemoveFeature="OnRequestRemoveFeature"
                                  OnRequestSettings="OpenSettingsAsync"
@@ -137,6 +138,7 @@
         if (_featureStatusContextId is not { } id)
             return;
 
+        // The repair or the roll back can end when the page shows, or is about to show, another context: it stays there.
         try
         {
             await ContextResolver.GetRequiredAsync(id, WorkspaceId);
@@ -144,23 +146,93 @@
         catch (InvalidOperationException ex) when (ex.Message.Contains("was not found", StringComparison.Ordinal))
         {
             var special = await ContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(WorkspaceId);
-            _featureStatusVisible = false;
-            _featureStatusContextId = null;
-            await SelectContextAsync(special, isSpecialWorkspace: true);
+            if (_featureStatusContextId == id)
+                await CloseFeatureStatusAsync();
+            if (IsChosen(id))
+                await SelectContextAsync(special, isSpecialWorkspace: true);
             return;
         }
 
-        await SelectedContextIdChanged.InvokeAsync(id);
+        if (IsChosen(id))
+            await SelectedContextIdChanged.InvokeAsync(id);
     }
+
+    /// <summary>The page shows this context, and no other one is on its way to it.</summary>
+    private bool IsChosen(WorkspaceFeatureContextId id) => !_disposed && (_choice ?? SelectedContextId) == id;
+
+    private bool _disposed;
+
+    /// <summary>The context that was chosen and that the page does not show yet.</summary>
+    private WorkspaceFeatureContextId? _choice;
+
+    /// <summary>The last choice that is being stored. The next one waits for it, so the last choice is the one that stays stored.</summary>
+    private Task _storing = Task.CompletedTask;
+
+    /// <summary>Counts the choices of a context: in the selector, a new Feature, a Feature that is gone. The address follows the last one.</summary>
+    private int _chosen;
 
     private async Task SelectContextAsync(WorkspaceFeatureContextId contextId, bool isSpecialWorkspace)
     {
-        await SelectedContextService.SetSelectedAsync(WorkspaceId, contextId);
-        await SelectedContextIdChanged.InvokeAsync(contextId);
+        // Another context can be chosen while the page loads this one; the address follows that choice then.
+        var chosen = ++_chosen;
+        _choice = contextId;
+        try
+        {
+            try
+            {
+                await (_storing = StoreAsync(_storing, contextId, isSpecialWorkspace, chosen));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Storing the choice of context {ContextId} failed for workspace {WorkspaceId}", contextId.Value, WorkspaceId);
+                // A newer choice goes on by itself.
+                if (chosen != _chosen)
+                    return;
+
+                ToastService.ShowError(isSpecialWorkspace ? "Could not switch to the Workspace." : "Could not switch to the Feature.");
+                // An earlier choice was stored, and this one kept the page from showing it. The page shows what is stored.
+                if (_storedUnshown is not { } stored || stored.Id == SelectedContextId)
+                    return;
+                (contextId, isSpecialWorkspace) = stored;
+            }
+
+            if (chosen != _chosen)
+                return;
+            _storedUnshown = null;
+            await SelectedContextIdChanged.InvokeAsync(contextId);
+            if (chosen != _chosen)
+                return;
+        }
+        finally
+        {
+            if (chosen == _chosen)
+                _choice = null;
+        }
+
         var path = new Uri(Navigation.Uri).GetLeftPart(UriPartial.Path);
         if (isSpecialWorkspace)
             Navigation.NavigateTo(path, replace: true);
         else
             Navigation.NavigateTo($"{path}?context={contextId.Value}", replace: true);
+    }
+
+    /// <summary>The stored choice, until the page takes it.</summary>
+    private (WorkspaceFeatureContextId Id, bool IsSpecialWorkspace)? _storedUnshown;
+
+    private async Task StoreAsync(Task before, WorkspaceFeatureContextId contextId, bool isSpecialWorkspace, int chosen)
+    {
+        // Whoever made that choice hears of its failure.
+        await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        if (chosen != _chosen)
+            return;
+        await SelectedContextService.SetSelectedAsync(WorkspaceId, contextId);
+        _storedUnshown = (contextId, isSpecialWorkspace);
+    }
+
+    /// <summary>A choice that is still being stored changes no page and no address any more.</summary>
+    public void Dispose()
+    {
+        _disposed = true;
+        _chosen++;
     }
 }

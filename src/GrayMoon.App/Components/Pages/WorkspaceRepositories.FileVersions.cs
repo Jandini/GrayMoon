@@ -12,11 +12,11 @@ public sealed partial class WorkspaceRepositories
         if (workspace == null || !HasRepositories || IsJobRunning)
             return;
 
-        var allLinks = await GetAllLinksForOperationAsync();
+        var jobContextId = RequireSelectedContextId();
+        var allLinks = await GetAllLinksForOperationAsync(ShownContext);
         var repoIds = allLinks.Select(wr => wr.RepositoryId).ToHashSet();
 
-        var jobContextId = RequireSelectedContextId();
-        StartPageJob("Updating file versions...", async (job, ct) =>
+        StartPageJob("Updating file versions...", jobContextId, async (job, ct) =>
         {
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceFileOperations, WorkspaceFileVersionUpdateResult>(
                 svc => svc.UpdateVersionsAsync(
@@ -33,16 +33,16 @@ public sealed partial class WorkspaceRepositories
                 StateHasChanged();
                 if (result.Error != null)
                 {
-                    SetPageError(result.Error);
+                    SetPageError(jobContextId, result.Error);
                 }
                 else if (result.Failed > 0)
                 {
-                    SetPageError($"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
+                    SetPageError(jobContextId, $"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
                 }
                 else
                 {
                     ToastService.Show(result.Updated > 0 ? "Versions updated in configured files." : "File versions are already up to date.");
-                    ClearRepositoryErrorsFor(repoIds);
+                    ClearRepositoryErrorsFor(jobContextId, repoIds);
                 }
             });
         }, new PageJobOptions
@@ -51,7 +51,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating file versions for WorkspaceId={WorkspaceId}", WorkspaceId);
-                SafeInvoke(() => SetPageError("Failed to update file versions. Please try again."));
+                SafeInvoke(() => SetPageError(jobContextId, "Failed to update file versions. Please try again."));
             }
         });
     }
@@ -67,7 +67,7 @@ public sealed partial class WorkspaceRepositories
         }
 
         var jobContextId = RequireSelectedContextId();
-        StartPageJob("Updating file versions...", async (job, ct) =>
+        StartPageJob("Updating file versions...", jobContextId, async (job, ct) =>
         {
             var repoIds = new HashSet<int> { repositoryId };
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceFileOperations, WorkspaceFileVersionUpdateResult>(
@@ -81,7 +81,7 @@ public sealed partial class WorkspaceRepositories
 
             if (result.Error != null)
             {
-                SafeInvoke(() => SetPageError(result.Error));
+                SafeInvoke(() => SetPageError(jobContextId, result.Error));
                 return;
             }
 
@@ -92,12 +92,12 @@ public sealed partial class WorkspaceRepositories
                 StateHasChanged();
                 if (result.Failed > 0)
                 {
-                    SetPageError($"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
+                    SetPageError(jobContextId, $"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
                 }
                 else
                 {
                     ToastService.Show(result.Updated > 0 ? $"Updated {result.Updated} line(s) in configured files." : "File versions are already up to date.");
-                    ClearRepositoryError(repositoryId);
+                    ClearRepositoryError(jobContextId, repositoryId);
                 }
             });
         }, new PageJobOptions
@@ -106,7 +106,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating file versions for repository {RepositoryId} in workspace {WorkspaceId}", repositoryId, WorkspaceId);
-                SafeInvoke(() => SetPageError("Failed to update file versions. Please try again."));
+                SafeInvoke(() => SetPageError(jobContextId, "Failed to update file versions. Please try again."));
             }
         });
 
@@ -203,7 +203,7 @@ public sealed partial class WorkspaceRepositories
 
         var jobLabel = shouldCommit ? "Updating and committing file versions..." : "Updating file versions...";
         var jobContextId = RequireSelectedContextId();
-        StartPageJob(jobLabel, async (job, ct) =>
+        StartPageJob(jobLabel, jobContextId, async (job, ct) =>
         {
             var repoIds = new HashSet<int> { repositoryId };
             var result = await ScopedExecutor.ExecuteAsync<IWorkspaceFileOperations, WorkspaceFileVersionUpdateResult>(
@@ -218,7 +218,7 @@ public sealed partial class WorkspaceRepositories
 
             if (result.Error != null)
             {
-                SafeInvoke(() => SetPageError(result.Error));
+                SafeInvoke(() => SetPageError(jobContextId, result.Error));
                 return;
             }
 
@@ -229,7 +229,7 @@ public sealed partial class WorkspaceRepositories
                 StateHasChanged();
                 if (result.Failed > 0)
                 {
-                    SetPageError($"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
+                    SetPageError(jobContextId, $"Updated {result.Updated} line(s). {result.Failed} file(s) could not be updated - check logs.");
                 }
                 else
                 {
@@ -238,7 +238,7 @@ public sealed partial class WorkspaceRepositories
                             ? $"Updated and committed {result.Updated} line(s) in configured files."
                             : $"Updated {result.Updated} line(s) in configured files.")
                         : "File versions are already up to date.");
-                    ClearRepositoryError(repositoryId);
+                    ClearRepositoryError(jobContextId, repositoryId);
                 }
             });
         }, new PageJobOptions
@@ -247,7 +247,7 @@ public sealed partial class WorkspaceRepositories
             OnError = ex =>
             {
                 Logger.LogError(ex, "Error updating file versions for repository {RepositoryId} in workspace {WorkspaceId}", repositoryId, WorkspaceId);
-                SafeInvoke(() => SetPageError("Failed to update file versions. Please try again."));
+                SafeInvoke(() => SetPageError(jobContextId, "Failed to update file versions. Please try again."));
             }
         });
 

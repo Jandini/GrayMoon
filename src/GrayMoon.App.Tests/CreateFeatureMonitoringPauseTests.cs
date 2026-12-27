@@ -108,6 +108,7 @@ public sealed class CreateFeatureMonitoringPauseTests
 
         var auditsBefore = audits.Requests.Count;
         var worktreeCalls = WorkerCommandCounts.Of(ctx.WorkerBridge).Count(WorkerHubMethods.CreateGitWorktree);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { isRegistered = true, exists = true, isFinished = true });
 
         await using var repairScope = ctx.CreateScope();
         await repairScope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RepairFeatureAsync(contextId);

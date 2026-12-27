@@ -201,7 +201,7 @@ public sealed class MergeSteps(
         if (!(await capabilities.GetAsync(workspaceId, cancellationToken)).UsesGitHubActions)
             return new MergeChecks(MergeChecksState.NotGated, "the Workspace does not use GitHub Actions");
 
-        var review = await pullRequests.GetMergeReviewDetailsAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
+        var review = await pullRequests.GetMergeReviewAsync(workspaceId, repositoryId, number, headSha, cancellationToken);
         if (review is null)
             return null;
         var c = review.Checks;

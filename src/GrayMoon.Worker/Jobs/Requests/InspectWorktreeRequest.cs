@@ -34,4 +34,22 @@ public sealed class InspectWorktreeRequest
     /// </summary>
     [JsonPropertyName("featureBranch")]
     public string? FeatureBranch { get; set; }
+
+    /// <summary>
+    /// Asks for <c>workingTreeFingerprint</c>, which binds a later forced removal to the uncommitted changes this
+    /// inspection saw. False by default: it reads every changed and untracked file's size and time, and git then lists
+    /// each file of an untracked folder, so <c>untrackedCount</c> counts files instead of folders.
+    /// </summary>
+    [JsonPropertyName("includeWorkingTreeFingerprint")]
+    public bool IncludeWorkingTreeFingerprint { get; set; }
+
+    /// <summary>
+    /// Optional, for the worktree that holds the other repository folders of a Feature: their absolute paths, the same list as in
+    /// <see cref="RemoveGitWorktreeRequest.RepositoryFolderPaths"/>. An untracked repository at exactly one of them is not a change
+    /// of this worktree: it is left out of <c>isDirty</c>, <c>untrackedCount</c>, <c>uncommitted</c> and
+    /// <c>workingTreeFingerprint</c>. Files in a plain folder at that path count, and <c>untrackedCount</c> then counts files.
+    /// With a path that is not inside <see cref="WorktreePath"/> nothing is read and <c>error</c> names it.
+    /// </summary>
+    [JsonPropertyName("repositoryFolderPaths")]
+    public List<string>? RepositoryFolderPaths { get; set; }
 }

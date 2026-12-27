@@ -10,7 +10,14 @@ public enum FeatureRepositoryOperationOutcome
 public sealed record FeatureRepairRepositoryResult(
     string RepositoryName,
     FeatureRepositoryOperationOutcome Outcome,
-    string? Message);
+    string? Message)
+{
+    /// <summary>
+    /// The local Feature branch a roll back did not delete, or may not have deleted; <see cref="Message"/> says why. Null when
+    /// there is none to look at.
+    /// </summary>
+    public string? KeptBranch { get; init; }
+}
 
 public sealed record RepairFeatureResult(
     bool Success,
@@ -20,7 +27,11 @@ public sealed record RepairFeatureResult(
 public sealed record RollbackFeatureResult(
     bool Success,
     string? Error,
-    IReadOnlyList<FeatureRepairRepositoryResult> Repositories);
+    IReadOnlyList<FeatureRepairRepositoryResult> Repositories)
+{
+    /// <summary>The Feature folder when a roll back that succeeded kept it. Null otherwise.</summary>
+    public KeptFeatureFolder? KeptFolder { get; init; }
+}
 
 public sealed record FeatureStatusRepository(
     string RepositoryName,

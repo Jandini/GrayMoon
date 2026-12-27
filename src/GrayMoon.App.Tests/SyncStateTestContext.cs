@@ -26,7 +26,7 @@ using Microsoft.Extensions.Logging;
 namespace GrayMoon.App.Tests;
 
 /// <summary>
-/// Real DI container over an in-memory SQLite database, used by the write-side tests
+/// Real DI container over an in-memory SQLite database (or a file, when a test asks for one), used by the write-side tests
 /// (sync command handling, return-to-default persistence, PR refresh). The only substituted
 /// dependencies are the worker transport and the SignalR hub, so the services under test run
 /// their production code paths against a real EF Core model.
@@ -35,6 +35,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
 {
     private readonly SqliteConnection _connection;
     private readonly ServiceProvider _provider;
+    private readonly DirectoryInfo? _directory;
 
     public FakeWorkerBridge WorkerBridge { get; }
     public FakeHubContext<WorkspaceSyncHub> HubContext { get; }
@@ -42,26 +43,40 @@ public sealed class SyncStateTestContext : IAsyncDisposable
     public int RepositoryId { get; private set; }
     public int WorkspaceRepositoryId { get; private set; }
 
-    private SyncStateTestContext(SqliteConnection connection, ServiceProvider provider, FakeWorkerBridge workerBridge, FakeHubContext<WorkspaceSyncHub> hubContext)
+    private SyncStateTestContext(SqliteConnection connection, ServiceProvider provider, FakeWorkerBridge workerBridge, FakeHubContext<WorkspaceSyncHub> hubContext, DirectoryInfo? directory)
     {
+        _directory = directory;
         _connection = connection;
         _provider = provider;
         WorkerBridge = workerBridge;
         HubContext = hubContext;
     }
 
+    /// <param name="isInFile">
+    /// A WAL file with the options of the App, for a test in which something reads while something else writes. In memory a read waits for the
+    /// writer and fails after five seconds ("database table is locked"), which no database of the App does.
+    /// </param>
     public static async Task<SyncStateTestContext> CreateAsync(
         string? userToken = null,
         Action<IServiceCollection>? configureServices = null,
-        Action<DbContextOptionsBuilder>? configureDb = null)
+        Action<DbContextOptionsBuilder>? configureDb = null,
+        bool isInFile = false)
     {
+        var directory = isInFile ? Directory.CreateTempSubdirectory("graymoon-db-") : null;
         // One SqliteConnection cannot serve the parallel writes Feature removal makes. A shared-cache
         // memory database gives every context its own connection, and this connection keeps the database alive.
-        var connectionString =
-            $"Data Source=file:gm{Guid.NewGuid():N}?mode=memory&cache=shared;Pooling=False;Default Timeout=5";
+        var connectionString = directory is not null
+            ? AppDatabase.WithDefaults($"Data Source={Path.Combine(directory.FullName, "graymoon.db")}")
+            : $"Data Source=file:gm{Guid.NewGuid():N}?mode=memory&cache=shared;Pooling=False;Default Timeout=5";
         var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync();
         TestDatabaseSchema.CopyInto(connection);
+        if (directory is not null)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode=WAL;";
+            await command.ExecuteNonQueryAsync();
+        }
 
         var workerBridge = new FakeWorkerBridge();
         var hubContext = new FakeHubContext<WorkspaceSyncHub>();
@@ -84,12 +99,26 @@ public sealed class SyncStateTestContext : IAsyncDisposable
             configureDb?.Invoke(o);
         }
 
-        services.AddDbContext<AppDbContext>(ConfigureDb, ServiceLifetime.Scoped);
-        services.AddDbContextFactory<AppDbContext>(ConfigureDb, ServiceLifetime.Singleton);
+        if (directory is null)
+        {
+            services.AddDbContext<AppDbContext>(ConfigureDb, ServiceLifetime.Scoped);
+            services.AddDbContextFactory<AppDbContext>(ConfigureDb, ServiceLifetime.Singleton);
+        }
+        else
+        {
+            services.AddSingleton(sp => new DatabaseWriteGate(sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<DatabaseWriteGate>>(), () => null));
+            services.AddDbContextFactory<AppDbContext>((sp, o) =>
+            {
+                o.UseAppDatabase(connectionString, sp.GetRequiredService<DatabaseWriteGate>());
+                configureDb?.Invoke(o);
+            });
+            services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
+        }
 
         services.AddSingleton<IWorkspaceGitChangesNotifier, WorkspaceGitChangesNotifier>();
         services.AddSingleton<IWorkspaceGitChangesMonitoringPause>(sp => new WorkspaceGitChangesMonitoringPause(
             sp.GetRequiredService<IGitChangesAuditScheduler>, sp.GetRequiredService<ILogger<WorkspaceGitChangesMonitoringPause>>()));
+        services.AddSingleton<WorkspaceGitChangesListening>();
         services.AddSingleton<RecordingAuditScheduler>();
         services.AddSingleton<IGitChangesAuditScheduler>(sp => sp.GetRequiredService<RecordingAuditScheduler>());
         services.AddScoped<AppSettingRepository>();
@@ -111,6 +140,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddScoped<IWorkspaceExternalWorktreeOperations, WorkspaceExternalWorktreeOperations>();
         services.AddSingleton<WorkerConnectionTracker>();
         services.AddSingleton<FeatureFinalizationCoordinator>();
+        services.AddSingleton<HostInfoCache>();
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
         services.AddSingleton<WorkspaceOperationRunner>();
         services.AddSingleton<IWorkspaceOperationRunner>(sp => sp.GetRequiredService<WorkspaceOperationRunner>());
@@ -174,7 +204,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
 
         var provider = services.BuildServiceProvider();
 
-        var ctx = new SyncStateTestContext(connection, provider, workerBridge, hubContext);
+        var ctx = new SyncStateTestContext(connection, provider, workerBridge, hubContext, directory);
         await ctx.SeedAsync(userToken);
         return ctx;
     }
@@ -442,6 +472,23 @@ public sealed class SyncStateTestContext : IAsyncDisposable
     {
         await _provider.DisposeAsync();
         await _connection.DisposeAsync();
+        if (_directory is null)
+            return;
+        // The bridge of Branch Activity does not wait for its read when it is closed: it cancels it and drops the answer. SQLite ends the query it is
+        // in first, and gives the connection back to the pool after that.
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            SqliteConnection.ClearPool(_connection);
+            try
+            {
+                _directory.Delete(recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(50);
+            }
+        }
     }
 }
 

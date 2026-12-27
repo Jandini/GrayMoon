@@ -35,9 +35,13 @@
 }
 
 .deps-inspector__row {
+    gap: 0.35rem;
     width: 100%;
+    height: 28px;
+    padding-right: 0.5rem;
     padding-left: 0.35rem;
     border: none;
+    border-radius: 0.2rem;
     text-align: left;
 }
 

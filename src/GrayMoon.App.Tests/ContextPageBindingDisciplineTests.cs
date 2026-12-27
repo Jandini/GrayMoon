@@ -13,8 +13,7 @@ public sealed class ContextPageBindingDisciplineTests
     private static readonly Dictionary<string, string> OwnMechanism = new(StringComparer.Ordinal)
     {
         ["WorkspaceRepositories"] = "_boundContextQuery != ContextQuery",
-        ["WorkspaceGitChanges"] = "_loadedContextQuery != ContextQuery",
-        ["WorkspaceProjects"] = "_loadedContextId != ContextQuery",
+        ["WorkspaceGitChanges"] = "_contextBinding.QueryChanged(ContextQuery)",
     };
 
     public static TheoryData<string> ContextPages()
@@ -31,6 +30,15 @@ public sealed class ContextPageBindingDisciplineTests
             ["AiOperations", "WorkspaceActions", "WorkspaceDependencies", "WorkspaceDocuments", "WorkspaceGitChanges", "WorkspacePackages", "WorkspaceProjects", "WorkspaceRepositories", "WorkspaceVersions"],
             FindContextPages());
 
+    /// <summary>A page that is replaced opens again, and without a value in the address it opens the stored Feature: Back to the Workspace came back to it.</summary>
+    [Theory]
+    [MemberData(nameof(ContextPages))]
+    public void A_context_page_stays_when_its_address_names_another_context(string page)
+    {
+        var type = typeof(GrayMoon.App.Components.Pages.WorkspaceRepositories).Assembly.GetType("GrayMoon.App.Components.Pages." + page, throwOnError: true)!;
+        Assert.True(type.IsDefined(typeof(GrayMoon.App.Components.KeepsInstanceOnQueryChangeAttribute), inherit: false), $"{page} is not marked [KeepsInstanceOnQueryChange].");
+    }
+
     [Theory]
     [MemberData(nameof(ContextPages))]
     public void A_context_page_reacts_to_a_changed_context_query_in_its_parameter_lifecycle(string page)
@@ -46,8 +54,38 @@ public sealed class ContextPageBindingDisciplineTests
         }
 
         Assert.Contains("_contextBinding.QueryChanged(ContextQuery)", parametersSet);
-        Assert.Contains("ResolveQueryChangeAsync(WorkspaceId, ContextQuery)", parametersSet);
+        Assert.Contains("ResolveQueryChangeAsync(WorkspaceId, ContextQuery, _contextBinding.BoundQuery", parametersSet);
     }
+
+    /// <summary>
+    /// A page opened without a value opens the stored Feature and rewrites its address. Until that reaches the page the old, empty
+    /// value is still set. A page that did not say what it was opened with took it for a choice of the Workspace, and stored that.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ContextPages))]
+    public void A_page_with_a_binding_says_what_it_was_opened_with_before_it_resolves(string page)
+    {
+        var source = ReadPage(page);
+        if (!source.Contains("PageContextBinding _contextBinding", StringComparison.Ordinal))
+        {
+            // It compares with what it shows, and binds that before anything else can ask.
+            Assert.Equal("WorkspaceRepositories", page);
+            return;
+        }
+
+        Assert.Single(Regex.Matches(source, @"ResolveForPageAsync\("));
+        Assert.Matches(@"(?s)_contextBinding\.OpenedWith\(ContextQuery\);(?:(?!\n    \}).)*?ResolveForPageAsync\((?:WorkspaceId|workspaceId), ContextQuery\)", source.ReplaceLineEndings("\n"));
+    }
+
+    /// <summary>These show the selector, or load on, while they look up what they open: a choice made meanwhile stays.</summary>
+    [Theory]
+    [InlineData("AiOperations")]
+    [InlineData("WorkspaceDocuments")]
+    [InlineData("WorkspaceGitChanges")]
+    [InlineData("WorkspaceProjects")]
+    [InlineData("WorkspaceVersions")]
+    public void What_a_page_opens_does_not_replace_what_was_chosen_meanwhile(string page) =>
+        Assert.Matches(@"(?s)var asked = _contextBinding\.Ask\(\);(?:(?!\n    \}).)*?ResolveForPageAsync\((?:(?!\n    \}).)*?_contextBinding\.IsNewest\(asked\)", ReadPage(page).ReplaceLineEndings("\n"));
 
     [Theory]
     [InlineData("WorkspaceActions", "LoadWorkspaceAsync")]
@@ -74,7 +112,11 @@ public sealed class ContextPageBindingDisciplineTests
         Assert.NotNull(select);
         Assert.Contains("_contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace)", select);
         Assert.Contains($"_contextBinding.RunLatestAsync({loadMethod})", select);
-        Assert.Contains("SelectContextAsync(await ContextNavigation.ResolveSelectionAsync(WorkspaceId, contextId))", MethodBody(source, "OnSelectedContextChangedAsync"));
+        // The page rewrites its address for the stored Feature, and the old value is still set for a moment.
+        Assert.Matches(@"_contextBinding\.OpenedWith\(ContextQuery\);\s+var info = await ContextNavigation\.ResolveForPageAsync\(WorkspaceId, ContextQuery\);", MethodBody(source, "OnInitializedAsync"));
+        // Of two that are looked up at once the one that was chosen last is shown.
+        foreach (var chosen in new[] { "OnSelectedContextChangedAsync", "OnParametersSetAsync" })
+            Assert.Matches(@"var asked = _contextBinding\.Ask\(\);\s+var info = await [^;]+;\s+if \(_contextBinding\.IsNewest\(asked\)", MethodBody(source, chosen));
     }
 
     /// <summary>

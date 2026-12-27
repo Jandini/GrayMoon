@@ -124,7 +124,7 @@ public static class OperationReasonCodes
     /// <summary>Ignored files that the step would have deleted.</summary>
     public const string IgnoredFiles = "IgnoredFiles";
 
-    /// <summary>A merge, rebase or cherry-pick that has not finished.</summary>
+    /// <summary>A merge, rebase, cherry-pick, revert or bisect that has not finished.</summary>
     public const string OperationInProgress = "OperationInProgress";
 
     /// <summary>Commits that no branch or remote holds.</summary>
@@ -132,6 +132,18 @@ public static class OperationReasonCodes
 
     /// <summary>Another Git repository inside the folder that the step would have deleted with it.</summary>
     public const string NestedRepository = "NestedRepository";
+
+    /// <summary>A folder that has files and is no longer a worktree of its repository, so nobody can tell whether it holds work.</summary>
+    public const string DisconnectedFolder = "DisconnectedFolder";
+
+    /// <summary>The folder was moved or copied, and the other folder still uses the entry git has for the old place. No consent changes that.</summary>
+    public const string WorktreeMoved = "WorktreeMoved";
+
+    /// <summary>The worktree is on a drive that is not connected, so nobody can tell what it holds. No consent changes that.</summary>
+    public const string DriveNotConnected = "DriveNotConnected";
+
+    /// <summary>The <c>.git</c> file of the worktree leads nowhere, so its state cannot be read. No consent changes that.</summary>
+    public const string WorktreeUnreadable = "WorktreeUnreadable";
 
     public const string WorktreeLocked = "WorktreeLocked";
     public const string PathInUse = "PathInUse";

@@ -82,7 +82,7 @@ public sealed partial class WorkspaceRepositories
                     continue;
                 }
 
-                await RefreshPullRequestsForContextAsync(repositoryIds, force: false, cancellationToken, backgroundPoll: true);
+                await RefreshPullRequestsForContextAsync(ShownContext, repositoryIds, force: false, cancellationToken, backgroundPoll: true);
                 if (_disposed || cancellationToken.IsCancellationRequested)
                 {
                     return;

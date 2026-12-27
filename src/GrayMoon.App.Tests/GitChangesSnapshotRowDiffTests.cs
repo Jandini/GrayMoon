@@ -62,6 +62,37 @@ public sealed class GitChangesSnapshotRowDiffTests
         await rig.AssertStoredAsync(next);
     }
 
+    [Fact]
+    public async Task A_file_saved_again_is_one_updated_row_and_nothing_for_the_Changes_page()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (a, b, c) = (Entry("a.txt") with { Stamp = new(1, 1) }, Entry("b.txt") with { Stamp = new(2, 2) }, Entry("c.txt") with { Stamp = new(3, 3) });
+        await rig.StoreAsync(1, a, b, c);
+        var ids = await rig.IdsAsync();
+        var before = await rig.StatusAsync();
+        rig.Hub.ClientsImpl.AllProxy.Sent.Clear();
+        await rig.ClearLogAsync();
+
+        var saved = b with { Stamp = new(20, 2) };
+        await rig.StoreAsync(2, a, saved, c);
+
+        Assert.Equal([$"{ContextTable} update b.txt"], await rig.LogAsync());
+        Assert.Equal(ids, await rig.IdsAsync());
+        await rig.AssertStoredAsync(a, saved, c);
+        // The page paints again only when this is another one.
+        Assert.Equal(before.Digest, (await rig.StatusAsync()).Digest);
+        Assert.Equal(before.Digest, rig.Hub.ClientsImpl.AllProxy.Sent.Single(s => s.Method == "ContextGitChangesUpdated").Args[3]);
+
+        await rig.ClearLogAsync();
+        await rig.StoreAsync(3, a, saved, c);
+        Assert.Equal([], await rig.LogAsync());
+
+        // Not known any more: a stamp that stayed would say that the file is as it was.
+        await rig.StoreAsync(4, a, Entry("b.txt"), c);
+        Assert.Equal([$"{ContextTable} update b.txt"], await rig.LogAsync());
+        await rig.AssertStoredAsync(a, Entry("b.txt"), c);
+    }
+
     /// <summary>A file deleted in the index and still on disk can have two entries for its path.</summary>
     [Fact]
     public async Task Two_entries_for_one_path_are_two_rows()
@@ -116,6 +147,7 @@ public sealed class GitChangesSnapshotRowDiffTests
                 IsTracked = random.Next(2) == 0,
                 IsConflicted = random.Next(2) == 0,
                 IsSubmodule = random.Next(2) == 0,
+                Stamp = random.Next(2) == 0 ? null : new GitFileStamp(random.Next(2), random.Next(2)),
             }).ToArray();
 
             await rig.StoreAsync(version, rows);
@@ -199,6 +231,12 @@ public sealed class GitChangesSnapshotRowDiffTests
             return (status.SnapshotVersion, status.WorkerScannedAt, revision, status.ContentDigest);
         }
 
+        public async Task<IReadOnlyList<string>> IdsAsync()
+        {
+            await using var db = Open();
+            return await db.WorkspaceGitContextChangeEntries.OrderBy(e => e.Path).Select(e => e.WorkspaceGitContextChangeEntryId + " " + e.Path).ToListAsync();
+        }
+
         public async Task AssertStoredAsync(params GitChangeEntry[] rows)
         {
             static string Text(string path, string? original, GitChangeKind index, GitChangeKind worktree, bool tracked, bool conflicted, bool submodule) =>
@@ -206,8 +244,10 @@ public sealed class GitChangesSnapshotRowDiffTests
 
             var expected = rows.Select(r => Text(r.Path, r.OriginalPath, r.IndexChange, r.WorktreeChange, r.IsTracked, r.IsConflicted, r.IsSubmodule)).Order().ToList();
             await using var db = Open();
-            Assert.Equal(expected, (await db.WorkspaceGitContextChangeEntries.AsNoTracking().ToListAsync())
-                .Select(r => Text(r.Path, r.OriginalPath, r.IndexChange, r.WorktreeChange, r.IsTracked, r.IsConflicted, r.IsSubmodule)).Order());
+            Assert.Equal(
+                rows.Select(r => Text(r.Path, r.OriginalPath, r.IndexChange, r.WorktreeChange, r.IsTracked, r.IsConflicted, r.IsSubmodule) + $"|{r.Stamp?.WriteTicks}|{r.Stamp?.Length}").Order(),
+                (await db.WorkspaceGitContextChangeEntries.AsNoTracking().ToListAsync())
+                .Select(r => Text(r.Path, r.OriginalPath, r.IndexChange, r.WorktreeChange, r.IsTracked, r.IsConflicted, r.IsSubmodule) + $"|{r.FileWriteTicks}|{r.FileLength}").Order());
             Assert.Equal(expected, (await db.WorkspaceGitChangeEntries.AsNoTracking().ToListAsync())
                 .Select(r => Text(r.Path, r.OriginalPath, r.IndexChange, r.WorktreeChange, r.IsTracked, r.IsConflicted, r.IsSubmodule)).Order());
         }

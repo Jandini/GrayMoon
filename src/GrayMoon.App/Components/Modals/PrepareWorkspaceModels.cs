@@ -7,4 +7,5 @@ public sealed record PrepareWorkspaceRequest(
     bool SkipReposOnTags,
     bool UpdateDependencies,
     bool PushChanges,
-    bool RestorePackages);
+    bool RestorePackages,
+    GrayMoon.Application.Features.WorkspaceFeatureContextId? ContextId = null);

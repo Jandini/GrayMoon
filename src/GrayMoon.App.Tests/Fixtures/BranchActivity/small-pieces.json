@@ -1,0 +1,1965 @@
+{
+  "name": "small-pieces",
+  "description": "The same history with small limits: a commit is split over chunks, and the path table over pages.",
+  "limits": {
+    "chunkSteps": 3,
+    "chunkBytes": 1300,
+    "pathPageBytes": 820
+  },
+  "input": [
+    {
+      "id": 1,
+      "name": "api",
+      "isReference": false,
+      "level": null,
+      "dependsOn": [],
+      "sideCount": 2,
+      "history": {
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "parentSource": "Recorded",
+        "generation": 1,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "tipSha": "41e853d201c18b82d5ad84adb510579f54c9b779",
+        "anchorSha": "c376d4000ed540e203f7468ee35e2967273f1d87",
+        "reason": null,
+        "error": null
+      },
+      "commits": [
+        {
+          "sha": "5d00d6d559918157994122da0afff4b6d4c29fd5",
+          "committedAtUtc": "2023-11-15T00:13:20Z",
+          "author": "Ada",
+          "subject": "Change two files",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Added",
+              "path": "notes.txt",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "8ba3a16384aacc37d01564b28401755ce8053f51"
+            },
+            {
+              "kind": "Modified",
+              "path": "src/a.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+              "newBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e"
+            }
+          ]
+        },
+        {
+          "sha": "d66344c4cb613824dbf4560f11c80fae8d770d3f",
+          "committedAtUtc": "2023-11-15T01:13:20Z",
+          "author": "Grace",
+          "subject": "Take both back",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Deleted",
+              "path": "notes.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": null,
+              "oldBlob": "8ba3a16384aacc37d01564b28401755ce8053f51",
+              "newBlob": null
+            },
+            {
+              "kind": "Modified",
+              "path": "src/a.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e",
+              "newBlob": "b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+            }
+          ]
+        },
+        {
+          "sha": "044495770ebb01c64601dd90b41892bc741658e9",
+          "committedAtUtc": "2023-11-15T02:13:20Z",
+          "author": "Ada",
+          "subject": "Delete the readme",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Deleted",
+              "path": "docs/readme.md",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": null,
+              "oldBlob": "d9b401251bb36c51ca5c56c2ffc8a24a78ff20ae",
+              "newBlob": null
+            }
+          ]
+        },
+        {
+          "sha": "d28d55950c50a00fe79569bfc0abf5b88b71f11a",
+          "committedAtUtc": "2023-11-15T03:13:20Z",
+          "author": "Ada",
+          "subject": "Add the readme again",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Added",
+              "path": "docs/readme.md",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "8eeb943cf1fac0f623aa79d351723b3528adbab4"
+            }
+          ]
+        },
+        {
+          "sha": "4c455d44cb2eb2c3fd8e27635ab893d49059cfaa",
+          "committedAtUtc": "2023-11-15T04:13:20Z",
+          "author": "Ada",
+          "subject": "Rename a to b",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Renamed",
+              "path": "src/b.txt",
+              "originalPath": "src/a.txt",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+              "newBlob": "b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+            }
+          ]
+        },
+        {
+          "sha": "e81ab90663c5b2e3f46850f7f95a18a61bc39901",
+          "committedAtUtc": "2023-11-15T05:13:20Z",
+          "author": "Ada",
+          "subject": "Rename b to c and change it",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Renamed",
+              "path": "lib/deep/c.txt",
+              "originalPath": "src/b.txt",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+              "newBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e"
+            }
+          ]
+        },
+        {
+          "sha": "46f18a6981fd3fc7cde32dd041187771cd70d530",
+          "committedAtUtc": "2023-11-15T06:13:20Z",
+          "author": "Ada",
+          "subject": "Delete old",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Deleted",
+              "path": "src/old.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": null,
+              "oldBlob": "3367afdbbf91e638efe983616377c60477cc6612",
+              "newBlob": null
+            }
+          ]
+        },
+        {
+          "sha": "0021418ae4922d3c5b3dd88da2316d63cf5bc2d2",
+          "committedAtUtc": "2023-11-15T07:13:20Z",
+          "author": "Ada",
+          "subject": "Rename c to old",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Renamed",
+              "path": "src/old.txt",
+              "originalPath": "lib/deep/c.txt",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e",
+              "newBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e"
+            }
+          ]
+        },
+        {
+          "sha": "4125399c2bd81cbc06bbb003b4c603dea853b3e8",
+          "committedAtUtc": "2023-11-15T08:13:20Z",
+          "author": "Ada",
+          "subject": "Another a",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Added",
+              "path": "src/a.txt",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "d30a991195828e95f074624821197a29f10c2da7"
+            }
+          ]
+        },
+        {
+          "sha": "2620c18af1cd57179be9d5e5fc299c955659f4e9",
+          "committedAtUtc": "2023-11-15T09:13:20Z",
+          "author": "Grace",
+          "subject": "Copy old",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Copied",
+              "path": "src/copy.txt",
+              "originalPath": "src/old.txt",
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e",
+              "newBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e"
+            },
+            {
+              "kind": "Modified",
+              "path": "src/old.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "30a44a5c7d67af4b16e5c48431816ac24d54741e",
+              "newBlob": "c9e9e05f445e6b772f19fea1449759b7458a446e"
+            }
+          ]
+        },
+        {
+          "sha": "2d4d8fd4fcae57055e6c0a542791f6ff5f625b12",
+          "committedAtUtc": "2023-11-15T10:13:20Z",
+          "author": "Ada",
+          "subject": "Make it run",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "run.sh",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100755",
+              "oldBlob": "1a2485251c33a70432394c93fb89330ef214bfc9",
+              "newBlob": "1a2485251c33a70432394c93fb89330ef214bfc9"
+            }
+          ]
+        },
+        {
+          "sha": "82cc51709a0951edbc31695597dfff46cfdd0eaa",
+          "committedAtUtc": "2023-11-15T11:13:20Z",
+          "author": "Ada",
+          "subject": "Make it a link",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "TypeChanged",
+              "path": "link",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "120000",
+              "oldBlob": "eb5a316cbd195d26e3f768c7dd8e1b47299e17f8",
+              "newBlob": "eb5a316cbd195d26e3f768c7dd8e1b47299e17f8"
+            }
+          ]
+        },
+        {
+          "sha": "c6c84c2fe61792f5968a44028dcfb78d851e05d9",
+          "committedAtUtc": "2023-11-15T14:13:20Z",
+          "author": "Ada",
+          "subject": "Meanwhile",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "src/a.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "d30a991195828e95f074624821197a29f10c2da7",
+              "newBlob": "d551c841c67caa1062d18c01fc7fa06fc304498f"
+            }
+          ]
+        },
+        {
+          "sha": "dcd815dbc263b2dcecc1b3b457eb28c81ba8fa07",
+          "committedAtUtc": "2023-11-15T15:13:20Z",
+          "author": "Ada",
+          "subject": "Merge the side",
+          "flags": 1,
+          "sideCount": 2,
+          "files": [
+            {
+              "kind": "Added",
+              "path": "side/\u003Ctwo\u003E \u0026 \u0022three\u0022.txt",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "0cfbf08886fca9a91cb753ec8734c84fcbe52c9f"
+            },
+            {
+              "kind": "Added",
+              "path": "side/one.txt",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "0cfbf08886fca9a91cb753ec8734c84fcbe52c9f"
+            }
+          ]
+        },
+        {
+          "sha": "41e853d201c18b82d5ad84adb510579f54c9b779",
+          "committedAtUtc": "2023-11-15T16:13:20Z",
+          "author": "Ada",
+          "subject": "Not runnable after all",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "run.sh",
+              "originalPath": null,
+              "oldMode": "100755",
+              "newMode": "100644",
+              "oldBlob": "1a2485251c33a70432394c93fb89330ef214bfc9",
+              "newBlob": "1a2485251c33a70432394c93fb89330ef214bfc9"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "schemaVersion": 1,
+    "workspaceId": 1,
+    "contextId": 1,
+    "projectionGeneration": "fixture",
+    "repositories": [
+      {
+        "id": 1,
+        "name": "api",
+        "isReference": false,
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "reason": null,
+        "error": null,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "parentSource": "Recorded",
+        "tipSha": "41e853d201c18b82d5ad84adb510579f54c9b779",
+        "anchorSha": "c376d4000ed540e203f7468ee35e2967273f1d87",
+        "spineCount": 15,
+        "sideCount": 2,
+        "pathCount": 16,
+        "pathPage": 0,
+        "level": null,
+        "dependsOn": []
+      }
+    ],
+    "stepCount": 15,
+    "eventCount": 19,
+    "chunkCount": 5,
+    "pathPageCount": 3,
+    "limits": {
+      "chunkSteps": 3,
+      "chunkBytes": 1300,
+      "pathPageBytes": 820
+    }
+  },
+  "pathPages": [
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "page": 0,
+      "pageCount": 3,
+      "sections": [
+        {
+          "repoIndex": 0,
+          "firstRow": 0,
+          "parentIndex": [
+            -1,
+            -1,
+            1,
+            -1,
+            3,
+            1,
+            -1,
+            6
+          ],
+          "name": [
+            "notes.txt",
+            "src",
+            "a.txt",
+            "docs",
+            "readme.md",
+            "b.txt",
+            "lib",
+            "deep"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "page": 1,
+      "pageCount": 3,
+      "sections": [
+        {
+          "repoIndex": 0,
+          "firstRow": 8,
+          "parentIndex": [
+            7,
+            1,
+            1,
+            -1,
+            -1,
+            -1
+          ],
+          "name": [
+            "c.txt",
+            "old.txt",
+            "copy.txt",
+            "run.sh",
+            "link",
+            "side"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "page": 2,
+      "pageCount": 3,
+      "sections": [
+        {
+          "repoIndex": 0,
+          "firstRow": 14,
+          "parentIndex": [
+            13,
+            13
+          ],
+          "name": [
+            "\u003Ctwo\u003E \u0026 \u0022three\u0022.txt",
+            "one.txt"
+          ]
+        }
+      ]
+    }
+  ],
+  "chunks": [
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 0,
+      "chunkCount": 5,
+      "firstStep": 0,
+      "firstEvent": 0,
+      "firstAuthor": 0,
+      "authors": [
+        "Ada",
+        "Grace"
+      ],
+      "steps": {
+        "repoIndex": [
+          0,
+          0,
+          0
+        ],
+        "spineIndex": [
+          1,
+          2,
+          3
+        ],
+        "sha": [
+          "5d00d6d559918157994122da0afff4b6d4c29fd5",
+          "d66344c4cb613824dbf4560f11c80fae8d770d3f",
+          "044495770ebb01c64601dd90b41892bc741658e9"
+        ],
+        "time": [
+          1700007200,
+          1700010800,
+          1700014400
+        ],
+        "committedAt": [
+          1700007200,
+          1700010800,
+          1700014400
+        ],
+        "authorIndex": [
+          0,
+          1,
+          0
+        ],
+        "flags": [
+          0,
+          0,
+          0
+        ],
+        "groupId": [
+          0,
+          1,
+          2
+        ],
+        "subject": [
+          "Change two files",
+          "Take both back",
+          "Delete the readme"
+        ],
+        "eventCount": [
+          2,
+          2,
+          1
+        ],
+        "sideCount": [
+          0,
+          0,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          0,
+          0,
+          1,
+          1,
+          2
+        ],
+        "pathIndex": [
+          0,
+          2,
+          0,
+          2,
+          4
+        ],
+        "kind": [
+          1,
+          2,
+          3,
+          2,
+          3
+        ],
+        "fromPathIndex": [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "netAfter": [
+          1,
+          2,
+          5,
+          4,
+          3
+        ]
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 1,
+      "chunkCount": 5,
+      "firstStep": 3,
+      "firstEvent": 5,
+      "firstAuthor": 2,
+      "authors": [],
+      "steps": {
+        "repoIndex": [
+          0,
+          0,
+          0
+        ],
+        "spineIndex": [
+          4,
+          5,
+          6
+        ],
+        "sha": [
+          "d28d55950c50a00fe79569bfc0abf5b88b71f11a",
+          "4c455d44cb2eb2c3fd8e27635ab893d49059cfaa",
+          "e81ab90663c5b2e3f46850f7f95a18a61bc39901"
+        ],
+        "time": [
+          1700018000,
+          1700021600,
+          1700025200
+        ],
+        "committedAt": [
+          1700018000,
+          1700021600,
+          1700025200
+        ],
+        "authorIndex": [
+          0,
+          0,
+          0
+        ],
+        "flags": [
+          0,
+          0,
+          0
+        ],
+        "groupId": [
+          3,
+          4,
+          5
+        ],
+        "subject": [
+          "Add the readme again",
+          "Rename a to b",
+          "Rename b to c and change it"
+        ],
+        "eventCount": [
+          1,
+          1,
+          1
+        ],
+        "sideCount": [
+          0,
+          0,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          3,
+          4,
+          5
+        ],
+        "pathIndex": [
+          4,
+          5,
+          8
+        ],
+        "kind": [
+          1,
+          4,
+          4
+        ],
+        "fromPathIndex": [
+          -1,
+          2,
+          5
+        ],
+        "netAfter": [
+          2,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 2,
+      "chunkCount": 5,
+      "firstStep": 6,
+      "firstEvent": 8,
+      "firstAuthor": 2,
+      "authors": [],
+      "steps": {
+        "repoIndex": [
+          0,
+          0,
+          0
+        ],
+        "spineIndex": [
+          7,
+          8,
+          9
+        ],
+        "sha": [
+          "46f18a6981fd3fc7cde32dd041187771cd70d530",
+          "0021418ae4922d3c5b3dd88da2316d63cf5bc2d2",
+          "4125399c2bd81cbc06bbb003b4c603dea853b3e8"
+        ],
+        "time": [
+          1700028800,
+          1700032400,
+          1700036000
+        ],
+        "committedAt": [
+          1700028800,
+          1700032400,
+          1700036000
+        ],
+        "authorIndex": [
+          0,
+          0,
+          0
+        ],
+        "flags": [
+          0,
+          0,
+          0
+        ],
+        "groupId": [
+          6,
+          7,
+          8
+        ],
+        "subject": [
+          "Delete old",
+          "Rename c to old",
+          "Another a"
+        ],
+        "eventCount": [
+          1,
+          1,
+          1
+        ],
+        "sideCount": [
+          0,
+          0,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          6,
+          7,
+          8
+        ],
+        "pathIndex": [
+          9,
+          9,
+          2
+        ],
+        "kind": [
+          3,
+          4,
+          1
+        ],
+        "fromPathIndex": [
+          -1,
+          8,
+          -1
+        ],
+        "netAfter": [
+          3,
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 3,
+      "chunkCount": 5,
+      "firstStep": 9,
+      "firstEvent": 11,
+      "firstAuthor": 2,
+      "authors": [],
+      "steps": {
+        "repoIndex": [
+          0,
+          0,
+          0
+        ],
+        "spineIndex": [
+          10,
+          11,
+          12
+        ],
+        "sha": [
+          "2620c18af1cd57179be9d5e5fc299c955659f4e9",
+          "2d4d8fd4fcae57055e6c0a542791f6ff5f625b12",
+          "82cc51709a0951edbc31695597dfff46cfdd0eaa"
+        ],
+        "time": [
+          1700039600,
+          1700043200,
+          1700046800
+        ],
+        "committedAt": [
+          1700039600,
+          1700043200,
+          1700046800
+        ],
+        "authorIndex": [
+          1,
+          0,
+          0
+        ],
+        "flags": [
+          0,
+          0,
+          0
+        ],
+        "groupId": [
+          9,
+          10,
+          11
+        ],
+        "subject": [
+          "Copy old",
+          "Make it run",
+          "Make it a link"
+        ],
+        "eventCount": [
+          2,
+          1,
+          1
+        ],
+        "sideCount": [
+          0,
+          0,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          9,
+          9,
+          10,
+          11
+        ],
+        "pathIndex": [
+          10,
+          9,
+          11,
+          12
+        ],
+        "kind": [
+          5,
+          2,
+          2,
+          6
+        ],
+        "fromPathIndex": [
+          9,
+          -1,
+          -1,
+          -1
+        ],
+        "netAfter": [
+          1,
+          2,
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 4,
+      "chunkCount": 5,
+      "firstStep": 12,
+      "firstEvent": 15,
+      "firstAuthor": 2,
+      "authors": [],
+      "steps": {
+        "repoIndex": [
+          0,
+          0,
+          0
+        ],
+        "spineIndex": [
+          13,
+          14,
+          15
+        ],
+        "sha": [
+          "c6c84c2fe61792f5968a44028dcfb78d851e05d9",
+          "dcd815dbc263b2dcecc1b3b457eb28c81ba8fa07",
+          "41e853d201c18b82d5ad84adb510579f54c9b779"
+        ],
+        "time": [
+          1700057600,
+          1700061200,
+          1700064800
+        ],
+        "committedAt": [
+          1700057600,
+          1700061200,
+          1700064800
+        ],
+        "authorIndex": [
+          0,
+          0,
+          0
+        ],
+        "flags": [
+          0,
+          1,
+          0
+        ],
+        "groupId": [
+          12,
+          13,
+          14
+        ],
+        "subject": [
+          "Meanwhile",
+          "Merge the side",
+          "Not runnable after all"
+        ],
+        "eventCount": [
+          1,
+          2,
+          1
+        ],
+        "sideCount": [
+          0,
+          2,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          12,
+          13,
+          13,
+          14
+        ],
+        "pathIndex": [
+          2,
+          14,
+          15,
+          11
+        ],
+        "kind": [
+          2,
+          1,
+          1,
+          2
+        ],
+        "fromPathIndex": [
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "netAfter": [
+          2,
+          1,
+          1,
+          4
+        ]
+      }
+    }
+  ],
+  "states": [
+    {
+      "step": 0,
+      "vector": [
+        0
+      ],
+      "paths": []
+    },
+    {
+      "step": 1,
+      "vector": [
+        1
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "vector": [
+        2
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 4,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "vector": [
+        3
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 4,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 3,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 4
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "vector": [
+        4
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 4,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "vector": [
+        5
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 3,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 1,
+          "count": 3,
+          "intensity": 2,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "vector": [
+        6
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 3,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 1,
+          "count": 4,
+          "intensity": 3,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "vector": [
+        7
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 3,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 1,
+          "count": 4,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 3,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 8
+        }
+      ]
+    },
+    {
+      "step": 8,
+      "vector": [
+        8
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 3,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 5,
+          "intensity": 3,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 9,
+      "vector": [
+        9
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 5,
+          "intensity": 3,
+          "lineage": 1
+        }
+      ]
+    },
+    {
+      "step": 10,
+      "vector": [
+        10
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        }
+      ]
+    },
+    {
+      "step": 11,
+      "vector": [
+        11
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        },
+        {
+          "repo": 0,
+          "row": 11,
+          "path": "run.sh",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 13
+        }
+      ]
+    },
+    {
+      "step": 12,
+      "vector": [
+        12
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        },
+        {
+          "repo": 0,
+          "row": 11,
+          "path": "run.sh",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 13
+        },
+        {
+          "repo": 0,
+          "row": 12,
+          "path": "link",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 14
+        }
+      ]
+    },
+    {
+      "step": 13,
+      "vector": [
+        13
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        },
+        {
+          "repo": 0,
+          "row": 11,
+          "path": "run.sh",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 13
+        },
+        {
+          "repo": 0,
+          "row": 12,
+          "path": "link",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 14
+        }
+      ]
+    },
+    {
+      "step": 14,
+      "vector": [
+        14
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        },
+        {
+          "repo": 0,
+          "row": 11,
+          "path": "run.sh",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 13
+        },
+        {
+          "repo": 0,
+          "row": 12,
+          "path": "link",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 14
+        },
+        {
+          "repo": 0,
+          "row": 14,
+          "path": "side/\u003Ctwo\u003E \u0026 \u0022three\u0022.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 16
+        },
+        {
+          "repo": 0,
+          "row": 15,
+          "path": "side/one.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 17
+        }
+      ]
+    },
+    {
+      "step": 15,
+      "vector": [
+        15
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "notes.txt",
+          "net": 5,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 0,
+          "row": 2,
+          "path": "src/a.txt",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 10
+        },
+        {
+          "repo": 0,
+          "row": 4,
+          "path": "docs/readme.md",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 4
+        },
+        {
+          "repo": 0,
+          "row": 5,
+          "path": "src/b.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 8,
+          "path": "lib/deep/c.txt",
+          "net": 5,
+          "count": 0,
+          "intensity": 0,
+          "lineage": -1
+        },
+        {
+          "repo": 0,
+          "row": 9,
+          "path": "src/old.txt",
+          "net": 2,
+          "count": 6,
+          "intensity": 3,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 10,
+          "path": "src/copy.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 11
+        },
+        {
+          "repo": 0,
+          "row": 11,
+          "path": "run.sh",
+          "net": 4,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 13
+        },
+        {
+          "repo": 0,
+          "row": 12,
+          "path": "link",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 14
+        },
+        {
+          "repo": 0,
+          "row": 14,
+          "path": "side/\u003Ctwo\u003E \u0026 \u0022three\u0022.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 16
+        },
+        {
+          "repo": 0,
+          "row": 15,
+          "path": "side/one.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 17
+        }
+      ]
+    }
+  ],
+  "seeks": [
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    0,
+    15,
+    1,
+    14,
+    2,
+    13,
+    3,
+    12,
+    4,
+    11,
+    5,
+    10,
+    6,
+    9,
+    7,
+    8,
+    15,
+    15,
+    0,
+    0
+  ]
+}

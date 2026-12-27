@@ -18,7 +18,8 @@ public sealed class GitCliRepositoryGitChangesService(
     GitProcessRunner runner,
     IGitIgnoreService ignore,
     ILogger<GitCliRepositoryGitChangesService> logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    IRepositoryAccess? access = null)
     : IRepositoryGitChangesService
 {
     private const int SoftSizeLimitBytes = 5 * 1024 * 1024;
@@ -71,6 +72,8 @@ public sealed class GitCliRepositoryGitChangesService(
                 GitLockIntent.Read)
             : null;
 
+        // All of them, also when one fails: no git process of a scan runs on after its answer.
+        await Task.WhenAll([statusTask, .. new[] { unstagedNumstatTask, stagedNumstatTask }.OfType<Task>()]);
         var (exitCode, stdout, stderr) = await statusTask;
         if (exitCode != 0)
         {
@@ -89,6 +92,13 @@ public sealed class GitCliRepositoryGitChangesService(
             deletions ??= 0;
         }
 
+        // After the status: a file saved in between has the newer stamp now, and the next scan finds the same one.
+        var (changes, refused) = GitFileStamps.Add(repoPath, parsed.Changes, access, cancellationToken);
+        if (refused > 0)
+        {
+            logger.LogDebug("The time and size of {Refused} of {Count} changed files could not be read", refused, changes.Count);
+        }
+
         var snapshot = new GitChangeSnapshot
         {
             Version = snapshotVersion,
@@ -99,7 +109,7 @@ public sealed class GitCliRepositoryGitChangesService(
             IsMerging = isMerging,
             IsRebasing = isRebasing,
             IsCherryPicking = isCherryPicking,
-            Changes = parsed.Changes,
+            Changes = changes,
             ScannedAt = DateTimeOffset.UtcNow,
             Insertions = insertions,
             Deletions = deletions,
@@ -214,11 +224,41 @@ public sealed class GitCliRepositoryGitChangesService(
             };
         }
 
+        if (request.Comparison == GitDiffComparison.WorkingTree)
+        {
+            return WorkingTreeDiffReader.Read(
+                access ?? throw new InvalidOperationException("The working tree is read under a lease, and there is no owner of leases."), repoPath, request, cancellationToken);
+        }
+
+        // Two commits are compared by GitRevisionReader, which never reads the index or the working tree.
+        if (request.Comparison is not (GitDiffComparison.Staged or GitDiffComparison.Unstaged))
+        {
+            return new GitDiffDocument
+            {
+                Path = request.Path ?? string.Empty,
+                Comparison = request.Comparison,
+                State = GitDiffContentState.Error,
+                ErrorMessage = "Only staged and unstaged changes can be compared here.",
+            };
+        }
+
         var relativePath = validation.NormalizedRelativePath!;
         var fullPath = validation.FullPath!;
         var languageId = MonacoLanguageMapper.GetLanguageId(relativePath);
 
-        if (await IsBinaryAsync(repoPath, relativePath, request.Comparison, cancellationToken))
+        if (await IsBinaryAsync(repoPath, relativePath, request.Comparison, cancellationToken) is not { } isBinary)
+        {
+            return new GitDiffDocument
+            {
+                Path = relativePath,
+                Comparison = request.Comparison,
+                State = GitDiffContentState.Error,
+                ErrorMessage = "Git could not read the change.",
+                LanguageId = languageId,
+            };
+        }
+
+        if (isBinary)
         {
             var (originalSize, modifiedSize) = await GetBinarySizesAsync(repoPath, relativePath, request.Comparison, fullPath, cancellationToken);
             return new GitDiffDocument
@@ -842,14 +882,20 @@ public sealed class GitCliRepositoryGitChangesService(
         return resolved;
     }
 
-    private async Task<bool> IsBinaryAsync(string repoPath, string relativePath, GitDiffComparison comparison, CancellationToken cancellationToken)
+    /// <summary>Null when git could not compare, for example because the repository is gone.</summary>
+    private async Task<bool?> IsBinaryAsync(string repoPath, string relativePath, GitDiffComparison comparison, CancellationToken cancellationToken)
     {
         string[] args = comparison == GitDiffComparison.Staged
             ? ["--no-optional-locks", "diff", "--cached", "--numstat", "--", relativePath]
             : ["--no-optional-locks", "diff", "--numstat", "--", relativePath];
 
         var (exitCode, stdout, _) = await runner.RunAsync("git", args, repoPath, null, cancellationToken, GitLockIntent.Read);
-        if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+        if (exitCode != 0)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(stdout))
         {
             return false;
         }

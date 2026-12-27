@@ -1,6 +1,8 @@
+using GrayMoon.App.Data;
 using GrayMoon.App.Services;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Components.Pages;
 
@@ -23,6 +25,8 @@ public sealed partial class WorkspaceRepositories
         /// says why. False only for work that talks to GitHub alone (merging pull requests).
         /// </summary>
         public bool NeedsWorker { get; init; } = true;
+        /// <summary>Called on the dispatcher when the work does not run (refused, or its Feature is gone), to take back what the page showed for it.</summary>
+        public Action? OnNotRun { get; init; }
     }
 
     /// <summary>
@@ -31,19 +35,67 @@ public sealed partial class WorkspaceRepositories
     /// according to the supplied options.
     /// </summary>
     /// <remarks>
-    /// The job takes the Workspace (structural) lock: <see cref="PageJobKey"/> is the path. Work that touches only the
+    /// The job takes the Workspace (structural) lock (<see cref="StartStructuralJob"/>). Work that touches only the
     /// selected context's checkouts uses <see cref="StartContextPageJob"/> instead.
     /// </remarks>
     private void StartPageJob(
         string label,
+        WorkspaceFeatureContextId contextId,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
         PageJobOptions? options = null)
     {
         options ??= new PageJobOptions();
-        if (options.NeedsWorker && WorkerNotice.RefuseIfUnavailable())
+        if (!_disposed && options.NeedsWorker && WorkerNotice.RefuseIfUnavailable())
+        {
+            options.OnNotRun?.Invoke();
             return;
+        }
 
-        JobService.StartJob(PageJobKey, label, WrapPageJob(work, options));
+        StartStructuralJob(label, contextId, WrapPageJob(work, options), options.OnNotRun);
+    }
+
+    /// <summary>
+    /// The one start of work that locks the whole Workspace. Such a lock does not say which Feature the work is for, so
+    /// <paramref name="contextId"/> does, taken from the click: the start is refused while that Feature is being removed, and a
+    /// removal waits for the work. A Feature that is gone by now gets no work either. The person reads one message each time.
+    /// </summary>
+    private void StartStructuralJob(
+        string label,
+        WorkspaceFeatureContextId contextId,
+        Func<BackgroundJobHandle, CancellationToken, Task> work,
+        Action? onNotRun = null)
+    {
+        // The key is the address of the page. After an action that read something first it can be the address of another one.
+        if (_disposed)
+        {
+            ToastService.ShowWarning(ContextLeftMessage);
+            return;
+        }
+
+        var job = JobService.StartJob(PageJobKey, label, async (handle, ct) =>
+        {
+            if (await IsContextGoneAsync(contextId, ct))
+            {
+                await InvokeAsync(() =>
+                {
+                    ToastService.ShowError(WorkspaceGitChanges.NothingChangedInRemovedFeature);
+                    if (!_disposed)
+                        onNotRun?.Invoke();
+                });
+                throw new InvalidOperationException(WorkspaceGitChanges.NothingChangedInRemovedFeature);
+            }
+
+            await work(handle, ct);
+        }, workingContextId: contextId);
+        if (!job.WasStarted)
+            onNotRun?.Invoke();
+    }
+
+    private async Task<bool> IsContextGoneAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    {
+        await using var scope = ServiceScopeFactory.CreateAsyncScope();
+        await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync(cancellationToken);
+        return !await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value, cancellationToken);
     }
 
     /// <summary>

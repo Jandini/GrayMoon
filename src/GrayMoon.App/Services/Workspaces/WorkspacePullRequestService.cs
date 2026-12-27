@@ -32,8 +32,14 @@ public enum PullRequestRefreshOutcome
 }
 
 /// <summary>Review-details phase result (<see cref="GitHubPullRequestMergeService.GetMergeReviewDetailsAsync"/>) plus the workspace's own persisted Git Changes projection (uncommitted changes / unpushed / incoming commits) - a GrayMoon-local, informational-only signal that never blocks the merge itself.</summary>
-/// <summary>Local-only git state for one repository - see <see cref="WorkspacePullRequestService.GetLocalGitStateAsync"/>.</summary>
-public readonly record struct LocalGitState(bool HasLocalWarning, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount);
+/// <summary>
+/// Local-only git state for one repository in one context - see <see cref="WorkspacePullRequestService.GetLocalGitStateAsync"/>.
+/// The default says that nothing is known, which is not the same as nothing to warn about.
+/// </summary>
+public readonly record struct LocalGitState(bool IsKnown, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount)
+{
+    public bool HasLocalWarning => UncommittedChangesCount > 0 || UnpushedCommitsCount > 0 || IncomingCommitsCount > 0;
+}
 
 public sealed record PullRequestMergeReviewDetails(
     int ApprovedCount,
@@ -44,10 +50,7 @@ public sealed record PullRequestMergeReviewDetails(
     ChecksSummary Checks,
     IReadOnlyList<MergeMethod> AllowedMergeMethods,
     MergeMethod? DefaultMergeMethod,
-    bool HasUncommittedChanges,
-    int UncommittedChangesCount,
-    int UnpushedCommitsCount,
-    int IncomingCommitsCount);
+    LocalGitState Local);
 
 /// <summary>Single service for PR persistence and refresh. Fetches via GitHub API and persists via WorkspacePullRequestRepository.</summary>
 public sealed class WorkspacePullRequestService(
@@ -456,40 +459,35 @@ public sealed class WorkspacePullRequestService(
     }
 
     /// <summary>Fetches a fresh, on-demand mergeability snapshot (PR, reviews, checks, repo merge settings) for the merge confirmation dialog's periodic silent refresh (no spinner to split around, so one combined call is simplest). Always hits GitHub live (ETag-conditional) - never served from the polled PR cache. Also folds in the workspace's own persisted Git Changes projection (uncommitted changes / unpushed commits), a GrayMoon-local, informational-only signal that never blocks the merge itself.</summary>
-    public async Task<PullRequestMergeDetails?> GetMergeDetailsAsync(int workspaceId, int repositoryId, int prNumber, CancellationToken cancellationToken = default)
+    public async Task<PullRequestMergeDetails?> GetMergeDetailsAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int prNumber, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded?.Link.Repository == null)
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        if (link?.Repository == null)
             return null;
 
-        var link = loaded.Value.Link;
-        var (hasUncommitted, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(link, loaded.Value.UncommittedChangesCount);
-
-        return await gitHubPullRequestMergeService.GetMergeDetailsAsync(
+        var local = await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken);
+        var details = await gitHubPullRequestMergeService.GetMergeDetailsAsync(
             link.Repository,
             link.Repository.Connector,
             prNumber,
-            hasUncommittedChanges: hasUncommitted,
-            uncommittedChangesCount: uncommittedCount,
-            unpushedCommitsCount: unpushedCount,
-            incomingCommitsCount: incomingCount,
+            hasUncommittedChanges: local.UncommittedChangesCount > 0,
+            uncommittedChangesCount: local.UncommittedChangesCount,
+            unpushedCommitsCount: local.UnpushedCommitsCount,
+            incomingCommitsCount: local.IncomingCommitsCount,
             cancellationToken: cancellationToken);
+        return details is null ? null : details with { IsLocalStateKnown = local.IsKnown };
     }
 
     /// <summary>
-    /// Local-only git state (uncommitted changes / unpushed / incoming commits) for one repository - reads the
-    /// already-persisted Git Changes projection, no GitHub call. Used by the bulk-merge row list alongside
+    /// Local-only git state (uncommitted changes / unpushed / incoming commits) of one repository in the checkout of
+    /// <paramref name="contextId"/> - reads the already-persisted Git Changes projection, no GitHub call. Used by the bulk-merge row list alongside
     /// <see cref="GetMergeSnapshotAsync"/> so a row never shows "ready to merge" green while the local clone still
     /// has uncommitted work, without paying for the heavier per-PR review-details GitHub round trip.
     /// </summary>
-    public async Task<LocalGitState> GetLocalGitStateAsync(int workspaceId, int repositoryId, CancellationToken cancellationToken = default)
+    public async Task<LocalGitState> GetLocalGitStateAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded == null)
-            return default;
-
-        var (hasWarning, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(loaded.Value.Link, loaded.Value.UncommittedChangesCount);
-        return new LocalGitState(hasWarning, uncommittedCount, unpushedCount, incomingCount);
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        return link is null ? default : await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken);
     }
 
     /// <summary>
@@ -508,21 +506,18 @@ public sealed class WorkspacePullRequestService(
 
     /// <summary>
     /// Background phase for opening the merge dialog: reviews/checks/allowed-methods (all now ETag-conditional),
-    /// plus the workspace's own persisted local git state for the local-state row. Runs after
+    /// plus the persisted local git state of <paramref name="contextId"/> for the local-state row. Runs after
     /// <see cref="GetMergeSnapshotAsync"/> has already let the dialog render its title/branches/conflicts.
     /// </summary>
-    public async Task<PullRequestMergeReviewDetails?> GetMergeReviewDetailsAsync(int workspaceId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
+    public async Task<PullRequestMergeReviewDetails?> GetMergeReviewDetailsAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
     {
-        var loaded = await GetLinkWithUncommittedCountAsync(workspaceId, repositoryId, cancellationToken);
-        if (loaded?.Link.Repository == null)
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        if (link?.Repository == null)
             return null;
 
-        var link = loaded.Value.Link;
         var review = await gitHubPullRequestMergeService.GetMergeReviewDetailsAsync(link.Repository, link.Repository.Connector, prNumber, headSha, cancellationToken);
         if (review == null)
             return null;
-
-        var (hasUncommitted, uncommittedCount, unpushedCount, incomingCount) = ComputeLocalGitState(link, loaded.Value.UncommittedChangesCount);
 
         return new PullRequestMergeReviewDetails(
             review.ApprovedCount,
@@ -533,40 +528,47 @@ public sealed class WorkspacePullRequestService(
             review.Checks,
             review.AllowedMergeMethods,
             review.DefaultMergeMethod,
-            hasUncommitted,
-            uncommittedCount,
-            unpushedCount,
-            incomingCount);
+            await ReadLocalGitStateAsync(workspaceId, contextId, link, cancellationToken));
     }
 
-    private static (bool HasUncommittedChanges, int UncommittedChangesCount, int UnpushedCommitsCount, int IncomingCommitsCount) ComputeLocalGitState(
-        WorkspaceRepositoryLink link, int uncommittedChangesCount)
+    /// <summary>What GitHub says of a pull request's reviews and checks, for a caller that no checkout concerns.</summary>
+    public async Task<PullRequestMergeReviewData?> GetMergeReviewAsync(int workspaceId, int repositoryId, int prNumber, string? headSha, CancellationToken cancellationToken = default)
     {
-        var unpushedCommitsCount = link.OutgoingCommits ?? 0;
-        var incomingCommitsCount = link.BranchHasUpstream == false ? 0 : link.IncomingCommits ?? 0;
-        return (uncommittedChangesCount > 0, uncommittedChangesCount, unpushedCommitsCount, incomingCommitsCount);
+        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
+        return link?.Repository == null
+            ? null
+            : await gitHubPullRequestMergeService.GetMergeReviewDetailsAsync(link.Repository, link.Repository.Connector, prNumber, headSha, cancellationToken);
     }
 
     /// <summary>
-    /// Loads the link (with repository and connector) plus its uncommitted count. The merge dialog describes the
-    /// Workspace checkout, so the count comes from the special Workspace context's Git Changes status row
+    /// The state of the checkout of one context. The link describes the main checkout only; a Feature has its commits in
+    /// its own row, and without that row nothing is known. The uncommitted count is the Git Changes status of the context
     /// (staged + changed), the same projection the Changes page reads. No status row means nothing was scanned: 0.
     /// </summary>
-    private async Task<(WorkspaceRepositoryLink Link, int UncommittedChangesCount)?> GetLinkWithUncommittedCountAsync(
-        int workspaceId, int repositoryId, CancellationToken cancellationToken)
+    private async Task<LocalGitState> ReadLocalGitStateAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, WorkspaceRepositoryLink link, CancellationToken cancellationToken)
     {
-        var link = await GetLinkWithConnectorAsync(workspaceId, repositoryId, cancellationToken);
-        if (link == null)
-            return null;
-
-        var contextId = await featureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
+        var specialContextId = await featureContextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (outgoing, incoming, hasUpstream) = (link.OutgoingCommits, link.IncomingCommits, link.BranchHasUpstream);
+        if (contextId != specialContextId)
+        {
+            var state = await dbContext.WorkspaceRepositoryContextStates
+                .AsNoTracking()
+                .Where(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
+                .Select(s => new { s.OutgoingCommits, s.IncomingCommits, s.BranchHasUpstream })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (state is null)
+                return default;
+            (outgoing, incoming, hasUpstream) = (state.OutgoingCommits, state.IncomingCommits, state.BranchHasUpstream);
+        }
+
         var uncommitted = await dbContext.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
             .Select(s => s.StagedCount + s.ChangedCount)
             .FirstOrDefaultAsync(cancellationToken);
-        return (link, uncommitted);
+        return new LocalGitState(IsKnown: true, uncommitted, outgoing ?? 0, hasUpstream == false ? 0 : incoming ?? 0);
     }
 
     /// <summary>Updates only the pull request title on GitHub. Leaves body, state, and base branch unchanged.</summary>

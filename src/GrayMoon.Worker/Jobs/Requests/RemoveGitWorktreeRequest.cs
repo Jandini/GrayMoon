@@ -42,6 +42,26 @@ public sealed class RemoveGitWorktreeRequest
     public string? ExpectedHeadSha { get; set; }
 
     /// <summary>
+    /// Required together with <see cref="Force"/> while the worktree folder exists: the <c>workingTreeFingerprint</c> of
+    /// the inspection whose changes were reviewed. A worktree with other uncommitted changes, or a forced removal
+    /// without this value, is kept and reported as <c>ChangedSinceReview</c>. Not read without <see cref="Force"/>.
+    /// </summary>
+    [JsonPropertyName("expectedWorkingTreeFingerprint")]
+    public string? ExpectedWorkingTreeFingerprint { get; set; }
+
+    /// <summary>
+    /// Optional, for the worktree that holds the other repository folders of a Feature: their absolute paths. Git deletes ignored
+    /// folders without a word, and the managed <c>.gitignore</c> block lists exactly these. Right before git removes the
+    /// worktree each has to be gone, without files, or a leftover of GrayMoon's own recorded removal. Otherwise nothing is
+    /// deleted: <c>NestedRepository</c> for a repository, <c>DisconnectedFolder</c> for anything else, with the folder named.
+    /// A path that is not inside <see cref="WorktreePath"/> is refused with <c>InvalidRepositoryFolder</c>. Read with and
+    /// without <see cref="Force"/>; without this field the folders are not looked at. A repository at exactly one of them is no part of the
+    /// changes that <see cref="ExpectedWorkingTreeFingerprint"/> is compared with, as in the inspection that got the same list.
+    /// </summary>
+    [JsonPropertyName("repositoryFolderPaths")]
+    public List<string>? RepositoryFolderPaths { get; set; }
+
+    /// <summary>
     /// Optional: the Workspace's persisted Feature storage root, ending in <c>&lt;Workspace&gt;\features</c>.
     /// Required, together with <see cref="FeatureRootPath"/>, before any leftover worktree files are deleted;
     /// without it, leftover files are only reported. An old App that does not send this gets today's

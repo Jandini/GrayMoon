@@ -25,10 +25,10 @@ public sealed class GitServiceLongPathsTests : IDisposable
 
     public GitServiceLongPathsTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
-        var runner = _runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        _worktrees = new GitWorktreeService(runner, _reader, NullLogger<GitWorktreeService>.Instance, new GrayMoon.Worker.Services.RepositoryAccess(NullLogger<GrayMoon.Worker.Services.RepositoryAccess>.Instance));
+        var services = new WorktreeTestServices();
+        var runner = _runner = services.Runner;
+        _reader = services.Reader;
+        _worktrees = services.Worktrees;
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
         _create = new CreateGitWorktreeCommand(_git, _worktrees);
         _remove = new RemoveGitWorktreeCommand(_worktrees);
@@ -116,6 +116,8 @@ public sealed class GitServiceLongPathsTests : IDisposable
             MainRepositoryPath = main,
             WorktreePath = worktreePath,
             Force = true,
+            ExpectedHeadSha = head,
+            ExpectedWorkingTreeFingerprint = await WorkingTreeReview.FingerprintAsync(_worktrees, main, worktreePath),
             FeatureRootPath = featureRoot,
             FeatureStorageRoot = storageRoot,
         });
@@ -144,14 +146,14 @@ public sealed class GitServiceLongPathsTests : IDisposable
         await RunGitAsync(main, "config --local --unset-all core.longpaths", allowFailure: true);
         Assert.Null(await GetLocalLongPathsAsync(main));
 
-        var afterUpgrade = new RemoveGitWorktreeCommand(new GitWorktreeService(
-            _runner, _reader, NullLogger<GitWorktreeService>.Instance,
-            new GrayMoon.Worker.Services.RepositoryAccess(NullLogger<GrayMoon.Worker.Services.RepositoryAccess>.Instance)));
+        var afterUpgrade = new RemoveGitWorktreeCommand(new WorktreeTestServices().Worktrees);
         var removed = await afterUpgrade.ExecuteAsync(new RemoveGitWorktreeRequest
         {
             MainRepositoryPath = main,
             WorktreePath = worktreePath,
             Force = true,
+            ExpectedHeadSha = head,
+            ExpectedWorkingTreeFingerprint = await WorkingTreeReview.FingerprintAsync(_worktrees, main, worktreePath),
         });
 
         Assert.True(removed.Success, removed.ErrorMessage);
@@ -165,11 +167,10 @@ public sealed class GitServiceLongPathsTests : IDisposable
     [Fact]
     public async Task Repeated_Feature_create_and_remove_spawn_no_git_config_process_and_share_the_setting()
     {
-        var counting = new CountingCommandLine(new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions())));
-        var runner = new GitProcessRunner(counting, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
-        var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var worktrees = new GitWorktreeService(runner, reader, NullLogger<GitWorktreeService>.Instance,
-            new GrayMoon.Worker.Services.RepositoryAccess(NullLogger<GrayMoon.Worker.Services.RepositoryAccess>.Instance));
+        var counting = new CountingCommandLine(WorktreeTestServices.NewCommandLine());
+        var services = new WorktreeTestServices(counting);
+        var reader = services.Reader;
+        var worktrees = services.Worktrees;
         var create = new CreateGitWorktreeCommand(_git, worktrees);
         var remove = new RemoveGitWorktreeCommand(worktrees);
 
@@ -189,7 +190,12 @@ public sealed class GitServiceLongPathsTests : IDisposable
             Assert.True(created.Success, created.ErrorMessage);
         }
 
-        var removed = await remove.ExecuteAsync(new RemoveGitWorktreeRequest { MainRepositoryPath = main, WorktreePath = firstPath!, Force = true });
+        var removed = await remove.ExecuteAsync(new RemoveGitWorktreeRequest
+        {
+            MainRepositoryPath = main, WorktreePath = firstPath!, Force = true,
+            ExpectedHeadSha = head,
+            ExpectedWorkingTreeFingerprint = await WorkingTreeReview.FingerprintAsync(worktrees, main, firstPath!),
+        });
         Assert.True(removed.Success, removed.ErrorMessage);
 
         Assert.DoesNotContain(counting.Calls, c => c.Contains("config", StringComparison.Ordinal) && !c.StartsWith("worktree", StringComparison.Ordinal));

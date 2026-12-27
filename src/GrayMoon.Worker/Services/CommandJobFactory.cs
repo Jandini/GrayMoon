@@ -115,6 +115,18 @@ public sealed class CommandJobFactory
                 ?? throw new ArgumentException("Invalid GetGitChangeStatus args"),
             "GetGitFileDiff" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitFileDiffRequest)
                 ?? throw new ArgumentException("Invalid GetGitFileDiff args"),
+            WorkerHubMethods.GetGitBranchHistory => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitBranchHistoryRequest)
+                ?? throw new ArgumentException("Invalid GetGitBranchHistory args"),
+            WorkerHubMethods.CompareGitRevisions => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.CompareGitRevisionsRequest)
+                ?? throw new ArgumentException("Invalid CompareGitRevisions args"),
+            WorkerHubMethods.GetGitRevisionFileDiff => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitRevisionFileDiffRequest)
+                ?? throw new ArgumentException("Invalid GetGitRevisionFileDiff args"),
+            WorkerHubMethods.GetGitRevisionTree => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitRevisionTreeRequest)
+                ?? throw new ArgumentException("Invalid GetGitRevisionTree args"),
+            WorkerHubMethods.GetGitRevisionFile => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.GetGitRevisionFileRequest)
+                ?? throw new ArgumentException("Invalid GetGitRevisionFile args"),
+            WorkerHubMethods.QueryCodeSymbols => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.QueryCodeSymbolsRequest)
+                ?? throw new ArgumentException("Invalid QueryCodeSymbols args"),
             "StageGitChanges" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.StageGitChangesRequest)
                 ?? throw new ArgumentException("Invalid StageGitChanges args"),
             "UnstageGitChanges" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.UnstageGitChangesRequest)

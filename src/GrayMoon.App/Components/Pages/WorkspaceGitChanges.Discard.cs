@@ -29,6 +29,7 @@ public sealed partial class WorkspaceGitChanges
         {
             IsVisible = false,
             ButtonText = "Yes",
+            Mutation = null,
             PendingAction = null,
             Details = Array.Empty<ConfirmDetailGroup>(),
             FooterNote = null,
@@ -39,7 +40,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task OnConfirmModalYesAsync()
     {
-        var action = _confirmModal.PendingAction;
+        var action = MayConfirm(_confirmModal.Mutation) ? _confirmModal.PendingAction : null;
         CloseConfirmModal();
         if (action != null)
         {
@@ -48,6 +49,7 @@ public sealed partial class WorkspaceGitChanges
     }
 
     private void ShowConfirm(
+        PageMutation mutation,
         string message,
         Func<Task> onConfirm,
         string confirmButtonText = "Yes",
@@ -60,6 +62,7 @@ public sealed partial class WorkspaceGitChanges
             IsVisible = true,
             Message = message,
             ButtonText = confirmButtonText,
+            Mutation = mutation,
             PendingAction = onConfirm,
             Details = details ?? Array.Empty<ConfirmDetailGroup>(),
             FooterNote = footerNote,
@@ -74,6 +77,9 @@ public sealed partial class WorkspaceGitChanges
     /// active filter.</summary>
     private async Task ConfirmDiscardFileOrFolderAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -94,7 +100,7 @@ public sealed partial class WorkspaceGitChanges
             try
             {
                 affectedFiles = await GetChangedPathsUnderAsync(
-                    repo, scope == GitChangeOperationScope.Folder ? paths[0] : string.Empty);
+                    mutation, repo, scope == GitChangeOperationScope.Folder ? paths[0] : string.Empty);
             }
             catch (Exception ex)
             {
@@ -112,19 +118,20 @@ public sealed partial class WorkspaceGitChanges
             _ => BuildFileUndoDetails(repo, paths),
         };
 
-        if (fileCount == 0)
+        // The paths were read meanwhile: nothing is asked about a page that shows something else by now.
+        if (fileCount == 0 || !MayConfirm(mutation))
         {
             return;
         }
 
         var message = $"Undo changes to {fileCount} file{(fileCount == 1 ? "" : "s")}?";
 
-        ShowConfirm(message, () => scope == GitChangeOperationScope.Repository
-            ? RunRepositoryScopedDiscardJobAsync(workspaceRepositoryId)
-            : RunMutationAsync(workspaceRepositoryId, rowKey, isDiscard: true, async (root, wsName, repoName, repositoryId, workspaceRepositoryName) =>
+        ShowConfirm(mutation, message, () => scope == GitChangeOperationScope.Repository
+            ? RunRepositoryScopedDiscardJobAsync(mutation, workspaceRepositoryId)
+            : RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: true, async checkout =>
             {
-                var result = await WorkerClient.DiscardAsync(root, wsName, repoName, workspaceRepositoryName, scope, paths, CancellationToken.None);
-                await PersistMutationResultAsync(workspaceRepositoryId, repositoryId, result.Success, result.Snapshot, result.ErrorMessage);
+                var result = await DiscardAsync(checkout, scope, paths, CancellationToken.None);
+                await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
             }), "Undo", details, UndoFooterNote, confirmIsDanger: true);
     }
 
@@ -132,14 +139,13 @@ public sealed partial class WorkspaceGitChanges
     /// Every unstaged path in <paramref name="repo"/> at or under <paramref name="folderPath"/> (empty = whole
     /// repository). Summary mode reads Layer B because the circuit holds no entries; the list is transient.
     /// </summary>
-    private async Task<IReadOnlyList<string>> GetChangedPathsUnderAsync(WorkspaceGitChangesRepositoryView repo, string folderPath)
+    private async Task<IReadOnlyList<string>> GetChangedPathsUnderAsync(PageMutation mutation, WorkspaceGitChangesRepositoryView repo, string folderPath)
     {
         if (_hydrationMode == GitChangesHydrationMode.Summary
-            && repo.Changes.Count == 0
-            && _selectedContextId is WorkspaceFeatureContextId ctxId)
+            && repo.Changes.Count == 0)
         {
             return await ReadService.GetEntryPathsAsync(
-                WorkspaceId, ctxId, repo.WorkspaceRepositoryId, isStagedSection: false, folderPath, CancellationToken.None);
+                mutation.WorkspaceId, mutation.ContextId, repo.WorkspaceRepositoryId, isStagedSection: false, folderPath, CancellationToken.None);
         }
 
         return repo.Changes
@@ -213,10 +219,13 @@ public sealed partial class WorkspaceGitChanges
         return texts.Select(t => new ConfirmDetailItem(t)).ToList();
     }
 
+    private Task<GitChangesMutationResult> DiscardAsync(MutationCheckout checkout, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken ct) =>
+        GitChangesOperations.DiscardAsync(checkout.Mutation.WorkspaceId, checkout.Mutation.ContextId, checkout.RepositoryId, scope, paths, ct);
+
     /// <summary>Repository-scope discard, mirroring <see cref="RunRepositoryScopedMutationJobAsync"/> -
     /// runs behind the page's LoadingOverlay/terminal job since it can touch every unstaged file/directory
     /// in the repository (via `git clean`/`git restore`).</summary>
-    private Task RunRepositoryScopedDiscardJobAsync(int workspaceRepositoryId)
+    private Task RunRepositoryScopedDiscardJobAsync(PageMutation mutation, int workspaceRepositoryId)
     {
         if (WorkerNotice.RefuseIfUnavailable())
             return Task.CompletedTask;
@@ -226,23 +235,21 @@ public sealed partial class WorkspaceGitChanges
             return Task.CompletedTask;
         }
 
-        StartPageJob("Undoing changes in 1 repository...", OperationDescriptors.ChangesDiscard, async (job, ct) =>
+        StartPageJob(mutation, "Undoing changes in 1 repository...", OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
-            var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-            if (resolved == null)
+            var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+            if (checkout is null)
             {
-                ToastService.ShowError("Repository not found or workspace root is not configured.");
+                await SayFailureAsync(mutation, refusal);
                 return;
             }
 
-            var result = await WorkerClient.DiscardAsync(
-                resolved.Value.Root, resolved.Value.WorkspaceName, resolved.Value.RepositoryName, resolved.Value.WorkspaceRepositoryName,
-                GitChangeOperationScope.Repository, [], ct);
+            var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
             job.ReportProgress("Undone 1 of 1 repositories...");
 
             // reload:false - StartPageJob's own ReloadOnSuccess does the final LoadAsync() once this job
             // body returns, same as the repository-scoped Stage/Unstage job.
-            await PersistMutationResultAsync(workspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+            await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
         });
 
         return Task.CompletedTask;
@@ -253,6 +260,9 @@ public sealed partial class WorkspaceGitChanges
     /// <see cref="GitChangesOptions"/> concurrency limit, LoadingOverlay job) as <see cref="BulkSectionActionAsync"/>.</summary>
     private void ConfirmDiscardAllChanged()
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -291,14 +301,14 @@ public sealed partial class WorkspaceGitChanges
                 .ToList()));
         }
 
-        ShowConfirm(message, () =>
+        ShowConfirm(mutation, message, () =>
         {
-            RunDiscardAllChangedJob(targets);
+            RunDiscardAllChangedJob(mutation, targets);
             return Task.CompletedTask;
         }, "Undo", details, UndoFooterNote, confirmIsDanger: true);
     }
 
-    private void RunDiscardAllChangedJob(List<WorkspaceGitChangesRepositoryView> targets)
+    private void RunDiscardAllChangedJob(PageMutation mutation, List<WorkspaceGitChangesRepositoryView> targets)
     {
         if (IsJobRunning)
         {
@@ -307,7 +317,7 @@ public sealed partial class WorkspaceGitChanges
 
         var label = $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...";
 
-        StartPageJob(label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
+        StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
@@ -317,21 +327,21 @@ public sealed partial class WorkspaceGitChanges
                 await semaphore.WaitAsync(ct);
                 try
                 {
-                    var resolved = await ResolveRepositoryAsync(repo.WorkspaceRepositoryId);
-                    if (resolved == null)
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, repo.WorkspaceRepositoryId);
+                    if (checkout is null)
                     {
+                        await SayFailureAsync(mutation, $"{repo.RepositoryName}: {refusal}");
                         return;
                     }
 
-                    var result = await WorkerClient.DiscardAsync(
-                        resolved.Value.Root, resolved.Value.WorkspaceName, resolved.Value.RepositoryName, resolved.Value.WorkspaceRepositoryName,
-                        GitChangeOperationScope.Repository, [], ct);
+                    var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
 
-                    await PersistMutationResultAsync(repo.WorkspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Logger.LogError(ex, "Discard-all-changed failed for repository {RepositoryName}", repo.RepositoryName);
+                    await SayFailureAsync(mutation, $"{repo.RepositoryName}: the undo failed. See logs for details.");
                 }
                 finally
                 {
@@ -350,6 +360,9 @@ public sealed partial class WorkspaceGitChanges
     /// discard since the undo icon does not exist on Staged rows, so no section filter is needed here.</summary>
     private void ConfirmDiscardSelected()
     {
+        if (StartMutation() is not { } mutation)
+            return;
+
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
@@ -370,23 +383,19 @@ public sealed partial class WorkspaceGitChanges
 
         var fileCount = targets.Sum(t => t.Value.Count);
         var message = $"Undo changes to {fileCount} selected file{(fileCount == 1 ? "" : "s")}?";
+        var names = NamesOf(targets.Keys);
         var details = targets
-            .Select(kvp =>
-            {
-                var repoName = _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == kvp.Key)?.RepositoryName
-                    ?? $"repo {kvp.Key}";
-                return new ConfirmDetailGroup(repoName, CapDetailItems(kvp.Value));
-            })
+            .Select(kvp => new ConfirmDetailGroup(names[kvp.Key], CapDetailItems(kvp.Value)))
             .ToList();
 
-        ShowConfirm(message, () =>
+        ShowConfirm(mutation, message, () =>
         {
-            RunDiscardSelectedJob(targets);
+            RunDiscardSelectedJob(mutation, targets, names);
             return Task.CompletedTask;
         }, "Undo", details, UndoFooterNote, confirmIsDanger: true);
     }
 
-    private void RunDiscardSelectedJob(Dictionary<int, IReadOnlyList<string>> targets)
+    private void RunDiscardSelectedJob(PageMutation mutation, Dictionary<int, IReadOnlyList<string>> targets, IReadOnlyDictionary<int, string> names)
     {
         if (IsJobRunning)
         {
@@ -396,7 +405,7 @@ public sealed partial class WorkspaceGitChanges
         var fileCount = targets.Sum(t => t.Value.Count);
         var label = $"Undoing {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
 
-        StartPageJob(label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
+        StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
@@ -407,21 +416,21 @@ public sealed partial class WorkspaceGitChanges
                 await semaphore.WaitAsync(ct);
                 try
                 {
-                    var resolved = await ResolveRepositoryAsync(workspaceRepositoryId);
-                    if (resolved == null)
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+                    if (checkout is null)
                     {
+                        await SayFailureAsync(mutation, $"{names[workspaceRepositoryId]}: {refusal}");
                         return;
                     }
 
-                    var result = await WorkerClient.DiscardAsync(
-                        resolved.Value.Root, resolved.Value.WorkspaceName, resolved.Value.RepositoryName, resolved.Value.WorkspaceRepositoryName,
-                        GitChangeOperationScope.ExplicitPaths, paths, ct);
+                    var result = await DiscardAsync(checkout, GitChangeOperationScope.ExplicitPaths, paths, ct);
 
-                    await PersistMutationResultAsync(workspaceRepositoryId, resolved.Value.RepositoryId, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Logger.LogError(ex, "Multi-select discard failed for workspace-repository {WorkspaceRepositoryId}", workspaceRepositoryId);
+                    await SayFailureAsync(mutation, $"{names[workspaceRepositoryId]}: the undo failed. See logs for details.");
                 }
                 finally
                 {
@@ -445,6 +454,7 @@ public sealed partial class WorkspaceGitChanges
         public IReadOnlyList<ConfirmDetailGroup> Details { get; init; } = Array.Empty<ConfirmDetailGroup>();
         public string? FooterNote { get; init; }
         public bool ConfirmIsDanger { get; init; }
+        public PageMutation? Mutation { get; init; }
         public Func<Task>? PendingAction { get; init; }
     }
 }

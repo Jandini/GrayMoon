@@ -78,6 +78,7 @@ public interface IGitChangesWorkspaceScanner
 public sealed class GitChangesWorkspaceScanner(
     IServiceScopeFactory scopeFactory,
     IWorkspaceGitChangesMonitoringPause monitoringPause,
+    WorkspaceGitChangesListening listening,
     IOptions<GitChangesOptions> gitChangesOptions,
     ILogger<GitChangesWorkspaceScanner> logger) : IGitChangesWorkspaceScanner
 {
@@ -173,6 +174,8 @@ public sealed class GitChangesWorkspaceScanner(
             var success = false;
             try
             {
+                // Before the question: a break while the scan is on its way makes it one from before the break.
+                var askedAt = listening.Now(contextId.Value);
                 // Asked again for each repository: it waited for a free slot, and a pause can have begun meanwhile.
                 if (monitoringPause.IsPaused(contextId.Value))
                 {
@@ -199,9 +202,9 @@ public sealed class GitChangesWorkspaceScanner(
                     // Every snapshot persist goes through the single-reader queue. Immediate and
                     // line-stats scans wait so the caller still sees the write when this method returns.
                     if (includeLineStats || persistImmediately)
-                        await writeQueue.EnqueueAndWaitAsync(notification, cancellationToken);
+                        await writeQueue.EnqueueAndWaitAsync(notification, cancellationToken, askedAt);
                     else
-                        writeQueue.Enqueue(notification);
+                        writeQueue.Enqueue(notification, askedAt);
                 }
                 else if (!result.Success)
                 {

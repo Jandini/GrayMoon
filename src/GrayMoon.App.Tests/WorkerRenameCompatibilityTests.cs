@@ -31,7 +31,7 @@ public sealed class WorkerRenameCompatibilityTests
     [Fact]
     public void Worker_page_keeps_the_legacy_agent_route()
     {
-        var routes = typeof(Worker).GetCustomAttributes(typeof(RouteAttribute), inherit: false)
+        var routes = typeof(GrayMoon.App.Components.Pages.Worker).GetCustomAttributes(typeof(RouteAttribute), inherit: false)
             .Cast<RouteAttribute>()
             .Select(r => r.Template)
             .ToArray();

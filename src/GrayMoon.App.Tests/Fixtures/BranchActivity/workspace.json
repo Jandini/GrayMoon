@@ -1,0 +1,1001 @@
+{
+  "name": "workspace",
+  "description": "Repositories side by side: wrong clocks, equal times, a missing date, a shallow clone, one without commits of its own, one that cannot be read, one that is being read and one that was never read.",
+  "limits": {
+    "chunkSteps": 512,
+    "chunkBytes": 1048576,
+    "pathPageBytes": 1048576
+  },
+  "input": [
+    {
+      "id": 1,
+      "name": "api",
+      "isReference": false,
+      "level": 2,
+      "dependsOn": [
+        2
+      ],
+      "sideCount": 0,
+      "history": {
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "parentSource": "Recorded",
+        "generation": 1,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "tipSha": "beebda9d2adeed9e4674e9b051de75145d5d3f5f",
+        "anchorSha": "51ceb9d9914ff8e1c19624cfc38141d1bfb845bd",
+        "reason": null,
+        "error": null
+      },
+      "commits": [
+        {
+          "sha": "3fca79373d1b8741db892be69831a1ca7325562f",
+          "committedAtUtc": "2023-11-14T22:15:00Z",
+          "author": "Ada",
+          "subject": "api 1",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "a.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "78981922613b2afb6025042ff6bd878ac1994e85",
+              "newBlob": "da0f8ed91a8f2f0f067b3bdf26265d5ca48cf82c"
+            }
+          ]
+        },
+        {
+          "sha": "2615e1da5b95e5a77d865dc9d2d8be02ab783f10",
+          "committedAtUtc": null,
+          "author": "Ada",
+          "subject": "api 2, no date",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Added",
+              "path": "b.txt",
+              "originalPath": null,
+              "oldMode": null,
+              "newMode": "100644",
+              "oldBlob": null,
+              "newBlob": "61780798228d17af2d34fce4cfbdf35556832472"
+            }
+          ]
+        },
+        {
+          "sha": "beebda9d2adeed9e4674e9b051de75145d5d3f5f",
+          "committedAtUtc": "2023-11-14T23:36:40Z",
+          "author": "Ada",
+          "subject": "api 3, same time as lib",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Deleted",
+              "path": "a.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": null,
+              "oldBlob": "da0f8ed91a8f2f0f067b3bdf26265d5ca48cf82c",
+              "newBlob": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "broken",
+      "isReference": false,
+      "level": 1,
+      "dependsOn": [],
+      "sideCount": 0,
+      "history": {
+        "state": "Failed",
+        "coverage": "Unavailable",
+        "policy": "None",
+        "parentSource": "None",
+        "generation": 0,
+        "branch": null,
+        "parentRef": null,
+        "tipSha": null,
+        "anchorSha": null,
+        "reason": "The checkout is not there.",
+        "error": "The checkout is not there."
+      },
+      "commits": []
+    },
+    {
+      "id": 5,
+      "name": "even",
+      "isReference": true,
+      "level": 1,
+      "dependsOn": [],
+      "sideCount": 0,
+      "history": {
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "parentSource": "Recorded",
+        "generation": 1,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "tipSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "anchorSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "reason": null,
+        "error": null
+      },
+      "commits": []
+    },
+    {
+      "id": 2,
+      "name": "lib",
+      "isReference": false,
+      "level": 1,
+      "dependsOn": [],
+      "sideCount": 0,
+      "history": {
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "parentSource": "Recorded",
+        "generation": 1,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "tipSha": "5bffaf9543f738354d9c6bca9452f64efea5897a",
+        "anchorSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "reason": null,
+        "error": null
+      },
+      "commits": [
+        {
+          "sha": "4a6d4dc5d29e73918bf1178b4cd67fef7eb90c54",
+          "committedAtUtc": "2023-11-14T22:14:50Z",
+          "author": "Grace",
+          "subject": "lib 1",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "lib.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "1f9d725a9de833a65966881dce2e907b86e72c5e",
+              "newBlob": "1f25f40627bf553f1a29d49c498ddb66075eaefa"
+            }
+          ]
+        },
+        {
+          "sha": "e2a93d9ad8a822080cbfe3bc115fcafbaf707fcf",
+          "committedAtUtc": "2023-11-14T23:36:40Z",
+          "author": "Grace",
+          "subject": "lib 2",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "lib.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "1f25f40627bf553f1a29d49c498ddb66075eaefa",
+              "newBlob": "0d5b62cd4c7636d9e5afe0020b7108c434af7518"
+            }
+          ]
+        },
+        {
+          "sha": "5bffaf9543f738354d9c6bca9452f64efea5897a",
+          "committedAtUtc": "2023-11-14T23:36:40Z",
+          "author": "Grace",
+          "subject": "lib 3",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "lib.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "0d5b62cd4c7636d9e5afe0020b7108c434af7518",
+              "newBlob": "1f9d725a9de833a65966881dce2e907b86e72c5e"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "new",
+      "isReference": false,
+      "level": null,
+      "dependsOn": [],
+      "sideCount": 0,
+      "history": null,
+      "commits": []
+    },
+    {
+      "id": 7,
+      "name": "reading",
+      "isReference": false,
+      "level": null,
+      "dependsOn": [],
+      "sideCount": 0,
+      "history": {
+        "state": "Loading",
+        "coverage": "Complete",
+        "policy": "None",
+        "parentSource": "None",
+        "generation": 0,
+        "branch": null,
+        "parentRef": null,
+        "tipSha": null,
+        "anchorSha": null,
+        "reason": null,
+        "error": null
+      },
+      "commits": []
+    },
+    {
+      "id": 3,
+      "name": "web",
+      "isReference": false,
+      "level": 3,
+      "dependsOn": [
+        1,
+        2
+      ],
+      "sideCount": 0,
+      "history": {
+        "state": "Ready",
+        "coverage": "Shallow",
+        "policy": "ParentBranch",
+        "parentSource": "Recorded",
+        "generation": 1,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "tipSha": "b61e561e984934abb7be059f903b33c45f8ba20e",
+        "anchorSha": "e29d6732f77fe42d6bbd9ed59875144b932931d0",
+        "reason": null,
+        "error": null
+      },
+      "commits": [
+        {
+          "sha": "b61e561e984934abb7be059f903b33c45f8ba20e",
+          "committedAtUtc": "2023-11-14T22:16:40Z",
+          "author": "Ada",
+          "subject": "web 1",
+          "flags": 0,
+          "sideCount": 0,
+          "files": [
+            {
+              "kind": "Modified",
+              "path": "web.txt",
+              "originalPath": null,
+              "oldMode": "100644",
+              "newMode": "100644",
+              "oldBlob": "e556b830cfd4d2bf3f4501b4ff7cf2ce00c052ef",
+              "newBlob": "5ceab2629d188f66c4823aaedb92c7d1fbbc50a1"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "schemaVersion": 1,
+    "workspaceId": 1,
+    "contextId": 1,
+    "projectionGeneration": "fixture",
+    "repositories": [
+      {
+        "id": 1,
+        "name": "api",
+        "isReference": false,
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "reason": null,
+        "error": null,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "parentSource": "Recorded",
+        "tipSha": "beebda9d2adeed9e4674e9b051de75145d5d3f5f",
+        "anchorSha": "51ceb9d9914ff8e1c19624cfc38141d1bfb845bd",
+        "spineCount": 3,
+        "sideCount": 0,
+        "pathCount": 2,
+        "pathPage": 0,
+        "level": 2,
+        "dependsOn": [
+          2
+        ]
+      },
+      {
+        "id": 4,
+        "name": "broken",
+        "isReference": false,
+        "state": "Failed",
+        "coverage": "Unavailable",
+        "policy": "None",
+        "reason": "The checkout is not there.",
+        "error": "The checkout is not there.",
+        "branch": null,
+        "parentRef": null,
+        "parentSource": "None",
+        "tipSha": null,
+        "anchorSha": null,
+        "spineCount": 0,
+        "sideCount": 0,
+        "pathCount": 0,
+        "pathPage": null,
+        "level": 1,
+        "dependsOn": []
+      },
+      {
+        "id": 5,
+        "name": "even",
+        "isReference": true,
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "reason": null,
+        "error": null,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "parentSource": "Recorded",
+        "tipSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "anchorSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "spineCount": 0,
+        "sideCount": 0,
+        "pathCount": 0,
+        "pathPage": null,
+        "level": 1,
+        "dependsOn": []
+      },
+      {
+        "id": 2,
+        "name": "lib",
+        "isReference": false,
+        "state": "Ready",
+        "coverage": "Complete",
+        "policy": "ParentBranch",
+        "reason": null,
+        "error": null,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "parentSource": "Recorded",
+        "tipSha": "5bffaf9543f738354d9c6bca9452f64efea5897a",
+        "anchorSha": "d9d9621483fe84706ea708f15144fabef17233f5",
+        "spineCount": 3,
+        "sideCount": 0,
+        "pathCount": 1,
+        "pathPage": 0,
+        "level": 1,
+        "dependsOn": []
+      },
+      {
+        "id": 6,
+        "name": "new",
+        "isReference": false,
+        "state": "Missing",
+        "coverage": null,
+        "policy": null,
+        "reason": null,
+        "error": null,
+        "branch": null,
+        "parentRef": null,
+        "parentSource": null,
+        "tipSha": null,
+        "anchorSha": null,
+        "spineCount": 0,
+        "sideCount": 0,
+        "pathCount": 0,
+        "pathPage": null,
+        "level": null,
+        "dependsOn": []
+      },
+      {
+        "id": 7,
+        "name": "reading",
+        "isReference": false,
+        "state": "Loading",
+        "coverage": null,
+        "policy": null,
+        "reason": null,
+        "error": null,
+        "branch": null,
+        "parentRef": null,
+        "parentSource": null,
+        "tipSha": null,
+        "anchorSha": null,
+        "spineCount": 0,
+        "sideCount": 0,
+        "pathCount": 0,
+        "pathPage": null,
+        "level": null,
+        "dependsOn": []
+      },
+      {
+        "id": 3,
+        "name": "web",
+        "isReference": false,
+        "state": "Ready",
+        "coverage": "Shallow",
+        "policy": "ParentBranch",
+        "reason": null,
+        "error": null,
+        "branch": "feature/x",
+        "parentRef": "refs/remotes/origin/main",
+        "parentSource": "Recorded",
+        "tipSha": "b61e561e984934abb7be059f903b33c45f8ba20e",
+        "anchorSha": "e29d6732f77fe42d6bbd9ed59875144b932931d0",
+        "spineCount": 1,
+        "sideCount": 0,
+        "pathCount": 1,
+        "pathPage": 0,
+        "level": 3,
+        "dependsOn": [
+          1,
+          2
+        ]
+      }
+    ],
+    "stepCount": 7,
+    "eventCount": 7,
+    "chunkCount": 1,
+    "pathPageCount": 1,
+    "limits": {
+      "chunkSteps": 512,
+      "chunkBytes": 1048576,
+      "pathPageBytes": 1048576
+    }
+  },
+  "pathPages": [
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "page": 0,
+      "pageCount": 1,
+      "sections": [
+        {
+          "repoIndex": 0,
+          "firstRow": 0,
+          "parentIndex": [
+            -1,
+            -1
+          ],
+          "name": [
+            "a.txt",
+            "b.txt"
+          ]
+        },
+        {
+          "repoIndex": 3,
+          "firstRow": 0,
+          "parentIndex": [
+            -1
+          ],
+          "name": [
+            "lib.txt"
+          ]
+        },
+        {
+          "repoIndex": 6,
+          "firstRow": 0,
+          "parentIndex": [
+            -1
+          ],
+          "name": [
+            "web.txt"
+          ]
+        }
+      ]
+    }
+  ],
+  "chunks": [
+    {
+      "schemaVersion": 1,
+      "projectionGeneration": "fixture",
+      "chunk": 0,
+      "chunkCount": 1,
+      "firstStep": 0,
+      "firstEvent": 0,
+      "firstAuthor": 0,
+      "authors": [
+        "Grace",
+        "Ada"
+      ],
+      "steps": {
+        "repoIndex": [
+          3,
+          0,
+          0,
+          6,
+          0,
+          3,
+          3
+        ],
+        "spineIndex": [
+          1,
+          1,
+          2,
+          1,
+          3,
+          2,
+          3
+        ],
+        "sha": [
+          "4a6d4dc5d29e73918bf1178b4cd67fef7eb90c54",
+          "3fca79373d1b8741db892be69831a1ca7325562f",
+          "2615e1da5b95e5a77d865dc9d2d8be02ab783f10",
+          "b61e561e984934abb7be059f903b33c45f8ba20e",
+          "beebda9d2adeed9e4674e9b051de75145d5d3f5f",
+          "e2a93d9ad8a822080cbfe3bc115fcafbaf707fcf",
+          "5bffaf9543f738354d9c6bca9452f64efea5897a"
+        ],
+        "time": [
+          1700000090,
+          1700000100,
+          1700000100,
+          1700000200,
+          1700005000,
+          1700005000,
+          1700005000
+        ],
+        "committedAt": [
+          1700000090,
+          1700000100,
+          null,
+          1700000200,
+          1700005000,
+          1700005000,
+          1700005000
+        ],
+        "authorIndex": [
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0
+        ],
+        "flags": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "groupId": [
+          0,
+          1,
+          1,
+          2,
+          3,
+          4,
+          4
+        ],
+        "subject": [
+          "lib 1",
+          "api 1",
+          "api 2, no date",
+          "web 1",
+          "api 3, same time as lib",
+          "lib 2",
+          "lib 3"
+        ],
+        "eventCount": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "sideCount": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "events": {
+        "stepIndex": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "pathIndex": [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "kind": [
+          2,
+          2,
+          1,
+          2,
+          3,
+          2,
+          2
+        ],
+        "fromPathIndex": [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "netAfter": [
+          2,
+          2,
+          1,
+          2,
+          3,
+          2,
+          4
+        ]
+      }
+    }
+  ],
+  "states": [
+    {
+      "step": 0,
+      "vector": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "paths": []
+    },
+    {
+      "step": 1,
+      "vector": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "paths": [
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "vector": [
+        1,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 1
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "vector": [
+        2,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 1,
+          "path": "b.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 2
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "vector": [
+        2,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 1,
+          "path": "b.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 2
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        },
+        {
+          "repo": 6,
+          "row": 0,
+          "path": "web.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 3
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "vector": [
+        3,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 3,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 1,
+          "path": "b.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 2
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 0
+        },
+        {
+          "repo": 6,
+          "row": 0,
+          "path": "web.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 3
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "vector": [
+        3,
+        0,
+        0,
+        2,
+        0,
+        0,
+        1
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 3,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 1,
+          "path": "b.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 2
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 2,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 6,
+          "row": 0,
+          "path": "web.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 3
+        }
+      ]
+    },
+    {
+      "step": 7,
+      "vector": [
+        3,
+        0,
+        0,
+        3,
+        0,
+        0,
+        1
+      ],
+      "paths": [
+        {
+          "repo": 0,
+          "row": 0,
+          "path": "a.txt",
+          "net": 3,
+          "count": 2,
+          "intensity": 2,
+          "lineage": 1
+        },
+        {
+          "repo": 0,
+          "row": 1,
+          "path": "b.txt",
+          "net": 1,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 2
+        },
+        {
+          "repo": 3,
+          "row": 0,
+          "path": "lib.txt",
+          "net": 4,
+          "count": 3,
+          "intensity": 2,
+          "lineage": 0
+        },
+        {
+          "repo": 6,
+          "row": 0,
+          "path": "web.txt",
+          "net": 2,
+          "count": 1,
+          "intensity": 1,
+          "lineage": 3
+        }
+      ]
+    }
+  ],
+  "seeks": [
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    0,
+    7,
+    1,
+    6,
+    2,
+    5,
+    3,
+    4,
+    7,
+    7,
+    0,
+    0
+  ]
+}

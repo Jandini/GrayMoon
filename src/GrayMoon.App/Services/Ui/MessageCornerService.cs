@@ -12,7 +12,12 @@ public sealed record CornerResult(
     IReadOnlyList<CornerLine> Lines,
     DateTime AtUtc,
     Action? OnClose = null,
-    IReadOnlyList<CornerAction>? Actions = null);
+    IReadOnlyList<CornerAction>? Actions = null)
+{
+    /// <summary>The text of a result about a branch: "feature/a in Feature login", or only the Feature or Workspace.</summary>
+    public static string AboutBranch(string? branch, string? contextName) =>
+        string.Join(" in ", new[] { branch, contextName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+}
 
 /// <summary>
 /// A button on a corner result: a link to <see cref="Href"/>, or <see cref="OnClick"/>. A click on either closes the

@@ -116,6 +116,15 @@ public sealed class MarkdownProseDiffService
         return Sanitize(MarkdownHtmlDiff.Diff(ToHtml(originalMarkdown), ToHtml(modifiedMarkdown)));
     }
 
+    /// <summary>The Changes mode for two documents that were rendered one by one with <see cref="Render"/>.</summary>
+    public string DiffRendered(string beforeHtml, string afterHtml) => (beforeHtml.Length, afterHtml.Length) switch
+    {
+        (0, 0) => string.Empty,
+        (0, _) => Sanitize($"<div class=\"markdown-diff-all-ins\">{afterHtml}</div>"),
+        (_, 0) => Sanitize($"<div class=\"markdown-diff-all-del\">{beforeHtml}</div>"),
+        _ => Sanitize(MarkdownHtmlDiff.Diff(beforeHtml, afterHtml)),
+    };
+
     private static string ToHtml(string markdown)
     {
         if (string.IsNullOrEmpty(markdown))
@@ -265,7 +274,7 @@ public sealed class MarkdownProseDiffService
         }
     }
 
-    private static HtmlSanitizer CreateSanitizer()
+    internal static HtmlSanitizer CreateSanitizer()
     {
         var sanitizer = new HtmlSanitizer();
         sanitizer.AllowedTags.Add("ins");

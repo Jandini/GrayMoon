@@ -7,6 +7,9 @@ public sealed partial class WorkspaceActions
 {
     private async Task LoadWorkspaceAsync()
     {
+        // It can have waited for its turn. The page that is shown now uses the same DbContext.
+        if (_disposed)
+            return;
         // The context this load is for. The selection can change while it reads; the rows it built then belong to
         // the context that was left and are not assigned.
         var generation = _contextBinding.Generation;
@@ -30,7 +33,11 @@ public sealed partial class WorkspaceActions
             }
 
             // No rows means no background refresh, auto-poll or hub-driven refresh can reach the CI provider either.
-            _ciProvider = await CiProviderResolver.GetForWorkspaceAsync(WorkspaceId);
+            var ciProvider = await CiProviderResolver.GetForWorkspaceAsync(WorkspaceId);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
+
+            _ciProvider = ciProvider;
             if (!_ciProvider.IsEnabled)
             {
                 errorMessage = "CI is not enabled for this workspace.";
@@ -38,9 +45,15 @@ public sealed partial class WorkspaceActions
                 return;
             }
 
-            _groupByDependencyLevel = (await CapabilitiesResolver.GetAsync(WorkspaceId)).UsesDependencyGraph;
+            var usesDependencyGraph = (await CapabilitiesResolver.GetAsync(WorkspaceId)).UsesDependencyGraph;
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
 
-            var persistedActions = await _ciProvider.GetPersistedStatusesAsync(WorkspaceId, isFeatureContext ? selectedContextId : null);
+            _groupByDependencyLevel = usesDependencyGraph;
+
+            var persistedActions = await ciProvider.GetPersistedStatusesAsync(WorkspaceId, isFeatureContext ? selectedContextId : null);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
 
             // For a Feature context, the checked-out branch and the dependency level live on
             // WorkspaceRepositoryContextState, not on the special Workspace's link - overlay them per repository so
@@ -81,6 +94,7 @@ public sealed partial class WorkspaceActions
                     return new WorkspaceActionRow
                     {
                         Link = effectiveLink,
+                        FeatureContextId = isFeatureContext ? selectedContextId : null,
                         CiBranchName = ciBranch,
                         Repo = new GitHubRepositoryEntry
                         {
@@ -177,6 +191,9 @@ public sealed partial class WorkspaceActions
     private async Task<List<WorkspaceActionRow>> ApplyFreshWorkspaceLinksAsync()
     {
         var rowsToRefresh = new List<WorkspaceActionRow>();
+        var generation = _contextBinding.Generation;
+        var selectedContextId = _selectedContextId;
+        var isFeatureContext = _isFeatureContext;
 
         await using var scope = ServiceScopeFactory.CreateAsyncScope();
         var repo = scope.ServiceProvider.GetRequiredService<WorkspaceRepository>();
@@ -184,12 +201,15 @@ public sealed partial class WorkspaceActions
         if (freshWorkspace == null)
             return rowsToRefresh;
 
-        workspace = freshWorkspace;
-
         var linkListQuery = scope.ServiceProvider.GetRequiredService<GrayMoon.App.Services.Queries.IWorkspaceRepositoryLinkListQueryService>();
-        var contextStateByRepositoryId = (await linkListQuery.GetAllSnapshotsAsync(WorkspaceId, _selectedContextId, isSpecialWorkspace: !_isFeatureContext))
+        var contextStateByRepositoryId = (await linkListQuery.GetAllSnapshotsAsync(WorkspaceId, selectedContextId, isSpecialWorkspace: !isFeatureContext))
             .ToDictionary(dto => dto.RepositoryId);
 
+        // Another context was chosen meanwhile: its own load reads the links again.
+        if (!_contextBinding.IsCurrent(generation, _disposed))
+            return rowsToRefresh;
+
+        workspace = freshWorkspace;
         var freshLinks = freshWorkspace.Repositories
             .Where(l => l.Repository != null && l.Repository.Connector != null)
             .ToDictionary(l => l.RepositoryId);
@@ -200,13 +220,13 @@ public sealed partial class WorkspaceActions
                 continue;
 
             var contextState = contextStateByRepositoryId.GetValueOrDefault(row.Repo.RepositoryId);
-            var freshLink = _isFeatureContext ? sharedLink.WithBranchOverride(contextState?.BranchName) : sharedLink;
+            var freshLink = isFeatureContext ? sharedLink.WithBranchOverride(contextState?.BranchName) : sharedLink;
 
             var freshCiBranch = ResolveCiBranch(freshLink, contextState);
             var branchChanged = !string.Equals(row.CiBranchName, freshCiBranch, StringComparison.OrdinalIgnoreCase);
             row.Link = freshLink;
             row.CiBranchName = freshCiBranch;
-            row.DependencyLevel = ResolveDependencyLevel(sharedLink, _isFeatureContext, contextState?.DependencyLevel);
+            row.DependencyLevel = ResolveDependencyLevel(sharedLink, isFeatureContext, contextState?.DependencyLevel);
             row.IsWorkspaceRepository = sharedLink.Role == WorkspaceRepositoryRole.Workspace;
 
             if (branchChanged)

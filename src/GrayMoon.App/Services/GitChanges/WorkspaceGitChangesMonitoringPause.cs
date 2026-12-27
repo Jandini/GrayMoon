@@ -24,6 +24,12 @@ public interface IWorkspaceGitChangesMonitoringPause
     IDisposable Pause(int workspaceId, int contextId);
 
     bool IsPaused(int contextId);
+
+    /// <summary>Counts the pauses of this context that ended.</summary>
+    long EndedPauses(int contextId);
+
+    /// <summary>For a context that no longer exists. While it is still paused, the end of the pause leaves nothing behind either.</summary>
+    void Forget(int contextId);
 }
 
 /// <param name="auditScheduler">
@@ -36,6 +42,8 @@ public sealed class WorkspaceGitChangesMonitoringPause(
 {
     private readonly object _gate = new();
     private readonly Dictionary<int, int> _refCounts = [];
+    private readonly Dictionary<int, long> _ended = [];
+    private readonly HashSet<int> _forgottenWhilePaused = [];
 
     public event Action<int>? Changed;
 
@@ -64,6 +72,36 @@ public sealed class WorkspaceGitChangesMonitoringPause(
         }
     }
 
+    public long EndedPauses(int contextId)
+    {
+        lock (_gate)
+        {
+            return _ended.GetValueOrDefault(contextId);
+        }
+    }
+
+    public void Forget(int contextId)
+    {
+        lock (_gate)
+        {
+            _ended.Remove(contextId);
+            if (_refCounts.ContainsKey(contextId))
+                _forgottenWhilePaused.Add(contextId);
+        }
+    }
+
+    /// <summary>How many contexts something is kept for.</summary>
+    internal int KeptContexts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _refCounts.Keys.Concat(_ended.Keys).Concat(_forgottenWhilePaused).Distinct().Count();
+            }
+        }
+    }
+
     private void Release(IGitChangesAuditScheduler audits, int workspaceId, int contextId)
     {
         lock (_gate)
@@ -76,6 +114,8 @@ public sealed class WorkspaceGitChangesMonitoringPause(
             }
 
             _refCounts.Remove(contextId);
+            if (!_forgottenWhilePaused.Remove(contextId))
+                _ended[contextId] = _ended.GetValueOrDefault(contextId) + 1;
         }
 
         RaiseChanged(contextId);

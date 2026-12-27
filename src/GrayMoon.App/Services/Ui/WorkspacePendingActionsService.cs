@@ -76,7 +76,7 @@ public sealed class WorkspacePendingActionsService(
             _dismissed.Remove(key);
         }
 
-        // A shown card of another context is stale too: its actions would run on the newly selected context.
+        // A shown card of another context is stale too: the person now works in the newly selected one.
         var shown = _notifications.FirstOrDefault(n => n.WorkspaceId == workspaceId);
         if (trigger == NotificationRefreshTrigger.Navigation && (shown == null || shown.ContextId != contextId))
         {
@@ -93,6 +93,13 @@ public sealed class WorkspacePendingActionsService(
         if (_notifications.FirstOrDefault(n => n.WorkspaceId == workspaceId) is { } shown)
             _dismissed[(workspaceId, shown.ContextId)] = shown.Fingerprint;
         SetCard(workspaceId, null);
+    }
+
+    /// <summary><see cref="Dismiss"/> for the card of one context; the card of another one, shown since, stays.</summary>
+    public void DismissContext(int workspaceId, int? contextId)
+    {
+        if (_notifications.Any(n => n.WorkspaceId == workspaceId && n.ContextId == contextId))
+            Dismiss(workspaceId);
     }
 
     private void SetCard(int workspaceId, WorkspaceNotification? notification)

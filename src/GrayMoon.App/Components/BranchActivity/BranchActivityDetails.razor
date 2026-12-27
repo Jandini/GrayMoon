@@ -1,0 +1,14 @@
+@* A part that opens and closes, with the chevron of the tree of Changes in place of the triangle of the browser. The element says itself whether it is open. *@
+<details class="@CssClass" open="@IsOpen">
+    <summary class="branch-activity-details__summary"><i class="bi bi-chevron-right branch-activity-details__chevron" aria-hidden="true"></i> @Summary</summary>
+    @ChildContent
+</details>
+
+@code {
+    [Parameter, EditorRequired] public string Summary { get; set; } = "";
+
+    /// <summary>How it is at first. After that the person decides.</summary>
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string CssClass { get; set; } = "branch-activity-panel__more";
+    [Parameter, EditorRequired] public RenderFragment ChildContent { get; set; } = null!;
+}

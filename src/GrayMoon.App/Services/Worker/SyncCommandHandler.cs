@@ -206,8 +206,9 @@ public sealed class SyncCommandHandler(
         if (!refsOnly)
             await UpdateContextSyncFlagsAsync(dbContext, contextId.Value, n.WorkspaceId, contextInfo.IsSpecialWorkspace);
 
-        if (!string.IsNullOrWhiteSpace(n.ErrorMessage))
-            await hubContext.Clients.All.SendAsync("RepositoryError", n.WorkspaceId, n.RepositoryId, n.ErrorMessage);
+        // Without a message the sync went well: the page then drops the error of an earlier one.
+        if (!refsOnly || !string.IsNullOrWhiteSpace(n.ErrorMessage))
+            await hubContext.Clients.All.SendAsync("RepositoryError", n.WorkspaceId, contextId.Value.Value, n.RepositoryId, n.ErrorMessage ?? string.Empty);
 
         // D8: a hook sync of the Workspace repository in the special context re-checks the Workspace definition.
         if (!refsOnly && contextInfo.IsSpecialWorkspace && wr.Role == WorkspaceRepositoryRole.Workspace)

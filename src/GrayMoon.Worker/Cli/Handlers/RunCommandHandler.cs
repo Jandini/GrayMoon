@@ -110,6 +110,8 @@ internal static class RunCommandHandler
         builder.Services.AddSingleton<IDiffJobQueue>(sp => sp.GetRequiredService<DiffJobQueue>());
         builder.Services.AddSingleton<AiJobQueue>();
         builder.Services.AddSingleton<IAiJobQueue>(sp => sp.GetRequiredService<AiJobQueue>());
+        builder.Services.AddSingleton<CodeSymbolJobQueue>();
+        builder.Services.AddSingleton<ICodeSymbolJobQueue>(sp => sp.GetRequiredService<CodeSymbolJobQueue>());
         builder.Services.AddSingleton<CommandJobCancellationRegistry>();
         builder.Services.AddSingleton<IRepositoryAccess, RepositoryAccess>();
         builder.Services.AddSingleton<CommandLineService>();
@@ -143,6 +145,9 @@ internal static class RunCommandHandler
         builder.Services.AddSingleton<ICommandDispatcher, CommandDispatcher>();
 
         builder.Services.AddSingleton<IRepositoryGitChangesService, GitCliRepositoryGitChangesService>();
+        builder.Services.AddSingleton<BranchRangeResolver>();
+        builder.Services.AddSingleton<IGitRevisionReader, GitRevisionReader>();
+        builder.Services.AddSingleton<CodeGraphSymbolReader>();
         builder.Services.AddSingleton<GitChangesSnapshotCache>();
         builder.Services.AddSingleton<GitChangesRepositoryRegistry>();
         builder.Services.AddSingleton<GitStatusRefreshCoordinator>();
@@ -187,6 +192,12 @@ internal static class RunCommandHandler
         builder.Services.AddSingleton<ICommandHandler<GetGitChangeStatusRequest, GetGitChangeStatusResponse>, GetGitChangeStatusCommand>();
 builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, EnsureGitChangesWatchersResponse>, EnsureGitChangesWatchersCommand>();
         builder.Services.AddSingleton<ICommandHandler<GetGitFileDiffRequest, GetGitFileDiffResponse>, GetGitFileDiffCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetGitBranchHistoryRequest, GetGitBranchHistoryResponse>, GetGitBranchHistoryCommand>();
+        builder.Services.AddSingleton<ICommandHandler<CompareGitRevisionsRequest, CompareGitRevisionsResponse>, CompareGitRevisionsCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetGitRevisionFileDiffRequest, GetGitRevisionFileDiffResponse>, GetGitRevisionFileDiffCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetGitRevisionTreeRequest, GetGitRevisionTreeResponse>, GetGitRevisionTreeCommand>();
+        builder.Services.AddSingleton<ICommandHandler<GetGitRevisionFileRequest, GetGitRevisionFileResponse>, GetGitRevisionFileCommand>();
+        builder.Services.AddSingleton<ICommandHandler<QueryCodeSymbolsRequest, QueryCodeSymbolsResponse>, QueryCodeSymbolsCommand>();
         builder.Services.AddSingleton<ICommandHandler<StageGitChangesRequest, GitMutationResponse>, StageGitChangesCommand>();
         builder.Services.AddSingleton<ICommandHandler<UnstageGitChangesRequest, GitMutationResponse>, UnstageGitChangesCommand>();
         builder.Services.AddSingleton<ICommandHandler<DiscardGitChangesRequest, GitMutationResponse>, DiscardGitChangesCommand>();
@@ -249,6 +260,7 @@ builder.Services.AddSingleton<ICommandHandler<EnsureGitChangesWatchersRequest, E
         builder.Services.AddHostedService<ReadJobBackgroundService>();
         builder.Services.AddHostedService<DiffJobBackgroundService>();
         builder.Services.AddHostedService<AiJobBackgroundService>();
+        builder.Services.AddHostedService<CodeSymbolJobBackgroundService>();
 
         if (OperatingSystem.IsWindows())
             builder.Services.AddWindowsService();

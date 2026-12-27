@@ -351,25 +351,17 @@ public sealed partial class WorkspaceSyncHandler(
         // One workspace-wide recompute after the whole batch (avoids N concurrent recompute races).
         await git.RecomputeAndBroadcastWorkspaceSyncedAsync(workspaceId, contextId, cancellationToken);
 
-        if (repoErrors.Count > 0)
-        {
-            // Warnings are only for a run that succeeded, so a branch that was not deleted in a repository that did
-            // return is written to the log here; the result names the repositories that failed.
-            foreach (var warning in repoWarnings.Values)
-                logger.LogWarning("Return to default: {Warning}", warning);
-
-            return OperationResult.Fail("Return to default failed for one or more repositories.", repoErrors) with
-            {
-                Skipped = skippedByPolicy,
-            };
-        }
-
-        // In the order the repositories were asked for, so the summary is the same on every run.
+        // In the order the repositories were asked for, so the summary is the same on every run. A repository that did return
+        // can have one while another one failed.
         var warnings = ids.Where(repoWarnings.ContainsKey).Select(id => repoWarnings[id]).ToList();
-        return OperationResult.Ok() with
+        var result = repoErrors.IsEmpty
+            ? OperationResult.Ok()
+            : OperationResult.Fail("Return to default failed for one or more repositories.", repoErrors);
+        return result with
         {
             Skipped = skippedByPolicy,
             Warnings = warnings.Count > 0 ? warnings : null,
+            RepoWarnings = warnings.Count > 0 ? repoWarnings : null,
             WarningSummary = ReturnToDefaultWarnings.Summarize(warnings),
         };
     }
@@ -480,14 +472,7 @@ public sealed partial class WorkspaceSyncHandler(
 
             await git.RecomputeAndBroadcastWorkspaceSyncedAsync(workspaceId, contextId, cancellationToken);
 
-            if (firstError != null)
-            {
-                foreach (var warning in warnings)
-                    logger.LogWarning("Return to default: {Warning}", warning);
-                return new UnattendedReturnToDefaultResult(false, firstError);
-            }
-
-            return new UnattendedReturnToDefaultResult(true, null) { Warnings = warnings, Skipped = skipped };
+            return new UnattendedReturnToDefaultResult(firstError is null, firstError) { Warnings = warnings, Skipped = skipped };
         }
         catch (OperationCanceledException)
         {

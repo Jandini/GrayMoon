@@ -1,4 +1,5 @@
 using GrayMoon.App.Data;
+using GrayMoon.App.Services.BranchHistory;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Repositories;
@@ -72,6 +73,8 @@ internal static class WorkspaceRepositoryLinkCleanup
         await db.WorkspaceRepositoryBranchBaselines
             .Where(b => workspaceRepositoryIds.Contains(b.WorkspaceRepositoryId))
             .ExecuteDeleteAsync(cancellationToken);
+
+        await BranchHistoryRows.DeleteAsync(db, h => workspaceRepositoryIds.Contains(h.WorkspaceRepositoryId), cancellationToken);
 
         await db.WorkspaceRepositoryPullRequests
             .Where(p => workspaceRepositoryIds.Contains(p.WorkspaceRepositoryId))

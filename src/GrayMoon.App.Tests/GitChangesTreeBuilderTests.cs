@@ -20,6 +20,20 @@ public class GitChangesTreeBuilderTests
         Changes = changes,
     };
 
+    /// <summary>A commit can put a folder in the place of a file. Equal keys in one list are an error that ends the page.</summary>
+    [Fact]
+    public void A_file_and_a_folder_with_the_same_name_have_keys_of_their_own()
+    {
+        var view = new WorkspaceGitChangesView { WorkspaceId = 1, Repositories = [Repo(1, "repo-a", Entry("tools", worktree: GitChangeKind.Deleted), Entry("tools/a.cs", worktree: GitChangeKind.Added))] };
+
+        var rows = GitChangesTreeBuilder.Build(view, null);
+
+        Assert.Equal(["tools", "a.cs", "tools"], rows.Where(r => r.Kind is GitChangesTreeRowKind.Folder or GitChangesTreeRowKind.File).Select(r => r.Label));
+        Assert.Equal(rows.Count, rows.Select(r => r.Key).Distinct().Count());
+        // Closed folders are remembered by theirs.
+        Assert.Contains(rows, r => r.Key == "changed/1/tools" && r.Kind == GitChangesTreeRowKind.Folder);
+    }
+
     [Fact]
     public void Empty_workspace_produces_no_rows()
     {

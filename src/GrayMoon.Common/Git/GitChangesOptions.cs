@@ -17,6 +17,12 @@ public sealed class GitChangesOptions
     public int WatcherDebounceMilliseconds { get; set; } = 400;
 
     /// <summary>
+    /// The longest a watcher event waits for its status scan when other events keep extending the debounce window
+    /// (a build that writes all the time). Counted from the first event that no scan has seen. Default 2000.
+    /// </summary>
+    public int WatcherLongestWaitMilliseconds { get; set; } = 2000;
+
+    /// <summary>
     /// Bound for one watcher-driven status scan (the fire-and-forget path from <c>MarkDirty</c>). Keeps a
     /// hung owning scan from pinning the per-repository refresh tracker forever even when App CancelCommand
     /// never reaches it. Individual git processes still have their own <c>GitProcessOptions</c> timeouts;

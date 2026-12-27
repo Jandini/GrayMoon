@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Tests;
@@ -95,6 +96,24 @@ public sealed class DbWriteConflictTests
         Assert.Equal(DbWriteConflict.MaxAttempts, attempts);
         Assert.True(DbWriteConflict.IsUniqueViolation(ex));
         Assert.True(DbWriteConflict.IsLostRace(ex));
+    }
+
+    [Fact]
+    public void A_database_that_cannot_do_it_now_is_told_from_a_failure_that_stays()
+    {
+        var unavailable = new Exception[]
+        {
+            new SqliteException("busy", 5), new SqliteException("busy snapshot", 5, 517), new SqliteException("locked", 6), new SqliteException("full", 13),
+            new DatabaseWriteTimeoutException(TimeSpan.FromSeconds(30), "held by a test"),
+        };
+        Assert.All(unavailable, ex => Assert.True(DbWriteConflict.IsDatabaseUnavailable(ex)));
+        Assert.All(unavailable, ex => Assert.True(DbWriteConflict.IsDatabaseUnavailable(new DbUpdateException("wrapped", ex))));
+
+        foreach (var ex in new Exception[] { new SqliteException("no such column", 1), new SqliteException("unique", 19, 2067), new InvalidOperationException(), new TimeoutException() })
+        {
+            Assert.False(DbWriteConflict.IsDatabaseUnavailable(ex));
+            Assert.False(DbWriteConflict.IsDatabaseUnavailable(new DbUpdateException("wrapped", ex)));
+        }
     }
 
     [Fact]

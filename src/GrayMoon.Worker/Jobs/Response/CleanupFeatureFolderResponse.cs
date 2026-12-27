@@ -15,4 +15,9 @@ public sealed class CleanupFeatureFolderResponse
     /// <summary>Why the folder was left or refused; null when it was removed.</summary>
     [JsonPropertyName("message")]
     public string? Message { get; set; }
+
+    /// <summary>Set for a refusal a person has to resolve: <c>DisconnectedFolder</c> (a former repository folder with files) or
+    /// <c>UnknownFiles</c> (a file next to them). <see cref="Message"/> names it. Null otherwise.</summary>
+    [JsonPropertyName("errorCode")]
+    public string? ErrorCode { get; set; }
 }

@@ -285,8 +285,8 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
             var data = new TheoryData<bool, string?, string, string>();
             foreach (var (readOnly, tag) in new (bool, string?)[] { (true, "0.32.0-aot.3"), (true, null), (false, "0.32.0-aot.3") })
             {
-                data.Add(readOnly, tag, "changed", "uncommitted changes");
-                data.Add(readOnly, tag, "conflict", "conflicts");
+                data.Add(readOnly, tag, "changed", "uncommitted changes [the review could not name the files]");
+                data.Add(readOnly, tag, "conflict", "conflicts or an unfinished merge, rebase, revert or bisect");
                 data.Add(readOnly, tag, "locked", "worktree locked");
                 data.Add(readOnly, tag, "unpushed", "2 unpushed commits");
                 data.Add(readOnly, tag, "unknown", "status unknown");
@@ -529,6 +529,14 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
             Completed?.Invoke(new FeatureRemovalCompleted(1, featureContextId, FeatureName, new OperationResult(true)));
             return Task.FromResult(true);
         }
+
+        public event Action? Waiting
+        {
+            add { }
+            remove { }
+        }
+
+        public IReadOnlyList<FeatureRemovalWaiting> ListWaiting() => [];
 
         public bool IsPending(WorkspaceFeatureContextId featureContextId) => false;
     }

@@ -66,7 +66,7 @@ public interface IGitChangesWorkerClient
 
     Task<GitChangesDiffResult> GetDiffAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        string path, GitDiffComparison comparison, CancellationToken cancellationToken);
+        string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null);
 
     /// <summary>
     /// Reads a text file of the repository from disk (Worker <c>GetFileContents</c>). The Worker rejects a path
@@ -134,9 +134,9 @@ public sealed class GitChangesWorkerClient(
 
     public async Task<GitChangesDiffResult> GetDiffAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        string path, GitDiffComparison comparison, CancellationToken cancellationToken)
+        string path, GitDiffComparison comparison, CancellationToken cancellationToken, string? originalPath = null)
     {
-        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, path, comparison = (int)comparison };
+        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, path, originalPath, comparison = (int)comparison };
         var response = await workerBridge.SendCommandAsync("GetGitFileDiff", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesDiffResult>(response.Data)
             ?? new GitChangesDiffResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };

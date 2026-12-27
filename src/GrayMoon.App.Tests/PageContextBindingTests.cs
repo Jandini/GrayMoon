@@ -42,17 +42,44 @@ public sealed class PageContextBindingTests
         Assert.True(binding.QueryChanged(34));
     }
 
+    /// <summary>The page opened the stored Feature from an address without a value and rewrote the address, which reaches it later.</summary>
+    [Fact]
+    public void The_value_the_page_was_opened_with_is_no_change_until_another_one_came()
+    {
+        var binding = new PageContextBinding();
+        binding.OpenedWith(null);
+        binding.Bind(Feature, isSpecialWorkspace: false);
+
+        Assert.False(binding.QueryChanged(null));
+        Assert.False(binding.QueryChanged(0));
+        Assert.False(binding.QueryChanged(34));
+
+        // Back, after the new address came.
+        Assert.True(binding.QueryChanged(null));
+    }
+
+    [Fact]
+    public void Another_value_right_after_the_page_was_opened_is_a_change()
+    {
+        var binding = new PageContextBinding();
+        binding.OpenedWith(null);
+        binding.Bind(Feature, isSpecialWorkspace: false);
+
+        Assert.True(binding.QueryChanged(35));
+        Assert.True(binding.QueryChanged(null));
+    }
+
     [Fact]
     public void A_load_that_began_under_an_older_context_is_not_current()
     {
         var binding = new PageContextBinding();
         var first = binding.Bind(Feature, isSpecialWorkspace: false);
-        Assert.True(binding.IsCurrent(first));
+        Assert.True(binding.IsCurrent(first, disposed: false));
 
         var second = binding.Bind(Workspace, isSpecialWorkspace: true);
 
-        Assert.False(binding.IsCurrent(first));
-        Assert.True(binding.IsCurrent(second));
+        Assert.False(binding.IsCurrent(first, disposed: false));
+        Assert.True(binding.IsCurrent(second, disposed: false));
         Assert.False(binding.IsCurrent(second, disposed: true));
     }
 

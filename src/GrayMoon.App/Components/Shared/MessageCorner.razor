@@ -117,6 +117,8 @@
     // pages raise shows in this tab only. This component is the single subscriber to them in the circuit.
     private readonly object _timerGate = new();
     private readonly Dictionary<long, Timer> _toastTimers = new();
+    // The keys of the cards this tab showed for removals that still wait.
+    private readonly HashSet<string> _waitingRemovalCards = [];
     private Timer? _agoTimer;
     private bool _hasFolded;
     private bool _disposed;
@@ -127,8 +129,12 @@
         Corner.Changed += NotifyStateChanged;
 
         // The removal queue is a process-wide singleton and cannot hold the per-circuit toast service.
-        // Each open tab shows the outcome of a finished Feature removal through its own toast.
+        // Each open tab shows the outcome of a finished Feature removal itself.
         RemovalQueue.Completed += OnFeatureRemovalCompleted;
+
+        // Subscribed first, then read: a tab that opens while a removal waits shows its card too.
+        RemovalQueue.Waiting += SyncWaitingRemovals;
+        SyncWaitingRemovals();
 
         // "2 min ago" next to a result stays current.
         _agoTimer = new Timer(_ => { if (Corner.Results.Count > 0) NotifyStateChanged(); }, null, 30_000, 30_000);
@@ -177,11 +183,39 @@
 
     private void OnFeatureRemovalCompleted(FeatureRemovalCompleted completed)
     {
+        if (FeatureRemovalQueue.BuildKeptFolderCard(completed.FeatureName, completed.Result) is { } kept)
+        {
+            Corner.Post(kept);
+            return;
+        }
+
         var message = FeatureRemovalQueue.BuildToast(completed.FeatureName, completed.Result, out var isError);
         if (isError)
             ToastService.ShowError(message);
         else
             ToastService.Show(message);
+    }
+
+    /// <summary>
+    /// One card for each removal that waits for work in its Feature; it names what is left and goes when the removal starts
+    /// or is dropped. Always from the queue's current list and one caller at a time, so two events that overlap cannot
+    /// leave an old card. A card the person closed does not come back.
+    /// </summary>
+    private void SyncWaitingRemovals()
+    {
+        lock (_waitingRemovalCards)
+        {
+            var cards = RemovalQueue.ListWaiting().Select(FeatureRemovalQueue.BuildWaitingCard).ToDictionary(c => c.Key);
+            foreach (var ended in _waitingRemovalCards.Where(key => !cards.ContainsKey(key)).ToList())
+            {
+                _waitingRemovalCards.Remove(ended);
+                Corner.Remove(ended);
+            }
+
+            var shown = Corner.Results.Select(r => r.Key).ToHashSet();
+            foreach (var card in cards.Values.Where(c => _waitingRemovalCards.Add(c.Key) || shown.Contains(c.Key)))
+                Corner.Post(card);
+        }
     }
 
     private void NotifyStateChanged()
@@ -210,5 +244,6 @@
         ToastService.OnShow -= NotifyStateChanged;
         Corner.Changed -= NotifyStateChanged;
         RemovalQueue.Completed -= OnFeatureRemovalCompleted;
+        RemovalQueue.Waiting -= SyncWaitingRemovals;
     }
 }
