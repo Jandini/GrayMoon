@@ -1838,7 +1838,7 @@ public sealed class GitWorktreeCheckoutTests : IDisposable
     private sealed record Call(IReadOnlyList<string> Arguments, string? WorkingDirectory, TimeSpan? Timeout, TimeSpan? IdleTimeout);
 
     /// <summary>Runs real git, records each argument-list call, and can fail the worktree checkout on demand.</summary>
-    private sealed class RecordingCommandLine(ICommandLineService inner) : ICommandLineService
+    private sealed class RecordingCommandLine(ICommandLineLauncher inner) : PassingCommandLine(inner)
     {
         private readonly ConcurrentQueue<Call> _calls = new();
 
@@ -1848,20 +1848,15 @@ public sealed class GitWorktreeCheckoutTests : IDisposable
 
         public IReadOnlyList<Call> Calls => _calls.ToArray();
 
-        public Task<CommandLineResult> RunAsync(string fileName, string arguments, string? workingDirectory = null, string? stdin = null,
-            CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-            => inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
-
-        public Task<CommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null,
-            CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        protected override Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
         {
-            _calls.Enqueue(new Call(arguments.ToArray(), workingDirectory, timeout, idleTimeout));
+            if (call.List is not { } arguments)
+                return run(cancellationToken);
+            _calls.Enqueue(new Call(arguments, call.WorkingDirectory, call.Timeout, call.IdleTimeout));
             BeforeRun?.Invoke(arguments);
-            if (FailCheckout && arguments is ["checkout", ..])
-                return Task.FromResult(new CommandLineResult(1, "", "simulated checkout failure"));
-            return inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+            return FailCheckout && arguments is ["checkout", ..]
+                ? Task.FromResult(new CommandLineResult(1, "", "simulated checkout failure"))
+                : run(cancellationToken);
         }
     }
 }

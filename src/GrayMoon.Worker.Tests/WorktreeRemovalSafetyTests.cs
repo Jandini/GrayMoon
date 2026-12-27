@@ -589,28 +589,17 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
     }
 
     /// <summary>Cancels when a process with <paramref name="marker"/> in its arguments starts, before or after it did its work.</summary>
-    private sealed class CancelOn(string marker, CancellationTokenSource cancellation, bool afterTheWork) : ICommandLineService
+    private sealed class CancelOn(string marker, CancellationTokenSource cancellation, bool afterTheWork)
+        : PassingCommandLine(WorktreeTestServices.NewCommandLine())
     {
-        private readonly CommandLineService _inner = WorktreeTestServices.NewCommandLine();
-
-        public Task<CommandLineResult> RunAsync(
-            string fileName, string arguments, string? workingDirectory = null, string? stdin = null, CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-            => _inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
-
-        public async Task<CommandLineResult> RunAsync(
-            string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null, CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        protected override async Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
         {
-            if (string.Join(' ', arguments).Contains(marker, StringComparison.Ordinal))
-            {
-                if (afterTheWork)
-                    await _inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, CancellationToken.None);
-                cancellation.Cancel();
-                throw new OperationCanceledException(cancellation.Token);
-            }
-
-            return await _inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+            if (call.List is null || !call.Arguments.Contains(marker, StringComparison.Ordinal))
+                return await run(cancellationToken);
+            if (afterTheWork)
+                await run(CancellationToken.None);
+            cancellation.Cancel();
+            throw new OperationCanceledException(cancellation.Token);
         }
     }
 

@@ -30,6 +30,9 @@ public interface IGitRepositoryReader
     /// </summary>
     Task<CommitRead> ReadLocalBranchCommitAsync(string repoPath, string branch, CancellationToken ct);
 
+    /// <summary>The commit with the full id <paramref name="sha"/>; an id this repository does not have is not readable.</summary>
+    Task<CommitRead> ReadCommitAsync(string repoPath, string sha, CancellationToken ct);
+
     /// <summary>The paths in the index; empty when nothing is staged or tracked, null when they could not be read.</summary>
     Task<IReadOnlyList<string>?> GetIndexedFilesAsync(string repoPath, CancellationToken ct);
 
@@ -138,4 +141,5 @@ public enum CommitReadKind
 }
 
 /// <summary>One answer of <see cref="IGitRepositoryReader.ReadHeadCommitAsync"/>; <paramref name="Sha"/> is set only for a commit.</summary>
-public readonly record struct CommitRead(CommitReadKind Kind, string? Sha = null);
+/// <param name="Error">For <see cref="CommitReadKind.NotReadable"/>: what git said, or why it was not started; null when it said nothing.</param>
+public readonly record struct CommitRead(CommitReadKind Kind, string? Sha = null, string? Error = null);

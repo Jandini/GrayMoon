@@ -28,10 +28,10 @@ internal enum GitHooksLocationSource
 /// git reads for <c>core.hooksPath</c> (local, worktree, global, XDG, system) and the environment variables that
 /// move or override those files.
 /// <para>
-/// Anything the fingerprint cannot vouch for goes to git every time: <c>GIT_DIR</c> or <c>GIT_COMMON_DIR</c> set,
-/// a layout <see cref="GitDirectoryLocator.TryReadGitDirFromWorkTree"/> does not recognise, a config file that is
-/// unreadable, or one containing an <c>include</c>/<c>includeIf</c> directive (the included file, or the
-/// condition, could change the answer without touching a file we stamp). Failed resolutions are never cached.
+/// Anything the fingerprint cannot vouch for goes to git every time: a layout
+/// <see cref="GitDirectoryLocator.TryReadGitDirFromWorkTree"/> does not recognise, a config file that is unreadable,
+/// or one containing an <c>include</c>/<c>includeIf</c> directive (the included file, or the condition, could change
+/// the answer without touching a file we stamp). Failed resolutions are never cached.
 /// </para>
 /// </summary>
 internal sealed class GitHooksLocationCache
@@ -42,7 +42,7 @@ internal sealed class GitHooksLocationCache
     // Environment that redirects or overrides git's config files. Anything else starting with GIT_CONFIG is
     // included as well (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS, GIT_CONFIG_GLOBAL, ...).
     private static readonly string[] FingerprintedEnvironment =
-        ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "GIT_WORK_TREE", "PATH"];
+        ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "PATH"];
 
     private static readonly Lazy<string[]> SystemConfigCandidates = new(FindSystemConfigCandidates);
 
@@ -93,9 +93,6 @@ internal sealed class GitHooksLocationCache
     /// <summary>A digest of everything the answer depends on, or null when this layout must always ask git.</summary>
     private static string? TryComputeFingerprint(string repoPath)
     {
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GIT_COMMON_DIR")))
-            return null;
-
         var gitDir = GitDirectoryLocator.TryReadGitDirFromWorkTree(repoPath);
         if (gitDir is null)
             return null;

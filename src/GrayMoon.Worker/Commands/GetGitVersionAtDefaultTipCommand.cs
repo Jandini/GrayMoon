@@ -78,10 +78,9 @@ public sealed class GetGitVersionAtDefaultTipCommand(IGitRepositoryReader reader
             };
         }
 
-        // GitVersion answers for the branch tip when the commit is not in the local branch (local default behind its
-        // origin), and for origin/<default> when there is no local default branch. Both are another version, so the
-        // answer counts only when it names the default branch and the requested commit.
-        var mismatch = GitVersionBranchPoint.DescribeMismatch(versionResult.Result, defaultBranch, sha);
+        // GitVersion answers for origin/<default> when there is no local default branch. That is another version, so the
+        // answer counts only when it names the default branch. GitService has compared the commit.
+        var mismatch = GitVersionBranchPoint.DescribeOtherBranch(versionResult.Result, defaultBranch);
         if (mismatch != null)
         {
             return new GetGitVersionAtDefaultTipResponse

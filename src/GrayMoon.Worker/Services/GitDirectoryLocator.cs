@@ -60,13 +60,12 @@ internal static class GitDirectoryLocator
     /// The git directory of the working tree at <paramref name="repoPath"/> (what <c>git rev-parse --git-dir</c>
     /// prints), read from the file system: <c>.git</c> itself when it is a folder, or the target of its
     /// <c>gitdir:</c> line when it is a file (a linked worktree or a submodule). Null whenever that is not
-    /// plainly the case - no <c>.git</c> entry, an unreadable or unfamiliar file, a target without a <c>HEAD</c>,
-    /// or <c>GIT_DIR</c> set in the environment - so the caller asks git instead of guessing. Read on every call,
-    /// never cached, so a worktree that is removed and added again is never answered from a stale path.
+    /// plainly the case - no <c>.git</c> entry, an unreadable or unfamiliar file, a target without a <c>HEAD</c> -
+    /// so the caller asks git instead of guessing. Read on every call, never cached, so a worktree that is removed and added again is never answered from a stale path.
     /// </summary>
     internal static string? TryReadGitDirFromWorkTree(string repoPath)
     {
-        if (string.IsNullOrWhiteSpace(repoPath) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GIT_DIR")))
+        if (string.IsNullOrWhiteSpace(repoPath))
             return null;
 
         try
@@ -95,8 +94,7 @@ internal static class GitDirectoryLocator
                 return null;
             }
 
-            // A real git directory always has a HEAD; an empty or foreign .git folder is not one, and git itself
-            // would look further up the tree for the repository.
+            // A real git directory always has a HEAD; an empty or foreign .git folder is not one, for git neither.
             return File.Exists(Path.Combine(candidate, "HEAD")) ? candidate : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

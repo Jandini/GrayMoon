@@ -207,7 +207,7 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
             throw new InvalidOperationException($"git {args} failed: {await p.StandardError.ReadToEndAsync()}");
     }
 
-    private sealed class RecordingCommandLine(ICommandLineService inner) : ICommandLineService
+    private sealed class RecordingCommandLine(ICommandLineLauncher inner) : PassingCommandLine(inner)
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> _calls = new();
 
@@ -215,32 +215,10 @@ public sealed class FeatureWorktreeGitProcessCountTests : IDisposable
 
         public void Clear() => _calls.Clear();
 
-        public Task<CommandLineResult> RunAsync(
-            string fileName,
-            string arguments,
-            string? workingDirectory = null,
-            string? stdin = null,
-            CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false,
-            bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        protected override Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
         {
-            _calls.Enqueue(arguments);
-            return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
-        }
-
-        public Task<CommandLineResult> RunAsync(
-            string fileName,
-            IReadOnlyList<string> arguments,
-            string? workingDirectory = null,
-            byte[]? stdin = null,
-            CancellationToken cancellationToken = default,
-            bool streamStderrAsStdout = false,
-            bool mirrorFailureOutputAsStderr = false,
-            TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-        {
-            _calls.Enqueue(string.Join(' ', arguments));
-            return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
+            _calls.Enqueue(call.Arguments);
+            return run(cancellationToken);
         }
     }
 }

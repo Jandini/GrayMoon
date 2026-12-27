@@ -15,7 +15,7 @@ namespace GrayMoon.Worker.Commands;
 /// <para>
 /// After the fetch the local facts come from one in-process snapshot (<see cref="ILocalGitSnapshotReader"/>, no
 /// git process), the same read SyncRepository uses, so a Sync that follows reports the same counts. When the
-/// snapshot cannot be used (it failed, the Worker runs with GIT_DIR, origin/HEAD is missing or dangling) the git
+/// snapshot cannot be used (it failed, origin/HEAD is missing or dangling) the git
 /// CLI reads answer instead.
 /// </para>
 /// </summary>
@@ -50,13 +50,12 @@ public sealed class FetchCommitsCommand(
     }
 
     /// <summary>
-    /// The in-process read. Null means "use the git CLI reads": no snapshot reader, GIT_DIR is set (libgit2 does
-    /// not honour it), the folder has no <c>.git</c> of its own, the read failed, or origin/HEAD does not resolve
+    /// The in-process read. Null means "use the git CLI reads": no snapshot reader, the folder has no <c>.git</c> of its own, the read failed, or origin/HEAD does not resolve
     /// (the default branch would be a guess; only a Sync repairs it).
     /// </summary>
     private async Task<FetchCommitsResponse?> TryReadFromSnapshotAsync(string repoPath, string? divergenceBaseBranch, CancellationToken ct)
     {
-        if (snapshotReader is null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GIT_DIR")))
+        if (snapshotReader is null)
             return null;
         if (!Directory.Exists(Path.Combine(repoPath, ".git")) && !File.Exists(Path.Combine(repoPath, ".git")))
             return null;

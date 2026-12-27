@@ -58,23 +58,14 @@ internal static class GitConfigTestSupport
 }
 
 /// <summary>Wraps a command line service and records every argument string, to prove which git processes ran.</summary>
-internal sealed class CountingCommandLine(ICommandLineService inner) : ICommandLineService
+internal sealed class CountingCommandLine(ICommandLineLauncher inner) : PassingCommandLine(inner)
 {
     public List<string> Calls { get; } = [];
 
-    public Task<CommandLineResult> RunAsync(string fileName, string arguments, string? workingDirectory = null, string? stdin = null,
-        CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+    protected override Task<CommandLineResult> OnRunAsync(CommandLineCall call, Func<CancellationToken, Task<CommandLineResult>> run, CancellationToken cancellationToken)
     {
         lock (Calls)
-            Calls.Add(arguments);
-        return inner.RunAsync(fileName, arguments, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
-    }
-
-    public Task<CommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdinBytes = null,
-        CancellationToken cancellationToken = default, bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
-    {
-        lock (Calls)
-            Calls.Add(string.Join(' ', arguments));
-        return inner.RunAsync(fileName, arguments, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout);
+            Calls.Add(call.Arguments);
+        return run(cancellationToken);
     }
 }

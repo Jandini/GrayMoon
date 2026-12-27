@@ -78,17 +78,26 @@ internal sealed class NestedRepositoryScenario : IDisposable
         {
             RequireNoRepositoryAbove(root);
             GitTemplateCache.CopyTo("nested-repository", root, Build);
-            var scenario = new NestedRepositoryScenario(root);
-            scenario.OuterHead = Git(scenario.Outer, "rev-parse HEAD");
-            scenario.OuterMain = Git(scenario.Outer, "rev-parse main");
-            scenario.OuterSecondHead = Git(scenario.Outer, $"rev-parse {OuterSecondBranch}");
-            return scenario;
+            return Open(root);
         }
         catch
         {
             TestDirectory.Delete(root);
             throw;
         }
+    }
+
+    /// <summary>The scenario that already lies in <paramref name="root"/>, in its present state.</summary>
+    /// <remarks>Read from the files: a child process that was started with GIT_DIR set cannot ask git.</remarks>
+    public static NestedRepositoryScenario Open(string root)
+    {
+        var heads = Path.Combine(root, "ws", ".git", "refs", "heads");
+        return new NestedRepositoryScenario(root)
+        {
+            OuterHead = File.ReadAllText(Path.Combine(heads, OuterBranch)).Trim(),
+            OuterMain = File.ReadAllText(Path.Combine(heads, "main")).Trim(),
+            OuterSecondHead = File.ReadAllText(Path.Combine(heads, OuterSecondBranch)).Trim(),
+        };
     }
 
     /// <summary>The scenario with the inner <c>.git</c> in <paramref name="state"/>.</summary>
@@ -166,6 +175,31 @@ internal sealed class NestedRepositoryScenario : IDisposable
     /// </summary>
     public IReadOnlyList<string> OuterFacts() =>
         [OuterHead, OuterMain, OuterSecondHead, OuterBranch, OuterSecondBranch, OuterRemoteBranch, OuterTag, "outer-remote.git", OuterText];
+
+    /// <summary>A junction on Windows, a symbolic link elsewhere; neither needs special rights.</summary>
+    public static void CreateDirectoryLink(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        var start = new ProcessStartInfo("cmd.exe")
+        {
+            ArgumentList = { "/c", "mklink", "/J", link, target },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("cmd could not be started.");
+        process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"mklink /J failed: {error}");
+    }
 
     public static string Git(string workingDirectory, string arguments) => GitConfigTestSupport.Git(workingDirectory, arguments).Trim();
 

@@ -11,7 +11,7 @@ namespace GrayMoon.Common;
 /// <summary>
 /// Single place for process execution and DEBUG logging (safe parameters, elapsed ms, exit code).
 /// </summary>
-public sealed class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService
+public sealed class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService, ICommandLineLauncher
 {
     private const int MaxLoggedStreamLength = 8_000;
 
@@ -19,7 +19,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
 
     private readonly TimeSpan _defaultTimeout = TimeSpan.FromSeconds(Math.Max(1, options.Value.DefaultTimeoutSeconds));
 
-    public async Task<CommandLineResult> RunAsync(
+    public Task<CommandLineResult> RunAsync(
         string fileName,
         string arguments,
         string? workingDirectory = null,
@@ -28,6 +28,19 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         bool streamStderrAsStdout = false,
         bool mirrorFailureOutputAsStderr = false,
         TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        => LaunchAsync(fileName, arguments, environment: null, workingDirectory, stdin, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+
+    public async Task<CommandLineResult> LaunchAsync(
+        string fileName,
+        string arguments,
+        IReadOnlyDictionary<string, string?>? environment,
+        string? workingDirectory,
+        string? stdin,
+        CancellationToken cancellationToken,
+        bool streamStderrAsStdout,
+        bool mirrorFailureOutputAsStderr,
+        TimeSpan? timeout,
+        TimeSpan? idleTimeout)
     {
         arguments ??= "";
         var sw = Stopwatch.StartNew();
@@ -61,6 +74,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        ApplyEnvironment(startInfo, environment);
         ApplyNonInteractiveGitEnvironment(startInfo, fileName);
 
         using var process = StartOrNull(startInfo, out var startFailure);
@@ -124,7 +138,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         return new CommandLineResult(process.ExitCode, stdout, stderr);
     }
 
-    public async Task<CommandLineResult> RunAsync(
+    public Task<CommandLineResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         string? workingDirectory = null,
@@ -133,6 +147,19 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         bool streamStderrAsStdout = false,
         bool mirrorFailureOutputAsStderr = false,
         TimeSpan? timeout = null, TimeSpan? idleTimeout = null)
+        => LaunchAsync(fileName, arguments, environment: null, workingDirectory, stdinBytes, cancellationToken, streamStderrAsStdout, mirrorFailureOutputAsStderr, timeout, idleTimeout);
+
+    public async Task<CommandLineResult> LaunchAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string?>? environment,
+        string? workingDirectory,
+        byte[]? stdinBytes,
+        CancellationToken cancellationToken,
+        bool streamStderrAsStdout,
+        bool mirrorFailureOutputAsStderr,
+        TimeSpan? timeout,
+        TimeSpan? idleTimeout)
     {
         arguments ??= [];
         var sw = Stopwatch.StartNew();
@@ -165,6 +192,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        ApplyEnvironment(startInfo, environment);
         ApplyNonInteractiveGitEnvironment(startInfo, fileName);
 
         foreach (var argument in arguments)
@@ -327,6 +355,20 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         {
             // Best-effort: the process may have exited between the check and the kill call, or the OS
             // may refuse the kill (already exiting) - either way there is nothing further to clean up.
+        }
+    }
+
+    /// <summary>Changes for one process: a value sets the variable, null removes it.</summary>
+    internal static void ApplyEnvironment(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string?>? environment)
+    {
+        if (environment is null)
+            return;
+        foreach (var (key, value) in environment)
+        {
+            if (value is null)
+                startInfo.Environment.Remove(key);
+            else
+                startInfo.Environment[key] = value;
         }
     }
 
