@@ -8,6 +8,7 @@ using GrayMoon.Worker.Commands;
 using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Jobs.Response;
 using GrayMoon.Worker.Services;
+using GrayMoon.Worker.Services.Documents;
 using GrayMoon.Worker.Services.GitChanges;
 using GrayMoon.Worker.Services.GitEvidence;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -197,6 +198,23 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         Assert.Equal(("b\n", null), ((await ContentsAsync("in/b.txt", false)).Content, (await ContentsAsync("in/b.txt", false)).ErrorMessage));
         Assert.Equal("b\n", Encoding.UTF8.GetString(Convert.FromBase64String((await ContentsAsync("in/b.txt", true)).ContentBase64!)));
         Assert.Equal((GitDiffContentState.NewFile, "b\n"), ((await UnstagedAsync("in/b.txt")).State, (await UnstagedAsync("in/b.txt")).ModifiedContent));
+    }
+
+    /// <summary>The Workspace folder has many repositories in it, and the Documents page shows all of them.</summary>
+    [Fact]
+    public async Task A_document_behind_a_link_into_a_repository_of_the_Workspace_is_read_as_before()
+    {
+        _repo.WriteFile("docs/b.md", "b\n");
+        await FolderLinkAsync(Path.Combine(_root, "ws", "notes"), InRepo("docs"));
+        var coordinator = new DocumentCatalogCoordinator(
+            _services.Access, new DocumentDiscoveryService(new DocumentFileSystem()), TimeProvider.System, NullLogger<DocumentCatalogCoordinator>.Instance);
+
+        var answer = await new ReadDocumentFileCommand(coordinator, _services.Access).ExecuteAsync(new ReadDocumentFileRequest
+        {
+            WorkspaceRoot = _root, WorkspaceName = "ws", RelativePath = "notes/b.md",
+        });
+
+        Assert.Equal("b\n", answer.Content);
     }
 
     [Fact]

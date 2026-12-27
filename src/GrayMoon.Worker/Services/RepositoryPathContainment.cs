@@ -4,13 +4,19 @@ namespace GrayMoon.Worker.Services;
 /// Checks that a path under a repository still lands inside it once symbolic links and junctions are followed.
 /// <c>GitRepositoryPathValidator</c> compares text only, so <c>link/file.txt</c> passes it even when <c>link</c> is a
 /// junction to another folder. Asked before the Worker reads, measures, writes or deletes a file of a repository. A link
-/// whose target stays inside the repository is accepted, and so is a repository that itself lives behind a link.
+/// whose target stays inside the repository is accepted, and so is a repository that itself lives behind a link. A target in
+/// another repository below the root (a <c>.git</c> folder or file on the way to it) is not inside: a Workspace repository has
+/// the other repositories of the Workspace in its own folder.
 /// <para>
 /// One instance is for one look at many files: it asks the file system about each folder once and remembers the answer, so
 /// it must not outlive that look. Nothing guarantees the answer for a link that another program makes after it.
 /// </para>
 /// </summary>
-public sealed class RepositoryPathContainment(string repositoryRoot)
+/// <param name="hasOtherRepositories">
+/// The root is not one repository but a Workspace folder with all that is in it, as for the Documents page. A link from one repository
+/// in it to another one stays inside.
+/// </param>
+public sealed class RepositoryPathContainment(string repositoryRoot, bool hasOtherRepositories = false)
 {
     public const string LeavesThroughLink = "The path leaves the repository through a link.";
 
@@ -21,15 +27,16 @@ public sealed class RepositoryPathContainment(string repositoryRoot)
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private readonly Dictionary<string, string?> _folders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _isInOther = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Null when <paramref name="fullPath"/> resolves inside <paramref name="repositoryRoot"/>; otherwise why it is
     /// refused. A path that does not exist yet is judged by the part of it that does.
     /// </summary>
-    public static string? GetEscapeReason(string repositoryRoot, string fullPath) =>
-        new RepositoryPathContainment(repositoryRoot).GetEscapeReason(fullPath);
+    public static string? GetEscapeReason(string repositoryRoot, string fullPath, bool hasOtherRepositories = false) =>
+        new RepositoryPathContainment(repositoryRoot, hasOtherRepositories).GetEscapeReason(fullPath);
 
-    /// <inheritdoc cref="GetEscapeReason(string, string)"/>
+    /// <inheritdoc cref="GetEscapeReason(string, string, bool)"/>
     public string? GetEscapeReason(string fullPath) => Check(fullPath, followFile: true);
 
     /// <summary>
@@ -42,8 +49,12 @@ public sealed class RepositoryPathContainment(string repositoryRoot)
     {
         try
         {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
+            var realRoot = ResolveFolder(root);
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(fullPath));
-            var realRoot = ResolveFolder(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot)));
+            // Windows makes the device "\\.\nul" of a file "nul" in any folder. The file is in its folder all the same.
+            if (path.StartsWith(@"\\.\", StringComparison.Ordinal) && !fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+                path = Path.Combine(Path.GetFullPath(Path.GetDirectoryName(fullPath) ?? ""), Path.GetFileName(fullPath));
             var folder = Path.GetDirectoryName(path);
             var realPath = folder is null ? path : ResolveFolder(folder);
             if (followFile && folder is not null && realPath is not null)
@@ -54,13 +65,34 @@ public sealed class RepositoryPathContainment(string repositoryRoot)
             // The root of a drive already ends with the separator.
             var rootPrefix = Path.EndsInDirectorySeparator(realRoot) ? realRoot : realRoot + Path.DirectorySeparatorChar;
             var inside = string.Equals(realPath, realRoot, PathComparison) || realPath.StartsWith(rootPrefix, PathComparison);
-            return inside ? null : LeavesThroughLink;
+            if (!inside)
+                return LeavesThroughLink;
+
+            // Only a path that went through a link below the root is somewhere else than its text says.
+            var asWritten = followFile ? path : folder ?? path;
+            return hasOtherRepositories || string.Equals(realPath, realRoot + asWritten[Math.Min(root.Length, asWritten.Length)..], PathComparison)
+                || !IsInOtherRepository(realPath, realRoot)
+                ? null
+                : LeavesThroughLink;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A link that cannot be read is not followed.
             return $"The path could not be checked for links: {ex.Message}";
         }
+    }
+
+    /// <summary>Whether a folder between the root and the path, or the path itself, is a repository or a worktree of one.</summary>
+    private bool IsInOtherRepository(string realPath, string realRoot)
+    {
+        if (realPath.Length <= realRoot.Length)
+            return false;
+        if (_isInOther.TryGetValue(realPath, out var known))
+            return known;
+        var isIn = Path.Exists(Path.Combine(realPath, ".git"))
+            || (Path.GetDirectoryName(realPath) is { } parent && IsInOtherRepository(parent, realRoot));
+        _isInOther[realPath] = isIn;
+        return isIn;
     }
 
     /// <summary>The folder with every link in its path replaced by its target; null when that does not end.</summary>

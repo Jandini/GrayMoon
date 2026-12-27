@@ -461,7 +461,7 @@
         {
             IsVisible = true,
             Repos = repos,
-            PendingAction = keepChanges => StartUndoPushJobAsync(context.Card, keepChanges),
+            PendingAction = keepChanges => StartUndoPushJobAsync(context.Card, keepChanges, context.Links.ToDictionary(l => l.RepositoryId, l => l.RepositoryName)),
         };
         StateHasChanged();
     }
@@ -480,7 +480,7 @@
         StateHasChanged();
     }
 
-    private Task StartUndoPushJobAsync(CardContext card, bool keepChanges)
+    private Task StartUndoPushJobAsync(CardContext card, bool keepChanges, IReadOnlyDictionary<int, string> names)
     {
         var (workspaceId, contextId) = (card.WorkspaceId, card.ContextId);
         if (IsWorkspaceJobRunning(workspaceId)) return Task.CompletedTask;
@@ -491,7 +491,7 @@
                 await using var scope = ServiceScopeFactory.CreateAsyncScope();
                 var syncOps = scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>();
                 var result = await syncOps.UndoPushAsync(workspaceId, contextId, keepChanges, job.ToOperationProgress(), ct);
-                result.ShowRepoErrors(msg => { if (!_disposed) _ = InvokeAsync(() => ToastService.ShowError(msg)); });
+                result.ShowRepoErrors(msg => { if (!_disposed) _ = InvokeAsync(() => ToastService.ShowError(msg)); }, nameOf: names.GetValueOrDefault);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)

@@ -45,6 +45,25 @@ public sealed class SyncCharacterizationTests
         Assert.Equal([ProducerName], RepositoryNames(ctx, "UndoPush"));
     }
 
+    /// <summary>One repository has a link in the way and the other one is undone: the answer is a failure that says which one and why.</summary>
+    [Fact]
+    public async Task An_undo_that_the_Worker_refused_in_one_repository_is_a_failure_of_that_repository()
+    {
+        await using var ctx = await CreateAsync();
+        var graph = await SeedGraphAsync(ctx);
+        const string refusal = "lib/x.txt: The path leaves the repository through a link. Nothing was undone.";
+        ctx.WorkerBridge.Respond("UndoPush", args => new WorkerCommandResponse(true, System.Text.Json.JsonSerializer.SerializeToElement(args).GetProperty("repositoryName").GetString() == ProducerName
+            ? new { success = false, errorMessage = refusal }
+            : new { success = true, errorMessage = "" }, null));
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>()
+            .UndoPushAsync(ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync(), keepChanges: false, null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal((graph.ProducerId, refusal), result.RepoErrors!.Select(e => (e.Key, e.Value)).Single());
+    }
+
     /// <summary>F7: with no state row the overlay yields no branch and no outgoing count, so undo push skips the repository.</summary>
     [Fact]
     public async Task Feature_undo_push_skips_a_repository_with_no_state_row()

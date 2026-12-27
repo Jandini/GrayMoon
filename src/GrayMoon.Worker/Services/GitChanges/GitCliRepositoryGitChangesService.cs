@@ -480,19 +480,27 @@ public sealed class GitCliRepositoryGitChangesService(
         {
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                if (await LinkGuard(repoPath).PrepareDiscardOfEverythingAsync(ct) is { } refusal)
+                var plan = await LinkGuard(repoPath).PrepareDiscardOfEverythingAsync(ct);
+                if (plan.Refusal is not null)
                 {
-                    return refusal;
+                    return plan.Refusal;
                 }
 
                 var (cleanExit, cleanOut, cleanErr) = await runner.RunHoldingLockAsync("git", ["clean", "-f", "-d"], repoPath, null, ct);
                 if (cleanExit != 0)
                 {
-                    return (cleanErr ?? cleanOut ?? "git clean failed").Trim();
+                    return WithDeleted(repoPath, (cleanErr ?? cleanOut ?? "git clean failed").Trim(), plan.RemovedLinks, plan.NewFiles);
                 }
 
-                var (restoreExit, restoreOut, restoreErr) = await runner.RunHoldingLockAsync("git", ["restore", ":/"], repoPath, null, ct);
-                return restoreExit == 0 ? null : (restoreErr ?? restoreOut ?? "git restore failed").Trim();
+                if (plan.Restore.Count == 0)
+                {
+                    return null;
+                }
+
+                var (restoreExit, restoreOut, restoreErr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["--literal-pathspecs", "restore"], plan.Restore, ct);
+                return restoreExit == 0
+                    ? null
+                    : WithDeleted(repoPath, (restoreErr ?? restoreOut ?? "git restore failed").Trim(), plan.RemovedLinks, plan.NewFiles);
             }, cancellationToken);
             if (error != null)
             {
@@ -514,27 +522,30 @@ public sealed class GitCliRepositoryGitChangesService(
 
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                var (trackedPaths, untrackedPaths, classifyError) = await ClassifyUnstagedPathsAsync(repoPath, normalized, ct);
-                if ((classifyError ?? LinkGuard(repoPath).GetDiscardRefusal(trackedPaths.Concat(untrackedPaths))) is { } refusal)
+                var (changes, classifyError) = await ListUnstagedAsync(repoPath, normalized, ct);
+                if ((classifyError ?? LinkGuard(repoPath).GetDiscardRefusal(changes)) is { } refusal)
                 {
                     return refusal;
                 }
 
+                var trackedPaths = changes.Where(c => c.IsTracked).Select(c => c.Path).ToList();
+                var untrackedPaths = changes.Where(c => !c.IsTracked).Select(c => c.Path).ToList();
+
                 if (untrackedPaths.Count > 0)
                 {
-                    var (cleanExit, cleanOut, cleanErr) = await RunBoundedBatchesHoldingLockAsync(repoPath, ["clean", "-f", "-d"], untrackedPaths, ct);
+                    var (cleanExit, cleanOut, cleanErr) = await RunBoundedBatchesHoldingLockAsync(repoPath, ["--literal-pathspecs", "clean", "-f", "-d"], untrackedPaths, ct);
                     if (cleanExit != 0)
                     {
-                        return (cleanErr ?? cleanOut ?? "git clean failed").Trim();
+                        return WithDeleted(repoPath, (cleanErr ?? cleanOut ?? "git clean failed").Trim(), [], untrackedPaths);
                     }
                 }
 
                 if (trackedPaths.Count > 0)
                 {
-                    var (restoreExit, restoreOut, restoreErr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["restore"], trackedPaths, ct);
+                    var (restoreExit, restoreOut, restoreErr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["--literal-pathspecs", "restore"], trackedPaths, ct);
                     if (restoreExit != 0)
                     {
-                        return (restoreErr ?? restoreOut ?? "git restore failed").Trim();
+                        return WithDeleted(repoPath, (restoreErr ?? restoreOut ?? "git restore failed").Trim(), [], untrackedPaths);
                     }
                 }
 
@@ -634,7 +645,8 @@ public sealed class GitCliRepositoryGitChangesService(
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             // Each time: a link can come in the pause before another attempt.
-            if (await LinkGuard(repoPath).GetStageRefusalAsync(null, cancellationToken) is { } refusal)
+            var state = attempt == 1 ? GitLinkGuard.NothingStaged : "Nothing was committed. Other changes are staged already.";
+            if (await LinkGuard(repoPath).GetStageRefusalAsync(null, cancellationToken, state) is { } refusal)
             {
                 return refusal;
             }
@@ -759,7 +771,7 @@ public sealed class GitCliRepositoryGitChangesService(
         var stdinBytes = GitPathspecStdinWriter.BuildNulDelimitedUtf8(paths);
         var result = await runner.RunAsync(
             "git",
-            ["restore", "--staged", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            ["--literal-pathspecs", "restore", "--staged", "--pathspec-from-file=-", "--pathspec-file-nul"],
             repoPath,
             stdinBytes,
             cancellationToken);
@@ -774,7 +786,7 @@ public sealed class GitCliRepositoryGitChangesService(
         var freshStdinBytes = GitPathspecStdinWriter.BuildNulDelimitedUtf8(paths);
         var resetResult = await runner.RunAsync(
             "git",
-            ["reset", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            ["--literal-pathspecs", "reset", "--pathspec-from-file=-", "--pathspec-file-nul"],
             repoPath,
             freshStdinBytes,
             cancellationToken);
@@ -785,7 +797,7 @@ public sealed class GitCliRepositoryGitChangesService(
         }
 
         return await runner.WithRepoWriteLockAsync(
-            repoPath, ct => RunBoundedBatchesHoldingLockAsync(repoPath, ["reset"], paths, ct), cancellationToken);
+            repoPath, ct => RunBoundedBatchesHoldingLockAsync(repoPath, ["--literal-pathspecs", "reset"], paths, ct), cancellationToken);
     }
 
     private async Task<(int ExitCode, string? Stdout, string? Stderr)> UnstageAllAsync(string repoPath, CancellationToken cancellationToken)
@@ -872,44 +884,44 @@ public sealed class GitCliRepositoryGitChangesService(
     }
 
     /// <summary>
-    /// Scopes a git status query to the given (already-validated) paths and splits the resulting unstaged
-    /// changes into tracked (worktree edits/deletes to restore from the index) vs untracked (new files to
-    /// delete). Conflicted entries are skipped entirely - they must be resolved manually, never discarded.
+    /// The unstaged changes of the given (already-validated) paths: worktree edits and deletes to restore from the index, and new
+    /// files to delete. Conflicted entries are skipped entirely - they must be resolved manually, never discarded.
     /// </summary>
-    private async Task<(List<string> Tracked, List<string> Untracked, string? Error)> ClassifyUnstagedPathsAsync(
+    private async Task<(IReadOnlyList<GitChangeEntry> Changes, string? Error)> ListUnstagedAsync(
         string repoPath, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
-        var args = new List<string> { "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--" };
+        var args = new List<string> { "--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--" };
         args.AddRange(paths);
 
         var (exitCode, stdout, stderr) = await runner.RunAsync("git", [.. args], repoPath, null, cancellationToken, GitLockIntent.Read);
-        if (exitCode != 0)
+        return exitCode == 0
+            ? (GitPorcelainV2Parser.Parse(stdout).Changes.Where(c => !c.IsConflicted && c.WorktreeChange != GitChangeKind.None).ToList(), null)
+            : ([], (stderr ?? stdout ?? "git status failed").Trim());
+    }
+
+    /// <summary>
+    /// The error of a discard with what cannot be brought back any more. Which of the tracked files were restored is not known; the list
+    /// of changes shows them.
+    /// </summary>
+    private static string WithDeleted(string repoPath, string error, IReadOnlyList<string> removedLinks, IReadOnlyList<string> newFiles)
+    {
+        const int maxNames = 5;
+        static string Named(string what, IReadOnlyList<string> paths) =>
+            $"{paths.Count} {what}{(paths.Count == 1 ? "" : "s")} ({string.Join(", ", paths.Take(maxNames))}{(paths.Count > maxNames ? $" and {paths.Count - maxNames} more" : "")})";
+
+        var deleted = newFiles.Where(path => !Path.Exists(Path.Combine(repoPath, path))).ToList();
+        var parts = new List<string>();
+        if (removedLinks.Count > 0)
         {
-            return ([], [], (stderr ?? stdout ?? "git status failed").Trim());
+            parts.Add(Named("link", removedLinks));
         }
 
-        var parsed = GitPorcelainV2Parser.Parse(stdout);
-        var tracked = new List<string>();
-        var untracked = new List<string>();
-
-        foreach (var change in parsed.Changes)
+        if (deleted.Count > 0)
         {
-            if (change.IsConflicted || change.WorktreeChange == GitChangeKind.None)
-            {
-                continue;
-            }
-
-            if (change.WorktreeChange == GitChangeKind.Untracked)
-            {
-                untracked.Add(change.Path);
-            }
-            else
-            {
-                tracked.Add(change.Path);
-            }
+            parts.Add(Named("new file", deleted));
         }
 
-        return (tracked, untracked, null);
+        return parts.Count == 0 ? error : $"{error.TrimEnd('.')}. Already deleted: {string.Join(", ", parts)}.";
     }
 
     private async Task<(bool IsMerging, bool IsRebasing, bool IsCherryPicking)> GetOperationStateAsync(string repoPath, CancellationToken cancellationToken)
@@ -951,8 +963,8 @@ public sealed class GitCliRepositoryGitChangesService(
     private async Task<bool?> IsBinaryAsync(string repoPath, string relativePath, GitDiffComparison comparison, CancellationToken cancellationToken)
     {
         string[] args = comparison == GitDiffComparison.Staged
-            ? ["--no-optional-locks", "diff", "--cached", "--numstat", "--", relativePath]
-            : ["--no-optional-locks", "diff", "--numstat", "--", relativePath];
+            ? ["--no-optional-locks", "--literal-pathspecs", "diff", "--cached", "--numstat", "--", relativePath]
+            : ["--no-optional-locks", "--literal-pathspecs", "diff", "--numstat", "--", relativePath];
 
         var (exitCode, stdout, _) = await runner.RunAsync("git", args, repoPath, null, cancellationToken, GitLockIntent.Read);
         if (exitCode != 0)
