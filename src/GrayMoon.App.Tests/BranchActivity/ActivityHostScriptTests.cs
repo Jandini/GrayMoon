@@ -851,20 +851,6 @@ public sealed class ActivityHostScriptTests
     }
 
     [Fact]
-    public void Reset_is_in_the_outline_too()
-    {
-        var host = Rested().Run("""
-            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
-            server.change = function (url) { return /tree/.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'api5', folder: 'src', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null } } : null; };
-            """).Go().Run("host.toggleOutline(1, ''); host.select(1, 'src'); host.openFolder(1, 'src');").Go(1000);
-        Assert.True(host.Is("host.outline(0, 50).rows.some(function (r) { return r.name === 'quiet.cs'; })"));
-
-        host.Run("var version = last().outlineVersion; host.resetLayout();").Go(3000);
-        Assert.False(host.Is("host.outline(0, 50).rows.some(function (r) { return r.name === 'quiet.cs'; })"));
-        Assert.True(host.Is("version !== last().outlineVersion && last().selection.isOpen === false"));
-    }
-
-    [Fact]
     public void Review_waits_and_says_which_commit_and_file()
     {
         var host = Rested().Run("host.goTo(1, 'api2'); host.select(1, 'src/api.cs'); host.play(); host.review(null, null);").Go();
@@ -898,53 +884,29 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("Math.abs(view.k - drawing.at.k) < 1e-6 && Math.abs(view.x - drawing.at.x) < 0.01"));
     }
 
+    /// <summary>
+    /// What a browser remembers from the time when a folder could show files that no commit touched: the opened folders, a selection and a pin on such a file. The rest of it
+    /// is used, nothing is asked for or reported, and the next save leaves the opened folders out.
+    /// </summary>
     [Fact]
-    public void A_folder_shows_its_untouched_entries_again_after_newer_data_and_says_what_went_wrong()
+    public void What_was_remembered_of_untouched_files_ends_quietly()
     {
-        var host = Rested().Run("""
-            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
-            """).Go().Run("""
-            server.change = function (url) { return /\/tree\//.test(url) ? { status: 503, body: { detail: 'Not now.' } } : null; };
-            var problem = null; host.openFolder(1, 'src').then(function (p) { problem = p; });
-            """).Go();
-        Assert.Equal("Not now.", host.Text("problem"));
+        var host = Rested().Run("host.select(1, 'src'); var from = gmScreen(1, 'src'); press(from); move({ x: from.x + 60, y: from.y }); release({ x: from.x + 60, y: from.y });").Go(1000).Run("""
+            host.dispose();
+            var stateKey = Array.from(stored.keys()).find(function (k) { return /1\.1$/.test(k); }), raw = JSON.parse(stored.get(stateKey)), pins = JSON.stringify(raw.pins), camera = JSON.stringify(raw.camera);
+            raw.expanded = [[1, 'src'], [2, '']]; raw.selected = [1, 'src/quiet.cs']; raw.pins.push([1, 'src/quiet.cs', 5, 5, 1]);
+            stored.set(stateKey, JSON.stringify(raw)); server.asked = []; world.warnings = []; reports = [];
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; });
+            gmMount();
+            """).Go(1000);
+        Assert.Equal("open null null", host.Text("last().phase + ' ' + last().selection + ' ' + last().notice"));
+        Assert.Equal("", host.Text("server.asked.filter(function (u) { return /tree/.test(u); }).join() + world.warnings.join()"));
 
-        host.Run("""
-            server.change = function (url) { var at = /offset=(\d+)/.exec(url); return /\/tree\//.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', entries: [{ name: 'quiet' + at[1] + '.cs', kind: 'File' }], nextOffset: at[1] === '0' ? 1 : null } } : null; };
-            host.toggleOutline(1, ''); host.openFolder(1, 'src').then(function (p) { problem = p; }); host.select(1, 'src');
-            function names() { return host.outline(0, 50).rows.filter(function (r) { return r.repositoryId === 1 && r.depth === 2; }).map(function (r) { return r.name; }).join(); }
-            """).Go();
-        Assert.Equal(" true true api.cs,quiet0.cs", host.Text("problem + ' ' + last().selection.isOpen + ' ' + last().selection.hasMore + ' ' + names()"));
-
-        host.Run("host.openFolder(1, 'src');").Go();
-        Assert.Equal("api.cs,quiet0.cs,quiet1.cs", host.Text("names()"));
-
-        host.Run("server.data = gmThree('g2', 7); server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 6; r.anchorSha = 'start'; }); server.asked = []; host.load();").Go(1000);
-        Assert.Equal("api.cs,quiet0.cs,quiet1.cs", host.Text("names()"));
-        Assert.Equal(0, host.Number("server.asked.filter(function (u) { return /tree/.test(u); }).length"));
-
-        host.Run("host.closeFolder(1, 'src');").Go();
-        Assert.Equal("api.cs", host.Text("names()"));
-    }
-
-    [Fact]
-    public void One_page_of_a_folder_is_asked_for_once_and_a_folder_that_fails_is_closed_again()
-    {
-        var host = Rested().Run("""
-            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
-            """).Go().Run("""
-            server.change = function (url) { return /tree/.test(url) ? { status: 503, body: { detail: 'Not now.' } } : null; };
-            host.select(1, 'src'); var version = last().outlineVersion, problem = null; host.openFolder(1, 'src').then(function (p) { problem = p; });
-            """).Go();
-        Assert.Equal("Not now. false", host.Text("problem + ' ' + last().selection.isOpen"));
-
-        host.Run("""
-            server.asked = [];
-            server.change = function (url) { return /tree/.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'api5', folder: 'src', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null } } : null; };
-            host.openFolder(1, 'src'); host.openFolder(1, 'src');
-            """).Go();
-        Assert.Equal(1, host.Number("server.asked.filter(function (u) { return /tree/.test(u); }).length"));
-        Assert.Equal("true", host.Text("String(last().selection.isOpen)"));
+        // Leaving saves. The view and the moved place are as they were.
+        host.Run("host.dispose(); var kept = JSON.parse(stored.get(stateKey));");
+        Assert.True(host.Is("!('expanded' in kept) && JSON.stringify(kept.camera) === camera && JSON.stringify(kept.pins[0]) === JSON.stringify(JSON.parse(pins)[0])"), host.Text("JSON.stringify([kept, pins, camera])"));
+        host.Run("gmMount();").Go(1000).Run("host.select(1, 'src');").Go(1000);
+        Assert.True(host.Is("last().selection.isPinned"));
     }
 
     [Fact]

@@ -17,12 +17,6 @@ public enum ActivityOutcome
 
     /// <summary>The question itself cannot be right.</summary>
     Invalid,
-
-    /// <summary>The Worker that reads the tree of a commit is away.</summary>
-    WorkerUnavailable,
-
-    /// <summary>The Worker could not read the tree.</summary>
-    ReadFailed,
 }
 
 /// <param name="Value">Set exactly when <paramref name="Outcome"/> is Ok.</param>
@@ -31,7 +25,7 @@ public sealed record ActivityAnswer<T>(ActivityOutcome Outcome, T? Value = null,
 
 /// <summary>
 /// Branch Activity of one context as the browser plays it: one ordered story of all repositories, built from the stored
-/// histories. Reads the database only, except for <see cref="GetTreePageAsync"/>. A context that is not in the
+/// histories. Reads the database only. A context that is not in the
 /// Workspace is NotFound in every method.
 /// </summary>
 /// <remarks>
@@ -53,11 +47,6 @@ public interface IWorkspaceBranchActivityQueries
     /// <param name="mergeSha">The commit of a step.</param>
     Task<ActivityAnswer<ActivitySideCommits>> GetSideCommitsAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, string generation, int repositoryId, string mergeSha, int offset, CancellationToken cancellationToken = default);
-
-    /// <param name="sha">A full commit id. Its tree never changes, so this needs no generation.</param>
-    /// <param name="folder">Null or empty for the root.</param>
-    Task<ActivityAnswer<ActivityTreePage>> GetTreePageAsync(
-        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, string? folder, int offset, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The uncommitted files of one repository, as the last status scan stored them. They belong to no generation. NotFound also

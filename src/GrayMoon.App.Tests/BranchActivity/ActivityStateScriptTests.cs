@@ -43,7 +43,7 @@ public sealed class ActivityStateScriptTests
                 layout: { version: 1, repositories: [{ id: 1, x: 1 / 3, y: -7, commits: 2, sha: 'a1', earlier: [{ path: 'src', x: 1 / 7, y: 2, since: 1, until: 2 }] }, { id: 2, x: 5, y: 6, commits: 0, sha: null },
                     { id: 3, x: 7, y: 8, commits: null, sha: null }],
                     pins: [{ repositoryId: 1, path: '', x: 1 / 3, y: -7, since: 2 }, { repositoryId: 1, path: '__proto__/constructor', x: 3, y: 4, since: 0 }] },
-                expanded: [{ repositoryId: 1, path: 'src' }, { repositoryId: 2, path: '' }], selected: { repositoryId: 1, path: 'src/a.cs' },
+                selected: { repositoryId: 1, path: 'src/a.cs' },
                 lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true,
                 showsOutline: true, listsCommits: true, showsCommit: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }], outlineShut: [{ repositoryId: 1, path: 'docs' }] };
         }
@@ -187,7 +187,7 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.camera = [1e300, 0, 1]", "camera")]
     [InlineData("raw.selected = { repositoryId: 1 }", "selected")]
     [InlineData("raw.selected = [1, 'x'.repeat(5000)]", "selected")]
-    [InlineData("raw.expanded = { length: 1e9 }", "expanded")]
+    [InlineData("raw.outlineOpen = { length: 1e9 }", "outlineOpen")]
     [InlineData("raw.lastSeen = 'a1'", "lastSeen")]
     [InlineData("raw.showAllEdges = 'yes'", "showAllEdges")]
     [InlineData("raw.showsOutline = 1", "showsOutline")]
@@ -217,18 +217,18 @@ public sealed class ActivityStateScriptTests
             var storage = gmStorage(); T.save(gmReopen(storage), gmFull(), 1);
             var raw = JSON.parse(storage.getItem(KEY));
             raw.pins.push([1, 'far', 1e12, 0], [1, 'text', '3', 0], ['1', 'id', 0, 0], [1, 'short', 0], null, [1, '__proto__/constructor', 9, 9, 1], [2, 'undated', 1, 1, 'x']);
-            raw.expanded.unshift([1.5, 'src'], [1, null]);
+            raw.outlineOpen.unshift([1.5, 'src'], [1, null]);
             raw.places.push([4, 0, 0, 5, null], [5, 0, 0, 0, 'a1'], [6, 0, 0, -1, 'a1'], [7, 0, 0, 5, 'a1', [['src', 0, 1e7, 0, 1]]], [8, 0, 0, 5, 'a1', 'x'], [9, 0, 0, 5, 'a1', Array(201).fill(['src', 0, 0, 0, 1])], [10, 2e6, 0, 0, null], [11, 0]);
             raw.lastSeen.push([3, 'x'.repeat(65), 1], [4, 'c1', 1.5]);
             storage.setItem(KEY, JSON.stringify(raw));
             var found = gmReopen(storage);
             """);
 
-        Assert.Equal("expanded,lastSeen,places,pins", scripts.Text("found.damaged.join()"));
+        Assert.Equal("outlineOpen,lastSeen,places,pins", scripts.Text("found.damaged.join()"));
         // Of two entries for the same thing the newer one counts.
         Assert.Equal(scripts.Text("gmJson([gmFull().layout.pins[0], { repositoryId: 1, path: '__proto__/constructor', x: 9, y: 9, since: 1 }, { repositoryId: 2, path: 'undated', x: 1, y: 1, since: null }])"), scripts.Text("gmJson(found.state.layout.pins)"));
         Assert.Equal(scripts.Text("gmJson(gmFull().layout.repositories.concat([4, 5, 6, 7, 8, 9].map(function (id) { return { id: id, x: 0, y: 0, commits: null, sha: null }; })))"), scripts.Text("gmJson(found.state.layout.repositories)")); // a place without a usable basis is still a place
-        Assert.Equal(scripts.Text("gmJson(gmFull().expanded)"), scripts.Text("gmJson(found.state.expanded)"));
+        Assert.Equal(scripts.Text("gmJson(gmFull().outlineOpen)"), scripts.Text("gmJson(found.state.outlineOpen)"));
         Assert.Equal(scripts.Text("gmJson(gmFull().lastSeen)"), scripts.Text("gmJson(found.state.lastSeen)"));
     }
 
@@ -339,7 +339,7 @@ public sealed class ActivityStateScriptTests
     {
         var scripts = Scripts().Run("""
             var storage = gmStorage(20000); T.save(T.open(storage, 1, 2), gmFull(), 2); T.save(gmReopen(storage), gmFull(), 3); storage.setItem('foreign', 'f'.repeat(17000));
-            var before = gmJson(Array.from(storage.values).sort()), big = gmFull(); big.expanded = Array.from({ length: 500 }, function (_, i) { return { repositoryId: 1, path: 'folder' + i }; });
+            var before = gmJson(Array.from(storage.values).sort()), big = gmFull(); big.outlineOpen = Array.from({ length: 500 }, function (_, i) { return { repositoryId: 1, path: 'folder' + i }; });
             var store = gmReopen(storage), result = T.save(store, big, 4);
             """);
 
@@ -359,7 +359,7 @@ public sealed class ActivityStateScriptTests
             var used = 0; storage.values.forEach(function (value) { used += value.length; });
             var size = storage.getItem(T.PREFIX + '1.3').length, own = storage.getItem(KEY), remove = storage.removeItem;
             storage.removeItem = function (key) { remove(key); if (key === T.PREFIX + '1.4') storage.values.set('tab', 't'.repeat(20000 - used + size - 20)); };
-            var big = gmFull(); big.expanded = Array.from({ length: 500 }, function (_, i) { return { repositoryId: 1, path: 'folder' + i }; });
+            var big = gmFull(); big.outlineOpen = Array.from({ length: 500 }, function (_, i) { return { repositoryId: 1, path: 'folder' + i }; });
             var result = T.save(store, big, 6);
             """);
 
@@ -368,20 +368,20 @@ public sealed class ActivityStateScriptTests
     }
 
     [Fact]
-    public void Of_too_many_pins_and_expansions_the_oldest_go()
+    public void Of_too_many_pins_and_opened_rows_the_oldest_go()
     {
         var scripts = Scripts().Run("""
             function many(count, make) { return Array.from({ length: count }, function (_, i) { return make(i); }); }
             var storage = gmStorage(), state = gmFull();
-            state.expanded = many(2003, function (i) { return { repositoryId: 1, path: 'e' + i }; });
+            state.outlineOpen = many(2003, function (i) { return { repositoryId: 1, path: 'e' + i }; });
             state.outlineShut = many(2001, function (i) { return { repositoryId: 1, path: 's' + i }; });
             state.layout.pins = many(2002, function (i) { return { repositoryId: 1, path: 'p' + i, x: i, y: 0, since: 0 }; });
             var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage).state;
             """);
 
-        Assert.Equal("""{"expanded":3,"outlineOpen":0,"outlineShut":1,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
+        Assert.Equal("""{"outlineOpen":3,"outlineShut":1,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
         Assert.Equal("2000 e3 e2002 2000 p2 p2001", scripts.Text(
-            "[found.expanded.length, found.expanded[0].path, found.expanded[1999].path, found.layout.pins.length, found.layout.pins[0].path, found.layout.pins[1999].path].join(' ')"));
+            "[found.outlineOpen.length, found.outlineOpen[0].path, found.outlineOpen[1999].path, found.layout.pins.length, found.layout.pins[0].path, found.layout.pins[1999].path].join(' ')"));
     }
 
     // The places of files that no commit has.
@@ -464,12 +464,12 @@ public sealed class ActivityStateScriptTests
     [InlineData(80, 1, 0, 0)]
     [InlineData(135, 2, 1, 0)]
     [InlineData(200, 2, 2, 1)]
-    public void Over_the_size_limit_expansions_go_first_then_earlier_pins_then_pins_of_paths(int length, int expanded, int earlier, int paths)
+    public void Over_the_size_limit_opened_rows_go_first_then_earlier_pins_then_pins_of_paths(int length, int expanded, int earlier, int paths)
     {
         var scripts = Scripts().Run($$"""
             function many(count, make) { return Array.from({ length: count }, function (_, i) { return make(i); }); }
             var storage = gmStorage(), state = gmFull(), long = 'x'.repeat({{length}});
-            state.expanded = many(1500, function (i) { return { repositoryId: 1, path: long + i }; });
+            state.outlineOpen = many(1500, function (i) { return { repositoryId: 1, path: long + i }; });
             state.layout.pins = many(100, function (i) { return { repositoryId: i + 1, path: '', x: i, y: i, since: 0 }; }).concat(many(1500, function (i) { return { repositoryId: 1, path: long + i, x: i, y: i, since: 0 }; }));
             state.layout.repositories = many(4, function (r) { return { id: r + 1, x: 0, y: 0, commits: 9, sha: 'a1', earlier: many(100, function (i) { return { path: long + i, x: i, y: 0, since: 0, until: 1 }; }) }; });
             var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage), text = storage.getItem(KEY), pins = found.state.layout.pins;
@@ -480,9 +480,9 @@ public sealed class ActivityStateScriptTests
 
         Assert.True(scripts.Number("text.length") <= 256 * 1024, scripts.Text("String(text.length)"));
         Assert.Empty(scripts.Get<string[]>("found.damaged"));
-        Assert.Equal([expanded, earlier, paths, 0], scripts.Get<int[]>("[left(found.state.expanded, 1500), left(Array(early), 400), left(own, 1500), left(pins.filter(function (p) { return p.path === ''; }), 100)]"));
+        Assert.Equal([expanded, earlier, paths, 0], scripts.Get<int[]>("[left(found.state.outlineOpen, 1500), left(Array(early), 400), left(own, 1500), left(pins.filter(function (p) { return p.path === ''; }), 100)]"));
         Assert.True(scripts.Is("basis && result.dropped.earlier === 400 - early"));
-        Assert.True(scripts.Is("result.dropped.expanded === 1500 - found.state.expanded.length && result.dropped.pins === 1600 - pins.length"));
+        Assert.True(scripts.Is("result.dropped.outlineOpen === 1500 - found.state.outlineOpen.length && result.dropped.pins === 1600 - pins.length"));
         // The newest stay, and as many of them as fit.
         Assert.True(scripts.Is("own.length === 0 || own[own.length - 1].path === long + 1499"));
         Assert.True(length == 35 || earlier == 1 || scripts.Number("text.length") > 256 * 1024 - 500);
@@ -541,9 +541,9 @@ public sealed class ActivityStateScriptTests
         var scripts = Scripts().Run("""
             var storage = gmStorage(); T.save(gmReopen(storage), gmFull(), 1);
             var a = gmReopen(storage), b = gmReopen(storage), one = gmFull(), two = gmFull();
-            one.camera = { cx: 9, cy: 9, k: 2 }; one.layout.pins.push({ repositoryId: 2, path: 'a', x: 1, y: 1, since: 0 }); one.expanded.shift(); one.speed = 2;
+            one.camera = { cx: 9, cy: 9, k: 2 }; one.layout.pins.push({ repositoryId: 2, path: 'a', x: 1, y: 1, since: 0 }); one.outlineOpen.shift(); one.speed = 2;
             two.intent = 'Auto'; two.layout.pins = two.layout.pins.slice(1).concat({ repositoryId: 2, path: 'b', x: 2, y: 2, since: 0 }); two.speed = 8;
-            two.expanded.push({ repositoryId: 2, path: 'opened' }); // the first tab closed 1/src meanwhile, and it stays closed
+            two.outlineOpen.push({ repositoryId: 2, path: 'opened' }); // the first tab closed 2/lib meanwhile, and it stays closed
             two.lastSeen[1] = { repositoryId: 2, sha: 'b5', time: 500 };
             T.save(a, one, 2); T.save(b, two, 3);
             var both = gmReopen(storage).state;
@@ -553,7 +553,7 @@ public sealed class ActivityStateScriptTests
 
         Assert.Equal("Auto 9 8", scripts.Text("[both.intent, both.camera.cx, both.speed].join(' ')")); // both changed the speed: the last one wins
         Assert.Equal(["1/__proto__/constructor", "2/a", "2/b"], scripts.Get<string[]>("both.layout.pins.map(function (p) { return p.repositoryId + '/' + p.path; })"));
-        Assert.Equal(["", "opened"], scripts.Get<string[]>("both.expanded.map(function (e) { return e.path; })"));
+        Assert.Equal(["", "opened"], scripts.Get<string[]>("both.outlineOpen.map(function (e) { return e.path; })"));
         Assert.Equal("b5", scripts.Text("both.lastSeen[1].sha"));
         Assert.Equal(scripts.Text("gmJson(both)"), scripts.Text("gmJson(after)"));
     }
@@ -751,10 +751,10 @@ public sealed class ActivityStateScriptTests
     {
         var scripts = Scripts().Run("""
             var storage = gmStorage(), old = gmOf(gmTwo(['o1', 'o2'], ['q1'])), layout = L.create(old, null); L.move(layout, M.nodeAt(old, 1, 'src'), 500, 500);
-            T.save(gmReopen(storage), T.capture(gmSeen(T.empty(), old), { model: old, layout: layout, expanded: [M.nodeAt(old, 1, 'src')], selected: 2 }), 1);
+            T.save(gmReopen(storage), T.capture(gmSeen(T.empty(), old), { model: old, layout: layout, selected: 2 }), 1);
             var state = gmReopen(storage).state, model = gmOf([{ id: 1, name: 'other', commits: gmCommits(['n1', 'n2'], [5000, 6000]) }, { id: 7, name: 'more', commits: gmCommits(['m1'], [5500]) }]);
             var start = T.begin(state, model), p = P.create({}), map = L.create(model, state.layout), c = C.create({ width: 800, height: 600 });
-            C.setWorld(c, L.boundsOf(map), 0); T.resolve(state, model); P.open(p, model, start.how); for (var i = 0; i < 100; i++) P.advance(p, 250 * i);
+            C.setWorld(c, L.boundsOf(map), 0); P.open(p, model, start.how); for (var i = 0; i < 100; i++) P.advance(p, 250 * i);
             var saved = T.save(gmReopen(storage), T.capture(start.state, { model: model, layout: map, playback: p, camera: c, visible: true }), 2), after = gmReopen(storage);
             """);
 
@@ -845,13 +845,6 @@ public sealed class ActivityStateScriptTests
         }
         function entry(layout, id) { return gmJson([layout.repositories.filter(function (r) { return r.id === id; }), layout.pins.filter(function (p) { return p.repositoryId === id; })]); }
         function apart(a, b) { return gmMoved(gmPlaces(a), gmPlaces(b)).inside; }
-        // Opens the folder src of a repository without commits.
-        function openTree(layout, id) {
-            [['', ['src']], ['src', ['Part0', 'Part1', 'Part2']]].forEach(function (page) {
-                L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: id, sha: 'x', folder: page[0], nextOffset: null, entries: page[1].map(function (name) { return { name: name, kind: 'Folder' }; }) }));
-            });
-            return layout;
-        }
         """;
 
     [Theory]
@@ -910,22 +903,21 @@ public sealed class ActivityStateScriptTests
         Assert.NotEqual(scripts.Text("entry(stored, 1)"), scripts.Text("entry(kept, 1)"));
     }
 
-    /// <summary>Such a pin is newer than every commit of the history, however many there will be, and the ones before it belong to the time until then.</summary>
+    /// <summary>A pin goes that is one too many, and the history of its repository is not there yet. It belongs to the time until then, however many commits there will be.</summary>
     [Fact]
-    public void A_pin_that_is_set_or_moved_before_the_history_arrives_keeps_its_age()
+    public void A_pin_that_goes_before_the_history_arrives_keeps_its_age()
     {
         var scripts = Scripts().Run(Later + """
-            var layout = openTree(L.create(late([2], 9), stored), 2), before = stored.pins.filter(function (p) { return p.repositoryId === 2; }).map(function (p) { return p.path; });
-            ['src/Part0', 'src/Part1', 'src/Part2'].forEach(function (path, i) { L.move(layout, M.nodeAt(layout.model, 2, path), 300 + 90 * i, 4000 + 70 * i); });
+            var own = stored.pins.filter(function (p) { return p.repositoryId === 2 && p.path !== ''; }), others = stored.pins.filter(function (p) { return own.indexOf(p) < 0; });
+            stored.pins = own.concat(others, Array.from({ length: 2000 - own.length - others.length }, function (_, i) { return { repositoryId: 1, path: 'none/' + i, x: i, y: 0, since: 0 }; }));
+            var layout = L.create(late([2], 9), stored), gone = L.move(layout, M.nodeAt(layout.model, 3, 'src/Part2'), 300, 4000);
             var snapshot = L.snapshot(layout), kept = reload(layout), again = reload(L.create(late([2], 9), kept));
-            var unbroken = L.update(layout, gmCut(all, 9)), arrived = L.create(gmCut(all, 9), again);
-            var pins = again.pins.filter(function (p) { return p.repositoryId === 2; }), earlier = again.repositories[1].earlier;
+            var unbroken = L.update(layout, gmCut(all, 9)), arrived = L.create(gmCut(all, 9), again), earlier = again.repositories[1].earlier;
             """);
 
         Assert.Equal(scripts.Text("gmJson(snapshot)"), scripts.Text("gmJson(kept)"));
         Assert.Equal(scripts.Text("entry(snapshot, 2)"), scripts.Text("entry(again, 2)"));
-        Assert.True(scripts.Is("before.length > 0 && before.length < pins.length && pins.every(function (p) { return p.since === 9007199254740991; }) && earlier.some(function (p) { return p.until === 9007199254740991; })"),
-            scripts.Text("gmJson([before, pins, earlier])"));
+        Assert.True(scripts.Is("gone.repositoryId === 2 && gone.path === own[0].path && earlier.some(function (p) { return p.path === gone.path && p.until === 9007199254740991; })"), scripts.Text("gmJson([gone, own, earlier])"));
         Assert.InRange(scripts.Number("apart(arrived, unbroken)"), 0, 1e-6);
     }
 
@@ -965,21 +957,20 @@ public sealed class ActivityStateScriptTests
         var scripts = Scripts().Run("""
             var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), layout = L.create(model, null), src = M.nodeAt(model, 1, 'src');
             L.move(layout, 1, 700, 0); L.move(layout, src, 5, 5);
-            var state = T.capture(gmSeen(T.empty(), model), { model: model, layout: layout, expanded: [src, 1], selected: 1 });
-            state.expanded.unshift({ repositoryId: 1, path: 'docs/lazy' });
+            var state = T.capture(gmSeen(T.empty(), model), { model: model, layout: layout, outlineOpen: [{ repositoryId: 1, path: 'docs/gone' }, { repositoryId: 1, path: 'src' }, { repositoryId: 2, path: '' }], selected: 1 });
 
             var data = gmData('h', [{ id: 1, name: 'api', commits: [], state: 'Loading' }, { id: 3, name: 'new', commits: gmCommits(['c1']) }]), later = gmModel(data);
             var p = P.create({}); P.open(p, later, {});
-            var after = T.capture(state, { model: later, layout: L.create(later, state.layout), playback: p, visible: true, expanded: [] });
+            var after = T.capture(state, { model: later, layout: L.create(later, state.layout), playback: p, visible: true });
             function ids(list) { return list.map(function (e) { return e.repositoryId + ':' + (e.path === undefined ? e.sha : e.path); }).join(' '); }
             """);
 
-        // 1 is being read again: its arrangement, pins, expansions and last seen commit wait for it. 2 is gone.
+        // 1 is being read again: its arrangement, pins, opened rows and last seen commit wait for it. 2 is gone.
         Assert.Equal("1:src", scripts.Text("ids(after.layout.pins)"));
         Assert.Equal(2, scripts.Number("after.layout.pins[0].since"));
         Assert.Equal("""[{"id":1,"commits":2,"sha":"a2"},{"id":3,"commits":1,"sha":"c1"}]""",
             scripts.Text("gmJson(after.layout.repositories.map(function (r) { return { id: r.id, commits: r.commits, sha: r.sha }; }))"));
-        Assert.Equal("1:docs/lazy 1:src", scripts.Text("ids(after.expanded)"));
+        Assert.Equal("1:docs/gone 1:src", scripts.Text("ids(after.outlineOpen)"));
         Assert.Equal("1:a2 3:c1", scripts.Text("ids(after.lastSeen)"));
         Assert.Equal("1:a2", scripts.Text("ids(T.capture(state, { model: later }).lastSeen)"));
         Assert.True(scripts.Is("after.selected === null"));
@@ -999,26 +990,27 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(scripts.Text("gmJson(gmFull())"), scripts.Text("gmJson(state)"));
     }
 
+    /// <summary>Until 2026-12-27 a folder of the map could show files that no commit touched, and those folders were stored.</summary>
     [Fact]
-    public void Expansions_become_nodes_again_and_what_is_not_loaded_is_named()
+    public void A_state_with_folders_that_were_opened_on_the_map_is_read_and_written_without_them()
     {
         var scripts = Scripts().Run("""
-            var model = gmOf(gmTwo(['a1'], ['b1'])), state = T.empty(), src = M.nodeAt(model, 1, 'src');
-            state.expanded = [{ repositoryId: 1, path: 'src' }, { repositoryId: 1, path: 'docs' }, { repositoryId: 9, path: '' }, { repositoryId: 2, path: '' }];
-            state.selected = { repositoryId: 1, path: 'src/a.cs' };
-            var found = T.resolve(state, model), without = T.resolve(T.empty(), model);
+            var storage = gmStorage(); T.save(gmReopen(storage), gmFull(), 1);
+            var raw = JSON.parse(storage.getItem(KEY)); raw.expanded = [[1, 'src'], [2, '']]; storage.setItem(KEY, JSON.stringify(raw));
+            var store = gmReopen(storage), damaged = store.damaged.length, before = gmJson(store.state), saved = T.save(store, store.state, 2).saved, after = gmReopen(storage);
             """);
 
-        Assert.Equal("[1,\"docs\"]", scripts.Text("gmJson([found.missing[0].repositoryId, found.missing[0].path])"));
-        Assert.True(scripts.Is("found.missing.length === 1 && found.expanded.length === 2 && found.expanded[0] === src && found.expanded[1] === 1 && M.pathOf(model, found.selected) === 'src/a.cs' && without.selected === -1"));
+        Assert.True(scripts.Is("damaged === 0 && saved && after.damaged.length === 0 && !('expanded' in JSON.parse(storage.getItem(KEY)))"));
+        Assert.Equal(scripts.Text("gmJson(gmFull())"), scripts.Text("before"));
+        Assert.Equal(scripts.Text("before"), scripts.Text("gmJson(after.state)"));
     }
 
     [Fact]
-    public void Reset_layout_clears_pins_expansions_and_camera_and_nothing_of_the_timeline()
+    public void Reset_layout_clears_pins_and_camera_and_nothing_of_the_timeline()
     {
         var scripts = Scripts().Run("""
             var storage = gmStorage(), store = gmReopen(storage); T.save(store, gmFull(), 1); T.save(store, T.resetLayout(gmFull()), 2);
-            var expected = gmFull(); expected.layout = null; expected.expanded = []; expected.camera = null;
+            var expected = gmFull(); expected.layout = null; expected.camera = null;
             var found = gmReopen(storage).state;
             """);
 

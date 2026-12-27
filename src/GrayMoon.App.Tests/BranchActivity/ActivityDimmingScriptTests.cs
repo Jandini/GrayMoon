@@ -117,17 +117,6 @@ public sealed class ActivityDimmingScriptTests
         Assert.Equal("2 0", scripts.Text("strength(2, 'pages/a.ts') + ' ' + scene.list.fade"));
     }
 
-    [Fact]
-    public void Entries_that_are_opened_have_the_level_of_their_repository()
-    {
-        var scripts = Scripts().Run("""
-            show({ lit: [2, 3] }); show({}, 1000);
-            L.addNodes(layout, M.addTreePage(model, { schemaVersion: 1, repositoryId: 2, folder: 'pages', entries: [{ name: 'old.ts', kind: 'File' }] }));
-            show({ expanded: new Set([at(2, 'pages')]) });
-            """);
-        Assert.Equal("2 2 1", scripts.Text("levels(2, 'pages/old.ts') + ' ' + strength(2, 'pages/old.ts') + ' ' + scene.list.fade"));
-    }
-
     // The host.
 
     /// <summary>Three repositories with six commits each, at the end and following.</summary>

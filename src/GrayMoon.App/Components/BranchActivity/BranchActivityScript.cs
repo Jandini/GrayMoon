@@ -72,9 +72,6 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
     public Task<BranchActivitySideCommits> SideCommitsAsync(int repositoryId, string sha, bool more) =>
         AskAsync(new BranchActivitySideCommits(null, false, []), "sideCommits", repositoryId, sha, more);
 
-    /// <summary>Shows the untouched entries of a folder, or more of them. Returns what went wrong, or nothing.</summary>
-    public Task<string> OpenFolderAsync(int repositoryId, string path) => AskAsync("", "openFolder", repositoryId, path);
-
     /// <summary>Selects a file by its path below the folder of the context. False when the map does not have it.</summary>
     public Task<bool> SelectFileAsync(string path) => AskAsync(false, "selectFile", path);
 

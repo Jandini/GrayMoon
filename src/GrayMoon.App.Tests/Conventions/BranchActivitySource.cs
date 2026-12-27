@@ -11,7 +11,7 @@ internal static class BranchActivitySource
     private static readonly string[] Projects = ["GrayMoon.App", "GrayMoon.Application", "GrayMoon.Common", "GrayMoon.Worker"];
 
     private static readonly Regex Own = new(
-        "BranchActivity|BranchHistory|Historical|UncommittedChange|GitHistory|GitRevision|CodeSymbol|CodeGraphSymbol|RevisionTree|RevisionComparison|RevisionImage|RevisionAsset"
+        "BranchActivity|BranchHistory|Historical|UncommittedChange|GitHistory|GitRevision|CodeSymbol|CodeGraphSymbol|RevisionComparison|RevisionImage|RevisionAsset"
         + "|BranchRangeResolver|WorkingTreeDiff|WorkingTreeFingerprint|GitFileStamps|GitCommonFolderWatchers|WorkspaceGitChangesListening|PendingFiles|ChangesPageMode|GitChangesModeToggle"
         + @"|WorkspaceGitContextCommit|WorkspaceGitChanges\.(?:Mode|Activity)\.|wwwroot/js/activity/|wwwroot/css/branch-activity",
         RegexOptions.Compiled);

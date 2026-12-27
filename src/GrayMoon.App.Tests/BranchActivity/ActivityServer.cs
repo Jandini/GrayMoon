@@ -51,7 +51,6 @@ internal sealed class ActivityServer : IAsyncDisposable
         builder.Services.AddScoped(_ => new Scoped(rig.Ctx.CreateScope()));
         builder.Services.AddScoped<IWorkspaceBranchActivityQueries>(sp => new WorkspaceBranchActivityQueries(
             store,
-            sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<RevisionTreeWorkerClient>(),
             sp.GetRequiredService<Scoped>().Scope.ServiceProvider.GetRequiredService<PendingFilesReader>(),
             rig.Cache,
             rig.Ctx.Resolve<IServiceScopeFactory>()));

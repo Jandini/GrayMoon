@@ -88,19 +88,6 @@ public sealed class ActivityOutlineChainScriptTests
         Assert.Equal("services 2/2", host.Text("host.outline(5, 1).rows.map(function (r) { return r.name + ' ' + r.place + '/' + r.siblings; }).join(', ')"));
     }
 
-    /// <summary>Remembered from a time when only the deepest folder was opened, or opened on the map: the same.</summary>
-    [Fact]
-    public void A_folder_that_was_opened_on_the_map_is_there_after_the_row_was_divided()
-    {
-        var host = At("a1").Run("""
-            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; r.anchorSha = 'start'; }); host.load();
-            server.change = function (url) { return /tree/.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'a4', folder: 'src/app/parts', entries: [{ name: 'one.cs', kind: 'File' }], nextOffset: null } } : null; };
-            """).Go().Run("host.openFolder(1, 'src/app/parts');").Go();
-        Assert.Contains("1 src/app/parts, 2 one.cs", host.Text("gmRows()"));
-        host.Run("host.goTo(1, 'a4');").Go();
-        Assert.Contains("1 src, 2 app, 3 parts, 4 one.cs", host.Text("gmRows()"));
-    }
-
     [Fact]
     public void While_something_is_searched_the_rows_are_made_of_what_is_shown()
     {

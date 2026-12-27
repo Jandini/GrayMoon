@@ -77,8 +77,7 @@ public sealed class HistoricalChangesIsolationConventionTests
     public void Every_file_of_the_historical_view_is_checked()
     {
         var found = ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Select(ConventionSource.Relative)
-            .Where(f => Path.GetFileName(f).StartsWith("Historical", StringComparison.Ordinal) || Path.GetFileName(f).StartsWith("Revision", StringComparison.Ordinal))
-            .Where(f => !f.EndsWith("RevisionTreeWorkerClient.cs", StringComparison.Ordinal));
+            .Where(f => Path.GetFileName(f).StartsWith("Historical", StringComparison.Ordinal) || Path.GetFileName(f).StartsWith("Revision", StringComparison.Ordinal));
         Assert.Empty(found.Except(Sources));
     }
 

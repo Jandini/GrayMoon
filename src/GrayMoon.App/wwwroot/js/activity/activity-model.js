@@ -5,7 +5,7 @@
 // GrayMoon.App.Tests/Fixtures/BranchActivity hold both sides to the same states.
 //
 // Everything is addressed by a node number: first the repositories in the order of the manifest, then the rows of all path tables, then
-// entries of trees that were opened (addTreePage). A parent has a lower number than what is in it. Names are untrusted text: they are only
+// files that no commit names (addPaths). A parent has a lower number than what is in it. Names are untrusted text: they are only
 // ever compared, never used as the key of an object.
 //
 // A piece of another generation is refused and changes nothing. A piece that does not fit together is an error, and from then on the model cannot be
@@ -43,7 +43,7 @@
             // One entry for each node.
             parent: new Int32Array(rowEnd).fill(-1), repoOf: new Int32Array(rowEnd), name: new Array(rowEnd).fill(''),
             firstChild: new Int32Array(rowEnd).fill(-1), nextSibling: new Int32Array(rowEnd).fill(-1), lastChild: new Int32Array(rowEnd).fill(-1),
-            isFile: new Uint8Array(rowEnd), // named by an event, or a file of an opened tree; a node can be a file and a folder
+            isFile: new Uint8Array(rowEnd), // named by an event, or not committed; a node can be a file and a folder
             net: new Uint8Array(rowEnd), count: new Int32Array(rowEnd), sign: new Uint8Array(rowEnd), lineage: new Int32Array(rowEnd).fill(-1),
             totals: new Int32Array(rowEnd * NETS), // files in the folder or repository, at any depth, by net state
             events: new Int32Array(rowEnd), // events in the folder or repository, at any depth
@@ -62,7 +62,7 @@
             loadedSteps: 0, // steps that can be shown: every event up to there has arrived
             position: 0, vector: new Int32Array(repoCount), revision: 0,
             interval: Math.max((options && options.checkpointInterval) || CHECKPOINT_INTERVAL, least), checkpoints: [],
-            side: new Map(), treeKind: new Map(), listed: new Map(), isListShown: true, byPath: null, shas: null, search: null, lineageEvents: null, problem: null,
+            side: new Map(), listed: new Map(), isListShown: true, byPath: null, shas: null, search: null, lineageEvents: null, problem: null,
             changes: null // what seek changed, one entry after the other, for whoever adds up; a new object means that everything may have changed
         };
         forgetChanges(model);
@@ -457,38 +457,6 @@
     }
 
     /**
-     * Adds the untouched entries of a folder that a person opened. Returns the new nodes; entries that are there already are left alone. It needs the
-     * paths of the commits first (`pathsReady`): without them nobody can say which entries are there already. A page of another generation, when it
-     * names one, adds nothing.
-     */
-    function addTreePage(model, page) {
-        checkVersion(page);
-        if (!pathsReady(model)) throw new Error(model.problem || 'A folder can be opened only when all paths have arrived.');
-        if (!Array.isArray(page.entries) || page.entries.some(function (entry) { return !entry || typeof entry.name !== 'string'; })) broken('the entries of a folder');
-        if (page.projectionGeneration !== undefined && page.projectionGeneration !== null && page.projectionGeneration !== model.generation) return [];
-        const folder = nodeAt(model, page.repositoryId, page.folder), added = [];
-        if (folder < 0) return added;
-        const index = pathIndex(model);
-        page.entries.forEach(function (entry) {
-            const at = key(folder, entry.name);
-            if (index.has(at)) { if (index.get(at) >= model.rowEnd) model.treeKind.set(index.get(at), entry.kind); return; }
-            const id = model.nodeCount;
-            grow(model, id + 1);
-            model.nodeCount++;
-            model.parent[id] = folder;
-            model.repoOf[id] = model.repoOf[folder];
-            model.name.push(entry.name);
-            model.isFile[id] = entry.kind === 'Folder' ? 0 : 1;
-            model.treeKind.set(id, entry.kind);
-            link(model, id);
-            index.set(at, id);
-            added.push(id);
-        });
-        if (added.length > 0) model.revision++;
-        return added;
-    }
-
-    /**
      * Nodes for files that no commit names, with the folders above them: `files` and `folders` are paths. What is there already is left alone. It needs all paths
      * of the commits. Until `setListed` names it, such a node only holds a place: it is not found by a search (`isSilent`).
      */
@@ -534,11 +502,11 @@
     }
 
     /** Not to be named: a place that is only kept, and at an earlier moment every file that no commit has. */
-    function isSilent(model, node) { return isUnlisted(model, node) || (!model.isListShown && node >= model.rowEnd && !model.treeKind.has(node)); }
+    function isSilent(model, node) { return isUnlisted(model, node) || (!model.isListShown && node >= model.rowEnd); }
 
     /** Only a place: neither a commit nor the list of uncommitted files has it. */
     function isUnlisted(model, node) {
-        if (node < model.rowEnd || model.treeKind.has(node)) return false;
+        if (node < model.rowEnd) return false;
         const listed = model.listed.get(model.manifest.repositories[model.repoOf[node]].id);
         return !listed || !listed.has(node);
     }
@@ -793,7 +761,7 @@
     }
 
     activity.model = {
-        create: create, addPathPage: addPathPage, addChunk: addChunk, addSideCommits: addSideCommits, addTreePage: addTreePage, pendingFiles: pendingFiles, newestOf: newestOf, addPaths: addPaths, setListed: setListed, showListed: showListed, isUnlisted: isUnlisted, isSilent: isSilent,
+        create: create, addPathPage: addPathPage, addChunk: addChunk, addSideCommits: addSideCommits, pendingFiles: pendingFiles, newestOf: newestOf, addPaths: addPaths, setListed: setListed, showListed: showListed, isUnlisted: isUnlisted, isSilent: isSilent,
         isComplete: isComplete, pathsReady: pathsReady, problem: problem, seek: seek, intensity: intensity, groupIntensity: groupIntensity, touchedIn: touchedIn, mainChange: mainChange,
         pathOf: pathOf, nodeAt: nodeAt, mapNodes: mapNodes, mapNodesInSteps: mapNodesInSteps, indexPathsInSteps: indexPathsInSteps, mapPosition: mapPosition, fileHistory: fileHistory, sideCommits: sideCommits, search: search, compareSiblings: compareSiblings, stepFiles: stepFiles, walk: walk, canWalk: canWalk, isInStep: isInStep,
         KIND: KIND, NET: NET, NETS: NETS, SIGNS: SIGNS

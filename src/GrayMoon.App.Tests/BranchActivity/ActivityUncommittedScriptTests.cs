@@ -222,22 +222,17 @@ public sealed class ActivityUncommittedScriptTests
         Assert.Equal("src/core/new.cs A", scripts.Text("dots()"));
     }
 
-    /// <summary>It never was there at that moment. An entry that the repository does have, and no commit here touched, is shown in an opened folder.</summary>
     [Fact]
-    public void An_opened_folder_does_not_show_a_file_that_was_never_committed()
+    public void A_file_that_was_never_committed_is_shown_only_while_it_is_there()
     {
         var scripts = Scripts().Run(New).Run("""
-            var added = M.addTreePage(model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src/core', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null }); L.addNodes(layout, added);
-            var open = new Set([at(1, 'src/core')]);
-            show({ expanded: open, edits: place([[1, 'src/core/new.cs', 'A']]) }); var live = mark(1, 'src/core/new.cs') + ', ' + mark(1, 'src/core/quiet.cs');
+            show({ edits: place([[1, 'src/core/new.cs', 'A']]) }); var live = mark(1, 'src/core/new.cs');
             // An earlier moment: the place is kept, the file is not there. Neither when it is still selected or found.
-            show({ edits: new Map(), step: 0, selected: at(1, 'src/core/new.cs'), matches: [at(1, 'src/core/new.cs')] }); var earlier = mark(1, 'src/core/new.cs') + ', ' + mark(1, 'src/core/quiet.cs');
+            show({ edits: new Map(), step: 0, selected: at(1, 'src/core/new.cs'), matches: [at(1, 'src/core/new.cs')] }); var earlier = mark(1, 'src/core/new.cs');
             // Thrown away.
-            show({ edits: place([]), selected: -1, matches: [] }); var gone = mark(1, 'src/core/new.cs') + ', ' + mark(1, 'src/core/quiet.cs');
+            show({ edits: place([]), selected: -1, matches: [] }); var gone = mark(1, 'src/core/new.cs');
             """);
-        Assert.Equal("file-added none 1, file none 0", scripts.Text("live"));
-        Assert.Equal("none, file none 0", scripts.Text("earlier"));
-        Assert.Equal("none, file none 0", scripts.Text("gone"));
+        Assert.Equal("file-added none 1, none, none", scripts.Text("[live, earlier, gone].join(', ')"));
     }
 
     [Theory]
@@ -390,7 +385,7 @@ public sealed class ActivityUncommittedScriptTests
         const string there = """
             function there() { return [host.outline(0, 200).rows.some(function (r) { return r.name === 'new.cs'; }), host.outline(0, 200).rows.some(function (r) { return r.name === 'brand'; }), last().search.total, (last().selection || {}).path || null].join(); }
             """;
-        var host = Host().Run(there).Run("host.setPending([list(1, 3, ['A src/new.cs', 'A brand/new.cs'])]);").Go(3000).Run("host.toggleOutline(1, ''); host.toggleOutline(1, 'src'); host.openFolder(1, ''); host.openFolder(1, 'src'); host.select(1, 'src/new.cs'); host.search('new.cs');").Go(3000);
+        var host = Host().Run(there).Run("host.setPending([list(1, 3, ['A src/new.cs', 'A brand/new.cs'])]);").Go(3000).Run("host.toggleOutline(1, ''); host.toggleOutline(1, 'src'); host.select(1, 'src/new.cs'); host.search('new.cs');").Go(3000);
         Assert.Equal("true,true,2,src/new.cs", host.Text("there()"));
         host.Run("host.previous();").Go(3000);
         Assert.Equal("false,false,0,src/new.cs", host.Text("there()"));

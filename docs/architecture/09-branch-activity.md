@@ -26,7 +26,7 @@ Known limit: a history that is not Missing is not asked for again here. One that
 
 ```text
 BranchActivityBridge (per circuit)  ->  BranchActivityView  ->  activity-host.js
-                                                                  reads manifest, paths, chunks, side, tree, pending
+                                                                  reads manifest, paths, chunks, side, pending
                                                                   model -> layout -> scene -> renderer
                                                                   camera, playback, stored state
 ```
@@ -41,6 +41,7 @@ BranchActivityBridge (per circuit)  ->  BranchActivityView  ->  activity-host.js
 
 ## Layout
 
+- The map has the files that a commit of the branch or an uncommitted change touches, and the folders above them. Also one that is the same again or came and went is there. Nothing shows the other files of a repository.
 - Every repository has a round area of its own. A folder is a bubble around its files; a folder that only holds one other folder has no bubble of its own.
 - Repositories that depend on each other lie near each other, and those that others build on lie toward the middle. Dependencies are drawn as curves with an arrow, for the repositories that are selected or at the shown commit, or all of them ("Show all dependencies"). Those of the selection are gold, those of the shown commit blue and all others gray; a line that is several of these has the first of these colors, and where lines cross, it lies with its head over the others in that order. A line begins and its head ends at the edge of the drawn circles. Where the gap between two circles is shorter than 12 pixels, it begins in the first one, only as far in as it needs to be that long.
 - The layout follows from the data and from what is stored of it, so a reload gives the same picture. A new commit is added into free places and nothing moves within its repository. When an area has to grow, its neighbours make way; one that the person moved stays.
@@ -48,7 +49,7 @@ BranchActivityBridge (per circuit)  ->  BranchActivityView  ->  activity-host.js
 - When a branch was rewritten, its paths keep their places while the page is open. After a reload the repository is arranged anew where it was.
 - A repository without commits has an empty area, which holds its first uncommitted files. The panel lists those repositories, and the ones whose name has no room on the map.
 
-"Reset the layout" arranges everything anew: pins, opened folders, kept places and the stored view are gone, and the camera fits the map or follows again. The moment stays.
+"Reset the layout" arranges everything anew: pins, kept places and the stored view are gone, and the camera fits the map or follows again. The moment stays.
 
 ## Playback and Live
 
@@ -116,7 +117,7 @@ While the camera follows, the outline follows too:
 
 A selection made elsewhere is shown in the outline at once, also when the camera does not follow.
 
-With "This commit" the outline is the same list with the files of the shown commit and their folders alone (`ofCommit` in `activity-host.js`). It is about the commits that the map lights: one, or in a fast replay those that are bright together. Counts and letters are what the commit did (of several, the newest), and what is not committed is not in it. All folders are open; what the person closes there is remembered apart from "Branch to here". Another commit is another tree (`outlineCommit` in the report): it begins at its first row, followed or not, and a row stays marked for the keyboard only when that file is in it too. Newer data and opened folders do not make it another commit. A search looks in these files, and a screen reader hears what it found once for a text, not with every commit. A commit without files says "This commit changed no files.". Before the first commit and in Live it is the list of "Branch to here".
+With "This commit" the outline is the same list with the files of the shown commit and their folders alone (`ofCommit` in `activity-host.js`). It is about the commits that the map lights: one, or in a fast replay those that are bright together. Counts and letters are what the commit did (of several, the newest), and what is not committed is not in it. All folders are open; what the person closes there is remembered apart from "Branch to here". Another commit is another tree (`outlineCommit` in the report): it begins at its first row, followed or not, and a row stays marked for the keyboard only when that file is in it too. Newer data does not make it another commit. A search looks in these files, and a screen reader hears what it found once for a text, not with every commit. A commit without files says "This commit changed no files.". Before the first commit and in Live it is the list of "Branch to here".
 
 The panel shows the commit, the selection or an overview. A merge lists the commits that it brought in, and they can be reviewed. The panel has no symbols of a file: only the search can find symbols, by name and in the current code, when the person asks for it (`QueryCodeSymbols` in section 9C of `04-runtime-communication-and-concurrency.md`).
 
@@ -206,7 +207,7 @@ Escape       cancel a drag    Alt+Down, Alt+Up   next, previous file
 
 In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`, at most 50 contexts, gone with a reload): the selected file of Working Changes, the text of both searches, and the review that was left (moment, comparison, file, closed folders). Coming back to the page opens that review again.
 
-In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, opened folders, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. Two tabs are merged setting by setting. Lists of uncommitted files are not stored.
+In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. Two tabs are merged setting by setting. Lists of uncommitted files are not stored.
 
 The other browser keys of the page are listed in `03-data-model-and-persistence.md`.
 

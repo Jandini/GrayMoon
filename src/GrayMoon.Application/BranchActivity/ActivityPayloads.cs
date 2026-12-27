@@ -273,25 +273,6 @@ public sealed record ActivitySideCommit
     public required int FileCount { get; init; }
 }
 
-/// <summary>Direct children of a folder in the tree of a commit, for the parts of a repository no step touched.</summary>
-public sealed record ActivityTreePage
-{
-    public int SchemaVersion { get; init; } = ActivitySchema.Version;
-    public required int RepositoryId { get; init; }
-    public required string Sha { get; init; }
-
-    /// <summary>Empty for the root of the repository.</summary>
-    public required string Folder { get; init; }
-    public required IReadOnlyList<ActivityTreeEntry> Entries { get; init; }
-
-    /// <summary>The offset of the next page; null on the last one.</summary>
-    public int? NextOffset { get; init; }
-}
-
-/// <param name="Name">Untrusted text.</param>
-/// <param name="Kind">File, Folder, Symlink or Submodule.</param>
-public sealed record ActivityTreeEntry(string Name, string Kind);
-
 /// <summary>The uncommitted files of one repository, always all of them.</summary>
 public sealed record ActivityPendingFiles
 {

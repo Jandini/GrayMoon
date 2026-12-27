@@ -113,14 +113,12 @@ public sealed class ActivityEndpointTests
         var repository = server.Rig.Ctx.RepositoryId;
         foreach (var rest in new[]
         {
-            "manifest", $"paths/{generation}/0", $"chunks/{generation}/0", $"side/{generation}/{repository}/{Rig.Sha("one")}", $"tree/{repository}/{Rig.Sha("one")}",
+            "manifest", $"paths/{generation}/0", $"chunks/{generation}/0", $"side/{generation}/{repository}/{Rig.Sha("one")}",
         })
         {
             Assert.Equal(HttpStatusCode.NotFound, await server.StatusAsync(rest, workspaceId: otherWorkspace));
             Assert.Equal(HttpStatusCode.NotFound, await server.StatusAsync(rest, new WorkspaceFeatureContextId(9999)));
         }
-
-        Assert.DoesNotContain(server.Rig.Ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.GetGitRevisionTree);
     }
 
     [Fact]
@@ -136,7 +134,7 @@ public sealed class ActivityEndpointTests
         foreach (var rest in new[]
         {
             $"paths/{generation}/1", $"paths/{generation}/-1", $"chunks/{generation}/1", $"chunks/{generation}/-1", $"chunks/{generation}/99999999999",
-            $"side/{generation}/9999/{sha}", $"side/{generation}/{repository}/{Rig.Sha("unknown")}", $"side/{generation}/{repository}/{sha}?offset=5", $"tree/9999/{sha}",
+            $"side/{generation}/9999/{sha}", $"side/{generation}/{repository}/{Rig.Sha("unknown")}", $"side/{generation}/{repository}/{sha}?offset=5",
         })
         {
             Assert.True(await server.StatusAsync(rest) == HttpStatusCode.NotFound, rest);
@@ -144,8 +142,8 @@ public sealed class ActivityEndpointTests
 
         foreach (var rest in new[]
         {
-            $"side/{generation}/{repository}/HEAD", $"side/{generation}/{repository}/{sha}?offset=-1", $"tree/{repository}/main", $"tree/{repository}/--output=x",
-            $"tree/{repository}/{sha[..12]}", $"tree/{repository}/{sha}%20", $"tree/{repository}/{sha}?offset=-1",
+            $"side/{generation}/{repository}/HEAD", $"side/{generation}/{repository}/{sha}?offset=-1", $"side/{generation}/{repository}/--output=x",
+            $"side/{generation}/{repository}/{sha[..12]}", $"side/{generation}/{repository}/{sha}%20",
         })
         {
             Assert.True(await server.StatusAsync(rest) == HttpStatusCode.BadRequest, rest);
@@ -292,35 +290,6 @@ public sealed class ActivityEndpointTests
     }
 
     [Fact]
-    public async Task A_folder_is_read_by_the_Worker_from_the_checkout_of_the_context()
-    {
-        await using var server = await ActivityServer.StartAsync();
-        var worker = server.Rig.Ctx.WorkerBridge;
-        var page = new GitRevisionTreePage { Entries = [new GitTreeEntry { Name = "src", Kind = GitTreeEntryKind.Folder }, new GitTreeEntry { Name = "a.txt", Kind = GitTreeEntryKind.File }], NextOffset = 2 };
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, JsonSerializer.SerializeToElement(new { success = true, page }, ActivityServer.Web));
-        var sha = Rig.Sha("one");
-        var url = $"tree/{server.Rig.Ctx.RepositoryId}/{sha}";
-
-        var tree = await server.GetAsync<ActivityTreePage>(url + "?folder=docs%2Fa%20b&offset=7");
-
-        Assert.Equal([("src", "Folder"), ("a.txt", "File")], tree.Entries.Select(e => (e.Name, e.Kind)));
-        Assert.Equal((sha, "docs/a b", (int?)2), (tree.Sha, tree.Folder, tree.NextOffset));
-        var args = JsonSerializer.SerializeToElement(Assert.Single(worker.Calls, c => c.Command == WorkerHubMethods.GetGitRevisionTree).Args);
-        Assert.Equal("graymoon-api", args.GetProperty("repositoryName").GetString());
-        Assert.Equal(("docs/a b", 7, sha), (args.GetProperty("folderPath").GetString(), args.GetProperty("offset").GetInt32(), args.GetProperty("sha").GetString()));
-
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, JsonSerializer.SerializeToElement(new { success = false, errorMessage = "No such folder." }));
-        using (var failed = await server.Http.GetAsync(server.Url(url)))
-        {
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, failed.StatusCode);
-            Assert.Contains("No such folder.", await failed.Content.ReadAsStringAsync());
-        }
-
-        worker.IsWorkerConnected = false;
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, await server.StatusAsync(url));
-    }
-
-    [Fact]
     public async Task A_context_that_was_never_opened_has_a_manifest_without_steps()
     {
         await using var server = await ActivityServer.StartAsync();
@@ -379,7 +348,7 @@ public sealed class ActivityEndpointTests
         await server.Rig.OpenAsync(server.Rig.Workspace);
         var generation = (await server.ManifestAsync()).ProjectionGeneration;
         var (repository, sha) = (server.Rig.Ctx.RepositoryId, Rig.Sha("one"));
-        foreach (var rest in new[] { "manifest", $"paths/{generation}/0", $"chunks/{generation}/0", $"side/{generation}/{repository}/{sha}", $"tree/{repository}/{sha}" })
+        foreach (var rest in new[] { "manifest", $"paths/{generation}/0", $"chunks/{generation}/0", $"side/{generation}/{repository}/{sha}" })
         {
             // DNS rebinding: the page is on the same origin as far as the browser knows.
             using var rebound = new HttpRequestMessage(HttpMethod.Get, server.Url(rest));
@@ -395,42 +364,4 @@ public sealed class ActivityEndpointTests
         }
     }
 
-    [Fact]
-    public async Task A_folder_that_cannot_be_read_has_an_answer_for_every_reason()
-    {
-        await using var server = await ActivityServer.StartAsync();
-        var worker = server.Rig.Ctx.WorkerBridge;
-        var url = $"tree/{server.Rig.Ctx.RepositoryId}/{Rig.Sha("one")}";
-        async Task<string> RefusedAsync(HttpStatusCode expected)
-        {
-            using var response = await server.Http.GetAsync(server.Url(url));
-            Assert.Equal(expected, response.StatusCode);
-            Assert.Equal("application/problem+json", response.Content.Headers.ContentType!.MediaType);
-            return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("detail").GetString()!;
-        }
-
-        // As WorkerBridge answers both.
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, null, success: false, error: "Worker command timed out: no response or output for 60s.");
-        Assert.Contains("timed out", await RefusedAsync(HttpStatusCode.UnprocessableEntity));
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, _ =>
-        {
-            worker.IsWorkerConnected = false;
-            return new WorkerCommandResponse(false, null, "Worker disconnected.");
-        });
-        Assert.Contains("Worker not connected", await RefusedAsync(HttpStatusCode.ServiceUnavailable));
-
-        worker.IsWorkerConnected = true;
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, JsonSerializer.SerializeToElement(new { success = true, page = "not a page" }));
-        Assert.DoesNotContain("JSON", await RefusedAsync(HttpStatusCode.UnprocessableEntity));
-        worker.Respond(WorkerHubMethods.GetGitRevisionTree, _ => throw new TimeoutException("internal detail"));
-        Assert.DoesNotContain("internal detail", await RefusedAsync(HttpStatusCode.UnprocessableEntity));
-
-        await using (var db = await server.Rig.OpenDbAsync())
-        {
-            (await db.Workspaces.SingleAsync()).RootPath = null;
-            await db.SaveChangesAsync();
-        }
-
-        Assert.Contains("root is not configured", await RefusedAsync(HttpStatusCode.UnprocessableEntity));
-    }
 }

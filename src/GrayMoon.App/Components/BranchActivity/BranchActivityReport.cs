@@ -188,11 +188,6 @@ public sealed record BranchActivitySelection
     /// <summary>Files in it by <c>ActivityNetState</c>.</summary>
     public IReadOnlyList<int> Totals { get; init; } = [];
     public bool IsPinned { get; init; }
-    public bool CanOpen { get; init; }
-
-    /// <summary>Its untouched entries are shown.</summary>
-    public bool IsOpen { get; init; }
-    public bool HasMore { get; init; }
 
     public BranchActivityRepositoryInfo? About { get; init; }
 

@@ -10,7 +10,7 @@ using GrayMoon.Common.Git;
 namespace GrayMoon.App.Services.Application;
 
 public sealed class WorkspaceBranchActivityQueries(
-    BranchActivityProjectionStore store, RevisionTreeWorkerClient trees, PendingFilesReader pending, IBranchHistoryCache cache, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
+    BranchActivityProjectionStore store, PendingFilesReader pending, IBranchHistoryCache cache, IServiceScopeFactory scopeFactory) : IWorkspaceBranchActivityQueries
 {
     private const int SideCommitPage = 500;
 
@@ -88,16 +88,6 @@ public sealed class WorkspaceBranchActivityQueries(
             Commits = page,
             NextOffset = offset + page.Count < count ? offset + page.Count : null,
         });
-    }
-
-    public async Task<ActivityAnswer<ActivityTreePage>> GetTreePageAsync(
-        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, string? folder, int offset, CancellationToken cancellationToken = default)
-    {
-        if (offset < 0 || !IsCommitId(sha))
-            return new(ActivityOutcome.Invalid, Error: "A full commit id and an offset from 0 are needed.");
-        return await store.FindRepositoryNameAsync(workspaceId, contextId.Value, repositoryId, cancellationToken) is { } name
-            ? await trees.ReadAsync(contextId, repositoryId, name, sha, folder ?? "", offset, cancellationToken)
-            : NoRepository<ActivityTreePage>();
     }
 
     public async Task<ActivityAnswer<ActivityPendingFiles>> GetPendingFilesAsync(

@@ -110,27 +110,11 @@
                 {
                     <BranchActivityUncommittedFiles Value="uncommitted" Script="Script" RepositoryId="selection.RepositoryId" Folder="@selection.Path" Version="@Report.OutlineVersion" />
                 }
-                <div class="branch-activity-panel__actions">
-                    @if (selection.CanOpen && !selection.IsOpen)
-                    {
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show untouched files</button>
-                    }
-                    @if (selection.IsOpen)
-                    {
-                        @if (selection.HasMore)
-                        {
-                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" disabled="@_isOpening" @onclick="() => OpenAsync(selection)">Show more untouched files</button>
-                        }
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="@(() => Script.RunAsync("closeFolder", selection.RepositoryId, selection.Path))">Hide untouched files</button>
-                    }
-                    @if (selection.IsPinned)
-                    {
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="Back to where the map would put it" @onclick="@(() => Script.RunAsync("unpin"))">Release position</button>
-                    }
-                </div>
-                @if (_openProblem.Length > 0)
+                @if (selection.IsPinned)
                 {
-                    <p class="branch-activity-panel__quiet" role="status">@_openProblem</p>
+                    <div class="branch-activity-panel__actions">
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="Back to where the map would put it" @onclick="@(() => Script.RunAsync("unpin"))">Release position</button>
+                    </div>
                 }
                 <BranchActivityDetails Summary="Commits up to this moment" IsOpen="true">
                     <BranchActivityRows TRow="BranchActivityCommit" Subject="@(selection.RepositoryId + "/" + selection.Path)" Version="@Report.OutlineVersion" Label="Commits that changed it, the newest first" EmptyText="No commit changed it up to this moment."

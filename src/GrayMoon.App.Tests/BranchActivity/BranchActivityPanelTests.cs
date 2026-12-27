@@ -34,7 +34,7 @@ public sealed class BranchActivityPanelTests
     private static BranchActivityReport Report(BranchActivityRepositoryInfo about, BranchActivityTimelineStatus? playback = null) => new()
     {
         Phase = BranchActivityPhase.Open, StepCount = 3, RepositoryCount = 1, Playback = playback ?? Live, IsAtNow = playback is null, Moment = Moment,
-        Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = about.Name, Title = about.Name, About = about, CanOpen = true },
+        Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = about.Name, Title = about.Name, About = about },
     };
 
     [Fact]
@@ -261,21 +261,28 @@ public sealed class BranchActivityPanelTests
     }
 
     [Fact]
-    public async Task A_failed_repository_offers_refresh_and_untouched_files_need_the_worker()
+    public async Task A_failed_repository_offers_refresh()
     {
         await using var fixture = await MapFixture.CreateAsync();
         var refreshed = new List<int>();
-        fixture.Browser.Answer("openFolder", _ => "Not now.");
         await InspectAsync(fixture, Report(Info with { State = "Failed" }), refresh: EventCallback.Factory.Create<int>(refreshed, refreshed.Add));
         await fixture.ClickAsync("Refresh");
         Assert.Equal([1], refreshed);
+    }
 
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = false;
-        await fixture.Page.ClickAsync("Show untouched files");
-        Assert.Equal(0, fixture.Browser.Count("openFolder"));
-        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = true;
-        await fixture.Page.ClickAsync("Show untouched files");
-        Assert.Contains("Not now.", await fixture.Page.HtmlAsync());
+    /// <summary>The map has what the branch touched, and nothing brings anything else.</summary>
+    [Theory]
+    [InlineData(BranchActivityNodeKind.Repository, "", false, "")]
+    [InlineData(BranchActivityNodeKind.Folder, "src", false, "")]
+    [InlineData(BranchActivityNodeKind.Folder, "src", true, "Release position")]
+    public async Task The_details_offer_only_to_let_a_moved_place_go(BranchActivityNodeKind kind, string path, bool isPinned, string expected)
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var html = await InspectAsync(fixture, Report(Info) with { Selection = new() { Kind = kind, RepositoryId = 1, Repository = "api", Path = path, Title = "x", IsPinned = isPinned, About = path == "" ? Info : null } });
+        var actions = Regex.Matches(html, "<button[^>]*btn-outline-secondary[^>]*>([^<]*)</button>").Select(m => m.Groups[1].Value.Trim());
+        Assert.Equal(expected, string.Join(", ", actions));
+        Assert.Equal(isPinned, html.Contains("branch-activity-panel__actions", StringComparison.Ordinal));
+        Assert.DoesNotContain("untouched", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

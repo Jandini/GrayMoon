@@ -95,8 +95,6 @@
         let renderer = null, rendererError = null, dpr = 0, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
         let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, reportedAt = -Infinity;
         let selectedAt = null, selected = -1; // what was chosen, by path; and its node, -1 while it is not in the data
-        const folders = new Map(); // opened folders by repository id and path, the one opened last at the end: { repositoryId, path, start, pages, next }
-        const entered = new Set(); // their nodes that have a place in the layout
         // commit: see ofCommit. shut: the folders that the person closed in that tree, where all are open.
         const outline = { open: new Set(), version: 0, rows: null, key: '', commit: null, shut: new Set() };
         // The outline goes with the camera, see followOutline. steps: what the camera was given last. current: see currentNodes. done, at: what was followed last, and
@@ -231,12 +229,12 @@
         }
 
         function describeNode(node) {
-            const r = model.repoOf[node], repository = model.manifest.repositories[r], at = placeOf(node), kind = kindOf(node), opened = folders.get(keyOf(at.repositoryId, at.path));
+            const r = model.repoOf[node], repository = model.manifest.repositories[r], at = placeOf(node), kind = kindOf(node);
             return {
                 kind: kind, repositoryId: at.repositoryId, repository: clean(repository.name), path: at.path, title: clean(node < model.repoCount ? repository.name : at.path, 4096),
                 net: model.net[node], sign: model.sign[node], changeCount: kind === 'File' ? model.count[node] : model.events[node], totals: totalsOf(node),
                 uncommitted: kind === 'File' ? null : uncommittedAt(node), uncommittedFile: isUncommitted(node) && edits.files.has(node) ? uncommittedRow({ repository: r, file: edits.files.get(node) }) : null,
-                isPinned: L.isPinned(layout, node), canOpen: kind !== 'File' && !!repository.tipSha, isOpen: !!opened, hasMore: !!opened && opened.next > 0,
+                isPinned: L.isPinned(layout, node),
                 about: node < model.repoCount ? describeRepository(r) : null
             };
         }
@@ -445,7 +443,6 @@
             if (size) S.resize(scene, size.width, size.height);
             camera.following = state.followCamera;
             if (state.camera) C.restore(camera, state.camera, state.followCamera);
-            state.expanded.forEach(function (e) { folders.set(keyOf(e.repositoryId, e.path), { repositoryId: e.repositoryId, path: e.path, start: null, pages: [], next: 0 }); });
             state.outlineOpen.forEach(function (e) { outline.open.add(keyOf(e.repositoryId, e.path)); });
             state.outlineShut.forEach(function (e) { outline.shut.add(keyOf(e.repositoryId, e.path)); });
             selectedAt = state.selected;
@@ -476,7 +473,6 @@
             layout = places;
             if (isNewData) endTakenBack();
             mini.revision = -1;
-            entered.clear();
             findFiles();
             placeFiles();
             // What was bright stays so, and the other files of the commits that arrived in Live come out of the dark.
@@ -518,7 +514,7 @@
         /** What is the same for the first data and for every later one. */
         function begin() {
             C.setWorld(camera, L.boundsOf(layout), clock());
-            findNodes();
+            findSelected();
             S.set(scene, { showAllDependencies: state.showAllEdges, step: model.position - 1 });
             query.isStale = true;
             findUncommitted();
@@ -527,7 +523,6 @@
             tick();
             save();
             wake();
-            openFolders();
         }
 
         function isSameData(manifest) {
@@ -544,12 +539,10 @@
             wake();
         }
 
-        /** The nodes of what is kept by path, after the numbers of the nodes changed or entries were added. */
-        function findNodes() {
-            const open = [];
-            folders.forEach(function (f) { const node = nodeAt(f.repositoryId, f.path); if (node >= 0) open.push(node); });
+        /** The node of what is selected, after the numbers of the nodes changed or entries were added. */
+        function findSelected() {
             selected = selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
-            S.set(scene, { expanded: new Set(open), selected: selected });
+            S.set(scene, { selected: selected });
         }
 
         /**
@@ -572,47 +565,6 @@
             parts.progress.toggleAttribute('data-reading', !!isReading);
             parts.progressText.setAttribute('aria-live', isReading ? 'off' : 'polite'); // a screen reader would say each number; the bar has them
             if (parts.progressText.textContent !== text) parts.progressText.textContent = text;
-        }
-
-        // Folders that show their untouched entries. Those are the same in every commit of the branch, so a page stays good while the start of the branch is the same.
-
-        async function openFolders() {
-            const own = layout;
-            for (const folder of Array.from(folders.values())) {
-                if (disposed || layout !== own) return;
-                // It stays remembered. Who opens it again hears what is wrong.
-                try { await fillFolder(folder, false); } catch (e) { window.console.warn('Branch Activity could not open a folder again: ' + e.message); return; }
-            }
-        }
-
-        /** Adds the entries of a folder that are known, and asks for the next page when there is none yet or `more` is wanted. */
-        async function fillFolder(folder, more) {
-            const node = nodeAt(folder.repositoryId, folder.path), repository = node < 0 ? null : model.manifest.repositories[model.repoOf[node]];
-            if (!repository || !repository.tipSha) return;
-            const start = repository.anchorSha || '';
-            if (folder.start !== start) { folder.start = start; folder.pages = []; folder.next = 0; }
-            if (folder.pages.length === 0 || (more && folder.next > 0)) {
-                const offset = folder.next, answer = await askAlone('tree/' + folder.repositoryId + '/' + repository.tipSha + '?folder=' + encodeURIComponent(folder.path) + '&offset=' + offset);
-                if (folder.start !== start) return;
-                // Two that ask at once get the same answer.
-                if (folder.next === offset && !folder.pages.includes(answer)) { folder.pages.push(answer); folder.next = answer.nextOffset || 0; }
-            }
-            await whenFree();
-            if (disposed || folders.get(keyOf(folder.repositoryId, folder.path)) !== folder) return;
-            const added = [];
-            folder.pages.forEach(function (p) {
-                M.addTreePage(model, p);
-                p.entries.forEach(function (entry) {
-                    const id = M.nodeAt(model, folder.repositoryId, folder.path === '' ? entry.name : folder.path + '/' + entry.name);
-                    if (id >= model.rowEnd && !entered.has(id)) { entered.add(id); added.push(id); }
-                });
-            });
-            if (added.length > 0) { L.addNodes(layout, added); C.setWorld(camera, L.boundsOf(layout), clock()); }
-            outline.version++;
-            findNodes();
-            save();
-            note();
-            wake();
         }
 
         /** A request that is not a part of loading. It ends with the view. While it is under way, who asks for the same gets the same answer. */
@@ -1069,7 +1021,7 @@
             scene.dirty = true;
             outline.version++;
             C.setWorld(camera, L.boundsOf(layout), clock());
-            findNodes();
+            findSelected();
             save();
         }
 
@@ -1921,11 +1873,11 @@
         }
         function keyOfCommit() { const one = ofCommit(); return one ? one.name : ''; }
 
-        /** It has a row when its folder is open: a commit changed it, it is not committed, or the person opened the folder on the map. */
-        function isInOutline(node, isOpened) {
+        /** It has a row when its folder is open: a commit changed it or it is not committed. */
+        function isInOutline(node) {
             const one = ofCommit();
             if (one) return one.nodes.has(node) || one.above.has(node);
-            return isTouched(node) || isUncommitted(node) || isOpened && !M.isSilent(model, node);
+            return isTouched(node) || isUncommitted(node);
         }
 
         /**
@@ -1969,8 +1921,8 @@
         /** The node has a row below an open folder: while something is searched only when it leads to a match, or the person opened a folder that was found itself. */
         function isListedIn(node, folder, key) {
             const found = matching();
-            if (ofCommit() && !isInOutline(node, false)) return false;
-            return !found || (query.open.has(key) && (found.own.has(folder) || !found.nodes.has(folder))) ? isInOutline(node, folders.has(key)) || (!!found && found.nodes.has(node)) : found.nodes.has(node);
+            if (ofCommit() && !isInOutline(node)) return false;
+            return !found || (query.open.has(key) && (found.own.has(folder) || !found.nodes.has(folder))) ? isInOutline(node) || (!!found && found.nodes.has(node)) : found.nodes.has(node);
         }
 
         /** The rows of the list of commits, the newest first. */
@@ -2063,7 +2015,7 @@
             if (node < 0 || !list || listsCommits(list)) return;
             const found = matching(), one = ofCommit(), shut = found ? query.shut : one ? outline.shut : trail.shut;
             trail.done = momentKey();
-            if ((!found || found.nodes.has(node)) && (!one || isInOutline(node, false))) wayTo(node).forEach(function (id) { shut.delete(keyOfNode(id)); });
+            if ((!found || found.nodes.has(node)) && (!one || isInOutline(node))) wayTo(node).forEach(function (id) { shut.delete(keyOfNode(id)); });
             if (found || one) outline.version++;
             if (one) save();
             const row = openWay(list, [node]);
@@ -2111,7 +2063,7 @@
                 let rows = 0;
                 way.forEach(function (folder) {
                     if (counted.has(folder.id) || folder.id >= model.repoCount && endOfChain(folder.id) !== folder.id) return; // one row with the next one
-                    for (let id = model.firstChild[folder.id]; id >= 0; id = model.nextSibling[id]) if (isInOutline(id, folders.has(folder.key))) rows++;
+                    for (let id = model.firstChild[folder.id]; id >= 0; id = model.nextSibling[id]) if (isInOutline(id)) rows++;
                 });
                 if (counted.size > 0 && rows > room) break;
                 room -= rows;
@@ -2143,7 +2095,7 @@
         }
 
         /** Opened, the folder would have this row; one that was found itself has all of its own then. */
-        function canList(node, folder, key) { const found = matching(); return isListedIn(node, folder, key) || (!!found && (found.own.has(folder) || !found.nodes.has(folder)) && isInOutline(node, folders.has(key))); }
+        function canList(node, folder, key) { const found = matching(); return isListedIn(node, folder, key) || (!!found && (found.own.has(folder) || !found.nodes.has(folder)) && isInOutline(node)); }
 
         function outlineRow(row) {
             const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), chain = chainOf(row), isOpen = isOpenRow(row, key), one = ofCommit();
@@ -2166,9 +2118,7 @@
 
         function saveNow() {
             if (!scene) return;
-            const open = [];
-            folders.forEach(function (f) { const node = nodeAt(f.repositoryId, f.path); if (node >= 0) open.push(node); });
-            const now = { model: model, layout: layout, playback: playback, camera: camera, expanded: open, outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isVisible() && phase === 'open' };
+            const now = { model: model, layout: layout, playback: playback, camera: camera, outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isVisible() && phase === 'open' };
             if (selected >= 0 || !selectedAt) now.selected = selected; // one that is not in the data now can come back
             state = State.capture(state, now);
             const result = State.save(store, state, Date.now());
@@ -2262,7 +2212,6 @@
             resetLayout: function () {
                 if (!scene) return;
                 state = State.resetLayout(state);
-                folders.clear();
                 outline.version++;
                 run(function (job) {
                     return arrange(job, model, null, null).then(function () {
@@ -2300,27 +2249,6 @@
                 return true;
             },
             clearSelection: function () { if (scene) selectNode(-1); },
-            /** Opens the untouched entries of a folder, or more of them. Returns '' or what went wrong. */
-            openFolder: function (repositoryId, path) {
-                const key = keyOf(repositoryId, path), known = folders.get(key), node = scene ? nodeAt(repositoryId, path) : -1;
-                if (node < 0) return '';
-                const opened = keysOfRow(node).filter(function (one) { return !outline.open.has(one); });
-                const folder = known || { repositoryId: repositoryId, path: path, start: null, pages: [], next: 0 };
-                folders.set(key, folder);
-                opened.forEach(function (one) { outline.open.add(one); });
-                return answer(function () { return fillFolder(folder, true); }).then(function (problem) {
-                    if (problem && !disposed && !known && folders.get(key) === folder) {
-                        folders.delete(key);
-                        opened.forEach(function (one) { outline.open.delete(one); });
-                        outline.version++;
-                        findNodes();
-                        note();
-                        wake();
-                    }
-                    return problem;
-                });
-            },
-            closeFolder: function (repositoryId, path) { if (!scene || !folders.delete(keyOf(repositoryId, path))) return; outline.version++; findNodes(); save(); note(); wake(); },
 
             /** Marks what fits the text. '' ends the search and goes back to what was shown before it. */
             search: function (text) {

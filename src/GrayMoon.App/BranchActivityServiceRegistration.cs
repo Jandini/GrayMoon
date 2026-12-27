@@ -23,7 +23,6 @@ public static class BranchActivityServiceRegistration
         services.AddScoped<ICodeSymbolWorkerClient, CodeSymbolWorkerClient>();
         services.AddSingleton<BranchActivityProjectionStore>();
         services.AddScoped<PendingFilesReader>();
-        services.AddScoped<RevisionTreeWorkerClient>();
         services.AddScoped<IWorkspaceBranchActivityQueries, WorkspaceBranchActivityQueries>();
         services.AddScoped<IWorkspaceBranchActivityOperations, WorkspaceBranchActivityOperations>();
         services.AddScoped<BranchActivityBridge>();

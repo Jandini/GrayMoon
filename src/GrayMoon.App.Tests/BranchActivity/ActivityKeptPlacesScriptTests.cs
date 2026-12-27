@@ -222,13 +222,10 @@ public sealed class ActivityKeptPlacesScriptTests
         """);
 
     /// <summary>Agents make and delete files all day while the same map is shown.</summary>
-    [Theory]
-    [InlineData("")]
-    [InlineData("L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, folder: 'src/core', entries: names('old', 60).map(function (n) { return { name: n, kind: 'File' }; }) }));")] // arranged again with each list
-    public void Files_that_come_and_go_leave_nothing_behind(string opened) => Run($$"""
+    [Fact]
+    public void Files_that_come_and_go_leave_nothing_behind() => Run("""
         function names(start, count) { return Array.from({ length: count }, function (_, i) { return start + i + '.cs'; }); }
         var layout = L.create(map()), counts = [], shapes = [];
-        {{opened}}
         for (var round = 0; round < 12; round++) {
             var listed = names('src/core/new', 40).concat(names('src/brand/new', 30), names('q' + round % 2 + '/w/new', 5), names('docs/new', 3));
             L.keep(layout, 1, listed);
@@ -487,23 +484,6 @@ public sealed class ActivityKeptPlacesScriptTests
         late = L.update(late, map());
         L.keep(late, 1, ['src/brand/new.cs']);
         same(before, late, [], 'arrived');
-        """);
-
-    [Fact]
-    public void Opened_folders_and_new_files_do_not_disturb_each_other() => Run("""
-        var layout = L.create(map()), plain = L.create(map()), more = [['A src/core/x.cs']];
-        function open(layout, folder, names) { L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, folder: folder, entries: names.map(function (n) { return { name: n, kind: 'File' }; }) })); }
-        var names = []; for (var i = 0; i < 30; i++) names.push('old' + i + '.cs');
-        open(layout, 'src/core', names);
-        // One of them is changed.
-        L.keep(layout, 1, ['src/core/new.cs', 'src/core/old3.cs']); L.keep(plain, 1, ['src/core/new.cs', 'src/core/old3.cs']);
-        var own = ['src/core/a.cs', 'src/core/new.cs', 'src/core/old3.cs', 'docs/read.md'];
-        if (moved(spots(plain, own), spots(layout, own)) > 1e-6) steps.push('other places');
-        if (Object.keys(spots(layout)).filter(function (p) { return /old/.test(p); }).length !== 30) steps.push('the opened ones are gone');
-        if (kept(layout) !== kept(plain)) steps.push(kept(layout));
-        L.keep(layout, 1, ['src/core/new.cs']); L.keep(plain, 1, ['src/core/new.cs']);
-        layout = L.update(layout, map(more)); plain = L.update(plain, map(more));
-        if (moved(spots(plain), spots(layout)) > 1e-6) steps.push('after a commit');
         """);
 
     [Fact]

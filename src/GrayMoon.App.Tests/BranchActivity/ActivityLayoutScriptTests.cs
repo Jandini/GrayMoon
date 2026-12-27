@@ -467,17 +467,6 @@ public sealed class ActivityLayoutScriptTests
         Assert.InRange(scripts.Number("gmMoved(gmPlaces(grown), gmPlaces(reloaded)).most"), 0, 1e-6);
     }
 
-    [Fact]
-    public void Opened_folders_do_not_change_where_later_commits_go()
-    {
-        var scripts = new ActivityScripts().Run("""
-            var all = gmWorkspace(2, 8, 9), plain = L.create(gmCut(all, 5), null), opened = L.create(gmCut(all, 5), null);
-            L.addNodes(opened, M.addTreePage(opened.model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', nextOffset: null, entries: [{ name: 'quiet.txt', kind: 'File' }, { name: 'Part9', kind: 'Folder' }] }));
-            """);
-
-        Assert.Equal(scripts.Text("gmShape(L.update(plain, gmCut(all, 8)))"), scripts.Text("gmShape(L.update(opened, gmCut(all, 8)))"));
-    }
-
     private const string Covered = """
         // Pairs of bubbles that cover each other where they are shown.
         function covered(layout) {
@@ -508,12 +497,12 @@ public sealed class ActivityLayoutScriptTests
     [InlineData("L.move(layout, 0, 900, 900); L.makeRoom(layout, 0)")]
     [InlineData("L.move(layout, 3, 900, 900)")]
     [InlineData("L.unpin(layout, M.nodeAt(layout.model, 2, 'src'))")]
-    [InlineData("L.addNodes(layout, M.addTreePage(layout.model, tree))")]
-    [InlineData("M.addTreePage(next, tree)")]
+    [InlineData("L.keep(layout, 1, ['src/quiet.txt', 'src/Part9/new.txt'])")]
+    [InlineData("M.addPaths(next, 1, ['src/quiet.txt', 'src/Part9/new.txt'])")]
     public void What_a_person_does_during_an_update_in_slices_is_in_the_result(string action)
     {
         var scripts = new ActivityScripts().Run(Covered + $$"""
-            var all = gmWorkspace(4, 7, 8), tree = { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', nextOffset: null, entries: [{ name: 'quiet.txt', kind: 'File' }, { name: 'Part9', kind: 'Folder' }] }, different = [], steps = 0;
+            var all = gmWorkspace(4, 7, 8), different = [], steps = 0;
             function start() { var layout = L.create(gmCut(all, 4), null), src = M.nodeAt(layout.model, 2, 'src'); L.move(layout, src, 500, 5); return layout; }
             sliced(L.begin(gmCut(all, 7), null, start()), function () { steps++; });
             for (var at = 0; at < steps; at += Math.ceil(steps / 9)) {
@@ -536,7 +525,7 @@ public sealed class ActivityLayoutScriptTests
             var all = gmWorkspace(3, 6, 8), layout = L.create(gmCut(all, 3), null), next = gmCut(all, 6), quiet = 0, after = 0;
             sliced(L.begin(next, null, layout), function () { quiet++; });
             sliced(L.begin(next, null, layout), function (n) {
-                if (n === quiet - 5) M.addTreePage({{model}}, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', nextOffset: null, entries: [{ name: 'quiet.txt', kind: 'File' }] });
+                if (n === quiet - 5) M.addPaths({{model}}, 1, ['src/quiet.txt']);
                 else if (n > quiet - 5) after++;
             });
             """);
@@ -682,24 +671,6 @@ public sealed class ActivityLayoutScriptTests
     }
 
     [Fact]
-    public void An_opened_folder_does_not_make_the_next_update_repeat_everything()
-    {
-        // Repeating the later commits of this repository takes many times as many statements.
-        var scripts = new ActivityScripts(maxStatements: 400_000).Run("var all = gmWorkspace(1, 40, 9), work = L.begin(gmCut(all, 39), { version: 1, repositories: [{ id: 1, x: 0, y: 0, commits: 1, sha: 'sha-0-0' }], pins: [] });");
-        while (!scripts.Is("L.advance(work, (function () { var n = 0; return function () { return ++n >= 10; }; })())"))
-        {
-        }
-
-        scripts.Run("var next = gmCut(all, 40);").Run("""
-            var layout = work.layout, plain = gmPlaces(layout);
-            L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', nextOffset: null, entries: [{ name: 'quiet.txt', kind: 'File' }, { name: 'Part9', kind: 'Folder' }] }));
-            """).Run("var after = L.update(layout, next);");
-
-        Assert.InRange(scripts.Number("gmMoved(plain, gmPlaces(after)).most"), 0, 1e-6);
-        Assert.Equal(1, scripts.Number("L.snapshot(after).repositories[0].commits"));
-    }
-
-    [Fact]
     public void There_are_at_most_two_thousand_pins_and_the_one_moved_longest_ago_goes()
     {
         var scripts = new ActivityScripts().Run("""
@@ -797,22 +768,6 @@ public sealed class ActivityLayoutScriptTests
         // Ten thousand nodes of the old data and of the new, 2000 in a step.
         Assert.True(scripts.Number("steps") >= 10, scripts.Text("String(steps)"));
         Assert.True(scripts.Is("(function () { var a = L.placeOf(work.layout, M.nodeAt(work.layout.model, 1, 'data/f77')), b = L.placeOf(layout, M.nodeAt(layout.model, 1, 'data/f77')); return Math.hypot(a.x - work.layout.repositories[0].x - b.x + layout.repositories[0].x, a.y - work.layout.repositories[0].y - b.y + layout.repositories[0].y) < 1e-6; })()"));
-    }
-
-    [Fact]
-    public void A_folder_that_had_a_bubble_only_for_opened_entries_leaves_nothing_behind()
-    {
-        var scripts = new ActivityScripts().Run("""
-            function made(g) { return gmModel(gmData(g, [{ id: 1, name: 'api', commits: [{ sha: 'a', at: 1, files: ['A src/lib/b.txt', 'A src/lib/c.txt', 'A z'] }] }])); }
-            var layout = L.create(made('g'), null), count = layout.bubbles.length;
-            L.addNodes(layout, M.addTreePage(layout.model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src', nextOffset: null, entries: [{ name: 'quiet', kind: 'File' }] }));
-            var opened = layout.bubbles.length - count;
-            L.move(layout, M.nodeAt(layout.model, 1, 'src'), 400, 90);
-            var after = L.update(layout, made('h')), again = L.create(made('h'), gmCopy(L.snapshot(layout)));
-            """);
-
-        Assert.Equal(1, scripts.Number("opened"));
-        Assert.InRange(scripts.Number("gmMoved(gmPlaces(after), gmPlaces(again)).most"), 0, 1e-6);
     }
 
     [Fact]

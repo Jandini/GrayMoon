@@ -107,17 +107,13 @@ public sealed class ActivityOutlineCommitScriptTests
 
     /// <summary>Which commit it is does not depend on what else came into the data: nothing begins at the top again.</summary>
     [Fact]
-    public void Entries_that_no_commit_changed_and_newer_data_are_not_another_commit()
+    public void Newer_data_is_not_another_commit()
     {
         var host = Host().Run("""
-            server.data.manifest.repositories.forEach(function (r, i) { r.tipSha = ['a3', 'w1'][i]; r.anchorSha = 'start'; }); host.load();
-            server.change = function (url) { return /\/tree\//.test(url) ? { status: 200, body: { schemaVersion: 1, repositoryId: 1, sha: 'a3', folder: 'src/core', entries: [{ name: 'quiet.cs', kind: 'File' }], nextOffset: null } } : null; };
             host.setShowsCommit(true); host.goTo(1, 'a2'); host.setFollowing(true);
             """).Go(3000);
         Assert.Equal("0", host.Text("String(last().outlineFollow.row)"));
-        host.Run("var was = last(), problem = null; host.openFolder(1, 'src/core').then(function (p) { problem = p; });").Go(3000);
-        Assert.Equal(" true", host.Text("problem + ' ' + (was.outlineVersion !== last().outlineVersion)"));
-        Assert.Equal("true true", host.Text("(was.outlineCommit === last().outlineCommit) + ' ' + (was.outlineFollow.number === last().outlineFollow.number)"));
+        host.Run("var was = last();");
         host.Run("server.data = JSON.parse(JSON.stringify(server.data).replaceAll('g1', 'g2')); host.load();").Go(3000);
         Assert.Equal("true true", host.Text("(was.outlineCommit === last().outlineCommit) + ' ' + (was.outlineFollow.number === last().outlineFollow.number)"));
         host.Run("host.goTo(1, 'a1');").Go(3000);

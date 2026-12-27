@@ -1,11 +1,10 @@
 using GrayMoon.App.Services.BranchActivity;
-using GrayMoon.App.Services.Ui;
 using Microsoft.AspNetCore.Components;
 
 namespace GrayMoon.App.Components.BranchActivity;
 
 /// <summary>What the map shows at this moment and what is selected on it, in words.</summary>
-public sealed partial class BranchActivityInspector(WorkerNoticeService workerNotice)
+public sealed partial class BranchActivityInspector
 {
     [Parameter, EditorRequired] public BranchActivityReport Report { get; set; } = new();
     [Parameter, EditorRequired] public BranchActivityScript Script { get; set; } = null!;
@@ -18,9 +17,6 @@ public sealed partial class BranchActivityInspector(WorkerNoticeService workerNo
 
     private BranchActivitySideCommits? _side;
     private (int, string)? _sideOf;
-    private (int, string)? _selected;
-    private string _openProblem = "";
-    private bool _isOpening;
 
     protected override void OnParametersSet()
     {
@@ -30,13 +26,6 @@ public sealed partial class BranchActivityInspector(WorkerNoticeService workerNo
             _sideOf = sideOf;
             _side = null;
         }
-
-        (int, string)? selected = Report.Selection is { } s ? (s.RepositoryId, s.Path) : null;
-        if (_selected == selected)
-            return;
-        _selected = selected;
-        _openProblem = "";
-        _isOpening = false;
     }
 
     private Task ReviewAsync(int repositoryId, string sha) => Script.RunAsync("review", repositoryId, sha);
@@ -54,20 +43,6 @@ public sealed partial class BranchActivityInspector(WorkerNoticeService workerNo
         var side = await Script.SideCommitsAsync(commit.RepositoryId, commit.Sha, more);
         if (_sideOf == (commit.RepositoryId, commit.Sha))
             _side = side;
-    }
-
-    private async Task OpenAsync(BranchActivitySelection selection)
-    {
-        // The untouched files are read from the checkout.
-        if (workerNotice.RefuseIfUnavailable())
-            return;
-        _isOpening = true;
-        _openProblem = "";
-        var problem = await Script.OpenFolderAsync(selection.RepositoryId, selection.Path);
-        if (_selected != (selection.RepositoryId, selection.Path))
-            return;
-        _openProblem = problem;
-        _isOpening = false;
     }
 
     private static string Merge(BranchActivityCommit commit) => commit.IsIntegration ? ", brings in the parent branch" : commit.IsMerge ? ", a merge" : "";

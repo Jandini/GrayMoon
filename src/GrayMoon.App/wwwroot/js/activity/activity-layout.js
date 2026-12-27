@@ -72,10 +72,9 @@
      * The same in parts: with `snapshot` like `create`, with `previous` like `update`. Call `advance` until it returns true, then the result is in
      * `work.layout`; until then it is null. `work.share` goes from 0 to 1.
      *
-     * Meanwhile the person can go on with `previous`. When something was moved, let go, unpinned or opened there, or when nodes were added to one of the two
+     * Meanwhile the person can go on with `previous`. When something was moved, let go or unpinned there, or when nodes were added to one of the two
      * models, the next `advance` starts again from what is there now (`work.share` goes back), so the result has it. That ends when the person stops.
      * Do not call `advance` while something is dragged: every move would start it again. Show the result in the same turn in which `advance` returns true.
-     * Entries that were opened are not in the result, as in every layout for newer data: open them there again.
      */
     function begin(model, snapshot, previous) {
         if (!activity.model.isComplete(model)) throw new Error('The layout needs the complete data.');
@@ -203,8 +202,7 @@
                 core: { cx: 0, cy: 0, r: EMPTY_R, wide: false }, // the circle around what commits brought
                 held: new Set(), // the files that have a place and are in no commit
                 placed: 0, // the last commit that needed room: a new bubble or a larger one
-                waiting: null, // what was stored, until there are commits for it
-                closed: null // the arrangement before folders were opened: only that goes into newer data
+                waiting: null // what was stored, until there are commits for it
             };
             layout.repositories.push(area);
             yield r / count;
@@ -258,7 +256,7 @@
         if (!previous || gone || grown.length > 0 || added.length > 0) yield* part(settleInSteps(layout, grown), 1); else layout.lastSettle.overlaps = overlaps(layout);
         for (let r = 0; r < count; r++) {
             const before = still.has(r) ? previous.repositories[mapped[r]] : null;
-            if (before && !before.closed && before.x === layout.repositories[r].x && before.y === layout.repositories[r].y) copyPlaces(layout, r, previous, mapped); else yield* part(locateInSteps(layout, r), 1);
+            if (before && before.x === layout.repositories[r].x && before.y === layout.repositories[r].y) copyPlaces(layout, r, previous, mapped); else yield* part(locateInSteps(layout, r), 1);
             yield 1;
         }
         return layout;
@@ -652,7 +650,7 @@
     }
 
     /**
-     * Adds the new files of one commit (or, with null, the entries of an opened folder). No bubble that is there already moves. The files are taken by
+     * Adds the new files of one commit (or, with null, files that belong to none). No bubble that is there already moves. The files are taken by
      * their paths, so that the same commit gives the same places in any data.
      */
     function* addCommit(layout, r, nodes, commit, space, circle) {
@@ -728,7 +726,7 @@
 
     /** Takes over everything of a repository from an earlier layout with the same files. `now`: for every node there the one here, or -1. */
     function* copyRepository(layout, r, previous, r0, now) {
-        const area = layout.repositories[r], old = previous.repositories[r0], numbers = new Map(), from = old.closed || old, bubbles = old.closed ? old.closed.bubbles : bubblesOf(previous, old);
+        const area = layout.repositories[r], old = previous.repositories[r0], numbers = new Map(), bubbles = bubblesOf(previous, old);
         for (let i = 0; i < bubbles.length; i++) {
             const was = bubbles[i], files = [];
             const bubble = Object.assign({}, was, { repository: r, folder: now[was.folder], files: files, free: was.free.slice() }), number = putBubble(layout, r, bubble);
@@ -743,7 +741,7 @@
             if (i % BUBBLES_IN_STEP === BUBBLES_IN_STEP - 1) yield;
         }
         area.bubbles.forEach(function (n) { const b = layout.bubbles[n]; b.parent = numbers.has(b.parent) ? numbers.get(b.parent) : -1; });
-        ['cx', 'cy', 'r', 'reach'].forEach(function (field) { area[field] = from[field]; });
+        ['cx', 'cy', 'r', 'reach'].forEach(function (field) { area[field] = old[field]; });
         ['commits', 'rewritten', 'placed'].forEach(function (field) { area[field] = old[field]; });
         area.core = Object.assign({}, old.core);
         area.kept = old.kept.map(copyKept);
@@ -892,13 +890,9 @@
             area.waiting = null;
             rules.addPaths(model, repositoryId, fresh);
             growWith(layout);
-            const opened = closeOpened(layout, r);
             giveBack(layout, r, gone);
             take(layout, r, fresh.map(function (path) { return rules.nodeAt(model, repositoryId, path); }));
             frame(layout, area);
-            // An entry of an opened folder whose change was thrown away is only that again.
-            const again = opened.concat(gone.filter(function (node) { return model.treeKind.has(node); }));
-            if (again.length > 0) openAgain(layout, r, again);
             layout.filled++;
             if (settle(layout, [r]).moved > 0) locateAll(layout); else locate(layout, r);
             layout.revision++;
@@ -1296,7 +1290,6 @@
 
     /** Where a node is. A folder is where its bubble is, or that of the only folder it leads to. Null when it has no place yet. */
     function placeOf(layout, node) {
-        if (node >= layout.hub.length) return null; // an entry of an opened folder that addNodes did not get yet
         const number = layout.bubbleOf[node] >= 0 && layout.hub[node] < 0 ? -1 : bubbleFor(layout, node);
         if (number >= 0) { const b = layout.bubbles[number]; return { x: b.x, y: b.y, r: b.r, bubble: number }; }
         if (layout.bubbleOf[node] < 0) return null;
@@ -1308,7 +1301,7 @@
      * bubble that stands for it, so they share their pins: one of them can have had a bubble when it was pinned.
      */
     function pinPaths(layout, node) {
-        const model = layout.model, number = node >= layout.hub.length || (layout.hub[node] < 0 && layout.bubbleOf[node] >= 0) ? -1 : bubbleFor(layout, node);
+        const model = layout.model, number = layout.hub[node] < 0 && layout.bubbleOf[node] >= 0 ? -1 : bubbleFor(layout, node);
         if (node < model.repoCount || number < 0) return [activity.model.pathOf(model, node)];
         const paths = [];
         for (let id = layout.bubbles[number].folder; id >= model.repoCount && (paths.length === 0 || layout.hub[id] < 0); id = model.parent[id]) paths.push(activity.model.pathOf(model, id));
@@ -1406,19 +1399,6 @@
         return true;
     }
 
-    /** Places for entries of a folder that a person opened: the result of `activity.model.addTreePage`. */
-    function addNodes(layout, nodes) {
-        const groups = new Map();
-        growWith(layout);
-        nodes.forEach(function (node) { const r = layout.model.repoOf[node]; if (groups.has(r)) groups.get(r).push(node); else groups.set(r, [node]); });
-        groups.forEach(function (own, r) { openAgain(layout, r, own); });
-        layout.filled++;
-        const result = settle(layout, Array.from(groups.keys()));
-        locateAll(layout);
-        layout.revision++;
-        return result;
-    }
-
     /** Room for the nodes that the model got since. */
     function growWith(layout) {
         const model = layout.model;
@@ -1430,36 +1410,6 @@
             bigger.set(old);
             layout[field] = bigger;
         });
-    }
-
-    function openAgain(layout, r, nodes) {
-        const area = layout.repositories[r];
-        if (!area.closed) area.closed = { cx: area.cx, cy: area.cy, r: area.r, reach: area.reach, bubbles: bubblesOf(layout, area).map(function (b) { return Object.assign({}, b, { files: b.files.slice(), free: b.free.slice() }); }) };
-        for (const steps = addCommit(layout, r, nodes, null, createSpace(layout, r), area); !steps.next().done;);
-    }
-
-    /** Takes the entries of opened folders out of a repository again, and returns their nodes: they do not take part in where anything else goes. */
-    function closeOpened(layout, r) {
-        const area = layout.repositories[r], closed = area.closed, numbers = area.bubbles, nodes = [];
-        if (!closed) return nodes;
-        numbers.forEach(function (n) {
-            const b = layout.bubbles[n];
-            b.files.forEach(function (node) { nodes.push(node); layout.bubbleOf[node] = -1; });
-            b.files = [];
-            layout.hub[b.folder] = layout.filling[b.folder] = -1;
-            for (let id = b.folder; id >= 0; id = layout.model.parent[id]) layout.bubblesIn[id] = 0;
-        });
-        area.bubbles = numbers.slice(0, closed.bubbles.length);
-        layout.spare.push(...numbers.slice(closed.bubbles.length));
-        closed.bubbles.forEach(function (b, i) {
-            layout.bubbles[numbers[i]] = b;
-            layout.filling[b.folder] = numbers[i];
-            if (b.first) countBubble(layout, b.folder, numbers[i]);
-            b.files.forEach(function (node, slot) { layout.bubbleOf[node] = numbers[i]; layout.slot[node] = slot; });
-        });
-        ['cx', 'cy', 'r', 'reach'].forEach(function (field) { area[field] = closed[field]; });
-        area.closed = null;
-        return nodes.filter(function (node) { return layout.bubbleOf[node] < 0; });
     }
 
     /** What has to be stored to see the same picture again: a few numbers for each repository, and the pins. `commits` is null for one without a basis. */
@@ -1499,7 +1449,7 @@
     function distance(ax, ay, bx, by) { return Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by)); }
 
     activity.layout = {
-        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, addNodes: addNodes, keep: keep, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf,
+        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, keep: keep, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf,
         FILE_R: FILE_R, FOLDER_R: FOLDER_R, REPOSITORY_R: REPOSITORY_R
     };
 })();

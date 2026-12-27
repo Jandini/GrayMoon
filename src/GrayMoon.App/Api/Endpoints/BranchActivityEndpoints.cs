@@ -22,7 +22,6 @@ public static class BranchActivityEndpoints
         group.MapGet("/paths/{generation}/{page:int}", GetPaths);
         group.MapGet("/chunks/{generation}/{chunk:int}", GetChunk);
         group.MapGet("/side/{generation}/{repositoryId:int}/{mergeSha}", GetSideCommits);
-        group.MapGet("/tree/{repositoryId:int}/{sha}", GetTree);
         group.MapGet("/pending/{repositoryId:int}", GetPending);
         return routes;
     }
@@ -45,12 +44,6 @@ public static class BranchActivityEndpoints
         Respond(response, await activity.GetSideCommitsAsync(
             workspaceId, new WorkspaceFeatureContextId(contextId), generation, repositoryId, mergeSha, offset ?? 0, cancellationToken));
 
-    private static async Task<IResult> GetTree(
-        int workspaceId, int contextId, int repositoryId, string sha, string? folder, int? offset,
-        HttpResponse response, IWorkspaceBranchActivityQueries activity, CancellationToken cancellationToken) =>
-        Respond(response, await activity.GetTreePageAsync(
-            workspaceId, new WorkspaceFeatureContextId(contextId), repositoryId, sha, folder, offset ?? 0, cancellationToken));
-
     private static async Task<IResult> GetPending(
         int workspaceId, int contextId, int repositoryId, HttpResponse response, IWorkspaceBranchActivityQueries activity, CancellationToken cancellationToken) =>
         Respond(response, await activity.GetPendingFilesAsync(workspaceId, new WorkspaceFeatureContextId(contextId), repositoryId, cancellationToken));
@@ -64,8 +57,7 @@ public static class BranchActivityEndpoints
                 ActivityOutcome.NotFound => StatusCodes.Status404NotFound,
                 ActivityOutcome.GenerationGone => StatusCodes.Status409Conflict,
                 ActivityOutcome.Invalid => StatusCodes.Status400BadRequest,
-                ActivityOutcome.WorkerUnavailable => StatusCodes.Status503ServiceUnavailable,
-                _ => StatusCodes.Status422UnprocessableEntity,
+                _ => throw new InvalidOperationException($"The outcome {answer.Outcome} has no status."),
             });
         }
 

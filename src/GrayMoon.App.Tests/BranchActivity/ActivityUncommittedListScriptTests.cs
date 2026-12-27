@@ -63,7 +63,6 @@ public sealed class ActivityUncommittedListScriptTests
         Assert.True(host.Is("last().selection.uncommitted === null && last().overview.uncommitted === null"));
     }
 
-    /// <summary>An opened folder shows its untouched files. One that was never committed is not one of them at an earlier moment.</summary>
     [Fact]
     public void A_file_that_was_never_committed_is_not_there_at_an_earlier_moment()
     {

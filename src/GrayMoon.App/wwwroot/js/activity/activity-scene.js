@@ -93,7 +93,7 @@
         list.fade = 1;
         return {
             list: list, model: model, layout: layout, width: 0, height: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
-            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), expanded: new Set(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
+            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
         };
     }
 
@@ -129,7 +129,7 @@
         scene.names = createNames();
         scene.spots = new Map();
         scene.sums = new Map();
-        set(scene, Object.assign({ selected: -1, matches: [], step: -1, expanded: new Set(), hovered: -1, lit: [], isAlone: false, edits: new Map(), live: null, fresh: new Set(), freshSteps: [] }, state));
+        set(scene, Object.assign({ selected: -1, matches: [], step: -1, hovered: -1, lit: [], isAlone: false, edits: new Map(), live: null, fresh: new Set(), freshSteps: [] }, state));
         scene.levels = null;
         relevel(scene, 0);
         scene.dirty = true;
@@ -144,7 +144,7 @@
 
     /**
      * Changes any of: selected (node or -1), matches (nodes), step (the step that is active, or -1), showAllDependencies, pending (Map from repository id
-     * to the number of uncommitted changes), expanded (Set of folders whose untouched entries are shown), reducedDetail (for slow machines), isPlaying
+     * to the number of uncommitted changes), reducedDetail (for slow machines), isPlaying
      * (commits follow each other, so the camera goes on soon), lit ([first, last] of the steps that stand out, `last` excluded, while everything else steps
      * back; [] for none), isAlone (it steps far back then, as in Live), hovered (the node under the pointer, or -1), reducedMotion (nothing fades), edits (Map from the file nodes with uncommitted changes to the number
      * of their kind in EDIT_KINDS), statuses (Map from repository id to 'Unknown' or 'TooMany', none for the other two states, when what is known of its uncommitted files is not all, or not of now),
@@ -363,7 +363,6 @@
         function isLive(n) { return scene.levels.isDark && bright.has(n) && bright.get(n)[0] === 0; }
         /** Its style. When no commit has anything there, the uncommitted file says what kind of change it is. */
         function liveStyle(n, net) { const kind = state.edits.get(bright.get(n)[2]); return AGGREGATE_LIVE + (net || (kind !== undefined && kind !== null ? lookOf(kind).net : 0)); }
-        state.expanded.forEach(force);
         if (state.selected >= 0) { force(state.selected); active.add(model.repoOf[state.selected]); }
         const shownRepository = state.step >= 0 ? model.stepRepo[state.step] : -1;
         if (shownRepository >= 0) active.add(shownRepository);
@@ -384,7 +383,7 @@
             if (area.r * k < MIN_AREA_PX) return;
             const cells = new Set();
             area.bubbles.forEach(function (n) {
-                const b = layout.bubbles[n], shown = b.first ? b.folder === r || rules.touchedIn(model, b.folder) > 0 || forced.has(b.folder) : summary.touched[n] > 0 || edited.has(n) || state.expanded.has(b.folder);
+                const b = layout.bubbles[n], shown = b.first ? b.folder === r || rules.touchedIn(model, b.folder) > 0 || forced.has(b.folder) : summary.touched[n] > 0 || edited.has(n);
                 if (!shown) return;
                 if (b.folder >= model.repoCount && b.r * k <= CELL_PX) {
                     const key = (Math.floor(b.x / cell) * 2097152 + Math.floor(b.y / cell)) * rules.NETS + (summary.touched[n] > 0 ? mainOf(summary, n) : 0);
@@ -438,13 +437,13 @@
                 b.files.forEach(function (node) {
                     const look = node >= model.rowEnd && state.edits.has(node) ? lookOf(state.edits.get(node)) : null, net = look ? look.net : model.net[node], x = layout.x[node], y = layout.y[node];
                     // One that no commit has is there only as long as it is uncommitted now.
-                    if (node >= model.rowEnd && !look && !model.treeKind.has(node)) return;
-                    if (net === 0 && !matches.has(node) && node !== state.selected && !state.edits.has(node) && !(node >= model.rowEnd && state.expanded.has(model.parent[node]))) return;
+                    if (node >= model.rowEnd && !look) return;
+                    if (net === 0 && !matches.has(node) && node !== state.selected && !state.edits.has(node)) return;
                     if (!visible(x, y, r * 2)) return;
-                    if (net === 0 && layout.hub[node] >= 0 && forced.has(node)) return; // an opened folder is shown as its bubble
+                    if (net === 0 && layout.hub[node] >= 0 && forced.has(node)) return; // a file that is a folder too is shown as its bubble
                     const id = layout.hub[node] >= 0 ? partId(layout, layout.hub[node], SUM) : node, gone = net === 3 || net === 5;
                     if (spokes) edges.add([node, idOfBubble(scene, n), id, b.x, b.y, x, y, 1, net === 0 ? 0.35 : 0.6, level[node], was[node]]);
-                    nodes.add([id, x, y, r, (net === 0 && !model.isFile[node] ? FOLDER : FILE) + net, rules.intensity(model.count[node]), gone ? 0.7 : net === 0 ? 0.6 : 1, node, look ? look.sign : net === 0 ? 0 : model.sign[node], look ? look.isNew : 0, level[node], was[node]]);
+                    nodes.add([id, x, y, r, FILE + net, rules.intensity(model.count[node]), gone ? 0.7 : net === 0 ? 0.6 : 1, node, look ? look.sign : net === 0 ? 0 : model.sign[node], look ? look.isNew : 0, level[node], was[node]]);
                     if (state.edits.has(node)) dot(node, x, y, r, state.edits.get(node));
                     if (watched.has(node)) spots.set(node, { x: x, y: y, r: r });
                     wanted.files.push({ node: node, id: id, x: x, y: y, r: r });

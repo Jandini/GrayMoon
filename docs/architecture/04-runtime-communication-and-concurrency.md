@@ -991,7 +991,7 @@ Only contexts viewed in the last `WatchedDays` are read in the background; an ol
 
 ### What the page reads from the App
 
-`/api/workspaces/{workspaceId}/contexts/{contextId}/activity`: `manifest`, `paths/{generation}/{page}`, `chunks/{generation}/{chunk}`, `side/{generation}/{repositoryId}/{mergeSha}`, `tree/{repositoryId}/{sha}`, `pending/{repositoryId}`. Answers carry an `ETag` of the body and `Cache-Control: private, no-cache`; a generation that is gone is 409. `BranchActivityProjectionStore` builds these answers in memory from the stored histories: at most 16 held, 128 MiB, dropped after 10 minutes idle, one build at a time per context. Historical comparisons run at most 2 at a time in the App and 2 per view.
+`/api/workspaces/{workspaceId}/contexts/{contextId}/activity`: `manifest`, `paths/{generation}/{page}`, `chunks/{generation}/{chunk}`, `side/{generation}/{repositoryId}/{mergeSha}`, `pending/{repositoryId}`. Answers carry an `ETag` of the body and `Cache-Control: private, no-cache`; a generation that is gone is 409. `BranchActivityProjectionStore` builds these answers in memory from the stored histories: at most 16 held, 128 MiB, dropped after 10 minutes idle, one build at a time per context. Historical comparisons run at most 2 at a time in the App and 2 per view.
 
 ### Known gaps
 

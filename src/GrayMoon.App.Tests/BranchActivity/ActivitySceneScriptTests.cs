@@ -875,25 +875,6 @@ public sealed class ActivitySceneScriptTests
     }
 
     [Fact]
-    public void Untouched_entries_show_while_their_folder_is_open()
-    {
-        var scripts = new ActivityScripts().Run(Small + """
-            var added = M.addTreePage(model, { schemaVersion: 1, repositoryId: 4, sha: 'x', folder: '', entries: [{ name: 'quiet.txt', kind: 'File' }, { name: 'more', kind: 'Folder' }], nextOffset: null });
-            var before = gmPlaces(layout);
-            L.addNodes(layout, added);
-            var moved = gmMoved(before, gmPlaces(layout)).inside, deeper = M.addTreePage(model, { schemaVersion: 1, repositoryId: 4, sha: 'x', folder: 'more', entries: [{ name: 'deep.txt', kind: 'File' }], nextOffset: null });
-            L.addNodes(layout, deeper);
-            var scene = gmScene(model, layout);
-            function shown(expanded) { S.set(scene, { expanded: new Set(expanded) }); S.update(scene, gmView(layout), 0); return gmNodes(scene).filter(function (n) { return !n.under && n.node >= model.rowEnd; }).map(function (n) { return n.style + ' ' + model.name[n.node]; }).sort(); }
-            """);
-
-        Assert.InRange(scripts.Number("moved"), 0, 1e-6);
-        Assert.Empty(scripts.Get<string[]>("shown([])"));
-        Assert.Equal(["file quiet.txt", "folder more"], scripts.Get<string[]>("shown([3])"));
-        Assert.Equal(["file deep.txt", "file quiet.txt", "folder more"], scripts.Get<string[]>("shown([3, added[1]])"));
-    }
-
-    [Fact]
     public void Text_from_a_repository_cannot_change_direction_or_run_on()
     {
         var scripts = new ActivityScripts();
@@ -981,10 +962,10 @@ public sealed class ActivitySceneScriptTests
         var scripts = new ActivityScripts().Run(Small + """
             var scene = gmScene(model, layout), view = gmView(layout), pending = new Map([[1, 2]]);
             function rebuilt(changes) { S.set(scene, changes); return S.update(scene, view, 0); }
-            rebuilt({ selected: 1, matches: [2, 3], pending: pending, expanded: new Set([4]) });
-            var same = [rebuilt({}), rebuilt({ selected: 1 }), rebuilt({ matches: [2, 3] }), rebuilt({ pending: new Map([[1, 2]]) }), rebuilt({ expanded: new Set([4]), reducedDetail: false })];
+            rebuilt({ selected: 1, matches: [2, 3], pending: pending });
+            var same = [rebuilt({}), rebuilt({ selected: 1 }), rebuilt({ matches: [2, 3] }), rebuilt({ pending: new Map([[1, 2]]) }), rebuilt({ reducedDetail: false })];
             pending.set(1, 5);
-            var changed = [rebuilt({ pending: pending }), rebuilt({ matches: [2, 4] }), rebuilt({ matches: [2] }), rebuilt({ expanded: new Set([3]) }), rebuilt({ expanded: new Set() }), rebuilt({ selected: -1 }), rebuilt({ step: 1 })];
+            var changed = [rebuilt({ pending: pending }), rebuilt({ matches: [2, 4] }), rebuilt({ matches: [2] }), rebuilt({ selected: -1 }), rebuilt({ step: 1 })];
             """);
 
         Assert.All(scripts.Get<bool[]>("same"), Assert.False);
@@ -1077,7 +1058,7 @@ public sealed class ActivitySceneScriptTests
     }
 
     [Fact]
-    public void The_sums_are_right_after_more_changes_than_are_remembered_and_with_an_opened_folder_and_new_data()
+    public void The_sums_are_right_after_more_changes_than_are_remembered_and_with_new_files_and_new_data()
     {
         var scripts = new ActivityScripts().Run("""
             function many(s, count) { return Array.from({ length: count }, function (_, i) { return (s === 0 ? 'A' : 'M') + ' src/Part' + i % 9 + '/f' + i + '.cs'; }); }
@@ -1095,13 +1076,11 @@ public sealed class ActivitySceneScriptTests
             }
             for (var s = 0; s <= model.stepCount; s++) { M.seek(model, s); check('step ' + s); }
             [60, 5, 4, 5, 6, 7, 62].forEach(function (s) { M.seek(model, s); check('back ' + s); });
-            var added = M.addTreePage(model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src/Part1', nextOffset: null, entries: Array.from({ length: 40 }, function (_, i) { return { name: 'quiet' + i, kind: 'File' }; }) });
-            check('page'); L.addNodes(layout, added); check('placed');
-            // A folder that nobody touched, and then what is in it: that is a bubble which was not there.
-            L.addNodes(layout, M.addTreePage(model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src/Part1', nextOffset: null, entries: [{ name: 'Quiet', kind: 'Folder' }] })); check('folder');
-            added = M.addTreePage(model, { schemaVersion: 1, repositoryId: 1, sha: 'x', folder: 'src/Part1/Quiet', nextOffset: null, entries: [{ name: 'a', kind: 'File' }, { name: 'b', kind: 'File' }] });
-            check('opened'); var count = layout.bubbles.length; L.addNodes(layout, added); count = layout.bubbles.length - count; check('placed in it');
-            M.seek(model, 2); check('after the page');
+            var added = Array.from({ length: 40 }, function (_, i) { return 'src/Part1/new' + i; });
+            L.keep(layout, 1, added); check('placed');
+            // A new folder: that is a bubble which was not there.
+            var count = layout.bubbles.length; L.keep(layout, 1, added.concat('src/Part1/Own/a', 'src/Part1/Own/b')); count = layout.bubbles.length - count; check('placed in it');
+            M.seek(model, 2); check('after the new files');
             var next = made('h', 66); layout = L.update(layout, next); model = next; M.seek(model, 60); S.replace(scene, model, layout); check('new data');
             for (s = 61; s <= model.stepCount; s++) { M.seek(model, s); check('new ' + s); }
             """);

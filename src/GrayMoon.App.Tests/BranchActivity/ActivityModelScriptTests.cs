@@ -239,50 +239,12 @@ public sealed class ActivityModelScriptTests
     }
 
     [Fact]
-    public void An_opened_folder_adds_its_untouched_entries_once()
-    {
-        var scripts = new ActivityScripts().Run("""
-            var model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: 'a', at: 1, files: ['M src/a.txt'] }] }, { id: 2, name: 'empty' }]));
-            M.seek(model, 1);
-            function tree(repository, folder, entries) { return { schemaVersion: 1, repositoryId: repository, sha: 'a', folder: folder, nextOffset: null, entries: entries.map(function (e) { return { name: e[0], kind: e[1] }; }) }; }
-            var first = M.addTreePage(model, tree(1, 'src', [['a.txt', 'File'], ['b.txt', 'File'], ['lib', 'Folder']]));
-            var again = M.addTreePage(model, tree(1, 'src', [['b.txt', 'File']])), deeper = M.addTreePage(model, tree(1, 'src/lib', [['c.txt', 'File']]));
-            var other = M.addTreePage(model, tree(2, '', [['readme.md', 'File']])), unknown = M.addTreePage(model, tree(9, '', [['x', 'File']]));
-            """);
-
-        Assert.Equal([2, 0, 1, 1, 0], scripts.Get<int[]>("[first, again, deeper, other, unknown].map(function (a) { return a.length; })"));
-        Assert.Equal("src/lib/c.txt", scripts.Text("M.pathOf(model, deeper[0])"));
-        Assert.Equal(1, scripts.Number("M.touchedIn(model, 0)"));
-        Assert.Equal(0, scripts.Number("(M.seek(model, 0), M.touchedIn(model, 0))"));
-        Assert.Equal(1, scripts.Number("(M.seek(model, 1), M.touchedIn(model, 0) + M.touchedIn(model, 1))"));
-        Assert.Equal(1, scripts.Number("M.search(model, 'c.txt', 5).total"));
-    }
-
-    [Fact]
     public void Heat_has_five_steps_from_the_number_of_events()
     {
         var scripts = new ActivityScripts();
 
         Assert.Equal([0, 1, 2, 2, 3, 3, 4, 4], scripts.Get<int[]>("[0, 1, 2, 3, 4, 7, 8, 500].map(M.intensity)"));
         Assert.Equal([0, 1, 1, 2, 2, 3, 3, 4], scripts.Get<int[]>("[0, 1, 3, 4, 15, 16, 63, 64].map(M.groupIntensity)"));
-    }
-
-    [Fact]
-    public void A_folder_cannot_be_opened_before_the_paths_are_there()
-    {
-        var scripts = new ActivityScripts().Run("""
-            var data = gmData('g', [{ id: 1, name: 'api', commits: [{ sha: 'a', at: 1, files: ['M src/a.txt'] }] }]), model = M.create(data.manifest), said = '';
-            var page = { schemaVersion: 1, repositoryId: 1, sha: 'a', folder: '', nextOffset: null, entries: [{ name: 'src', kind: 'Folder' }, { name: 'b.txt', kind: 'File' }] };
-            try { M.addTreePage(model, page); } catch (error) { said = error.message; }
-            var nodes = model.nodeCount;
-            M.addPathPage(model, data.pathPages[0]); M.addChunk(model, data.chunks[0]);
-            var added = M.addTreePage(model, page);
-            """);
-
-        Assert.Contains("paths", scripts.Text("said"));
-        Assert.Equal(3, scripts.Number("nodes"));
-        Assert.Equal(["b.txt"], scripts.Get<string[]>("added.map(function (n) { return M.pathOf(model, n); })"));
-        Assert.True(scripts.Is("M.isComplete(model) && M.problem(model) === null"));
     }
 
     [Fact]
@@ -417,19 +379,6 @@ public sealed class ActivityModelScriptTests
 
         Assert.StartsWith("The activity data does not fit together", scripts.Text("said"));
         Assert.Equal(scripts.Text("said"), scripts.Text("M.problem(model)"));
-    }
-
-    [Fact]
-    public void A_tree_page_of_another_generation_changes_nothing()
-    {
-        var scripts = new ActivityScripts().Run("""
-            var model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: 'a', at: 1, files: ['A src/a.txt'] }] }])), revision = model.revision;
-            function page(more) { return Object.assign({ schemaVersion: 1, repositoryId: 1, sha: 'a', folder: '', nextOffset: null, entries: [{ name: 'b.txt', kind: 'File' }] }, more); }
-            var old = M.addTreePage(model, page({ projectionGeneration: 'old' })), same = model.revision === revision, nodes = model.nodeCount, now = M.addTreePage(model, page({ projectionGeneration: 'g' })), none = M.addTreePage(model, page({}));
-            """);
-
-        Assert.Equal([0, 1, 0], scripts.Get<int[]>("[old.length, now.length, none.length]"));
-        Assert.True(scripts.Is("same && nodes === 3 && M.problem(model) === null"));
     }
 
     [Theory]
