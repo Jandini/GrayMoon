@@ -208,7 +208,7 @@ In a Feature an agent commits after each finished step, through GrayMoon, in one
 
 ## 8. Open points
 
-1. **GrayMoon.Skills** has the new text and version 0.2.0, but GrayMoon still ships 0.1.0. The owner merges and tags it, then `dev/Sync-AgentPlugin.ps1 -Ref 0.2.0` brings it into GrayMoon. Until then the shipped skill still says to commit only when asked.
+1. **GrayMoon.Skills** has the new text and version 0.2.0; published is 0.1.0. The owner merges and tags it. Since 2026-12-28 GrayMoon ships no copy: the AI tools update the plugin from GitHub.
 2. **Default branches on push** (section 5, point 3) is still found by reading only and was not changed.
 3. The choice belongs to a client and not to a Workspace, as before.
 

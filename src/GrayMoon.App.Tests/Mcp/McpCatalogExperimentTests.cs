@@ -2,7 +2,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrayMoon.App.Models;
-using GrayMoon.App.Services.AgentSkills;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.Application;
@@ -193,8 +192,6 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
 
         root["catalog"] = catalog;
         root["instructionsBytes"] = Encoding.UTF8.GetByteCount(McpServerInstructions.Text);
-        root["skillsBytes"] = AgentSkillBundle.Templates.Sum(t => Encoding.UTF8.GetByteCount(t.Content));
-        root["skillsDisabledBytes"] = 0;
 
         var transcripts = new JsonObject();
         foreach (var size in Sizes)

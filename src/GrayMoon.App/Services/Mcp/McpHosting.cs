@@ -25,8 +25,6 @@ public static class McpHosting
         services.AddSingleton(new McpApprovalWait());
         services.AddSingleton(new McpCiWait());
         services.AddSingleton<McpCiWaits>();
-        // Per circuit: asks GrayMoon Desktop about the user-level GrayMoon skills (Settings).
-        services.AddScoped<GrayMoon.App.Services.AgentSkills.DesktopAgentIntegrationClient>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
         services.AddScoped<GrayMoon.App.Components.AiOperations.AiOperationsControls>();

@@ -39,10 +39,10 @@ public sealed class McpWorkspaceListView(McpWorkspaceAccess access, IDbContextFa
         return McpResult.Query(
             items.Count == 0 ? McpQueryState.EmptyScope : McpQueryState.Matches,
             McpCoverage.Complete,
-            new Payload(items.Count, items, McpAccessInfo.Of(caller).With(await effective.DescribeAsync(caller, context: null, cancellationToken))));
+            new Payload(McpToolContract.Version, items.Count, items, McpAccessInfo.Of(caller).With(await effective.DescribeAsync(caller, context: null, cancellationToken))));
     }
 
-    private sealed record Payload(int Count, IReadOnlyList<Item> Workspaces, McpAccessInfo Access);
+    private sealed record Payload(int McpContract, int Count, IReadOnlyList<Item> Workspaces, McpAccessInfo Access);
 
     private sealed record Item(int Id, string Name, bool? IsDefault, int RepositoryCount, int? WorkspaceContextId, int FeatureCount);
 }

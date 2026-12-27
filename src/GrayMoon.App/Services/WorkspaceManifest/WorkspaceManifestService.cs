@@ -1191,49 +1191,6 @@ internal static class WorkspaceRepositoryFileAccess
         return (data.Written, false, data.CurrentSha256, null);
     }
 
-    /// <summary>
-    /// Compare and delete: deletes the file only while it still has <paramref name="expectedSha256"/>. <c>Deleted</c> is
-    /// false with no conflict when the file was already gone; a conflict deletes nothing and returns the current hash.
-    /// No content is sent, so a Worker without delete support refuses the request instead of emptying the file.
-    /// </summary>
-    public static async Task<(bool Deleted, bool Conflict, string? CurrentSha256, string? Error)> DeleteConditionalAsync(
-        IWorkerBridge workerBridge,
-        WorkerWorkspaceArgs args,
-        string filePath,
-        string expectedSha256,
-        CancellationToken cancellationToken)
-    {
-        var workspaceRepositoryName = args.WorkspaceRepositoryName
-            ?? throw new InvalidOperationException("The Workspace has no Workspace repository.");
-
-        var response = await workerBridge.SendCommandAsync(
-            WorkerHubMethods.WriteRepositoryFile,
-            new
-            {
-                workspaceName = args.WorkspaceFolderName,
-                workspaceRoot = args.WorkspaceRoot,
-                workspaceRepositoryName,
-                repositoryName = workspaceRepositoryName,
-                filePath,
-                expectedSha256,
-                delete = true,
-            },
-            cancellationToken);
-
-        var data = response.Data is null
-            ? null
-            : WorkerResponseJson.DeserializeWorkerResponse<WriteRepositoryFileWorkerResponse>(response.Data);
-        if (data is { Conflict: true })
-            return (false, true, data.CurrentSha256, null);
-        if (!response.Success)
-            return (false, false, null, response.Error ?? $"Could not delete {filePath}.");
-        if (data is null)
-            return (false, false, null, $"The Worker returned an unreadable response for {filePath}.");
-        if (!data.Success)
-            return (false, false, null, data.ErrorMessage ?? $"Could not delete {filePath}.");
-        return (data.Written, false, null, null);
-    }
-
     internal sealed class WriteRepositoryFileWorkerResponse
     {
         [System.Text.Json.Serialization.JsonPropertyName("conflict")]
