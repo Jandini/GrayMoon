@@ -1326,12 +1326,19 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         if (selection.Stageable.Count > 0)
         {
             var addPrefix = hooksArgs.Concat(["--literal-pathspecs", "add"]).ToArray();
-            var (addExit, addOut, addErr) = await RunPathspecOperationAsync(repoPath, addPrefix, selection.Stageable, ct);
-            if (addExit != 0)
+            var addError = await runner.WithRepoWriteLockAsync(repoPath, async token =>
             {
-                var err = (addErr ?? addOut ?? "").Trim();
-                logger.LogError("Git add failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", repoPath, addExit, err);
-                return (false, false, err);
+                var links = new GitLinkGuard(repoPath, (arguments, t) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, t));
+                if (await links.GetStageRefusalAsync(selection.Stageable, token) is { } refusal)
+                    return refusal;
+
+                var (addExit, addOut, addErr) = await RunPathspecOperationHoldingLockAsync(repoPath, addPrefix, selection.Stageable, token);
+                return addExit == 0 ? null : (addErr ?? addOut ?? "").Trim();
+            }, ct);
+            if (addError is not null)
+            {
+                logger.LogError("Git add failed for {RepoPath}. {Error}", repoPath, addError);
+                return (false, false, addError);
             }
         }
 
@@ -1732,7 +1739,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         return ["-c", $"core.hooksPath={EmptyHooksPath}"];
     }
 
-    private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunPathspecOperationAsync(
+    /// <summary>The caller holds the write lock of the repository.</summary>
+    private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunPathspecOperationHoldingLockAsync(
         string repoPath,
         IReadOnlyList<string> commandPrefix,
         IReadOnlyList<string> paths,
@@ -1740,17 +1748,17 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     {
         var stdinBytes = GitPathspecStdinWriter.BuildNulDelimitedUtf8(paths);
         var args = commandPrefix.Concat(["--pathspec-from-file=-", "--pathspec-file-nul"]).ToArray();
-        var result = await runner.RunAsync("git", args, repoPath, stdinBytes, cancellationToken);
+        var result = await runner.RunHoldingLockAsync("git", args, repoPath, stdinBytes, cancellationToken);
         if (result.ExitCode == 0)
             return result;
 
         if (!IsUnknownOptionError(result.Stderr, result.Stdout))
             return result;
 
-        return await RunBoundedPathspecBatchesAsync(repoPath, commandPrefix, paths, cancellationToken);
+        return await RunBoundedPathspecBatchesHoldingLockAsync(repoPath, commandPrefix, paths, cancellationToken);
     }
 
-    private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunBoundedPathspecBatchesAsync(
+    private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunBoundedPathspecBatchesHoldingLockAsync(
         string repoPath,
         IReadOnlyList<string> commandPrefix,
         IReadOnlyList<string> paths,
@@ -1760,7 +1768,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         for (var i = 0; i < batches.Count; i++)
         {
             var args = commandPrefix.Concat(["--"]).Concat(batches[i]).ToArray();
-            var result = await runner.RunAsync("git", args, repoPath, null, cancellationToken);
+            var result = await runner.RunHoldingLockAsync("git", args, repoPath, null, cancellationToken);
             if (result.ExitCode != 0)
             {
                 var error = $"Batch {i + 1} of {batches.Count} failed: {(result.Stderr ?? result.Stdout ?? "git failed").Trim()}";

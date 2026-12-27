@@ -12,7 +12,7 @@ internal static class GitFileStamps
     /// <returns>The entries with their stamps, and how many files the file system refused to say anything about.</returns>
     /// <exception cref="PathUnderRemovalException">The folder is being removed.</exception>
     public static (IReadOnlyList<GitChangeEntry> Changes, int Refused) Add(
-        string repoPath, IReadOnlyList<GitChangeEntry> changes, IRepositoryAccess? access, CancellationToken cancellationToken)
+        string repoPath, IReadOnlyList<GitChangeEntry> changes, IRepositoryAccess? access, RepositoryPathContainment containment, CancellationToken cancellationToken)
     {
         if (changes.Count == 0 || GitChangePaths.Count(changes) > GitChangePaths.MostListed)
             return (changes, 0);
@@ -23,7 +23,6 @@ internal static class GitFileStamps
         using (lease)
         {
             var refused = 0;
-            var containment = new RepositoryPathContainment(repoPath);
             var stamped = new List<GitChangeEntry>(changes.Count);
             foreach (var entry in changes)
             {

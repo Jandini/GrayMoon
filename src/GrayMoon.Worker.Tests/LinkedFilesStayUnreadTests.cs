@@ -70,20 +70,11 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         _links.Add(link);
     }
 
-    /// <summary>False when this Windows account may not make a link to a file; on Linux every account may.</summary>
-    private bool TryFileLink(string link, string target)
+    /// <summary>Only in a test with <see cref="FileLinkFactAttribute"/>, or on Linux.</summary>
+    private void FileLink(string link, string target)
     {
-        try
-        {
-            File.CreateSymbolicLink(link, target);
-        }
-        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-
+        File.CreateSymbolicLink(link, target);
         _links.Add(link);
-        return true;
     }
 
     private Task<GetFileContentsResponse> ContentsAsync(string path, bool asBase64) =>
@@ -135,18 +126,66 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         AssertRefused(await new GetFileContentsCommand(_services.Access).ExecuteAsync(request));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task The_file_read_refuses_a_file_that_is_itself_a_link_out(bool asBase64)
+    [FileLinkFact]
+    public async Task The_file_read_refuses_a_file_that_is_itself_a_link_out()
     {
-        if (!TryFileLink(InRepo("graymoon.json"), Path.Combine(_outside, "secret.txt")))
-            return;
+        FileLink(InRepo("graymoon.json"), Path.Combine(_outside, "secret.txt"));
         // Nothing is there now. "File not found" would invite the App to write a new one.
-        Assert.True(TryFileLink(InRepo("nowhere.txt"), Path.Combine(_outside, "nothing.txt")));
+        FileLink(InRepo("nowhere.txt"), Path.Combine(_outside, "nothing.txt"));
 
-        AssertRefused(await ContentsAsync("graymoon.json", asBase64));
-        AssertRefused(await ContentsAsync("nowhere.txt", asBase64));
+        foreach (var asBase64 in new[] { false, true })
+        {
+            AssertRefused(await ContentsAsync("graymoon.json", asBase64));
+            AssertRefused(await ContentsAsync("nowhere.txt", asBase64));
+        }
+
+        AssertRefused(await UnstagedAsync("graymoon.json"));
+    }
+
+    [FileLinkFact]
+    public async Task A_link_to_a_file_inside_is_read_as_before()
+    {
+        FileLink(InRepo("link.txt"), InRepo("a.txt"));
+
+        Assert.Equal("a\n", (await ContentsAsync("link.txt", false)).Content);
+    }
+
+    /// <summary>The first link stays inside and leads to a second one that leaves.</summary>
+    [Fact]
+    public async Task A_link_to_a_link_that_leaves_is_refused()
+    {
+        await FolderLinkAsync(InRepo("second"), _outside);
+        await FolderLinkAsync(InRepo("first"), InRepo("second"));
+        await FolderLinkAsync(InRepo("whole"), _repo.RepositoryPath);
+
+        AssertRefused(await ContentsAsync("first/secret.txt", false));
+        AssertRefused(await ContentsAsync("whole/second/secret.txt", false));
+        Assert.Equal("a\n", (await ContentsAsync("whole/a.txt", false)).Content);
+    }
+
+    /// <summary>A junction always has a full path, so on Windows this needs a symbolic link too.</summary>
+    [FileLinkFact]
+    public async Task A_link_with_a_relative_target_is_judged_from_the_folder_it_is_in()
+    {
+        _repo.WriteFile("deep/er/b.txt", "b\n");
+        Directory.CreateSymbolicLink(InRepo("deep/in"), "er");
+        _links.Add(InRepo("deep/in"));
+        Directory.CreateSymbolicLink(InRepo("deep/out"), Path.Combine("..", "..", "..", "outside"));
+        _links.Add(InRepo("deep/out"));
+
+        Assert.Equal("b\n", (await ContentsAsync("deep/in/b.txt", false)).Content);
+        AssertRefused(await ContentsAsync("deep/out/secret.txt", false));
+    }
+
+    /// <summary>The root of a drive ends with the separator that every other folder has not.</summary>
+    [Fact]
+    public void A_repository_at_the_root_of_a_drive_has_its_files_inside()
+    {
+        var drive = Path.GetPathRoot(_root)!;
+
+        Assert.Null(RepositoryPathContainment.GetEscapeReason(drive, InRepo("a.txt")));
+        Assert.Null(RepositoryPathContainment.GetEscapeReason(drive, Path.Combine(drive, "not-there.txt")));
+        Assert.Null(RepositoryPathContainment.GetEscapeReason(drive, drive));
     }
 
     [Fact]
@@ -158,8 +197,6 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         Assert.Equal(("b\n", null), ((await ContentsAsync("in/b.txt", false)).Content, (await ContentsAsync("in/b.txt", false)).ErrorMessage));
         Assert.Equal("b\n", Encoding.UTF8.GetString(Convert.FromBase64String((await ContentsAsync("in/b.txt", true)).ContentBase64!)));
         Assert.Equal((GitDiffContentState.NewFile, "b\n"), ((await UnstagedAsync("in/b.txt")).State, (await UnstagedAsync("in/b.txt")).ModifiedContent));
-        if (TryFileLink(InRepo("b-link.txt"), InRepo("inside/b.txt")))
-            Assert.Equal("b\n", (await ContentsAsync("b-link.txt", false)).Content);
     }
 
     [Fact]
@@ -188,25 +225,36 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
 
         AssertRefused(await UnstagedAsync("out/secret.txt"));
         AssertRefused(await UnstagedAsync("out/secret.bin"));
-        if (TryFileLink(InRepo("link.txt"), Path.Combine(_outside, "secret.txt")))
-            AssertRefused(await UnstagedAsync("link.txt"));
     }
 
     /// <summary>The folder was in the last commit and is a link now. The binary file is the one whose length was asked.</summary>
     [Fact]
     public async Task A_folder_of_the_last_commit_that_became_a_link_shows_nothing_of_its_target()
     {
+        _repo.WriteFile("lib/caf\u00e9 1.txt", "ours\n");
         File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(InRepo("lib")).FullName, "x.bin"), [0, 1, 2]);
         _repo.WriteFile("lib/x.txt", "ours\n");
         _repo.RunGit("add", "--all");
         _repo.RunGit("commit", "-q", "-m", "lib");
         Directory.Delete(InRepo("lib"), recursive: true);
         File.WriteAllBytes(Path.Combine(_outside, "x.bin"), new byte[4321]);
-        File.WriteAllText(Path.Combine(_outside, "x.txt"), Secret + "\n");
+        File.WriteAllText(Path.Combine(_outside, "x.txt"), Secret + "\nsecond\nthird\n");
+        File.WriteAllText(Path.Combine(_outside, "caf\u00e9 1.txt"), Secret + "\nsecond\n");
+        foreach (var file in Directory.GetFiles(_outside))
+            File.SetLastWriteTimeUtc(file, Earlier);
         await FolderLinkAsync(InRepo("lib"), _outside);
+        _repo.WriteFile("a.txt", "a\nb\n");
 
         AssertRefused(await UnstagedAsync("lib/x.bin"));
         AssertRefused(await UnstagedAsync("lib/x.txt"));
+
+        var status = (await Changes().GetStatusAsync(_repo.RepositoryPath, 1, CancellationToken.None, includeLineStats: true)).Snapshot!;
+        Assert.Equal(1, status.Insertions);
+        // Git on Linux has the files as deleted, and their lines are of the last commit.
+        Assert.Equal(OperatingSystem.IsWindows() ? 0 : 2, status.Deletions);
+        if (OperatingSystem.IsWindows())
+            Assert.Null(status.Changes.Single(c => c.Path == "lib/x.txt").Stamp);
+        Assert.DoesNotContain(status.Changes, c => c.Stamp?.WriteTicks == Earlier.Ticks);
     }
 
     [Fact]
@@ -226,11 +274,10 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         Assert.Equal(1, status.Insertions);
     }
 
-    [Fact]
+    [FileLinkFact]
     public async Task A_file_that_is_a_link_out_adds_no_lines()
     {
-        if (!TryFileLink(InRepo("link.txt"), Path.Combine(_outside, "secret.txt")))
-            return;
+        FileLink(InRepo("link.txt"), Path.Combine(_outside, "secret.txt"));
 
         var status = (await Changes().GetStatusAsync(_repo.RepositoryPath, 1, CancellationToken.None, includeLineStats: true)).Snapshot!;
 
@@ -285,12 +332,11 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         Assert.Equal(OperatingSystem.IsWindows() ? null : 1, service.Deleted);
     }
 
-    [Fact]
+    [FileLinkFact]
     public async Task A_definition_that_is_a_link_out_is_named_and_not_read_when_a_folder_is_added()
     {
         var workspace = Path.Combine(_root, "ws");
-        if (!TryFileLink(Path.Combine(workspace, "graymoon.json"), Path.Combine(_outside, "secret.txt")))
-            return;
+        FileLink(Path.Combine(workspace, "graymoon.json"), Path.Combine(_outside, "secret.txt"));
 
         var answer = await InspectAsync();
 
@@ -338,13 +384,86 @@ public sealed class LinkedFilesStayUnreadTests : IDisposable
         }
         else
         {
-            Assert.True(TryFileLink(InRepo("one"), InRepo("two")) && TryFileLink(InRepo("two"), InRepo("one")));
+            FileLink(InRepo("one"), InRepo("two"));
+            FileLink(InRepo("two"), InRepo("one"));
         }
 
         var answer = await ContentsAsync("one/x.txt", false);
 
         Assert.Null(answer.Content);
         Assert.NotNull(answer.ErrorMessage);
+    }
+
+    /// <summary>Whatever stands after the prefix of the pattern is the value, so this would send any line of the file.</summary>
+    [Fact]
+    public async Task The_check_of_version_files_neither_sends_nor_logs_a_value_of_a_file_outside()
+    {
+        File.WriteAllText(Path.Combine(_outside, "app.env"), $"TOKEN={Secret}\n");
+        await FolderLinkAsync(InRepo("cfg"), _outside);
+        _repo.WriteFile("own.env", "TOKEN=1.0.0\n");
+        var log = new CapturingLogger<CheckFileVersionsCommand>();
+        CheckFileVersionsItem Item(string path) => new()
+        {
+            RepositoryName = "repo", FilePath = path, Pattern = "TOKEN={@repo}",
+            ExpectedValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["@repo"] = "9.9.9" },
+        };
+
+        var answer = await new CheckFileVersionsCommand(log).ExecuteAsync(new CheckFileVersionsRequest
+        {
+            WorkspaceRoot = _root, WorkspaceName = "ws", Files = [Item("cfg/app.env"), Item("cfg/nothing.env"), Item("own.env")],
+        });
+
+        Assert.DoesNotContain(Secret, JsonSerializer.Serialize(answer));
+        Assert.DoesNotContain(Secret, string.Join("\n", log.Entries));
+        foreach (var refused in answer.Files!.Take(2))
+        {
+            Assert.Contains($"\"errorMessage\":\"{Refusal}\"", JsonSerializer.Serialize(refused));
+            Assert.Equal((false, 0, 0), (refused.FileMissing, refused.TotalMatchedLines, refused.OutOfDateLines!.Count));
+        }
+
+        Assert.Contains("\"errorMessage\":null", JsonSerializer.Serialize(answer.Files![2]));
+        Assert.Equal("1.0.0", Assert.Single(answer.Files![2].OutOfDateLines!).CurrentValue);
+    }
+
+    [Fact]
+    public async Task The_packages_of_a_project_outside_are_not_named()
+    {
+        File.WriteAllText(Path.Combine(_outside, "P.csproj"), $"""<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="{Secret}" Version="1.0.0" /></ItemGroup></Project>""");
+        await FolderLinkAsync(InRepo("out"), _outside);
+
+        var answer = await new ResolveGeneratedPackageReferencesCommand(new CsProjFileParser(), NullLogger<ResolveGeneratedPackageReferencesCommand>.Instance).ExecuteAsync(new ResolveGeneratedPackageReferencesRequest
+        {
+            WorkspaceRoot = _root, WorkspaceName = "ws",
+            Files = [new ResolveGeneratedPackageReferencesItem { RepositoryName = "repo", FilePath = "out/P.csproj", Pattern = "Version=\"{Other}\" />" }],
+        });
+
+        Assert.Empty(Assert.Single(answer.Files!).Packages);
+    }
+
+    /// <summary>A shared file above several repositories, linked into one of them, would change for all.</summary>
+    [FileLinkFact]
+    public async Task The_update_of_dependencies_does_not_write_central_versions_outside()
+    {
+        const string props = """<Project><ItemGroup><PackageVersion Include="Some.Package" Version="1.0.0" /></ItemGroup></Project>""";
+        const string project = """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Some.Package" Version="1.0.0" /></ItemGroup></Project>""";
+        var shared = Path.Combine(_outside, "Directory.Packages.props");
+        File.WriteAllText(shared, props);
+        FileLink(InRepo("Directory.Packages.props"), shared);
+        _repo.WriteFile("src/P.csproj", project);
+        var command = new SyncRepositoryDependenciesCommand(
+            new CsProjFileService(new CsProjFileParser(), new LibGit2SharpGitIgnoreService(), new GrayMoon.Common.Manifest.WorkspaceManifestFile(), _services.Access, NullLogger<CsProjFileService>.Instance),
+            NullLogger<SyncRepositoryDependenciesCommand>.Instance);
+
+        var error = await Record.ExceptionAsync(() => command.ExecuteAsync(new SyncRepositoryDependenciesRequest
+        {
+            WorkspaceRoot = _root, WorkspaceName = "ws", RepositoryName = "repo",
+            ProjectUpdates = [new SyncRepositoryDependenciesProjectUpdate { ProjectPath = "src/P.csproj", PackageUpdates = [new PackageVersionUpdate { PackageId = "Some.Package", NewVersion = "9.9.9" }] }],
+        }));
+
+        Assert.Equal(props, File.ReadAllText(shared));
+        Assert.Equal(project, _repo.ReadFile("src/P.csproj"));
+        Assert.Contains(Refusal, error?.Message);
+        Assert.Contains("Directory.Packages.props", error?.Message);
     }
 
     private async Task<InspectWorkspaceFolderResponse> InspectAsync() =>

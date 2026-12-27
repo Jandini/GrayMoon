@@ -152,6 +152,32 @@ public sealed class WorkspaceManifestLocalSettingsTests
         Assert.False(await StoredMcpAsync(s));
     }
 
+    /// <summary>The team may have turned CodeGraph off in the file that nobody could read.</summary>
+    [Theory]
+    [InlineData(null, "{ \"version\": 2, \"codegraph\": fal")]
+    [InlineData("The path leaves the repository through a link.", null)]
+    public async Task A_definition_that_cannot_be_read_is_not_one_without_a_CodeGraph_switch(string? errorMessage, string? content)
+    {
+        await using var s = await CreateAsync();
+        s.Fixture.Bridge.Handler = s.Disk.Wrap((command, _) => command switch
+        {
+            "GetFileContents" => new WorkerCommandResponse(true, new { content, errorMessage }, null),
+            WorkerHubMethods.GetHostInfo => new WorkerCommandResponse(true, new { codeGraphVersion = "0.9.1" }, null),
+            _ => new WorkerCommandResponse(true, new { success = true, written = true }, null),
+        });
+        var codeGraph = new GrayMoon.App.Services.Features.FeatureCodeGraphService(
+            s.Service, s.Fixture.Bridge, null!, null!,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Features.FeatureCodeGraphService>.Instance,
+            new GrayMoon.App.Services.Worker.HostInfoCache(Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Worker.HostInfoCache>.Instance));
+
+        Assert.False(await codeGraph.ShouldIndexByDefaultAsync(s.WorkspaceId));
+        Assert.Contains("graymoon.json could not be read", (await s.Service.GetCodeGraphSettingAsync(s.WorkspaceId)).SharedProblem);
+
+        // This computer's own choice needs no shared one.
+        Assert.True((await s.Service.SetCodeGraphLocalAsync(s.WorkspaceId, true)).Success);
+        Assert.True(await codeGraph.ShouldIndexByDefaultAsync(s.WorkspaceId));
+    }
+
     [Fact]
     public async Task CodeGraph_turned_on_here_does_not_change_the_teams_switch()
     {

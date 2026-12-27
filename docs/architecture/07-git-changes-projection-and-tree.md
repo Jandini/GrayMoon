@@ -67,11 +67,11 @@ git --no-optional-locks status --porcelain=v2 -z --branch --untracked-files=all
 Optional (user-visible scans with `includeLineStats: true` only):
 
 ```text
-git --no-optional-locks diff --numstat
+git --no-optional-locks diff --numstat -z
 git --no-optional-locks diff --cached --numstat
 ```
 
-plus line counts for untracked text files under a soft 5 MiB per-file cap (`SoftSizeLimitBytes`). Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
+plus line counts for untracked text files under a soft 5 MiB per-file cap (`SoftSizeLimitBytes`). Files that a link leads to outside of the repository are not counted; `-z` gives their paths unquoted. Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
 
 `GitPorcelainV2Parser.Parse` turns the porcelain output into `IReadOnlyList<GitChangeEntry>`. There is **no path pagination** and **no path truncation** on the Worker; the only cap is `GitChangesOptions.MaxChangesPerSnapshot` (default 15,000), above which the scan fails with `TooManyChanges` instead of producing a snapshot. Nested ignored directories are not listed as individual files; an untracked nested git repository appears as one directory entry ending in `/` (`--untracked-files=all`).
 

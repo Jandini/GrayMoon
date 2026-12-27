@@ -12,6 +12,8 @@ namespace GrayMoon.Worker.Services;
 /// </summary>
 public sealed class RepositoryPathContainment(string repositoryRoot)
 {
+    public const string LeavesThroughLink = "The path leaves the repository through a link.";
+
     private const int MaxLinkHops = 40;
 
     /// <summary>On Linux two folders can have names that differ in case only, and a link from one to the other leaves it.</summary>
@@ -49,9 +51,10 @@ public sealed class RepositoryPathContainment(string repositoryRoot)
             if (realRoot == null || realPath == null)
                 return "The path passes through too many links.";
 
-            var inside = string.Equals(realPath, realRoot, PathComparison)
-                || realPath.StartsWith(Path.TrimEndingDirectorySeparator(realRoot) + Path.DirectorySeparatorChar, PathComparison);
-            return inside ? null : "The path leaves the repository through a link.";
+            // The root of a drive already ends with the separator.
+            var rootPrefix = Path.EndsInDirectorySeparator(realRoot) ? realRoot : realRoot + Path.DirectorySeparatorChar;
+            var inside = string.Equals(realPath, realRoot, PathComparison) || realPath.StartsWith(rootPrefix, PathComparison);
+            return inside ? null : LeavesThroughLink;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
