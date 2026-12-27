@@ -1519,30 +1519,63 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         }
     }
 
-    public async Task<(bool Success, string? Error)> CheckoutTrackingAsync(string repoPath, string branch, CancellationToken ct)
+    public async Task<(bool Success, bool RefusedByGit, string? Error)> CheckoutTrackingAsync(string repoPath, string branch, CancellationToken ct)
     {
         if (!GitRefArgument.IsSafe(branch))
-            return (false, GitRefArgument.NotValidMessage(branch));
+            return (false, false, GitRefArgument.NotValidMessage(branch));
 
-        var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"checkout -b \"{branch}\" --track \"origin/{branch}\"", repoPath, ct);
+        // By default git replaces a file that is ignored without a word; an ignored file is still a file of the person.
+        var (exitCode, stdout, stderr) = await runner.RunAsync("git", $"checkout --no-overwrite-ignore -b \"{branch}\" --track \"origin/{branch}\"", repoPath, ct);
         if (exitCode != 0)
         {
             logger.LogError("Git checkout --track failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);
-            return (false, BuildProcessError(stderr, stdout, $"Git checkout failed (exit code {exitCode})"));
+            return (false, exitCode == 1, BuildProcessError(stderr, stdout, $"Git checkout failed (exit code {exitCode})"));
         }
-        return (true, null);
+
+        return (true, false, null);
     }
 
-    public async Task<(bool Success, string? Error, IReadOnlyList<string> KeptFiles)> CheckoutTrackingKeepingFilesAsync(string repoPath, string branch, CancellationToken ct)
+    public async Task<KeepFilesCheckoutResult> CheckoutTrackingKeepingFilesAsync(string repoPath, string branch, CancellationToken ct)
     {
         if (!OriginDefaultRef.IsPlainRefName(branch))
-            return (false, $"'{branch}' is not a valid branch name.", []);
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.InvalidBranchName);
+
+        // The steps below set the branch and empty the index, so there must be nothing in either that could be lost.
+        // This is checked here and not only by the caller: it is the one place that moves a branch without a checkout.
+        var head = await reader.ReadHeadCommitAsync(repoPath, ct);
+        if (head.Kind != CommitReadKind.None)
+            return KeepFilesCheckoutResult.Failed(head.Kind == CommitReadKind.Commit ? KeepFilesCheckoutFailure.HasCommits : KeepFilesCheckoutFailure.HeadNotReadable);
+        var staged = await reader.GetIndexedFilesAsync(repoPath, ct);
+        if (staged is null)
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.StagedFilesNotReadable);
+        if (staged.Count > 0)
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.HasStagedFiles, staged);
+
+        var origin = await reader.RevParseAsync(repoPath, $"refs/remotes/origin/{branch}", ct);
+        if (!GitRefArgument.IsFullCommitId(origin))
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.OriginBranchNotReadable);
+        var existing = await reader.ReadLocalBranchCommitAsync(repoPath, branch, ct);
+        if (existing.Kind == CommitReadKind.NotReadable)
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.BranchNotReadable);
+        if (existing.Kind == CommitReadKind.Commit && !string.Equals(existing.Sha, origin, StringComparison.Ordinal))
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.BranchAtAnotherCommit);
+
+        // Git compares the old value in the same step as it writes. Empty means "must not exist"; a branch that is already
+        // at the commit of origin (an attach that stopped halfway) is written with the value it has.
+        var expected = existing.Kind == CommitReadKind.Commit ? origin! : "";
+
+        // From here a cancel would leave the repository half checked out, so the steps run to their end. Each one keeps
+        // the time limit of the runner.
+        ct = CancellationToken.None;
 
         // The branch and the index are set without touching the working tree, so a file that is already there
         // is never overwritten. Each step is plumbing with its own argument list.
+        // The first step writes the empty index as it is: it fails on an index.lock that a stopped git left behind. Found
+        // only at the reset, the branch would be set already and every file would show as deleted.
         string[][] steps =
         [
-            ["update-ref", $"refs/heads/{branch}", $"refs/remotes/origin/{branch}"],
+            ["read-tree", "--empty"],
+            ["update-ref", $"refs/heads/{branch}", origin!, expected],
             ["symbolic-ref", "HEAD", $"refs/heads/{branch}"],
             ["branch", $"--set-upstream-to=origin/{branch}", branch],
             ["reset", "-q"],
@@ -1553,7 +1586,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             if (exitCode != 0)
             {
                 logger.LogError("Git {Step} failed while keeping existing files for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", step[0], repoPath, exitCode, stdout, stderr);
-                return (false, BuildProcessError(stderr, stdout, $"Git {step[0]} failed (exit code {exitCode})"), []);
+                return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.GitFailed, gitMessage: BuildProcessError(stderr, stdout, $"Git {step[0]} failed (exit code {exitCode})"));
             }
         }
 
@@ -1565,7 +1598,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         if (missing.ExitCode != 0 || !string.IsNullOrWhiteSpace(missing.Stdout))
         {
             logger.LogError("Git checkout-index left files missing for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, missing.ExitCode, missing.Stdout, missing.Stderr);
-            return (false, BuildProcessError(missing.Stderr, null, "Some files of the repository could not be written to the folder."), []);
+            return KeepFilesCheckoutResult.Failed(KeepFilesCheckoutFailure.GitFailed, gitMessage: BuildProcessError(missing.Stderr, null, "Some files of the repository could not be written to the folder."));
         }
 
         var modified = await runner.RunAsync("git", ["-c", "core.quotepath=false", "ls-files", "--modified"], repoPath, null, ct);
@@ -1573,7 +1606,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             ? (modified.Stdout ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             : [];
         logger.LogInformation("Checked out {Branch} in {RepoPath} keeping {KeptCount} existing file(s) that differ from the repository", branch, repoPath, kept.Length);
-        return (true, null, kept);
+        return KeepFilesCheckoutResult.Done(kept);
     }
 
     public async Task<(bool Success, string? Error)> SetUnbornHeadAsync(string repoPath, string branch, CancellationToken ct)

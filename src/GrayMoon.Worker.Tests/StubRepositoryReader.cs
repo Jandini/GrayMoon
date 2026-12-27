@@ -11,6 +11,9 @@ internal sealed class StubRepositoryReader : IGitRepositoryReader
 
     public Task<string?> GetCurrentBranchNameAsync(string repoPath, CancellationToken ct) => throw new NotImplementedException();
     public Task<string?> GetHeadCommitAsync(string repoPath, CancellationToken ct) => throw new NotImplementedException();
+    public Task<CommitRead> ReadHeadCommitAsync(string repoPath, CancellationToken ct) => throw new NotImplementedException();
+    public Task<CommitRead> ReadLocalBranchCommitAsync(string repoPath, string branch, CancellationToken ct) => throw new NotImplementedException();
+    public Task<IReadOnlyList<string>?> GetIndexedFilesAsync(string repoPath, CancellationToken ct) => throw new NotImplementedException();
     public Task<HeadState> GetHeadStateAsync(string repoPath, CancellationToken ct) => throw new NotImplementedException();
     public Task<IReadOnlyList<string>> FindBranchCollisionsAsync(string repoPath, string branchName, CancellationToken ct) => throw new NotImplementedException();
     public Task<FeatureStartRefs> ReadFeatureStartRefsAsync(string repoPath, string newBranch, string? currentBranch, CancellationToken ct) => throw new NotImplementedException();

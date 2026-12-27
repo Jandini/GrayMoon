@@ -87,6 +87,68 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         return string.IsNullOrWhiteSpace(sha) ? null : sha;
     }
 
+    public async Task<CommitRead> ReadHeadCommitAsync(string repoPath, CancellationToken ct)
+    {
+        var read = await ReadCommitAsync(repoPath, "HEAD", ct);
+        if (read.Kind != CommitReadKind.None)
+            return read;
+
+        // A damaged ref file also answers "there is nothing" above, but then git cannot say which branch HEAD is on.
+        var (exitCode, stdout, _) = await RunGitReadAsync(["symbolic-ref", "-q", "HEAD"], repoPath, ct);
+        var branchRef = (stdout ?? "").Trim();
+        return exitCode == 0 && branchRef.StartsWith("refs/heads/", StringComparison.Ordinal)
+            ? await NoneUnlessItHadCommitsAsync(repoPath, branchRef, ct)
+            : new CommitRead(CommitReadKind.NotReadable);
+    }
+
+    public async Task<CommitRead> ReadLocalBranchCommitAsync(string repoPath, string branch, CancellationToken ct)
+    {
+        if (!GitRefArgument.IsSafe(branch))
+            return new CommitRead(CommitReadKind.NotReadable);
+
+        var branchRef = $"refs/heads/{branch}";
+        var read = await ReadCommitAsync(repoPath, branchRef, ct);
+        return read.Kind == CommitReadKind.None ? await NoneUnlessItHadCommitsAsync(repoPath, branchRef, ct) : read;
+    }
+
+    private async Task<CommitRead> ReadCommitAsync(string repoPath, string revision, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return new CommitRead(CommitReadKind.NotReadable);
+
+        // ^{commit} makes git open the commit: without it git prints the id of a commit that is missing.
+        var (exitCode, stdout, _) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", $"{revision}^{{commit}}"], repoPath, ct);
+        var sha = (stdout ?? "").Trim();
+        if (exitCode == 0 && GitRefArgument.IsFullCommitId(sha))
+            return new CommitRead(CommitReadKind.Commit, sha);
+
+        // Exactly 1 is git's "not there"; a timeout is -1 and an unusable repository 128. The second read tells a ref
+        // that is not there from a ref whose commit is missing.
+        if (exitCode != 1)
+            return new CommitRead(CommitReadKind.NotReadable);
+        var (refExit, _, _) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", revision], repoPath, ct);
+        return new CommitRead(refExit == 1 ? CommitReadKind.None : CommitReadKind.NotReadable);
+    }
+
+    /// <summary>
+    /// A branch whose ref file is gone answers like one that never had a commit. Its reflog is what is left of it, so
+    /// only git's plain "there is no reflog" (exit 1) proves that nothing was lost.
+    /// </summary>
+    private async Task<CommitRead> NoneUnlessItHadCommitsAsync(string repoPath, string branchRef, CancellationToken ct)
+    {
+        var (exitCode, _, _) = await RunGitReadAsync(["reflog", "exists", branchRef], repoPath, ct);
+        return new CommitRead(exitCode == 1 ? CommitReadKind.None : CommitReadKind.NotReadable);
+    }
+
+    public async Task<IReadOnlyList<string>?> GetIndexedFilesAsync(string repoPath, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return null;
+
+        var (exitCode, stdout, _) = await RunGitReadAsync(["ls-files", "--cached", "-z"], repoPath, ct);
+        return exitCode == 0 ? (stdout ?? "").Split('\0', StringSplitOptions.RemoveEmptyEntries) : null;
+    }
+
     public async Task<HeadState> GetHeadStateAsync(string repoPath, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))

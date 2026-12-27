@@ -49,7 +49,12 @@ public sealed class AttachWorkspaceRepositoryCommand(
 
             // A first run that hit a checkout collision leaves .git with a matching origin and an unborn HEAD.
             // Finish the default-branch checkout now so a retry does not report success on an unborn HEAD.
-            if (string.IsNullOrWhiteSpace(await reader.GetHeadCommitAsync(path, cancellationToken)))
+            // Only when git says that there are no commits: a HEAD that could not be read may have work behind it.
+            var existingHead = await reader.ReadHeadCommitAsync(path, cancellationToken);
+            if (existingHead.Kind == CommitReadKind.NotReadable)
+                return Fail(HeadNotReadableMessage);
+
+            if (existingHead.Kind == CommitReadKind.None)
             {
                 var (refetchOk, refetchError) = await git.FetchAsync(path, includeTags: true, bearerToken, cancellationToken);
                 if (!refetchOk)
@@ -149,16 +154,85 @@ public sealed class AttachWorkspaceRepositoryCommand(
     /// Checks out <paramref name="branch"/> in a folder that may already hold files. Git refuses a normal checkout
     /// when a file of the repository is already there untracked; the folder's files are then kept and the
     /// repository is checked out around them, so they show as modified instead of stopping the attach.
+    /// A branch that is already there, or was, is never replaced, and staged files are never dropped. A checkout that was
+    /// stopped or failed in another way ends the attach: what it left behind is not known.
     /// </summary>
     private async Task<(string? Error, IReadOnlyList<string> KeptFiles)> CheckoutKeepingFilesAsync(string path, string branch, CancellationToken cancellationToken)
     {
-        var (checkoutOk, checkoutError) = await git.CheckoutTrackingAsync(path, branch, cancellationToken);
-        if (checkoutOk)
-            return (null, []);
+        if (!GitRefArgument.IsSafe(branch))
+            return (InvalidBranchNameMessage(branch), []);
 
-        var (keptOk, _, kept) = await git.CheckoutTrackingKeepingFilesAsync(path, branch, cancellationToken);
-        // When that fails too, the first message is the one that says what is wrong.
-        return keptOk ? (null, kept) : (CheckoutFailedPrefix + (checkoutError ?? "Git checkout failed."), []);
+        // HEAD can be on another branch than the one checked out here, so this branch is looked at for itself.
+        var existing = await reader.ReadLocalBranchCommitAsync(path, branch, cancellationToken);
+        if (existing.Kind == CommitReadKind.NotReadable)
+            return (BranchNotReadableMessage(branch), []);
+
+        if (existing.Kind == CommitReadKind.Commit)
+        {
+            // Only an attach that stopped halfway leaves the branch exactly where origin has it; that one is finished below.
+            var origin = await reader.RevParseAsync(path, $"refs/remotes/origin/{branch}", cancellationToken);
+            if (origin is null)
+                return (OriginBranchNotReadableMessage(branch), []);
+            if (!string.Equals(existing.Sha, origin, StringComparison.Ordinal))
+                return (BranchExistsMessage(branch), []);
+        }
+        else
+        {
+            var (checkoutOk, refusedByGit, checkoutError) = await git.CheckoutTrackingAsync(path, branch, cancellationToken);
+            if (checkoutOk)
+                return (null, []);
+            if (!refusedByGit)
+                return (CheckoutFailedPrefix + (checkoutError ?? "Git checkout failed."), []);
+        }
+
+        var result = await git.CheckoutTrackingKeepingFilesAsync(path, branch, cancellationToken);
+        return result.Success ? (null, result.KeptFiles) : (KeepFilesFailureMessage(result, branch), []);
+    }
+
+    private static string KeepFilesFailureMessage(KeepFilesCheckoutResult result, string branch) => result.Failure switch
+    {
+        KeepFilesCheckoutFailure.InvalidBranchName => InvalidBranchNameMessage(branch),
+        KeepFilesCheckoutFailure.HeadNotReadable => HeadNotReadableMessage,
+        KeepFilesCheckoutFailure.HasCommits => HasCommitsMessage,
+        KeepFilesCheckoutFailure.StagedFilesNotReadable => StagedFilesNotReadableMessage,
+        KeepFilesCheckoutFailure.HasStagedFiles => StagedFilesMessage(result.StagedFiles),
+        KeepFilesCheckoutFailure.OriginBranchNotReadable => OriginBranchNotReadableMessage(branch),
+        KeepFilesCheckoutFailure.BranchNotReadable => BranchNotReadableMessage(branch),
+        KeepFilesCheckoutFailure.BranchAtAnotherCommit => BranchExistsMessage(branch),
+        _ => CheckoutFailedPrefix + (result.GitMessage ?? "Git checkout failed."),
+    };
+
+    private static string InvalidBranchNameMessage(string branch) => CheckoutFailedPrefix + GitRefArgument.NotValidMessage(branch);
+
+    internal const string HeadNotReadableMessage =
+        "The latest commit in this folder could not be read, so GrayMoon stopped. Your files and branches were not changed. "
+        + "Try again. If it happens again, the repository in this folder is damaged and has to be repaired first.";
+
+    /// <summary>Git refused the checkout and there is a commit now: it stopped after the files were written.</summary>
+    internal const string HasCommitsMessage =
+        "Git did not finish the checkout, but this folder has commits now, so GrayMoon stopped. Your files were not changed. Try again.";
+
+    internal static string OriginBranchNotReadableMessage(string branch) =>
+        $"The latest commit of the branch '{branch}' on the remote could not be read in this folder, so GrayMoon stopped. "
+        + "Your files and branches were not changed. Try again.";
+
+    internal static string BranchNotReadableMessage(string branch) =>
+        $"The branch '{branch}' in this folder could not be read, or it had commits that Git no longer finds, so GrayMoon stopped. "
+        + "Your files and branches were not changed. If it happens again, the repository in this folder has to be repaired first.";
+
+    internal static string BranchExistsMessage(string branch) =>
+        $"This folder already has a branch '{branch}', and it is not at the same commit as on the remote. GrayMoon does not replace it. "
+        + $"Your files and branches were not changed. Switch to '{branch}' in this folder, then try again.";
+
+    internal const string StagedFilesNotReadableMessage =
+        "The staged files in this folder could not be read, so GrayMoon stopped. Your files and branches were not changed. Try again.";
+
+    internal static string StagedFilesMessage(IReadOnlyList<string> staged)
+    {
+        const int shown = 3;
+        var names = string.Join(", ", staged.Take(shown)) + (staged.Count > shown ? $" and {staged.Count - shown} more" : "");
+        return $"This folder has staged files that are not committed yet: {names}. GrayMoon would lose what you staged, so it stopped. "
+            + "Your files and branches were not changed. Commit these files or unstage them, then try again.";
     }
 
     /// <summary>Says why git ran a checkout at all, in front of git's own message.</summary>
@@ -195,7 +269,7 @@ public sealed class AttachWorkspaceRepositoryCommand(
             if (await reader.RevParseAsync(path, $"refs/remotes/origin/{branch}", cancellationToken) is null)
                 return BranchMissingMessage(branch);
 
-            var (ok, error) = await git.CheckoutTrackingAsync(path, branch, cancellationToken);
+            var (ok, _, error) = await git.CheckoutTrackingAsync(path, branch, cancellationToken);
             if (!ok)
                 return error ?? "Git checkout failed.";
         }
@@ -229,12 +303,12 @@ public sealed class AttachWorkspaceRepositoryCommand(
     private async Task<AttachWorkspaceRepositoryResponse> SuccessAsync(string path, CancellationToken cancellationToken, IReadOnlyList<string>? keptFiles = null)
     {
         var branch = await reader.GetCurrentBranchNameAsync(path, cancellationToken);
-        var head = await reader.GetHeadCommitAsync(path, cancellationToken);
+        var head = await reader.ReadHeadCommitAsync(path, cancellationToken);
         return new AttachWorkspaceRepositoryResponse
         {
             Success = true,
             Branch = string.IsNullOrWhiteSpace(branch) ? null : branch,
-            IsUnborn = string.IsNullOrWhiteSpace(head),
+            IsUnborn = head.Kind == CommitReadKind.None,
             KeptFiles = keptFiles is { Count: > 0 } ? keptFiles.Take(AttachWorkspaceRepositoryResponse.MaxKeptFiles).ToList() : null,
             KeptFileCount = keptFiles?.Count ?? 0,
         };

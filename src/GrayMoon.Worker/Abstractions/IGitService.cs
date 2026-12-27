@@ -123,14 +123,19 @@ public interface IGitService
     /// Points <c>refs/remotes/origin/HEAD</c> at the remote's current default branch (asked with <c>ls-remote --symref</c>, set with <c>git remote set-head origin &lt;branch&gt;</c>). Meant for when it is missing or dangling, which a fetch never repairs. Returns true only when it was repointed. Never throws for a failed lookup or a refused <c>set-head</c>; after an attempt that did not repair it, the same repository is not asked again for a while, so a remote that cannot answer does not cost a round trip on every sync.
     /// </summary>
     Task<bool> RepairOriginHeadAsync(string repoPath, string? bearerToken, CancellationToken ct);
-    /// <summary>Runs <c>git checkout -b &lt;branch&gt; --track origin/&lt;branch&gt;</c>; the error is git's own message verbatim.</summary>
-    Task<(bool Success, string? Error)> CheckoutTrackingAsync(string repoPath, string branch, CancellationToken ct);
     /// <summary>
-    /// Checks out <paramref name="branch"/> tracking <c>origin/&lt;branch&gt;</c> in a repository with no commit checked out,
-    /// without overwriting any file already in the folder: the branch and the index are set, then only missing files
-    /// are written. <c>KeptFiles</c> are the existing files that differ from the repository (they show as modified).
+    /// Runs <c>git checkout --no-overwrite-ignore -b &lt;branch&gt; --track origin/&lt;branch&gt;</c>; the error is git's own
+    /// message verbatim. <c>RefusedByGit</c> is true only when git itself said no (exit code 1, which it gives when a file
+    /// is in the way). It is false when git was stopped or could not work, because the checkout may then be half done.
     /// </summary>
-    Task<(bool Success, string? Error, IReadOnlyList<string> KeptFiles)> CheckoutTrackingKeepingFilesAsync(string repoPath, string branch, CancellationToken ct);
+    Task<(bool Success, bool RefusedByGit, string? Error)> CheckoutTrackingAsync(string repoPath, string branch, CancellationToken ct);
+    /// <summary>
+    /// Checks out <paramref name="branch"/> tracking <c>origin/&lt;branch&gt;</c> in a repository with no commits and no staged
+    /// files, without overwriting any file already in the folder: the branch and the index are set, then only missing
+    /// files are written. Changes nothing and says why when one of the two is not so or cannot be read, or when the branch
+    /// is there at another commit than origin's.
+    /// </summary>
+    Task<KeepFilesCheckoutResult> CheckoutTrackingKeepingFilesAsync(string repoPath, string branch, CancellationToken ct);
     /// <summary>Points HEAD at an unborn branch with <c>git symbolic-ref HEAD refs/heads/&lt;branch&gt;</c>.</summary>
     Task<(bool Success, string? Error)> SetUnbornHeadAsync(string repoPath, string branch, CancellationToken ct);
     /// <summary>
@@ -157,4 +162,36 @@ public interface IGitService
 
 
 
+}
+
+/// <summary>Why <see cref="IGitService.CheckoutTrackingKeepingFilesAsync"/> did not check out the branch.</summary>
+public enum KeepFilesCheckoutFailure
+{
+    InvalidBranchName,
+    HeadNotReadable,
+    HasCommits,
+    StagedFilesNotReadable,
+    HasStagedFiles,
+    OriginBranchNotReadable,
+    BranchNotReadable,
+    BranchAtAnotherCommit,
+    GitFailed,
+}
+
+/// <param name="Failure">Null when the branch is checked out.</param>
+/// <param name="KeptFiles">The files that were in the folder and differ from the repository; they show as modified.</param>
+/// <param name="StagedFiles">The files that stopped the checkout with <see cref="KeepFilesCheckoutFailure.HasStagedFiles"/>.</param>
+/// <param name="GitMessage">What git said, with <see cref="KeepFilesCheckoutFailure.GitFailed"/>.</param>
+public sealed record KeepFilesCheckoutResult(
+    KeepFilesCheckoutFailure? Failure,
+    IReadOnlyList<string> KeptFiles,
+    IReadOnlyList<string> StagedFiles,
+    string? GitMessage)
+{
+    public bool Success => Failure is null;
+
+    public static KeepFilesCheckoutResult Done(IReadOnlyList<string> keptFiles) => new(null, keptFiles, [], null);
+
+    public static KeepFilesCheckoutResult Failed(KeepFilesCheckoutFailure failure, IReadOnlyList<string>? stagedFiles = null, string? gitMessage = null) =>
+        new(failure, [], stagedFiles ?? [], gitMessage);
 }

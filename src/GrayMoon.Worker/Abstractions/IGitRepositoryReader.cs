@@ -19,6 +19,21 @@ public interface IGitRepositoryReader
     Task<string?> GetHeadCommitAsync(string repoPath, CancellationToken ct);
 
     /// <summary>
+    /// The commit of HEAD with "there are no commits" kept apart from "it could not be read". For callers that may only
+    /// go on when there is nothing to lose. A branch that had commits and lost its ref counts as not readable.
+    /// </summary>
+    Task<CommitRead> ReadHeadCommitAsync(string repoPath, CancellationToken ct);
+
+    /// <summary>
+    /// The commit of the local branch <paramref name="branch"/>, with the same three answers as
+    /// <see cref="ReadHeadCommitAsync"/>. "None" is a branch that does not exist and never had a commit here.
+    /// </summary>
+    Task<CommitRead> ReadLocalBranchCommitAsync(string repoPath, string branch, CancellationToken ct);
+
+    /// <summary>The paths in the index; empty when nothing is staged or tracked, null when they could not be read.</summary>
+    Task<IReadOnlyList<string>?> GetIndexedFilesAsync(string repoPath, CancellationToken ct);
+
+    /// <summary>
     /// Commit, branch and checked-out tag of HEAD from one git process (a second one only when detached), with the
     /// same answers as <see cref="GetHeadCommitAsync"/>, <see cref="GetCurrentBranchNameAsync"/> and
     /// <see cref="GetCheckedOutTagAsync"/>. For callers that read many repositories: a git process costs over a
@@ -108,3 +123,19 @@ public interface IGitRepositoryReader
     /// <summary>Reads the worktree-local divergence base branch name (Feature PR parent), or null when unset (hooks then use default).</summary>
     Task<string?> GetDivergenceBaseBranchAsync(string repoPath, CancellationToken ct);
 }
+
+/// <summary>What a read of a commit found out. The default is <see cref="NotReadable"/>, so a forgotten case is never "no commits".</summary>
+public enum CommitReadKind
+{
+    /// <summary>A timeout, a damaged ref or object, or no usable repository.</summary>
+    NotReadable,
+
+    /// <summary>There is a commit and git can read it.</summary>
+    Commit,
+
+    /// <summary>Git answered that there is no commit.</summary>
+    None,
+}
+
+/// <summary>One answer of <see cref="IGitRepositoryReader.ReadHeadCommitAsync"/>; <paramref name="Sha"/> is set only for a commit.</summary>
+public readonly record struct CommitRead(CommitReadKind Kind, string? Sha = null);
