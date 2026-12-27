@@ -15,6 +15,7 @@ using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
@@ -488,6 +489,59 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
     }
 
     [Fact]
+    public async Task The_stop_is_not_over_while_a_removal_that_waited_is_still_being_dropped()
+    {
+        // Not started: the test takes the last step of the stop itself, so it needs no time to see whether that step waits.
+        var log = new HeldLog("dropped at shutdown");
+        await using var s = await Scenario.CreateAsync(log: log, start: false);
+        var work = s.Start(Commit, OperationScope.Context(s.WorkspaceId, s.Feature));
+        await s.ConfirmRemovalAsync();
+
+        var stopApplication = Task.Run(s.Host.StopApplication);
+        await log.Entered.Task.WaitAsync(Patience);
+        // It waits no more and is not released yet.
+        Assert.Empty(s.Queue.ListWaiting());
+        Assert.True(s.Queue.IsPending(s.Feature));
+        var drop = s.Queue.DropNotStartedAsync();
+        var isOverTooEarly = drop.IsCompleted;
+        log.Release.SetResult();
+        await drop.WaitAsync(Patience);
+        await stopApplication.WaitAsync(Patience);
+
+        Assert.False(isOverTooEarly);
+        Assert.False(s.Queue.IsPending(s.Feature));
+        work.Release.SetResult();
+        await s.SettledAsync(work.Id);
+        Assert.True(s.TryStart(Commit, OperationScope.Context(s.WorkspaceId, s.Feature)).Admitted);
+        Assert.False(s.Refresh.RunStarted.Task.IsCompleted);
+        Assert.Empty(s.Ctx.WorkerBridge.Calls);
+        await s.AssertFeatureUnchangedAsync();
+    }
+
+    [Fact]
+    public async Task An_App_shutdown_while_the_queue_still_starts_drops_the_removals_in_line_and_those_that_wait()
+    {
+        var recovery = new HeldScopes();
+        await using var s = await Scenario.CreateAsync(scopes: recovery);
+        await recovery.Entered.Task.WaitAsync(Patience);
+        await s.ConfirmRemovalAsync();
+        var other = await s.AddFeatureAsync("feat-other");
+        s.Start(Commit, OperationScope.Context(s.WorkspaceId, other));
+        Assert.True(await s.Queue.TryEnqueueAsync(other, new RemoveFeatureOptions()));
+
+        var stop = s.Queue.StopAsync(CancellationToken.None);
+        recovery.Release.SetResult();
+        await stop.WaitAsync(Patience);
+
+        Assert.False(s.Queue.IsPending(s.Feature));
+        Assert.False(s.Queue.IsPending(other));
+        Assert.True(s.TryStart(Commit, OperationScope.Context(s.WorkspaceId, s.Feature)).Admitted);
+        Assert.False(s.Refresh.RunStarted.Task.IsCompleted);
+        Assert.Empty(s.Ctx.WorkerBridge.Calls);
+        await s.AssertFeatureUnchangedAsync();
+    }
+
+    [Fact]
     public async Task Work_that_ends_because_the_App_stops_does_not_start_the_removal_that_waited_for_it()
     {
         // The host tells everyone it is stopping before it stops the queue; an operation that ends then must not let a
@@ -783,7 +837,8 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
         public int WorkspaceId => Ctx.WorkspaceId;
         public OperationCoordinator Coordinator => Ctx.Resolve<OperationCoordinator>();
 
-        public static async Task<Scenario> CreateAsync(bool failRemoval = false)
+        public static async Task<Scenario> CreateAsync(
+            bool failRemoval = false, ILogger<FeatureRemovalQueue>? log = null, HeldScopes? scopes = null, bool start = true)
         {
             var clock = new ManualClock();
             var worker = new GatedWorkerClient();
@@ -802,7 +857,11 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
             ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
 
             var refresh = new RecordingRefresh();
-            var queue = ActivatorUtilities.CreateInstance<FeatureRemovalQueue>(ctx.Resolve<IServiceProvider>(), new NoFolderCleanup(), refresh);
+            var scopeFactory = ctx.Resolve<IServiceScopeFactory>();
+            if (scopes is not null)
+                (scopes.Inner, scopeFactory) = (scopeFactory, scopes);
+            var queue = ActivatorUtilities.CreateInstance<FeatureRemovalQueue>(
+                ctx.Resolve<IServiceProvider>(), new NoFolderCleanup(), refresh, log ?? ctx.Resolve<ILogger<FeatureRemovalQueue>>(), scopeFactory);
             var scenario = new Scenario
             {
                 Ctx = ctx,
@@ -818,7 +877,8 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
             refresh.Running = () => scenario.Coordinator.ListActive(scenario.WorkspaceId).Select(o => o.Id);
             queue.Completed += c => scenario._completed.TrySetResult(c);
             queue.Waiting += () => scenario._waiting.TrySetResult();
-            await queue.StartAsync(CancellationToken.None);
+            if (start)
+                await queue.StartAsync(CancellationToken.None);
             return scenario;
         }
 
@@ -1012,6 +1072,38 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
             db.WorkspaceRepositories.Add(new WorkspaceRepositoryLink { WorkspaceId = ctx.WorkspaceId, RepositoryId = repository.RepositoryId });
             await db.SaveChangesAsync();
             return repository.RepositoryId;
+        }
+    }
+
+    /// <summary>Holds the thread that logs the first line with <paramref name="text"/> until it is released.</summary>
+    private sealed class HeldLog(string text) : ILogger<FeatureRemovalQueue>
+    {
+        public TaskCompletionSource Entered { get; } = Latch();
+        public TaskCompletionSource Release { get; } = Latch();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains(text) && Entered.TrySetResult())
+                Release.Task.Wait(Patience);
+        }
+    }
+
+    /// <summary>Holds the first scope, which is the one of the recovery at the start, until it is released.</summary>
+    private sealed class HeldScopes : IServiceScopeFactory
+    {
+        public IServiceScopeFactory? Inner { get; set; }
+        public TaskCompletionSource Entered { get; } = Latch();
+        public TaskCompletionSource Release { get; } = Latch();
+
+        public IServiceScope CreateScope()
+        {
+            if (Entered.TrySetResult())
+                Release.Task.Wait(Patience);
+            return Inner!.CreateScope();
         }
     }
 

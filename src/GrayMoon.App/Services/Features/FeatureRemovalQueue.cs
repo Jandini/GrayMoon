@@ -39,7 +39,9 @@ public sealed class FeatureRemovalQueue(
     // Feature context id -> its Workspace id, for every removal that is queued or running.
     private readonly ConcurrentDictionary<int, int> _pending = new();
     // Feature context id -> its wait, for every removal that waits for work in its Feature.
-    private readonly ConcurrentDictionary<int, (QueuedRemoval Removal, DateTimeOffset Since, Task Wait)> _waiting = new();
+    private readonly ConcurrentDictionary<int, (QueuedRemoval Removal, DateTimeOffset Since)> _waiting = new();
+    // The waits themselves. One stays here after it left the list, until its removal is in the queue or released.
+    private readonly ConcurrentDictionary<QueuedRemoval, Task> _waits = new(ReferenceEqualityComparer.Instance);
     private readonly CancellationTokenSource _stopping = lifetime is null
         ? new CancellationTokenSource()
         : CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
@@ -117,7 +119,8 @@ public sealed class FeatureRemovalQueue(
 
         // The entry is there before the wait can end and take it out.
         var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _waiting[removal.FeatureContextId.Value] = (removal, (timeProvider ?? TimeProvider.System).GetUtcNow(), WaitThenQueueAsync(removal, begin.Task));
+        _waiting[removal.FeatureContextId.Value] = (removal, (timeProvider ?? TimeProvider.System).GetUtcNow());
+        _waits[removal] = WaitThenQueueAsync(removal, begin.Task);
         removal.Closing.WaitsForChanged += RaiseWaiting;
         RaiseWaiting();
         begin.SetResult();
@@ -146,6 +149,7 @@ public sealed class FeatureRemovalQueue(
         }
 
         RaiseWaiting();
+        _waits.TryRemove(removal, out _);
     }
 
     private bool IsStopping => _stopping.IsCancellationRequested || lifetime?.ApplicationStopping.IsCancellationRequested == true;
@@ -168,15 +172,30 @@ public sealed class FeatureRemovalQueue(
         // The queue lives in memory, so nothing can be mid-removal when the App starts: a Feature still marked
         // Removing was cut short by the previous shutdown or a crash. Release it now instead of waiting for the
         // next Worker connect to run the reconciler.
-        await RecoverInterruptedRemovalsAsync(stoppingToken);
+        try
+        {
+            await RecoverInterruptedRemovalsAsync(stoppingToken);
 
-        var workers = Enumerable.Range(0, IFeatureRemovalQueue.MaxConcurrentRemovals)
-            .Select(_ => Task.Run(() => RunWorkerAsync(stoppingToken), CancellationToken.None));
-        await Task.WhenAll(workers);
+            var workers = Enumerable.Range(0, IFeatureRemovalQueue.MaxConcurrentRemovals)
+                .Select(_ => Task.Run(() => RunWorkerAsync(stoppingToken), CancellationToken.None));
+            await Task.WhenAll(workers);
+        }
+        finally
+        {
+            // Also when the App stops during the recovery.
+            await DropNotStartedAsync();
+        }
+    }
 
-        // Removals that wait or were queued but never started changed nothing; they are dropped with the process.
+    /// <summary>
+    /// Removals that wait or were queued but never started changed nothing; they are dropped with the process. Ends when all
+    /// of them are released.
+    /// </summary>
+    internal async Task DropNotStartedAsync()
+    {
         _channel.Writer.TryComplete();
-        await Task.WhenAll(_waiting.Values.Select(w => w.Wait));
+        while (!_waits.IsEmpty) // one can begin to wait while the others end
+            await Task.WhenAll(_waits.Values);
         while (_channel.Reader.TryRead(out var dropped))
         {
             Release(dropped);
