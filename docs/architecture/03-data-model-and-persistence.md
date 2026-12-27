@@ -155,6 +155,7 @@ Current strict steps:
                                                            ContentVersion on WorkspaceGitContextRepositoryStatuses, filled from SnapshotVersion
                                                            where it is above zero; section 13. The runner adds them before older steps
                                                            too: step 16 copies rows through EF)
+40  AI client permissions to the three choices             (McpGrants.Capabilities and MaxCapabilities; values only)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).

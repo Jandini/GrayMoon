@@ -40,44 +40,14 @@ public sealed partial class Settings
     [Inject]
     private ILogger<Settings> Logger { get; set; } = null!;
 
-    /// <summary>The choice a client has; null when its permissions were set in an earlier version and match none.</summary>
+    /// <summary>The choice a client has. Strict step 40 gave one to every client set up before the three choices.</summary>
     internal static McpCapabilityPreset? McpPreset(McpGrantSummary grant) => McpCapabilityPresets.Find(grant.Capabilities, grant.MaxCapabilities);
 
     internal static string McpPresetText(McpCapabilityPreset preset) =>
         preset == McpCapabilityPresets.Recommended ? preset.Label + " (recommended)" : preset.Label;
 
-    /// <summary>
-    /// What the client may do, in full. Permissions of an earlier version stay as they are until a person picks a choice,
-    /// so each part of them is named.
-    /// </summary>
-    internal static string McpPermissionText(McpGrantSummary grant)
-    {
-        if (McpPreset(grant) is { } preset)
-            return preset.Description;
-
-        var caller = new McpCaller(grant.GrantId, grant.ClientId, grant.Capabilities, grant.MaxCapabilities);
-        bool May(McpCapabilities capability) => (grant.Capabilities & capability) != 0;
-        List<string> parts = ["Set in an earlier version and kept until you choose another. It reads the state of Workspaces."];
-        if (May(McpCapabilities.LocalMutation))
-            parts.Add("It pulls and creates Features and branches.");
-        if (May(McpCapabilities.Commit))
-            parts.Add("It commits everywhere without asking.");
-        else if (May(McpCapabilities.CommitInFeatures))
-            parts.Add("It commits in Features without asking.");
-        if (May(McpCapabilities.RemotePush))
-            parts.Add("It pushes and opens pull requests everywhere without asking.");
-        if (May(McpCapabilities.Destructive))
-            parts.Add("It asks you before every merge or removal that could lose commits.");
-        if (caller.Extras != McpCapabilities.None)
-        {
-            var asks = (caller.Extras & McpCapabilities.RemotePush) == 0 ? "commit"
-                : (caller.Extras & McpCapabilities.Commit) == 0 ? "push and open pull requests"
-                : "commit, push and open pull requests";
-            parts.Add($"It asks you once per Feature before it may {asks} there.");
-        }
-
-        return string.Join(' ', parts);
-    }
+    /// <summary>What the client may do, in full.</summary>
+    internal static string McpPermissionText(McpGrantSummary grant) => McpPreset(grant)?.Description ?? string.Empty;
 
     /// <summary>The short status beside a client's name; <c>Kind</c> picks its color in Settings.razor.css.</summary>
     internal static (string Kind, string Text) McpClientStatus(McpClientConnection? connection) => connection switch

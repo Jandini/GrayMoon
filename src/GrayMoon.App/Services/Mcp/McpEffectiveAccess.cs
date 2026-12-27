@@ -95,7 +95,9 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
             hint += " " + without;
         // A new key is a changed argument, as for a key that was reused.
         var runAgain = stopped is not null && lacking == McpCapabilities.None;
-        return McpResult.Refused("AuthorizationRequired", runAgain ? McpNextAction.FixArguments : McpNextAction.AskUser,
+        // The user was already asked for exactly this: the agent goes on with other work until they decided.
+        var asked = elevatable && access.Open is { State: WorkAuthorizationState.Pending } pending && (lacking & ~pending.Capabilities) == McpCapabilities.None;
+        return McpResult.Refused("AuthorizationRequired", runAgain ? McpNextAction.FixArguments : asked ? McpNextAction.Wait : McpNextAction.AskUser,
             runAgain
                 ? $"{what} did no work: {stopped!.Value.Value} was stopped because its work authorization ended before the work started. Nothing was changed. This client's own permissions include it now. Run it again with a new idempotencyKey."
             : stopped is { } operation
@@ -118,7 +120,7 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
     private static string ElevatableHint(WorkAuthorization? open, IReadOnlyList<string> missing) => open?.State switch
     {
         WorkAuthorizationState.Pending =>
-            $"Authorization {open.AuthorizationId} waits for the user on the Agents page in GrayMoon. Tell them, then follow it with gm_authorization, action get.",
+            $"Authorization {open.AuthorizationId} waits for the user on the Agents page in GrayMoon. Tell them once, go on with other work, and follow it with gm_authorization, action get.",
         WorkAuthorizationState.Approved =>
             $"Authorization {open.AuthorizationId} does not include {string.Join(", ", missing)}. If the user wants it, release it with gm_authorization and request a new one.",
         _ => "If the user wants this, request it for this Feature with gm_authorization; they approve it on the Agents page in GrayMoon.",

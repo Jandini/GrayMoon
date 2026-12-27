@@ -243,7 +243,8 @@ public sealed class McpAccessUnitTests
         Assert.True(row.ReturnToDefault);
     }
 
-    // Step 37: a database of the release before work authorizations. Its grants get nothing more, its receipts stay.
+    // Step 37: a database of the release before work authorizations. A grant that only reads gets nothing more, also not from
+    // step 40, which moves the other earlier permissions (McpPermissionChoicesMigrationTests); the receipts stay.
     [Fact]
     public async Task A_version_36_database_gets_the_work_authorizations_and_keeps_its_grants_and_receipts()
     {
@@ -254,7 +255,7 @@ public sealed class McpAccessUnitTests
         // A fresh database has everything: the step changes nothing.
         await Migrations.MigrateWorkAuthorizationsAsync(db);
         var fresh = await SchemaAsync(connection);
-        db.McpGrants.Add(new Models.Mcp.McpGrant { ClientId = "claude", Name = "kept", TokenHash = "hash", Capabilities = 3, CreatedAt = DateTime.UtcNow });
+        db.McpGrants.Add(new Models.Mcp.McpGrant { ClientId = "claude", Name = "kept", TokenHash = "hash", Capabilities = 1, CreatedAt = DateTime.UtcNow });
         db.OperationReceipts.Add(new Models.Operations.OperationReceipt { OperationId = "op1", Intent = "changes.commit", WorkspaceId = 1, ActorLabel = "claude", AcceptedAt = DateTime.UtcNow });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -267,7 +268,7 @@ public sealed class McpAccessUnitTests
 
         Assert.Equal((long)Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
         var grant = await db.McpGrants.AsNoTracking().SingleAsync();
-        Assert.Equal(("kept", 3, (int?)null), (grant.Name, grant.Capabilities, grant.MaxCapabilities));
+        Assert.Equal(("kept", 1, (int?)null), (grant.Name, grant.Capabilities, grant.MaxCapabilities));
         Assert.Null((await db.OperationReceipts.AsNoTracking().SingleAsync()).AuthorizationId);
         Assert.Empty(await db.WorkAuthorizations.ToListAsync());
 

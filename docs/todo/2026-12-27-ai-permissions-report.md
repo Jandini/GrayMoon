@@ -172,7 +172,7 @@ Why the line is between commit and push: a commit in a Feature stays on this com
 
 - The second list is gone. Its useful part (ask once per Feature) belongs to **Work in Features**; the person no longer combines two lists.
 - It needed one new right, `commit_in_features`: commit, but only in a Feature. The other rights and the approvals did not change. No database change was needed.
-- **Existing clients keep exactly what they had.** They show **Custom** with every part named until a person chooses.
+- **Existing clients got the nearest choice.** At first they kept what they had and showed "Custom"; the owner decided on the same day that nobody needs that. Only reading stays Look only, committing and pushing everywhere is Work everywhere on its own, and the rest is Work in Features (strict step 40).
 - **A new client starts with Work in Features.** Before, it started with "Change local files", which is no longer a choice. This is more than before: it may commit in Features and may ask for a push and a merge.
 - The page now says that the list limits GrayMoon's tools, not the agent's own terminal, and names the branch delete on GitHub from section 5.
 

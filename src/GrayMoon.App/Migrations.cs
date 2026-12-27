@@ -72,6 +72,7 @@ public static partial class Migrations
         (37, "Work authorizations", dbContext => MigrateWorkAuthorizationsAsync(dbContext)),
         (38, "Branch history", dbContext => MigrateBranchHistoryAsync(dbContext)),
         (39, "Git Changes file stamps and content version", dbContext => MigrateGitChangesFileStampsAsync(dbContext)),
+        (40, "AI client permissions to the three choices", dbContext => MigrateMcpPermissionChoicesAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

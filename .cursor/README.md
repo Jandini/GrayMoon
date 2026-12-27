@@ -23,7 +23,7 @@ This folder contains rules and instructions for Cursor when working on this repo
 | `failures-and-cancellation.mdc` | Best-effort steps report their outcome; wait loop, cancellation and reader loop rules |
 | `worker-input-and-processes.mdc` | Worker path validation, `ArgumentList`, `.git` may be a file, bounded listener and queues |
 | `trust-boundaries.mdc` | Secure-by-default secrets, hosts and origins; sanitized AI prompts |
-| `no-commit-or-push.mdc` | No commit or push without an explicit request; propose a commit message instead |
+| `no-commit-or-push.mdc` | No commit or push without an explicit request, except in a Feature where the client may; else propose a commit message |
 | `gray-unchecked-checkbox-radio.mdc` | New checkboxes and radios use `form-check-input-gray` so they are gray until checked |
 
 The rule for the change history in `GrayMoon.Desktop/.history/` is in the workspace root (`.cursor/rules/update-desktop-history.mdc`); `AGENTS.md` has a summary.

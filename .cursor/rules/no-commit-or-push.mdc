@@ -1,18 +1,23 @@
 ---
-description: Never run git commit/push yourself - always give a copy-pasteable commit message instead
+description: Never commit or push without a request, except in a Feature where the client may - else give a copy-pasteable commit message
 alwaysApply: true
 ---
 
-# Never commit or push - always give a commit message instead
+# Never commit or push without a request - give a commit message instead
 
 **Never run `git commit` or `git push` (or stage, tag, amend, or open a pull
 request) unless the user explicitly asks for that exact action in the current
 message.** Requests like "update the README" or "fix it" are not requests to
 commit or push. Leave the working tree's changes uncommitted.
 
-After you finish a piece of work, always give a short commit message in a
+In a GrayMoon Feature this is different: `AGENTS.md`, "Never commit or push
+without an explicit request", says when an agent commits and pushes there
+without a request, always through `gm_` tools. The main checkouts always need
+the request.
+
+When you did not commit the work yourself, always give a short commit message in a
 fenced code block so the user can copy it. Do this at the end of every reply
-that changed files, whether or not the user asked for a commit message.
+that left changed files uncommitted, whether or not the user asked for a commit message.
 
 Write one imperative sentence that says why the change exists, matching the
 repo's recent style (`Fix …`, `Add …`, `Keep …`).

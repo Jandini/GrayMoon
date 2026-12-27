@@ -25,7 +25,7 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
     public McpToolDefinition Definition { get; } = new(
         "gm_authorization",
         "Work authorization",
-        "Only when the user wants commits or pushes you may not make: ask them to allow it in one Feature for a limited time. request, then tell the user to approve it in GrayMoon, on the Agents page; get waits for the decision; release gives it back when the work is done.",
+        "Only when the user wants commits or pushes you may not make: ask them to allow it in one Feature for a limited time. request, then tell the user to approve it in GrayMoon, on the Agents page, and go on with other work; get waits for the decision; release gives it back when the work is done.",
         McpSchema.Object(
             McpProperty.Enum("action", "What to do.", [Request, Get, Release], required: true),
             McpProperty.Integer("workspaceId", "Workspace id. get, release: or authorizationId."),
@@ -135,8 +135,13 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
 
     private static TimeSpan WaitOf(McpArguments arguments) => TimeSpan.FromMilliseconds(arguments.IntOrNull("waitMs") ?? 0);
 
-    private static McpNextAction NextOf(WorkAuthorizationState state) =>
-        state is WorkAuthorizationState.Approved or WorkAuthorizationState.Closed ? McpNextAction.None : McpNextAction.AskUser;
+    /// <summary>A pending request is no reason to stop: the person decides in GrayMoon while the agent goes on with other work.</summary>
+    private static McpNextAction NextOf(WorkAuthorizationState state) => state switch
+    {
+        WorkAuthorizationState.Approved or WorkAuthorizationState.Closed => McpNextAction.None,
+        WorkAuthorizationState.Pending => McpNextAction.Wait,
+        _ => McpNextAction.AskUser,
+    };
 
     private static CallToolResult ToResult(WorkAuthorization authorization, McpContextRef? context) =>
         McpResult.Authorization(authorization.AuthorizationId, McpAuthorizationInfo.StateName(authorization.State), NextOf(authorization.State), Payload(authorization, context));
