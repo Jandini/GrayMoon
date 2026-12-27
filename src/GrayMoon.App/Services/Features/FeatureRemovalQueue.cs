@@ -131,25 +131,31 @@ public sealed class FeatureRemovalQueue(
         await begin;
         try
         {
-            await removal.Closing.WhenQuiet.WaitAsync(_stopping.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // The App stops; dropped below.
-        }
+            try
+            {
+                await removal.Closing.WhenQuiet.WaitAsync(_stopping.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // The App stops; dropped below.
+            }
 
-        // Out of the list first: once the entry is queued it can run, end, and be confirmed and wait again.
-        removal.Closing.WaitsForChanged -= RaiseWaiting;
-        _waiting.TryRemove(removal.FeatureContextId.Value, out _);
-        // Work can end because the App stops, before this queue hears of it: no removal begins then.
-        if (IsStopping || !TryQueue(removal))
-        {
-            LogDropped(removal);
-            Release(removal);
-        }
+            // Out of the list first: once the entry is queued it can run, end, and be confirmed and wait again.
+            removal.Closing.WaitsForChanged -= RaiseWaiting;
+            _waiting.TryRemove(removal.FeatureContextId.Value, out _);
+            // Work can end because the App stops, before this queue hears of it: no removal begins then.
+            if (IsStopping || !TryQueue(removal))
+            {
+                LogDropped(removal);
+                Release(removal);
+            }
 
-        RaiseWaiting();
-        _waits.TryRemove(removal, out _);
+            RaiseWaiting();
+        }
+        finally
+        {
+            _waits.TryRemove(removal, out _);
+        }
     }
 
     private bool IsStopping => _stopping.IsCancellationRequested || lifetime?.ApplicationStopping.IsCancellationRequested == true;
@@ -167,29 +173,38 @@ public sealed class FeatureRemovalQueue(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await using var stop = stoppingToken.Register(_stopping.Cancel);
-
         // The queue lives in memory, so nothing can be mid-removal when the App starts: a Feature still marked
         // Removing was cut short by the previous shutdown or a crash. Release it now instead of waiting for the
         // next Worker connect to run the reconciler.
+        await RecoverInterruptedRemovalsAsync(stoppingToken);
+
+        var workers = Enumerable.Range(0, IFeatureRemovalQueue.MaxConcurrentRemovals)
+            .Select(_ => Task.Run(() => RunWorkerAsync(stoppingToken), CancellationToken.None));
+        await Task.WhenAll(workers);
+    }
+
+    /// <summary>
+    /// The whole stop is here and not in <see cref="ExecuteAsync"/>: the base class starts that one on the thread pool, and it
+    /// never runs when the stop comes first.
+    /// </summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        // Before the workers are asked to end: a removal that refreshes the Workspace first listens to this one.
+        _stopping.Cancel();
+        await base.StopAsync(cancellationToken);
         try
         {
-            await RecoverInterruptedRemovalsAsync(stoppingToken);
-
-            var workers = Enumerable.Range(0, IFeatureRemovalQueue.MaxConcurrentRemovals)
-                .Select(_ => Task.Run(() => RunWorkerAsync(stoppingToken), CancellationToken.None));
-            await Task.WhenAll(workers);
+            await DropNotStartedAsync().WaitAsync(cancellationToken);
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Also when the App stops during the recovery.
-            await DropNotStartedAsync();
+            // The host waits no longer, as in the base class.
         }
     }
 
     /// <summary>
     /// Removals that wait or were queued but never started changed nothing; they are dropped with the process. Ends when all
-    /// of them are released.
+    /// of them are released, which <see cref="_stopping"/> brings about: it is cancelled before.
     /// </summary>
     internal async Task DropNotStartedAsync()
     {
