@@ -70,33 +70,39 @@ public sealed class McpCeilingSettingsTests
         }
     }
 
+    /// <summary>What the Settings page asks for, beside what every test has.</summary>
+    internal static void AddSettingsPage(IServiceCollection services, IJSRuntime browser)
+    {
+        services.AddSingleton<IJSRuntime>(browser);
+        services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
+        services.AddSingleton(provider => new WorkerNoticeService(provider.GetRequiredService<WorkerConnectionTracker>(), provider.GetRequiredService<IWorkerBridge>()));
+        services.AddScoped<WorkspaceOpenInRecentTools>();
+        services.AddScoped<AgentOpenInPreferences>();
+        services.AddScoped<CommandTerminalOverlayPreferenceService>();
+        services.AddScoped<LoadingOverlayUiSettingsService>();
+        services.AddScoped<DesktopSignInStartupClient>();
+        services.AddSingleton<OperationApprovalStore>();
+        services.AddSingleton<OperationHoldStore>();
+        services.AddSingleton<MergeAuthorizationStore>();
+        services.AddSingleton<WorkAuthorizationStore>();
+        services.AddSingleton<OperationJournal>();
+        services.AddSingleton<McpAccessState>();
+        services.AddSingleton<McpGrantStore>();
+        services.AddSingleton<McpCiWaits>();
+        services.AddScoped<AiOperationsControls>();
+        services.AddScoped<DesktopAgentIntegrationClient>();
+        services.AddScoped<DesktopMcpTokenClient>();
+        services.AddScoped<IMcpDesktop>(static provider => provider.GetRequiredService<DesktopMcpTokenClient>());
+        services.AddScoped<McpClientConnector>();
+    }
+
     /// <summary>Settings in GrayMoon Desktop with Claude Code connected.</summary>
     private static async Task<Fixture> StartAsync(McpCapabilities capabilities, McpCapabilities? max = null)
     {
         var desktop = new DesktopBridge();
         var context = await SyncStateTestContext.CreateAsync(configureServices: services =>
         {
-            services.AddSingleton<IJSRuntime>(desktop);
-            services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
-            services.AddSingleton(provider => new WorkerNoticeService(provider.GetRequiredService<WorkerConnectionTracker>(), provider.GetRequiredService<IWorkerBridge>()));
-            services.AddScoped<WorkspaceOpenInRecentTools>();
-            services.AddScoped<AgentOpenInPreferences>();
-            services.AddScoped<CommandTerminalOverlayPreferenceService>();
-            services.AddScoped<LoadingOverlayUiSettingsService>();
-            services.AddScoped<DesktopSignInStartupClient>();
-            services.AddSingleton<OperationApprovalStore>();
-            services.AddSingleton<OperationHoldStore>();
-            services.AddSingleton<MergeAuthorizationStore>();
-            services.AddSingleton<WorkAuthorizationStore>();
-            services.AddSingleton<OperationJournal>();
-            services.AddSingleton<McpAccessState>();
-            services.AddSingleton<McpGrantStore>();
-            services.AddSingleton<McpCiWaits>();
-            services.AddScoped<AiOperationsControls>();
-            services.AddScoped<DesktopAgentIntegrationClient>();
-            services.AddScoped<DesktopMcpTokenClient>();
-            services.AddScoped<IMcpDesktop>(static provider => provider.GetRequiredService<DesktopMcpTokenClient>());
-            services.AddScoped<McpClientConnector>();
+            AddSettingsPage(services, desktop);
         });
         var (_, token) = await context.Resolve<McpGrantStore>().CreateAsync("claude", capabilities, maxCapabilities: max);
         desktop.Tokens[McpClients.Claude.TokenVariable] = token;

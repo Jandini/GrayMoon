@@ -404,11 +404,12 @@
         try { (typeof source === 'function' ? source() : source).setItem(SOUND, isOn ? '1' : '0'); return true; } catch (e) { return false; }
     }
 
-    /** The name that was chosen, or '' when there is none that can be read. */
+    /** The name that was chosen, '' when there is none, or null when the browser does not say. */
     function soundThemeOf(source) {
-        try { return (typeof source === 'function' ? source() : source).getItem(SOUND_THEME) || ''; } catch (e) { return ''; }
+        try { return (typeof source === 'function' ? source() : source).getItem(SOUND_THEME) || ''; } catch (e) { return null; }
     }
 
+    /** Returns false when the next map will not have it. */
     function keepSoundTheme(source, name) {
         try { (typeof source === 'function' ? source() : source).setItem(SOUND_THEME, name); return true; } catch (e) { return false; }
     }

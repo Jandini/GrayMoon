@@ -391,6 +391,35 @@
                     <Callout Severity="MessageSeverity.Error" Text="@terminalPersistError" Class="mb-0" />
                 }
             </section>
+
+            <section class="settings-section" aria-labelledby="settingsBranchActivity">
+                <div class="settings-section__heading">
+                    <h3 class="settings-section__title" id="settingsBranchActivity">Branch Activity</h3>
+                </div>
+                <div class="settings-section__box">
+                    <div class="settings-row">
+                        <div class="settings-row__text">
+                            <label class="settings-row__name" for="soundTheme">Sound theme</label>
+                            <div class="settings-row__help">The speaker button on the map switches the sound on. A map that is open keeps its theme.</div>
+                            @if (soundThemeError is not null)
+                            {
+                                <div class="settings-row__result text-danger" role="alert">@soundThemeError</div>
+                            }
+                        </div>
+                        @* A new element after a refused choice, so that it does not stay selected. *@
+                        <select class="form-select settings-select" id="soundTheme" @key="soundThemeAttempt"
+                                disabled="@(soundThemes is not { CanRead: true })" @onchange="OnSoundThemeChanged">
+                            @if (soundThemes is { CanRead: true })
+                            {
+                                @foreach (var name in soundThemes.Names)
+                                {
+                                    <option value="@name" selected="@(name == soundThemes.Chosen)">@name</option>
+                                }
+                            }
+                        </select>
+                    </div>
+                </div>
+            </section>
         </div>
     </div>
 </div>
@@ -459,6 +488,9 @@
     {
         if (!firstRender)
             return;
+
+        await LoadSoundThemesAsync();
+        StateHasChanged();
 
         try
         {

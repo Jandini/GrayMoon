@@ -139,6 +139,7 @@
                     <button type="button" class="btn btn-sm btn-secondary @(_report.ShowsAllDependencies ? "active" : "")" title="Show all dependencies" aria-label="Show all dependencies" aria-pressed="@Bool(_report.ShowsAllDependencies)" @onclick="@(() => RunAsync("setAllDependencies", !_report.ShowsAllDependencies))"><i class="bi bi-diagram-3" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary" title="Reset the layout: moved and opened things go back, the moment stays" aria-label="Reset the layout" @onclick="@(() => RunAsync("resetLayout"))"><i class="bi bi-bounding-box" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary @(_report.IsInspectorOpen ? "active" : "")" title="Details and outline" aria-label="Details and outline" aria-pressed="@Bool(_report.IsInspectorOpen)" @onclick="@(() => RunAsync("setInspectorOpen", !_report.IsInspectorOpen))"><i class="bi bi-layout-sidebar" aria-hidden="true"></i></button>
+                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsSoundOn ? "active" : "")" title="@SoundTitle" aria-label="Sound" aria-pressed="@Bool(_report.IsSoundOn)" @onclick="@(() => RunAsync("setSound", !_report.IsSoundOn))"><i class="bi @(_report.IsSoundOn ? "bi-volume-up" : "bi-volume-mute")" aria-hidden="true"></i></button>
                 </div>
             }
             else if (IsExpanded)
@@ -148,8 +149,7 @@
         </div>
     </div>
     <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
-                            OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))"
-                            IsSoundOn="_report.IsSoundOn" SoundTheme="@_report.SoundTheme" SoundProblem="@_report.SoundProblem" OnSound="@(() => RunAsync("setSound", !_report.IsSoundOn))" OnSoundThemeChanged="@(theme => RunAsync("setSoundTheme", theme))" />
+                            OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))" />
 </section>
 
 @code {
@@ -161,6 +161,9 @@
         (false, true) => "Only the files of the shown commit stand out. Press to show the branch up to it.",
         (false, false) => "The branch up to the shown commit is shown. Press to let only the files of that commit stand out."
     };
+
+    /// <summary>Only an icon: why it is silent although it is on is said here.</summary>
+    private string SoundTitle => _report is { IsSoundOn: true, SoundProblem.Length: > 0 } ? $"Sound (M). {_report.SoundProblem}" : "Sound (M)";
 
     /// <summary>As on the Documents page.</summary>
     private RenderFragment ExpandButton =>

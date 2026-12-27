@@ -60,7 +60,7 @@
         humTop: null, humDetune: 11, doppler: 0, dopplerMs: 400, flutter: 0, flutterRate: 7
     };
 
-    /** The themes, for the person to choose from: what each has other than TUNING. The names and their order are those of BranchActivitySound.razor. */
+    /** The themes, for the person to choose from: what each has other than TUNING. Settings shows the names in this order. */
     const PRESETS = {
         Glass: { bellQuiet: -17, flightTop: -32 },
         Deep: { flightTop: -24, bellOctave: -1, bellShort: 1800, bellLong: 3600, reverbDecay: 6000 },
@@ -710,16 +710,6 @@
         close(sound, HIDE_MS);
     }
 
-    /** Another theme. The engine is made anew, because the length of the room is a part of it. */
-    function tune(sound, tuning) {
-        const isReplay = sound.isReplay;
-        sound.isReplay = false;
-        sound.endsAt = -Infinity;
-        sound.tuning = tuning;
-        close(sound, HIDE_MS);
-        if (isReplay) start(sound, sound.playback); else unlock(sound);
-    }
-
     /** Commits can be heard now. */
     function isListening(sound) { return sound.isAllowed && !sound.isHidden; }
     /** The camera can be heard now. */
@@ -1085,7 +1075,7 @@
 
     activity.sound = {
         prepare: prepare, notesFor: notesFor, createFlight: createFlight, flightFor: flightFor, tuningOf: tuningOf, themeOf: themeOf,
-        create: create, setOn: setOn, unlock: unlock, start: start, stop: stop, setVisible: setVisible, feed: feed, move: move, tune: tune, dispose: dispose, problemOf: problemOf,
+        create: create, setOn: setOn, unlock: unlock, start: start, stop: stop, setVisible: setVisible, feed: feed, move: move, dispose: dispose, problemOf: problemOf,
         TUNING: TUNING, PRESETS: PRESETS
     };
 })();

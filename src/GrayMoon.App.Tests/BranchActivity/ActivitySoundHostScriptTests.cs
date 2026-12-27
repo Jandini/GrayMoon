@@ -1,4 +1,3 @@
-using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Tests.Conventions;
 
 namespace GrayMoon.App.Tests.BranchActivity;
@@ -12,7 +11,7 @@ public sealed class ActivitySoundHostScriptTests
         window.AudioContext = function () { return gmContext(); };
         (function () {
             var create = Sound.create; Sound.create = function (o) { return sound = create(o); };
-            ['setOn', 'unlock', 'start', 'setVisible', 'feed', 'move', 'tune', 'dispose'].forEach(function (name) {
+            ['setOn', 'unlock', 'start', 'setVisible', 'feed', 'move', 'dispose'].forEach(function (name) {
                 var act = Sound[name];
                 Sound[name] = function (_, playback, result, status) {
                     told.push(name);
@@ -291,71 +290,54 @@ public sealed class ActivitySoundHostScriptTests
         Assert.Equal("The browser has not started the sound yet.", host.Text("last().soundProblem"));
     }
 
-    // The theme.
+    // The theme, which is chosen in Settings.
+
+    private const string Settings = "window.grayMoonActivity.host";
 
     [Fact]
     public void Who_never_chose_a_theme_hears_blade_and_a_choice_is_kept_for_every_context()
     {
-        var host = Host().Open().Run("told = [];");
-        Assert.Equal("Blade", host.Text("last().soundTheme"));
+        var host = Host().Open();
+        Assert.Equal("Glass,Deep,Sparse,Blade Blade true", host.Text($"(function (t) {{ return [t.names.join(), t.chosen, t.canRead].join(' '); }})({Settings}.soundThemes())"));
         Assert.True(host.Is("sound.tuning.mode === 'Blade' && sound.tuning.padFrom === Sound.PRESETS.Blade.padFrom"));
 
-        host.Run("host.setSoundTheme('Deep');").Go();
-        Assert.Equal("Deep", host.Text("last().soundTheme"));
+        Assert.True(host.Is($"{Settings}.keepSoundTheme('Deep')"));
         Assert.Equal("Deep", host.Text("stored.get('graymoon.activity.v1.soundTheme')"));
-        Assert.Equal(6000, host.Number("sound.tuning.reverbDecay"));
-
+        Assert.Equal("Deep", host.Text($"{Settings}.soundThemes().chosen"));
         host.Run("host.dispose(); gmMount(2);").Go();
-        Assert.Equal("Deep", host.Text("last().soundTheme"));
         Assert.Equal(6000, host.Number("sound.tuning.reverbDecay"));
 
         // One that a later version took away.
         host.Run("host.dispose(); stored.set('graymoon.activity.v1.soundTheme', 'Base'); gmMount(1);").Go();
-        Assert.Equal("Blade", host.Text("last().soundTheme"));
+        Assert.True(host.Is("sound.tuning.mode === 'Blade'"));
+        Assert.Equal("Blade", host.Text($"{Settings}.soundThemes().chosen"));
         Assert.Equal("", host.Text("world.warnings.join()"));
     }
 
+    /// <summary>A map that is open keeps what it began with, and the choice is not the one that switches the sound on.</summary>
     [Theory]
-    [InlineData("Glass")]
-    [InlineData("Blade")] // the one there is
-    public void Choosing_a_theme_switches_the_sound_on(string theme)
+    [InlineData("", "")]
+    [InlineData("host.setSound(true); host.replay();", "1")]
+    public void Choosing_a_theme_changes_nothing_in_a_map_that_is_open(string before, string kept)
     {
-        var host = Host().Open().Run($"told = []; host.setSoundTheme('{theme}');").Go();
+        var host = Host().Open().Run(before).Go(1000).Run($"var tuning = sound.tuning, graph = sound.graph, isOn = sound.isOn; {Settings}.keepSoundTheme('Glass');").Go(500);
 
-        Assert.True(host.Is("last().isSoundOn && sound.isOn && !!sound.graph"));
-        Assert.Equal(theme, host.Text("last().soundTheme"));
-        Assert.Equal("1", host.Text("stored.get('graymoon.activity.v1.sound')"));
-        Assert.Equal(1, host.Number("contexts.length"));
+        Assert.True(host.Is("sound.tuning === tuning && sound.graph === graph && sound.isOn === isOn && last().isSoundOn === isOn"));
+        Assert.Equal(kept, host.Text("stored.get('graymoon.activity.v1.sound') || ''"));
+        Assert.Equal(kept.Length, host.Number("contexts.length"));
     }
 
-    /// <summary>The engine is exchanged (<c>tune</c>, which fades the old one out), and the story goes on where it is.</summary>
-    [Fact]
-    public void Another_theme_is_heard_at_once_in_a_replay_and_the_same_one_changes_nothing()
-    {
-        var host = Host().Open().Run("host.setSound(true); host.replay();").Go(1500).Run("var before = sound.playback.clock; told = []; host.setSoundTheme('Glass');").Go(50);
-        Assert.Equal(1, host.Number("count('tune')"));
-        Assert.Equal(0, host.Number("count('setOn')"));
-        Assert.Equal("true true true -17", host.Text("[sound.isReplay, P.status(sound.playback).isPlaying, sound.playback.clock > before, sound.graph.tuning.bellQuiet].join(' ')"));
-
-        host.Run("var graph = sound.graph; told = []; host.setSoundTheme('Glass');").Go(50);
-        Assert.Equal(0, host.Number("count('tune') + count('setOn')"));
-        Assert.True(host.Is("sound.graph === graph && sound.isReplay"));
-    }
-
-    /// <summary>The engine of the theme before fades and is closed, whatever it is doing. One stays.</summary>
     [Theory]
-    [InlineData("host.replay();", 2000, "host.setSoundTheme('Glass');", "closed running")] // in the middle of the pads of Blade
-    [InlineData("host.replay();", 2000, "host.setSoundTheme('Glass'); host.setSoundTheme('Deep'); host.setSoundTheme('Sparse');", "closed closed closed running")]
-    [InlineData("host.pause();", 200, "host.setSoundTheme('Glass');", "closed suspended")] // asleep
-    [InlineData("host.replay();", 1000, "page.hidden = true; page.fire('visibilitychange'); host.setSoundTheme('Glass');", "closed")]
-    public void After_a_change_of_the_theme_one_engine_is_left(string before, int milliseconds, string act, string expected)
+    [InlineData("getItem", false, true)]
+    [InlineData("setItem", true, false)]
+    public void A_browser_that_keeps_nothing_says_so(string broken, bool canRead, bool isKept)
     {
-        var host = Host().Open().Run("host.setSound(true);").Go(100).Run(before).Go(milliseconds);
-        if (before.Contains("replay", StringComparison.Ordinal)) Assert.True(host.Is("sound.graph.voices.length > 0")); else host.Run("gmRun(9);");
-        host.Run(act).Go(100).Run("gmRun(1);").Go(100).Run("gmRun(1);");
+        var host = Host().Run($"window.localStorage.{broken} = function () {{ throw new Error('SecurityError'); }};");
+        Assert.Equal((canRead, "Blade"), (host.Is($"{Settings}.soundThemes().canRead"), host.Text($"{Settings}.soundThemes().chosen")));
+        Assert.Equal(isKept, host.Is($"{Settings}.keepSoundTheme('Glass')"));
 
-        Assert.Equal(expected, host.Text("contexts.map(function (c) { return c.state; }).join(' ')"));
-        Assert.True(host.Is("contexts.every(function (c) { return c.state !== 'closed' || c.live.length === 0; }) && last().isSoundOn"));
+        host.Open();
+        Assert.True(host.Is("sound.tuning.mode === 'Blade'")); // and the map opens
     }
 
     [Fact]
@@ -363,21 +345,20 @@ public sealed class ActivitySoundHostScriptTests
     {
         var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("root.fire('pointerup', { target: parts.stage });").Go();
 
-        Assert.True(host.Is("last().isSoundOn && last().soundTheme === 'Blade' && sound.graph.tuning.mode === 'Blade'"));
+        Assert.True(host.Is("last().isSoundOn && sound.graph.tuning.mode === 'Blade'"));
         Assert.Equal("1", host.Text("stored.get('graymoon.activity.v1.sound')"));
         Assert.Equal(1, host.Number("contexts.length"));
     }
 
     /// <summary>The person pressed something for it, so an engine that could not be made out of sight is made when the view is back.</summary>
     [Fact]
-    public void A_theme_that_was_changed_out_of_sight_is_heard_when_the_view_is_back()
+    public void An_engine_that_was_asked_for_out_of_sight_is_made_when_the_view_is_back()
     {
-        var host = Host().Open().Run("host.setSound(true); host.replay();").Go(1000).Run("page.hidden = true; page.fire('visibilitychange'); host.setSoundTheme('Glass');").Go(100).Run("gmRun(9);");
-        Assert.Equal("closed", host.Text("contexts.map(function (c) { return c.state; }).join(' ')"));
+        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("page.hidden = true; page.fire('visibilitychange'); key('x');").Go(100);
+        Assert.Equal(0, host.Number("contexts.length"));
 
-        host.Run("page.hidden = false; page.fire('visibilitychange');").Go(500);
-        Assert.Equal("closed running", host.Text("contexts.map(function (c) { return c.state; }).join(' ')"));
-        Assert.True(host.Is("sound.isReplay && gmLevel(sound.graph.bedGate.gain) === 1 && gmLevel(sound.graph.gate.gain) === 1 && sound.graph.tuning.bellQuiet === -17"));
+        host.Run("page.hidden = false; page.fire('visibilitychange');").Go(100);
+        Assert.Equal(1, host.Number("contexts.length"));
     }
 
     [Theory]
@@ -390,9 +371,6 @@ public sealed class ActivitySoundHostScriptTests
     }
 
     [Fact]
-    public void The_menu_has_the_themes_of_the_script_and_the_sound_is_in_the_page_before_the_map()
-    {
-        Assert.Equal(Host().Get<string[]>("Object.keys(Sound.PRESETS)"), BranchActivitySound.Themes);
+    public void The_sound_is_in_the_page_before_the_map() =>
         Assert.Matches("activity-sound\\.js[\\s\\S]*activity-host\\.js", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "App.razor")));
-    }
 }

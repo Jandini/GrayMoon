@@ -37,7 +37,6 @@
             <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
         </button>
         <BranchActivityMenu Name="Speed" Entries="SpeedTexts" Chosen="@SpeedText(Status.Speed)" IsDisabled="IsDisabled" IsWaiting="IsWaiting" OnChosen="ChooseSpeedAsync" />
-        <BranchActivitySound IsOn="IsSoundOn" Theme="@SoundTheme" Problem="@SoundProblem" IsDisabled="IsDisabled" IsWaiting="IsWaiting" OnSwitch="OnSound" OnThemeChanged="OnSoundThemeChanged" />
         <button type="button" class="btn btn-sm text-nowrap flex-shrink-0 position-relative @(IsLive ? "btn-primary" : "btn-outline-secondary")"
                 title="@(IsLive ? "New commits appear as they are made. Press to stay at the commit that is shown." : "Go to the newest commit and follow new ones")"
                 aria-pressed="@AriaBool(IsLive)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">

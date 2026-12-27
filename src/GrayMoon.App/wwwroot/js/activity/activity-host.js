@@ -133,8 +133,8 @@
 
         const playback = P.create({ speed: state.speed, reducedMotion: motion.matches });
         const camera = C.create({ reducedMotion: motion.matches });
-        let soundTheme = Sound.themeOf(State.soundThemeOf(storage));
-        const sound = Sound.create({ isOn: State.hasSound(storage), tuning: Sound.tuningOf(soundTheme), changed: note });
+        // Settings chooses the theme. This map keeps the one it begins with.
+        const sound = Sound.create({ isOn: State.hasSound(storage), tuning: Sound.tuningOf(Sound.themeOf(State.soundThemeOf(storage))), changed: note });
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
         let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
@@ -193,7 +193,7 @@
                 selection: isOpen && state.inspectorOpen ? describeSelection() : null,
                 overview: isOpen && state.inspectorOpen ? describeAll() : null,
                 search: describeSearch(),
-                isSoundOn: sound.isOn, soundTheme: soundTheme, soundProblem: Sound.problemOf(sound),
+                isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
                 outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
@@ -2232,14 +2232,6 @@
                 if (on) hearStory();
                 note(); // `changed` does not say that it waits for the browser
             },
-            /** Who chooses how it sounds wants to hear it. */
-            setSoundTheme: function (name) {
-                const next = Sound.themeOf(name), isOther = next !== soundTheme;
-                soundTheme = next;
-                State.keepSoundTheme(storage, next);
-                if (isOther) Sound.tune(sound, Sound.tuningOf(next));
-                if (sound.isOn) note(); else api.setSound(true);
-            },
             /** The start of the branch, and nothing plays. */
             first: function () { travel(function () { P.pause(playback); P.seek(playback, 0); }); },
             last: function () { travel(function () { P.seek(playback, model.stepCount); }); },
@@ -2515,5 +2507,14 @@
         return activity.state.save(store, activity.state.capture(store.state, next), Date.now()).saved;
     }
 
-    activity.host = { mount: mount, remembered: remembered, remember: remember };
+    /** For Settings: { names, chosen, canRead }. canRead: false when the browser does not say what was chosen, and every map has `chosen` then. */
+    function soundThemes() {
+        const kept = activity.state.soundThemeOf(storage);
+        return { names: Object.keys(activity.sound.PRESETS), chosen: activity.sound.themeOf(kept), canRead: kept !== null };
+    }
+
+    /** For every map that opens from now on. False when the browser does not keep it. */
+    function keepSoundTheme(name) { return activity.state.keepSoundTheme(storage, name); }
+
+    activity.host = { mount: mount, remembered: remembered, remember: remember, soundThemes: soundThemes, keepSoundTheme: keepSoundTheme };
 })();

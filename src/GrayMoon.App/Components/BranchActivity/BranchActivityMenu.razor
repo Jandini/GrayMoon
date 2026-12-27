@@ -1,21 +1,12 @@
 @inject IJSRuntime Js
 @implements IDisposable
-@* An arrow that opens a menu of which one entry is chosen. Before the arrow stands a button of the parent, or without one the chosen entry; then both parts are one button. The menu opens upwards, because the playback stands at the bottom of the page. *@
-<div class="@(ChildContent is null ? "dropup d-flex" : "btn-group dropup") position-relative flex-shrink-0" @onkeydown="OnKeyDownAsync">
-    @if (ChildContent is null)
-    {
-        <button type="button" class="branch-activity-menu__button btn-group text-nowrap" title="@Name" aria-label="@($"{Name} {Chosen}")"
-                aria-haspopup="menu" aria-expanded="@AriaBool(_isOpen)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="Toggle" @ref="_toggle">
-            <span class="btn btn-sm @ButtonClass branch-activity-menu__value">@Chosen</span>
-            <span class="btn btn-sm @ButtonClass @ArrowClass"></span>
-        </button>
-    }
-    else
-    {
-        @ChildContent
-        <button type="button" class="btn btn-sm @ButtonClass @ArrowClass" title="@Name" aria-label="@Name"
-                aria-haspopup="menu" aria-expanded="@AriaBool(_isOpen)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="Toggle" @ref="_toggle"></button>
-    }
+@* A button that shows the chosen entry and an arrow, and opens a menu to choose another one. The menu opens upwards, because the playback stands at the bottom of the page. *@
+<div class="dropup d-flex position-relative flex-shrink-0" @onkeydown="OnKeyDownAsync">
+    <button type="button" class="branch-activity-menu__button btn-group text-nowrap" title="@Name" aria-label="@($"{Name} {Chosen}")"
+            aria-haspopup="menu" aria-expanded="@AriaBool(_isOpen)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="Toggle" @ref="_toggle">
+        <span class="btn btn-sm btn-outline-secondary branch-activity-menu__value">@Chosen</span>
+        <span class="btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split gm-split-toggle"></span>
+    </button>
     @if (_isOpen)
     {
         <ul class="dropdown-menu show shadow gm-split-menu gm-split-menu--up" role="menu" aria-label="@Name" tabindex="-1" @ref="_menu">
@@ -32,23 +23,17 @@
 </div>
 
 @code {
-    private const string ArrowClass = "dropdown-toggle dropdown-toggle-split gm-split-toggle";
-
     /// <summary>What is chosen here, for the title and the screen reader.</summary>
     [Parameter, EditorRequired] public string Name { get; set; } = "";
     [Parameter, EditorRequired] public IReadOnlyList<string> Entries { get; set; } = [];
 
     /// <summary>One of <see cref="Entries"/>.</summary>
     [Parameter] public string Chosen { get; set; } = "";
-    [Parameter] public string ButtonClass { get; set; } = "btn-outline-secondary";
     [Parameter] public bool IsDisabled { get; set; }
 
     /// <summary>There is no playback yet. Not disabled: who has the focus on a button keeps it.</summary>
     [Parameter] public bool IsWaiting { get; set; }
     [Parameter] public EventCallback<string> OnChosen { get; set; }
-
-    /// <summary>A button with an action of its own, before the arrow.</summary>
-    [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private bool _isOpen;
     private bool _isWatched;
@@ -89,7 +74,7 @@
         });
     }
 
-    /// <summary>The person went on elsewhere: pressed or focused something outside of the control (gm-ai-menu.js), or pressed the button before the arrow.</summary>
+    /// <summary>The person went on elsewhere: pressed or focused something outside of the control (gm-ai-menu.js).</summary>
     [JSInvokable]
     public void CloseMenuFromOutside()
     {

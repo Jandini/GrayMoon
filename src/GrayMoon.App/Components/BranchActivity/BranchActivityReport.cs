@@ -71,9 +71,6 @@ public sealed record BranchActivityReport
     /// <summary>The person chose to hear the replay. The browser keeps it for every context.</summary>
     public bool IsSoundOn { get; init; }
 
-    /// <summary>What it sounds like, one of <see cref="BranchActivitySound.Themes"/>. Kept as <see cref="IsSoundOn"/> is.</summary>
-    public string SoundTheme { get; init; } = "";
-
     /// <summary>Why nothing is heard although it is on, or empty.</summary>
     public string SoundProblem { get; init; } = "";
 
