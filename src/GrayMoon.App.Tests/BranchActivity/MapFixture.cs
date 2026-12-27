@@ -125,10 +125,12 @@ internal sealed class FakeSymbols : ICodeSymbolWorkerClient
 /// <summary>The real cache, whose refresh a test can hold.</summary>
 internal sealed class HeldCache(IBranchHistoryCache cache) : IBranchHistoryCache
 {
+    /// <summary>What the check of the histories ends with.</summary>
+    public Exception? Failure { get; set; }
     public TaskCompletionSource? Held { get; set; }
 
     public Task EnsureWatchedAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? firstRepositoryIds = null, CancellationToken cancellationToken = default) =>
-        cache.EnsureWatchedAsync(contextId, firstRepositoryIds, cancellationToken);
+        Failure is { } failure ? Task.FromException(failure) : cache.EnsureWatchedAsync(contextId, firstRepositoryIds, cancellationToken);
 
     public async Task RequestRefreshAsync(WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds = null, CancellationToken cancellationToken = default)
     {

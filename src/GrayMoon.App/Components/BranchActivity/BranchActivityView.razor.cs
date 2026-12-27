@@ -15,7 +15,6 @@ namespace GrayMoon.App.Components.BranchActivity;
 public sealed partial class BranchActivityView(
     IJSRuntime js, BranchActivityBridge bridge, WorkerNoticeService workerNotice, ILogger<BranchActivityView> logger) : IAsyncDisposable
 {
-    private const int MostNames = 8;
 
     [Parameter, EditorRequired] public int WorkspaceId { get; set; }
     [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
@@ -78,7 +77,7 @@ public sealed partial class BranchActivityView(
     private bool IsWaiting => _startError is null && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
 
     /// <summary>The panel is there, or comes as soon as the data is loaded: its place is kept then, so that the map does not change its size at once.</summary>
-    private bool HasPanel => _report.IsInspectorOpen && _report.Phase is BranchActivityPhase.Open or BranchActivityPhase.Loading;
+    private bool HasPanel => _report.IsInspectorOpen && _report.Phase is BranchActivityPhase.Open or BranchActivityPhase.Loading or BranchActivityPhase.Waiting;
 
     /// <summary>One failed repository is said where it is; when it is all of them the page has nothing else to show.</summary>
     private bool HasFailedCompletely => IsOpen && _report.RepositoryCount > 0 && _status is { Repositories.Count: > 0 } status && status.Repositories.All(r => r.State == "Failed");
@@ -94,14 +93,18 @@ public sealed partial class BranchActivityView(
         _ => null,
     };
 
-    private string WaitingTitle => _status?.Monitoring switch
+    /// <summary>The bar of the script, for all that is done before the map is there. Not while nobody works on it.</summary>
+    private bool ShowsProgress => IsWaiting && (_report.Phase is BranchActivityPhase.Loading || NotReadTitle is null);
+
+    /// <summary>Why the histories that the map waits for are not being read. Null while they are.</summary>
+    private string? NotReadTitle => _status?.Monitoring switch
     {
-        // Nobody reads them. The page says why, and has the button that asks again.
+        // The page says why, and has the button that asks again.
         _ when _status is { HasCheckFailed: true } => "Not read yet",
         BranchActivityMonitoring.Paused => "GrayMoon is creating or removing these folders",
         // That the Worker is away is said by its card.
         BranchActivityMonitoring.WorkerAway => "Not read yet",
-        _ => "Reading the history of " + BranchActivityText.Count(_report.WaitingFor.Count, "repository", "repositories"),
+        _ => null,
     };
 
     private static string Bool(bool value) => value ? "true" : "false";

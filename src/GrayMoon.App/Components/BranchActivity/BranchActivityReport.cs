@@ -8,7 +8,7 @@ public enum BranchActivityPhase
 {
     Loading,
 
-    /// <summary>The first histories are still being read. <see cref="BranchActivityReport.WaitingFor"/> has their names.</summary>
+    /// <summary>The first histories are still being read. The script shows how many.</summary>
     Waiting,
 
     /// <summary>The first load failed. A failure behind an open map is <see cref="BranchActivityReport.LoadError"/>.</summary>
@@ -38,7 +38,6 @@ public sealed record BranchActivityReport
 {
     public BranchActivityPhase Phase { get; init; }
     public string? Error { get; init; }
-    public IReadOnlyList<BranchActivityName> WaitingFor { get; init; } = [];
 
     /// <summary>Newer data could not be loaded; the map shows what it had.</summary>
     public string? LoadError { get; init; }

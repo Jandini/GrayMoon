@@ -61,6 +61,9 @@
         return seconds === null || Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
     }
 
+    /** As BranchActivityText.Count. */
+    function counted(count, one, many) { return count.toLocaleString('en-US') + ' ' + (count === 1 ? one : many); }
+
     let machine = null; // what the maps of this visit of the page know about its speed
 
     /**
@@ -85,7 +88,8 @@
         let disposed = false, shown = true, inSight = true;
         let state = store.state, savedSeen = '', sendingSeen = '', isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0;
         let model = null, layout = null, scene = null; // null until the first data is open
-        let phase = 'loading', error = null, waitingFor = [], loadError = null, notice = null;
+        let phase = 'loading', error = null, loadError = null, notice = null;
+        let commitsRead = 0, repositoriesRead = 0, shareRead = 0; // of the first histories: the most that was shown
         let loading = null, needsLoad = false, isMakingUp = false; // the next new data is what came while the page was hidden
         let isBehind = false, away = 0; // the same for the sound, but also after a read that failed, until one does not; how often the page was hidden
         let renderer = null, rendererError = null, dpr = 0, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
@@ -185,7 +189,7 @@
         function describe() {
             const isOpen = scene !== null, position = isOpen ? model.position : 0;
             return {
-                phase: phase, error: error, waitingFor: waitingFor, loadError: loadError, rendererError: rendererError, notice: notice,
+                phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
                 storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isAtNow: isAtNow(),
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
                 isFollowing: camera.following, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
@@ -336,7 +340,7 @@
             if (scene) loadError = text; else { phase = 'failed'; error = text; }
         }
 
-        function setPhase(next) { phase = next; if (next !== 'waiting') waitingFor = []; if (next !== 'failed') error = null; note(); }
+        function setPhase(next) { phase = next; if (next !== 'failed') error = null; note(); }
 
         async function ask(job, rest) {
             const signal = job.controller.signal; // the job gets another one when its generation is gone
@@ -373,12 +377,9 @@
                 loadError = null;
                 if (scene && isSameData(manifest)) { describeAgain(manifest); return; }
                 if (!scene && manifest.repositories.length === 0) { setPhase('empty'); return; }
-                const awaited = scene ? [] : manifest.repositories.filter(isAwaited);
-                if (awaited.length > 0) {
-                    waitingFor = awaited.map(function (r) { return { repositoryId: r.id, name: clean(r.name) }; });
-                    setPhase('waiting');
-                    return;
-                }
+                const isEarly = !scene && manifest.repositories.some(isAwaited);
+                if (isEarly || phase === 'waiting' && manifest.repositories.length > 0) showReading(manifest); // also when it is over, until the first piece is here
+                if (isEarly) { setPhase('waiting'); return; }
                 if (!scene && phase !== 'loading') setPhase('loading');
                 const next = await readPieces(job, manifest);
                 if (!isCurrent(job)) return;
@@ -551,11 +552,25 @@
             S.set(scene, { expanded: new Set(open), selected: selected });
         }
 
-        function showProgress(share, text) {
+        /**
+         * The first histories while they are read. A repository whose read ended without commits counts too, also a failed one: else the bar would never be full. The bar is that
+         * of the repositories, because nobody knows before how many commits there are. A history can be read again and be shorter, and a repository can join or leave; the numbers never go down.
+         */
+        function showReading(manifest) {
+            const all = manifest.repositories, over = all.filter(function (r) { return !isAwaited(r); }).length;
+            commitsRead = Math.max(commitsRead, manifest.stepCount);
+            repositoriesRead = Math.max(repositoriesRead, over);
+            shareRead = Math.max(shareRead, over / all.length);
+            showProgress(shareRead, 'Read ' + counted(commitsRead, 'commit', 'commits') + ' in ' + counted(repositoriesRead, 'repository', 'repositories') + '...', true);
+        }
+
+        function showProgress(share, text, isReading) {
             if (scene) return; // the picture before it stays, and nothing covers it
             const percent = String(Math.round(share * 100));
             parts.progress.style.width = percent + '%';
             parts.progress.parentNode.setAttribute('aria-valuenow', percent);
+            parts.progress.toggleAttribute('data-reading', !!isReading);
+            parts.progressText.setAttribute('aria-live', isReading ? 'off' : 'polite'); // a screen reader would say each number; the bar has them
             if (parts.progressText.textContent !== text) parts.progressText.textContent = text;
         }
 

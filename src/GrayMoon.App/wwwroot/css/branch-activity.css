@@ -126,14 +126,11 @@
 }
 
 .branch-activity__state-text {
+    min-height: 1lh; /* also before the first text, so that the bar below it does not move */
     margin: 0;
     text-align: center;
     color: var(--text-secondary);
     overflow-wrap: anywhere;
-}
-
-.branch-activity__waiting {
-    margin-right: 0.75rem;
 }
 
 .branch-activity__progress {
@@ -149,6 +146,11 @@
     width: 0;
     height: 100%;
     background: var(--accent-blue);
+}
+
+/* activity-host.js: the histories are still being read. */
+.branch-activity__progress-bar[data-reading] {
+    background: var(--text-secondary);
 }
 
 /* The panel: details, search results and outline. */

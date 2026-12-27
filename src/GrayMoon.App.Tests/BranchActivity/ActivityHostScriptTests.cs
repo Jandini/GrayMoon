@@ -134,18 +134,78 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("last().loadError === null"));
     }
 
+    /// <summary>
+    /// `gmHistories(generation, read, more)`: as many commits as `read` says for each repository; null is one whose first read is not over. `told`: each other line, with the
+    /// share, the color of the bar and what a screen reader hears of it.
+    /// </summary>
+    private const string Histories = """
+        function gmHistories(generation, read, state) {
+            var data = gmData(generation, read.map(function (count, i) { return { id: i + 1, name: 'repository' + i, commits: gmRange(0, count || 0).map(function (c) { return { sha: generation + i + '-' + c, at: 1000 * c + i, files: ['A f' + c + '.cs'] }; }) }; }));
+            read.forEach(function (count, i) { if (count === null) { data.manifest.repositories[i].coverage = null; data.manifest.repositories[i].state = state || 'Loading'; } });
+            server.data = data;
+        }
+        function gmLine() {
+            return [parts.progressText.textContent, parts.progress.style.width, parts.progress.parentNode.attributes['aria-valuenow'], 'data-reading' in parts.progress.attributes ? 'gray' : 'blue', parts.progressText.attributes['aria-live']].join(' ');
+        }
+        """;
+
     [Fact]
-    public void It_waits_for_the_first_histories_by_name_and_opens_by_itself_when_each_has_an_answer()
+    public void It_counts_the_first_histories_while_they_are_read_and_opens_by_itself_when_each_has_an_answer()
     {
-        var host = new HostScripts("gmThree('g1', 3, { lib: { state: 'Loading', coverage: null, commits: [] } })").Run("server.data.manifest.repositories[2].coverage = null;").Open();
-        Assert.Equal("waiting lib", host.Text("last().phase + ' ' + last().waitingFor.map(function (r) { return r.name; }).join()"));
-        host.Run("reports = []; host.load();").Go();
+        var host = new HostScripts().Run(Histories + "gmHistories('g1', [3, null, null]);").Open();
+        Assert.Equal("waiting", host.Text("last().phase"));
+        Assert.Equal("Read 3 commits in 1 repository... 33% 33 gray off", host.Text("gmLine()"));
+
+        // Every number is written by the script: .NET has nothing to render for it.
+        host.Run("reports = []; gmHistories('g2', [3, 1, null], 'Missing'); host.load();").Go();
+        Assert.Equal("Read 4 commits in 2 repositories... 67% 67 gray off", host.Text("gmLine()"));
         Assert.Equal(0, host.Number("reports.length"));
 
-        // Any answer is one, also that it could not be read.
-        host.Run("server.data.manifest.repositories[2].state = 'Failed'; host.load();").Go();
-        Assert.Equal("open 6", host.Text("last().phase + ' ' + last().stepCount"));
-        Assert.True(host.Is("host.showNow === undefined"));
+        // Any answer is one, also that it could not be read. Nothing takes the place of the full bar before the first piece is here.
+        host.Run("gmHistories('g3', [3, 1, null], 'Failed'); server.change = function (url) { return /manifest/.test(url) ? null : 'never'; }; host.load();").Go();
+        Assert.Equal("loading", host.Text("last().phase"));
+        Assert.Equal("Read 4 commits in 3 repositories... 100% 100 gray off", host.Text("gmLine()"));
+
+        host.Run("server.change = function (url) { return /chunks/.test(url) ? 'never' : null; };").Go();
+        Assert.Equal("Loading the history... 35% 35 blue polite", host.Text("gmLine()"));
+        host.Run("server.change = function () { return null; };").Go();
+        Assert.Equal("open 4", host.Text("last().phase + ' ' + last().stepCount"));
+    }
+
+    [Theory]
+    [InlineData("[null, null]", "Read 0 commits in 0 repositories... 0%")]
+    [InlineData("[1, null]", "Read 1 commit in 1 repository... 50%")]
+    [InlineData("[0, null]", "Read 0 commits in 1 repository... 50%")]
+    [InlineData("[1, 1233, null, null]", "Read 1,234 commits in 2 repositories... 50%")]
+    public void What_was_read_is_said_in_words(string read, string expected) =>
+        Assert.StartsWith(expected + " ", new HostScripts().Run(Histories + $"gmHistories('g1', {read});").Open().Text("gmLine()"), StringComparison.Ordinal);
+
+    /// <summary>A history that was read again can be shorter, and a repository can join or leave meanwhile.</summary>
+    [Theory]
+    [InlineData("[2, 1, null, null]", "Read 5 commits in 2 repositories... 50%")]
+    [InlineData("[5, 0, null, null, null, null, null]", "Read 5 commits in 2 repositories... 50%")]
+    [InlineData("[5, null]", "Read 5 commits in 2 repositories... 50%")]
+    [InlineData("[2, 1, 4, null, null, null, null]", "Read 7 commits in 3 repositories... 50%")]
+    public void The_numbers_and_the_bar_never_go_back(string read, string expected)
+    {
+        var host = new HostScripts().Run(Histories + "gmHistories('g1', [5, 0, null, null]);").Open();
+        Assert.StartsWith("Read 5 commits in 2 repositories... 50% ", host.Text("gmLine()"), StringComparison.Ordinal);
+        host.Run($"gmHistories('g2', {read}); host.load();").Go();
+        Assert.StartsWith(expected + " ", host.Text("gmLine()"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void When_the_last_repository_leaves_while_its_history_is_read_the_map_says_that_there_is_none()
+    {
+        var host = new HostScripts().Run(Histories + "gmHistories('g1', [null]);").Open().Run("gmHistories('g2', []); host.load();").Go();
+        Assert.StartsWith("empty Read 0 commits in 0 repositories... 0% ", host.Text("last().phase + ' ' + gmLine()"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Histories_that_are_there_already_are_not_counted_first()
+    {
+        var host = new HostScripts().Run(Histories + "gmHistories('g1', [3, 1]); server.change = function (url) { return /manifest/.test(url) ? null : 'never'; };").Open();
+        Assert.Equal("Loading the history... 0% 0 blue polite", host.Text("gmLine()"));
     }
 
     [Fact]

@@ -180,7 +180,7 @@ public sealed class BranchActivityViewTests
         await rendering;
         // The map is started, and a first visit reads for seconds.
         await PressAsync(isGrey: true);
-        await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting, WaitingFor = [new(1, "api")] });
+        await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting });
         await PressAsync(isGrey: true);
         Assert.DoesNotContain("play()", fixture.Browser.Commands);
 
@@ -452,7 +452,6 @@ public sealed class BranchActivityViewTests
         { "failed", new() { Phase = BranchActivityPhase.Failed, Error = "The database is busy." }, ["The history could not be loaded.", "The database is busy.", "Try again"] },
         { "empty", new() { Phase = BranchActivityPhase.Empty }, ["No repositories"] },
         { "gone", new() { Phase = BranchActivityPhase.Gone }, ["This Feature is not here any more"] },
-        { "waiting", new() { Phase = BranchActivityPhase.Waiting, WaitingFor = Enumerable.Range(1, 10).Select(i => new BranchActivityName(i, "repository-" + i)).ToList() }, ["Reading the history of 10 repositories", "repository-8", "and 2 more"] },
         { "no renderer", Open with { RendererError = "No renderer is loaded." }, ["The map cannot be drawn.", "No renderer is loaded.", "Try again", "Show the outline"] },
         { "newer data failed", Open with { LoadError = "GrayMoon did not answer." }, ["Newer commits could not be loaded.", "Try again"] },
         { "rewritten", Open with { Notice = "rewritten" }, ["no longer on the branch", "Close"] },
@@ -473,16 +472,49 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("Worker", html, StringComparison.Ordinal);
     }
 
-    /// <summary>What is read is read already, and the map opens by itself.</summary>
+    private static string StageOf(string html) => html[html.IndexOf("data-activity=\"canvas\"", StringComparison.Ordinal)..html.IndexOf("branch-activity-timeline", StringComparison.Ordinal)];
+
+    private const string ShownBar = "<div class=\"branch-activity__state\"[^>]*(?<!\\shidden[^>]*)>\\s*<p[^>]*data-activity=\"progressText\"";
+    private const string HiddenBar = "<div class=\"branch-activity__state\"[^>]*\\shidden[^>]*>\\s*<p[^>]*data-activity=\"progressText\"";
+
+    /// <summary>One line and one bar for all that is done before the map is there, in one place, and the map opens by itself.</summary>
     [Fact]
-    public async Task While_the_histories_are_read_there_is_nothing_to_press()
+    public async Task Reading_has_the_bar_and_the_place_of_loading_and_nothing_to_press()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
-        var html = await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting, WaitingFor = [new(1, "api")] });
-        var state = html[html.IndexOf("branch-activity__state-title", StringComparison.Ordinal)..html.IndexOf("branch-activity-timeline", StringComparison.Ordinal)];
-        Assert.Contains("Reading the history of 1 repository", state, StringComparison.Ordinal);
-        Assert.DoesNotContain("<button", state, StringComparison.Ordinal);
+        var loading = await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Loading });
+        Assert.Matches(ShownBar, StageOf(loading));
+
+        // Also the panel keeps its place: else the map, and the bar in the middle of it, would be somewhere else.
+        Assert.Equal(loading, await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting }));
+        Assert.DoesNotContain("<button", StageOf(loading), StringComparison.Ordinal);
+        Assert.DoesNotContain("branch-activity__state-title", loading, StringComparison.Ordinal);
+
+        Assert.Matches(HiddenBar, StageOf(await fixture.ReportAsync(Open)));
+    }
+
+    /// <summary>Nobody reads: a bar would say that something goes on.</summary>
+    [Theory]
+    [InlineData("paused", "GrayMoon is creating or removing these folders")]
+    [InlineData("away", "Not read yet")]
+    [InlineData("check failed", "Not read yet")]
+    public async Task Histories_that_nobody_reads_have_a_text_and_no_bar(string why, string text)
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        using var lease = why == "paused" ? fixture.Rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace.Value) : null;
+        fixture.Rig.Ctx.WorkerBridge.IsWorkerConnected = why != "away";
+        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
+        if (why == "check failed")
+        {
+            fixture.Cache.Failure = new InvalidOperationException("The database failed.");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Bridge.ShowActivityAsync());
+        }
+
+        await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Waiting });
+        await fixture.UntilAsync(() => fixture.Page.HtmlAsync().Result.Contains($"<h2 class=\"branch-activity__state-title\">{text}</h2>", StringComparison.Ordinal));
+        Assert.Matches(HiddenBar, StageOf(await fixture.Page.HtmlAsync()));
     }
 
     [Fact]

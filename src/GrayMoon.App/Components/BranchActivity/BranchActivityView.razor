@@ -98,11 +98,11 @@
                 <g class="branch-activity__minimap-map" data-activity="map"></g>
                 <rect class="branch-activity__minimap-window" data-activity="window"></rect>
             </svg>
-            <div class="branch-activity__state" hidden="@(_report.Phase != BranchActivityPhase.Loading || _startError is not null)">
+            <div class="branch-activity__state" hidden="@(!ShowsProgress)">
                 <p class="branch-activity__state-text" role="status" data-activity="progressText"></p>
                 <div class="branch-activity__progress" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div class="branch-activity__progress-bar" data-activity="progress"></div></div>
             </div>
-            @if (_report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
+            @if (!ShowsProgress && _report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
             {
                 <div class="branch-activity__state">
                     @switch (_report.Phase)
@@ -113,8 +113,7 @@
                             </Callout>
                             break;
                         case BranchActivityPhase.Waiting:
-                            <h2 class="branch-activity__state-title">@WaitingTitle</h2>
-                            <p class="branch-activity__state-text">@foreach (var name in _report.WaitingFor.Take(MostNames)) { <bdi class="branch-activity__waiting" @key="name.RepositoryId">@name.Name</bdi> }@(_report.WaitingFor.Count > MostNames ? $"and {_report.WaitingFor.Count - MostNames} more" : "")</p>
+                            <h2 class="branch-activity__state-title">@NotReadTitle</h2>
                             break;
                         case BranchActivityPhase.Empty:
                             <h2 class="branch-activity__state-title">No repositories</h2>
