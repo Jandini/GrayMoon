@@ -128,6 +128,22 @@ public sealed class DialogAnswerTests
         Assert.Equal(isClosed ? [] : ["1.2.3"], answers);
     }
 
+    [Fact]
+    public async Task The_file_view_says_in_place_of_the_text_why_the_Worker_refuses_a_file()
+    {
+        await using var rig = new Rig(typeof(ViewFileModal));
+        rig.Worker.Respond("GetFileContents", new { errorMessage = "The path leaves the repository through a link." });
+        await rig.Renderer.RenderAsync<ViewFileModal>(new()
+        {
+            ["IsVisible"] = true,
+            ["WorkspaceRoot"] = "root",
+            ["File"] = new WorkspaceFileDto { FileId = 1, FileName = "a.txt", FilePath = "shared/a.txt", RepositoryName = "Api" },
+        });
+
+        await rig.Renderer.HtmlWhenAsync(html => html.Contains("The path leaves the repository through a link.", StringComparison.Ordinal));
+        Assert.Equal("GetFileContents", Assert.Single(rig.Worker.Calls).Command);
+    }
+
     /// <summary>The panel went on to another Feature while the repair of the first one ran.</summary>
     [Fact]
     public async Task The_end_of_a_repair_does_not_close_the_status_of_another_Feature()
@@ -163,6 +179,7 @@ public sealed class DialogAnswerTests
         public Recorder<IWorkspaceFeatureOperations> Features { get; } = Recorder<IWorkspaceFeatureOperations>.Create();
         public TaskCompletionSource<BranchHttpOutcome> Count { get; } = new();
         public List<object> Answers { get; } = [];
+        public FakeWorkerBridge Worker { get; } = new() { IsWorkerConnected = true };
         private IComponent Dialog => _created.All.Single(c => c.GetType() == _dialog);
 
         public Rig(Type dialog, MapBrowser? js = null)
@@ -178,9 +195,8 @@ public sealed class DialogAnswerTests
             services.AddSingleton<IToastService, ToastService>();
             services.AddSingleton<MessageCornerService>();
             services.AddSingleton(Features.Service);
-            var worker = new FakeWorkerBridge { IsWorkerConnected = true };
-            services.AddSingleton<IWorkerBridge>(worker);
-            services.AddSingleton(new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), worker));
+            services.AddSingleton<IWorkerBridge>(Worker);
+            services.AddSingleton(new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), Worker));
             _services = services.BuildServiceProvider();
             Renderer = new ComponentTestRenderer(_services);
         }

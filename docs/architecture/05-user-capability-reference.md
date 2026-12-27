@@ -1245,6 +1245,8 @@ Worker Git Changes commands
 Monaco integration
 ```
 
+A file that a link (symbolic link or junction) leads to outside of its repository stays in the list, because the list is Git's, but GrayMoon does not open it: in place of the difference stands "The path leaves the repository through a link." The file view says the same, a picture in a markdown preview is not shown, and the texts for an AI provider name the file without its content. A link to a place inside the same repository works like any file. Discard and staging are Git's own and can still reach such a file (`06-developer-extension-guide.md`, "Links inside a repository").
+
 ### Monaco diff viewer
 
 Monaco is vendored under `src/GrayMoon.App/wwwroot/monaco/`. `App.razor` loads only its AMD loader (`monaco/vs/loader.js`); the editor itself is loaded by the first diff viewer. `GitDiffViewer.razor` with `GitDiffViewer.razor.js` holds one editor per component instance through its own JavaScript module (`IJSObjectReference`), so each editor is created, updated and disposed on its own; `MarkdownDiffViewer` and the Documents page use the same module pattern, the rest of the App uses global `window.*` scripts. `MonacoLanguageMapper` (Common, called by the Worker's diff) maps a file name to Monaco's language id.

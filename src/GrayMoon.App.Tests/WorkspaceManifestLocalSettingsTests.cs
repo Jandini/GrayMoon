@@ -82,6 +82,39 @@ public sealed class WorkspaceManifestLocalSettingsTests
         Assert.DoesNotContain(s.Fixture.Bridge.Sent, sent => sent.Command == WorkerHubMethods.WriteRepositoryFile);
     }
 
+    /// <summary>
+    /// The files of the Workspace root can be links to somewhere else. The Worker refuses to read them, and a file that was not read is
+    /// not a missing one: nothing is written over it or through the link.
+    /// </summary>
+    [Fact]
+    public async Task A_file_that_is_a_link_out_of_the_Workspace_is_not_taken_for_a_missing_one()
+    {
+        const string refusal = "The path leaves the repository through a link.";
+        await using var s = await CreateAsync();
+        s.Fixture.Bridge.Handler = (command, _) => command == "GetFileContents"
+            ? new WorkerCommandResponse(true, new { errorMessage = refusal }, null)
+            : new WorkerCommandResponse(true, new { success = true, written = true, ignored = true }, null);
+
+        foreach (var write in new Func<Task<OperationResult>>[]
+        {
+            () => s.Service.WriteAuthoritativeManifestAsync(s.WorkspaceId),
+            () => s.Service.WriteManagedGitIgnoreAsync(s.WorkspaceId),
+            () => s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId),
+            () => s.Service.WriteVersionFilesAsync(s.WorkspaceId, expectedSha256: null),
+            () => s.Service.SetCodeGraphEnabledAsync(s.WorkspaceId, true),
+            () => s.Service.SetMcpLocalAsync(s.WorkspaceId, false),
+        })
+        {
+            var result = await write();
+
+            Assert.False(result.Success);
+            Assert.Contains(refusal, result.Error, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain(s.Fixture.Bridge.Sent, sent => sent.Command == WorkerHubMethods.WriteRepositoryFile);
+        Assert.Equal(GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesStatus.Unreadable, (await s.Service.CheckVersionFilesAsync(s.WorkspaceId)).Status);
+    }
+
     [Fact]
     public async Task This_computers_off_wins_over_the_teams_on_and_reset_follows_the_team_again()
     {

@@ -80,6 +80,8 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
             return Fail(evidence, GitEvidenceErrorCodes.GitFailed, FirstLine(inventory.Stderr, "git diff failed."));
 
         var files = GitDiffInventoryParser.Parse(inventory.StdoutText).Select(ToFile).ToList();
+        if (mode == GitCommitEvidenceMode.All)
+            CloseLinkedFiles(repositoryPath, files);
         files.AddRange(untracked);
 
         ApplyInventory(evidence, files, limits);
@@ -427,7 +429,8 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
     /// <summary>
     /// Untracked, not ignored files (what <c>git add --all</c> would add). Paths come from git and are validated before
     /// anything is read; line counts are read for the most relevant ones only, so a new folder of thousands of files costs
-    /// a listing, not thousands of reads. Links are never followed.
+    /// a listing, not thousands of reads. A file that is a link, or that a link above it leads to outside of the repository, is
+    /// named as a link and never opened: these texts go to an AI provider.
     /// </summary>
     private async Task<List<GitEvidenceFile>> CollectUntrackedAsync(string repositoryPath, CancellationToken cancellationToken)
     {
@@ -444,17 +447,14 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
             })
             .ToList();
 
+        var containment = new RepositoryPathContainment(repositoryPath);
         foreach (var file in files.OrderByDescending(f => GitEvidenceClassifier.Weight(f.Category)).ThenBy(f => f.Path, StringComparer.Ordinal).Take(MaxUntrackedStatFiles))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var info = ResolveUntracked(repositoryPath, file.Path);
+            var (info, isLink) = ResolveUntracked(repositoryPath, containment, file.Path);
+            file.IsSymlink = isLink;
             if (info is null)
                 continue;
-            if (info.LinkTarget is not null)
-            {
-                file.IsSymlink = true;
-                continue;
-            }
 
             if (file.IsSensitive || info.Length > MaxUntrackedStatBytes)
                 continue;
@@ -471,6 +471,23 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
         }
 
         return files;
+    }
+
+    /// <summary>
+    /// Git for Windows reads through a junction: when a folder of the last commit was replaced by one, its diff has the lines of the
+    /// files the junction leads to. Such a file is named as a link, and a link has no patch.
+    /// </summary>
+    private static void CloseLinkedFiles(string repositoryPath, List<GitEvidenceFile> files)
+    {
+        var containment = new RepositoryPathContainment(repositoryPath);
+        foreach (var file in files.Where(f => f.Change != GitEvidenceChange.Deleted))
+        {
+            if (GitRepositoryPathValidator.Validate(repositoryPath, file.Path) is { IsValid: true, FullPath: { } fullPath }
+                && containment.GetFolderEscapeReason(fullPath) is null)
+                continue;
+            file.IsSymlink = true;
+            file.Added = file.Deleted = null;
+        }
     }
 
     private async Task ReadPatchesAsync(string repositoryPath, string[] range, RepositoryGitEvidence evidence, GitEvidenceLimits limits, CancellationToken cancellationToken)
@@ -530,9 +547,10 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
         {
             reads.Add(Task.Run(async () =>
             {
+                var containment = new RepositoryPathContainment(repositoryPath);
                 foreach (var file in untracked)
                 {
-                    var excerpt = await ReadUntrackedExcerptAsync(repositoryPath, file, Math.Min(perFile, limits.MaxUntrackedReadBytes), cancellationToken);
+                    var excerpt = await ReadUntrackedExcerptAsync(repositoryPath, containment, file, Math.Min(perFile, limits.MaxUntrackedReadBytes), cancellationToken);
                     if (excerpt is null)
                         continue;
                     file.Patch = excerpt.Value.Text;
@@ -560,12 +578,13 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
         }
     }
 
-    private static async Task<(string Text, bool Truncated)?> ReadUntrackedExcerptAsync(string repositoryPath, GitEvidenceFile file, int maxBytes, CancellationToken cancellationToken)
+    private static async Task<(string Text, bool Truncated)?> ReadUntrackedExcerptAsync(
+        string repositoryPath, RepositoryPathContainment containment, GitEvidenceFile file, int maxBytes, CancellationToken cancellationToken)
     {
         if (file.IsSensitive || file.IsBinary || file.IsSymlink)
             return null;
-        var info = ResolveUntracked(repositoryPath, file.Path);
-        if (info is null || info.LinkTarget is not null)
+        var (info, _) = ResolveUntracked(repositoryPath, containment, file.Path);
+        if (info is null)
             return null;
 
         var buffer = new byte[Math.Min(maxBytes, (int)Math.Min(info.Length, int.MaxValue))];
@@ -595,13 +614,18 @@ public sealed class GitEvidenceCollector(IBoundedProcessRunner runner)
         return (trimmed, truncated || cut);
     }
 
-    private static FileInfo? ResolveUntracked(string repositoryPath, string relativePath)
+    /// <summary>The file to open; null when there is none, or when it is a link or behind one that leaves the repository.</summary>
+    private static (FileInfo? File, bool IsLink) ResolveUntracked(string repositoryPath, RepositoryPathContainment containment, string relativePath)
     {
         var validation = GitRepositoryPathValidator.Validate(repositoryPath, relativePath);
         if (!validation.IsValid || validation.FullPath is null)
-            return null;
+            return (null, false);
+        if (containment.GetEscapeReason(validation.FullPath) is not null)
+            return (null, true);
         var info = new FileInfo(validation.FullPath);
-        return info.Exists ? info : null;
+        if (!info.Exists)
+            return (null, false);
+        return info.LinkTarget is null ? (info, false) : (null, true);
     }
 
     private async Task<string?> RevParseAsync(string repositoryPath, string revision, CancellationToken cancellationToken)

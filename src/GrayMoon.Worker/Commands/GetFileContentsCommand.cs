@@ -7,6 +7,10 @@ using GrayMoon.Worker.Services;
 
 namespace GrayMoon.Worker.Commands;
 
+/// <summary>
+/// Reads one file of a repository. A path that leads out of the repository through a link is refused, and refused before anything
+/// says whether the file is there. The read is under a lease that a removal of the folder can take back.
+/// </summary>
 public sealed class GetFileContentsCommand(IRepositoryAccess access) : ICommandHandler<GetFileContentsRequest, GetFileContentsResponse>
 {
     private const long MaxBase64Bytes = 2 * 1024 * 1024;
@@ -28,11 +32,6 @@ public sealed class GetFileContentsCommand(IRepositoryAccess access) : ICommandH
         }
 
         var fullFilePath = validation.FullPath;
-        if (!request.InsideRepositoryOnly)
-        {
-            return await ReadAsync(request, fullFilePath, cancellationToken);
-        }
-
         using var lease = access.TryAcquireShared(repoPath, RepositoryAccessKind.ReadOnly) ?? throw new PathUnderRemovalException(repoPath);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Yield);
         try

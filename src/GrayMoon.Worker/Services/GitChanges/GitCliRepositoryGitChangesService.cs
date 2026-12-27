@@ -140,11 +140,13 @@ public sealed class GitCliRepositoryGitChangesService(
 
     /// <summary>
     /// <c>git diff --numstat</c> ignores untracked paths. Count text lines in those files so a
-    /// newly copied file shows on <c>+</c> the same way a tracked addition would.
+    /// newly copied file shows on <c>+</c> the same way a tracked addition would. A file that a link leads to
+    /// outside of the repository is not opened and adds none.
     /// </summary>
     private static int CountUntrackedInsertions(string repoPath, IReadOnlyList<GitChangeEntry> changes)
     {
         var insertions = 0;
+        var containment = new RepositoryPathContainment(repoPath);
         foreach (var entry in changes)
         {
             if (entry.IsTracked || entry.WorktreeChange != GitChangeKind.Untracked)
@@ -153,7 +155,7 @@ public sealed class GitCliRepositoryGitChangesService(
             }
 
             var validation = GitRepositoryPathValidator.Validate(repoPath, entry.Path);
-            if (!validation.IsValid || validation.FullPath == null)
+            if (!validation.IsValid || validation.FullPath == null || containment.GetEscapeReason(validation.FullPath) is not null)
             {
                 continue;
             }
@@ -245,6 +247,19 @@ public sealed class GitCliRepositoryGitChangesService(
         var relativePath = validation.NormalizedRelativePath!;
         var fullPath = validation.FullPath!;
         var languageId = MonacoLanguageMapper.GetLanguageId(relativePath);
+
+        // Before git compares: it follows a junction as well. The staged side is only in the object database.
+        if (request.Comparison == GitDiffComparison.Unstaged && RepositoryPathContainment.GetEscapeReason(repoPath, fullPath) is { } escape)
+        {
+            return new GitDiffDocument
+            {
+                Path = relativePath,
+                Comparison = request.Comparison,
+                State = GitDiffContentState.Error,
+                ErrorMessage = escape,
+                LanguageId = languageId,
+            };
+        }
 
         if (await IsBinaryAsync(repoPath, relativePath, request.Comparison, cancellationToken) is not { } isBinary)
         {

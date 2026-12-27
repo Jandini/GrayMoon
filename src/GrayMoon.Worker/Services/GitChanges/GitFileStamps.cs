@@ -23,6 +23,7 @@ internal static class GitFileStamps
         using (lease)
         {
             var refused = 0;
+            var containment = new RepositoryPathContainment(repoPath);
             var stamped = new List<GitChangeEntry>(changes.Count);
             foreach (var entry in changes)
             {
@@ -31,7 +32,10 @@ internal static class GitFileStamps
                     throw new PathUnderRemovalException(repoPath);
 
                 GitFileStamp? stamp = null;
-                if (HasFile(entry) && GitRepositoryPathValidator.Validate(repoPath, entry.Path) is { IsValid: true, FullPath: { } fullPath })
+                // Git for Windows lists the files below a junction. One that leads somewhere else has no stamp.
+                if (HasFile(entry)
+                    && GitRepositoryPathValidator.Validate(repoPath, entry.Path) is { IsValid: true, FullPath: { } fullPath }
+                    && containment.GetFolderEscapeReason(fullPath) is null)
                 {
                     try
                     {

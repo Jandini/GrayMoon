@@ -127,7 +127,8 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Assert.Equal([1, 2], image.Value!.Bytes);
         Assert.Equal(["GetGitFileDiff", "GetFileContents"], _asked.Select(a => a.Command));
         Assert.Equal(("b.md", "a.md", (int)GitDiffComparison.WorkingTree), (_asked[0].Args.GetProperty("path").GetString(), _asked[0].Args.GetProperty("originalPath").GetString(), _asked[0].Args.GetProperty("comparison").GetInt32()));
-        Assert.True(_asked[1].Args.GetProperty("insideRepositoryOnly").GetBoolean());
+        // The Worker checks every path; there is nothing to ask for.
+        Assert.False(_asked[1].Args.TryGetProperty("insideRepositoryOnly", out _));
         Assert.All(_asked, a => Assert.Contains("next", a.Args.GetProperty("workspaceRoot").GetString() + a.Args.GetProperty("workspaceName").GetString()));
     }
 
