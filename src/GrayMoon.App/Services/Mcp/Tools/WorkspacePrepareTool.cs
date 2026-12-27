@@ -58,11 +58,12 @@ public sealed class WorkspacePrepareTool(
         var start = McpMutationStarts.Start(call, Intent, McpMutationStarts.ScopeOf(context, Intent), context,
             update ? McpCapabilities.LocalMutation | McpCapabilities.Commit : McpCapabilities.LocalMutation);
         const string updateText = "The dependency update of Prepare Workspace";
+        const string withoutUpdate = "Pass updateDependencies: false only when the user wants the branches without the update.";
         if (update && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.Commit, updateText,
                 () => McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
                     McpCapabilityPresets.MissingMessageOfListedTool(updateText, ["commit"])
-                    + " Nothing was changed. Pass updateDependencies: false only when the user wants the branches without the update.",
-                    new { missing = new[] { "commit" } }), cancellationToken) is { } mayNotCommit)
+                    + " Nothing was changed. " + withoutUpdate,
+                    new { missing = new[] { "commit" } }), cancellationToken, withoutUpdate) is { } mayNotCommit)
             return mayNotCommit;
 
         var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");

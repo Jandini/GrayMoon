@@ -20,7 +20,8 @@ public sealed record McpAccessInfo(IReadOnlyList<string> Granted, IReadOnlyList<
     public static McpAccessInfo Of(McpCaller caller)
     {
         var all = McpCapabilities.Read | McpCapabilities.LocalMutation | McpCapabilities.Commit | McpCapabilities.RemotePush | McpCapabilities.Destructive;
-        var missing = McpCapabilityPresets.NamesOf(all & ~caller.Capabilities);
+        // "commit_in_features" says where the client commits, so commit is not reported as something it cannot do.
+        var missing = McpCapabilityPresets.NamesOf(all & ~caller.InFeature);
         return new McpAccessInfo(
             McpCapabilityPresets.NamesOf(caller.Capabilities),
             missing.Count == 0 ? null : missing,

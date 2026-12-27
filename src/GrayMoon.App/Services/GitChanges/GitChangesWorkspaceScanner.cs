@@ -8,7 +8,13 @@ using Microsoft.Extensions.Options;
 namespace GrayMoon.App.Services.GitChanges;
 
 /// <summary>Reported once per repository as a workspace scan progresses.</summary>
-public sealed record GitChangesWorkspaceScanProgress(string RepositoryName, bool Success, int Completed, int Total);
+public sealed record GitChangesWorkspaceScanProgress(string RepositoryName, bool Success, int Completed, int Total)
+{
+    public int RepositoryId { get; init; }
+
+    /// <summary>Why the Worker could not read it, when it said so (for example RepositoryNotFound).</summary>
+    public string? ErrorCode { get; init; }
+}
 
 /// <summary>What became of a scan that was asked for. One repository that failed is still a scan.</summary>
 public enum GitChangesScanOutcome
@@ -55,7 +61,8 @@ public interface IGitChangesWorkspaceScanner
         WorkspaceFeatureContextId contextId,
         IReadOnlyCollection<int> repositoryIds,
         CancellationToken cancellationToken,
-        bool persistImmediately = false)
+        bool persistImmediately = false,
+        Action<GitChangesWorkspaceScanProgress>? onProgress = null)
     {
         var outcome = GitChangesScanOutcome.Scanned;
         foreach (var repositoryId in repositoryIds)
@@ -65,6 +72,7 @@ public interface IGitChangesWorkspaceScanner
                 workspaceId,
                 contextId,
                 cancellationToken,
+                onProgress,
                 repositoryId: repositoryId,
                 persistImmediately: persistImmediately);
             if (outcome == GitChangesScanOutcome.Scanned)
@@ -104,13 +112,14 @@ public sealed class GitChangesWorkspaceScanner(
         WorkspaceFeatureContextId contextId,
         IReadOnlyCollection<int> repositoryIds,
         CancellationToken cancellationToken,
-        bool persistImmediately = false)
+        bool persistImmediately = false,
+        Action<GitChangesWorkspaceScanProgress>? onProgress = null)
         => ScanCoreAsync(
             workspaceId,
             contextId,
             repositoryIds,
             cancellationToken,
-            onProgress: null,
+            onProgress,
             includeLineStats: false,
             persistImmediately);
 
@@ -172,6 +181,7 @@ public sealed class GitChangesWorkspaceScanner(
         {
             await semaphore.WaitAsync(cancellationToken);
             var success = false;
+            string? errorCode = null;
             try
             {
                 // Before the question: a break while the scan is on its way makes it one from before the break.
@@ -208,6 +218,7 @@ public sealed class GitChangesWorkspaceScanner(
                 }
                 else if (!result.Success)
                 {
+                    errorCode = result.ErrorCode;
                     logger.Log(
                         result.ErrorCode is "PathUnderRemoval" or "RepositoryNotFound" ? LogLevel.Information : LogLevel.Warning,
                         "[GCDiag] Git Changes scan failed for {WorkspaceName}/{RepositoryName}: {ErrorCode} {ErrorMessage}",
@@ -235,7 +246,11 @@ public sealed class GitChangesWorkspaceScanner(
             }
 
             var completedCount = Interlocked.Increment(ref completed);
-            onProgress?.Invoke(new GitChangesWorkspaceScanProgress(target.RepositoryName, success, completedCount, total));
+            onProgress?.Invoke(new GitChangesWorkspaceScanProgress(target.RepositoryName, success, completedCount, total)
+            {
+                RepositoryId = target.RepositoryId,
+                ErrorCode = errorCode,
+            });
         });
 
         await Task.WhenAll(tasks);

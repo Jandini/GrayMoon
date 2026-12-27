@@ -12,13 +12,12 @@ using Microsoft.JSInterop;
 namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
-/// Settings, AI agents: what a person may let each client ask for in one Feature at a time. Offered only when it adds
-/// something, stored on the client's grant, and kept when the token is replaced.
+/// Settings, AI agents: one list says what each client may do and what it asks for first. Permissions of an earlier version
+/// stay until a person picks a choice, and replacing the token keeps them.
 /// </summary>
 public sealed class McpCeilingSettingsTests
 {
     private const McpCapabilities Push = McpCapabilities.Commit | McpCapabilities.RemotePush;
-    private const string Label = "With your approval, in one Feature at a time";
 
     /// <summary>The page's bridge to GrayMoon Desktop: every client is connected with the token of its variable.</summary>
     private sealed class DesktopBridge : IJSRuntime
@@ -113,8 +112,6 @@ public sealed class McpCeilingSettingsTests
     private static IReadOnlyList<string> AgentSelections(string html) =>
         ComponentTestRenderer.SelectedOptions(html[html.IndexOf("id=\"settingsAiAgents\"", StringComparison.Ordinal)..]);
 
-    private static bool IsCeiling(IReadOnlyDictionary<string, object?> select) => Equals(select.GetValueOrDefault("id"), "mcpCeiling-claude");
-
     private static bool IsPermission(IReadOnlyDictionary<string, object?> select) => Equals(select.GetValueOrDefault("aria-label"), "What Claude Code may do through GrayMoon");
 
     [Fact]
@@ -136,140 +133,77 @@ public sealed class McpCeilingSettingsTests
         Assert.Contains("Opens the folder in the Claude app. Environment variables from the Worker page are not used.", html);
     }
 
+    /// <summary>One choice sets both halves of the grant, so no second list can contradict the first.</summary>
     [Fact]
-    public async Task The_choice_is_stored_as_the_clients_ceiling_and_leaves_its_permissions_alone()
+    public async Task One_choice_sets_what_a_client_may_do_and_what_it_asks_for()
     {
-        await using var f = await StartAsync(McpCapabilities.Default);
+        await using var f = await StartAsync(McpCapabilities.Read);
         var html = await f.Page.HtmlAsync();
-        Assert.Contains(Label, html);
-        Assert.Equal(["Change local files", "Nothing more"], AgentSelections(html));
-        Assert.Contains("It cannot ask for more than its permissions.", html);
+        Assert.Equal(["Look only"], AgentSelections(html));
+        Assert.Contains("Work in Features (recommended)", html);
+        Assert.DoesNotContain(">Custom<", html);
+        Assert.Contains("not what it runs in its own terminal", html);
 
-        await f.Page.SelectAsync(IsCeiling, ((int)Push).ToString());
+        await f.Page.SelectAsync(IsPermission, "Work in Features");
+        var grant = await f.GrantAsync();
+        Assert.Equal((McpCapabilities.Default | McpCapabilities.CommitInFeatures | McpCapabilities.Destructive, (McpCapabilities?)Push), (grant.Capabilities, grant.MaxCapabilities));
+        html = await f.Page.HtmlAsync();
+        Assert.Contains("Claude Code: Work in Features.", html);
+        Assert.Contains("Restart Claude Code to see the new list of tools.", html);
+        Assert.Contains("Never commits in the main checkouts.", html);
+
+        await f.Page.SelectAsync(IsPermission, "Work everywhere on its own");
+        grant = await f.GrantAsync();
+        Assert.Equal((McpCapabilities.Default | Push | McpCapabilities.Destructive, null), (grant.Capabilities, grant.MaxCapabilities));
+
+        await f.Page.SelectAsync(IsPermission, "Look only");
+        grant = await f.GrantAsync();
+        Assert.Equal((McpCapabilities.Read, null), (grant.Capabilities, grant.MaxCapabilities));
+    }
+
+    /// <summary>An update must not give a client more, or less, than the person chose.</summary>
+    [Fact]
+    public async Task Permissions_of_an_earlier_version_show_as_custom_and_stay_until_a_choice_is_made()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default, Push);
+        var html = await f.Page.HtmlAsync();
+        Assert.Equal(["Custom"], AgentSelections(html));
+        Assert.Contains("Set in an earlier version and kept until you choose another.", html);
+
+        await f.Page.SelectAsync(IsPermission, "");
 
         var grant = await f.GrantAsync();
         Assert.Equal((McpCapabilities.Default, (McpCapabilities?)Push), (grant.Capabilities, grant.MaxCapabilities));
-        html = await f.Page.HtmlAsync();
-        Assert.Contains("Claude Code, with your approval: Commit and push.", html);
-        Assert.Equal(["Change local files", "Commit and push"], AgentSelections(html));
-
-        await f.Page.SelectAsync(IsCeiling, "0");
-        Assert.Null((await f.GrantAsync()).MaxCapabilities);
-
-        // Only what is offered: a merge is never in it.
-        await f.Page.SelectAsync(IsCeiling, ((int)McpCapabilities.Destructive).ToString());
-        Assert.Null((await f.GrantAsync()).MaxCapabilities);
-    }
-
-    /// <summary>Regression: the wider permission erased the choice, so going back showed "Nothing more".</summary>
-    [Fact]
-    public async Task A_permission_that_includes_it_hides_the_choice_and_going_back_shows_the_same_one()
-    {
-        await using var f = await StartAsync(McpCapabilities.Default, Push);
-        Assert.Contains(Label, await f.Page.HtmlAsync());
-
-        await f.Page.SelectAsync(IsPermission, ((int)(McpCapabilities.Default | Push)).ToString());
-
-        var html = await f.Page.HtmlAsync();
-        Assert.DoesNotContain(Label, html);
-        Assert.DoesNotContain("It can ask to", html);
-
-        await f.Page.SelectAsync(IsPermission, ((int)McpCapabilities.Default).ToString());
-
-        Assert.Equal((McpCapabilities?)Push, (await f.GrantAsync()).MaxCapabilities);
-        html = await f.Page.HtmlAsync();
-        Assert.Contains(Label, html);
-        Assert.Equal(["Change local files", "Commit and push"], AgentSelections(html));
-    }
-
-    /// <summary>
-    /// A kept choice counts again under smaller permissions, so the person who made them smaller reads what the client may
-    /// ask for again. A change that brings nothing back says nothing of it.
-    /// </summary>
-    [Theory]
-    [InlineData(McpCapabilities.Default | Push, Push, McpCapabilities.Default, "commit and push")]
-    [InlineData(McpCapabilities.Default | Push, McpCapabilities.Commit, McpCapabilities.Default, "commit")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, McpCapabilities.Commit, McpCapabilities.Default, "commit")]
-    [InlineData(McpCapabilities.Default | Push, Push, McpCapabilities.Default | McpCapabilities.Commit, "push")]
-    [InlineData(McpCapabilities.Default | Push, null, McpCapabilities.Default, null)]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, Push, McpCapabilities.Default, null)]
-    [InlineData(McpCapabilities.Default, Push, McpCapabilities.Default | Push, null)]
-    public async Task Permissions_that_make_the_kept_choice_count_again_say_so(McpCapabilities before, McpCapabilities? max, McpCapabilities after, string? again)
-    {
-        await using var f = await StartAsync(before, max);
-
-        await f.Page.SelectAsync(IsPermission, ((int)after).ToString());
-
-        var html = await f.Page.HtmlAsync();
-        Assert.Contains("Restart Claude Code to see the new list of tools.", html);
-        if (again is null)
-            Assert.DoesNotContain("It can again ask", html);
-        else
-            Assert.Contains($"Restart Claude Code to see the new list of tools. It can again ask to {again} in one Feature, with your approval each time.", html);
-    }
-
-    /// <summary>With commit in the permissions a stored Commit shows as "Nothing more"; choosing that after another choice clears it.</summary>
-    [Fact]
-    public async Task Choosing_nothing_more_clears_a_stored_choice_that_already_showed_as_nothing_more()
-    {
-        await using var f = await StartAsync(McpCapabilities.Default | McpCapabilities.Commit, McpCapabilities.Commit);
-        Assert.Equal("Nothing more", AgentSelections(await f.Page.HtmlAsync())[^1]);
-
-        await f.Page.SelectAsync(IsCeiling, ((int)Push).ToString());
-        Assert.Equal((McpCapabilities?)Push, (await f.GrantAsync()).MaxCapabilities);
-
-        await f.Page.SelectAsync(IsCeiling, "0");
-        Assert.Null((await f.GrantAsync()).MaxCapabilities);
-    }
-
-    /// <summary>The page shows what the stored choice adds to the permissions, never something the client may do anyway.</summary>
-    [Theory]
-    [InlineData(McpCapabilities.Default, Push, "Commit and push", "It can ask to commit, push and open pull requests")]
-    [InlineData(McpCapabilities.Default, McpCapabilities.Commit, "Commit", "It can ask to commit in one Feature")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, Push, "Commit and push", "It can ask to push and open pull requests")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, McpCapabilities.Commit, "Nothing more", "It cannot ask for more than its permissions.")]
-    [InlineData(McpCapabilities.Default | Push, Push, "", "It cannot ask for more than its permissions.")]
-    public void The_choice_shown_is_what_the_stored_one_adds(McpCapabilities capabilities, McpCapabilities max, string selected, string text)
-    {
-        var grant = new McpGrantSummary(1, "claude", "Claude Code", capabilities, default, null, null, null, null, max);
-
-        Assert.Equal(selected, string.Join(", ", Settings.McpCeilingChoices(capabilities).Where(c => Settings.IsMcpCeiling(grant, c.Max)).Select(c => c.Label)));
-        Assert.StartsWith(text, Settings.McpCeilingText(grant));
     }
 
     /// <summary>The person reads that what they approved ended with the change; a change that ended nothing says nothing of it.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_change_that_ends_approved_requests_says_so(bool byPermission)
+    [InlineData("Work in Features", false)]
+    [InlineData("Work everywhere on its own", true)]
+    [InlineData("Look only", true)]
+    public async Task A_change_that_ends_approved_requests_says_so(string choice, bool ends)
     {
         const string ended = "Requests you had approved for it in a Feature were ended.";
         await using var f = await StartAsync(McpCapabilities.Default, Push);
         var store = f.Context.Resolve<WorkAuthorizationStore>();
         var asked = await store.RequestAsync((await f.GrantAsync()).GrantId, f.Context.WorkspaceId, new(11), Push, null, null);
         Assert.True(await store.ApproveAsync(asked.Authorization.AuthorizationId, TimeSpan.FromHours(1)));
-        Task ChangeAsync(McpCapabilities permission, McpCapabilities ceiling) => byPermission
-            ? f.Page.SelectAsync(IsPermission, ((int)permission).ToString())
-            : f.Page.SelectAsync(IsCeiling, ((int)ceiling).ToString());
 
-        await ChangeAsync(McpCapabilities.Default | McpCapabilities.Destructive, Push);
+        await f.Page.SelectAsync(IsPermission, choice);
+
         var html = await f.Page.HtmlAsync();
         Assert.Contains("Restart Claude Code to see the new list of tools.", html);
-        Assert.DoesNotContain(ended, html);
-
-        await ChangeAsync(McpCapabilities.Default | Push, McpCapabilities.Commit);
-        Assert.Contains("Restart Claude Code to see the new list of tools. " + ended, await f.Page.HtmlAsync());
-        Assert.Equal(WorkAuthorizationState.Revoked, (await store.GetAsync(asked.Authorization.AuthorizationId))!.State);
+        Assert.Equal(ends, html.Contains(ended, StringComparison.Ordinal));
+        Assert.Equal(ends ? WorkAuthorizationState.Revoked : WorkAuthorizationState.Approved, (await store.GetAsync(asked.Authorization.AuthorizationId))!.State);
     }
 
     /// <summary>Regression: the new grant was made without the old one's ceiling, so replacing a token took the choice away.</summary>
     [Theory]
-    [InlineData(McpCapabilities.Default, true)]
-    [InlineData(McpCapabilities.Default | Push, false)]
-    public async Task Replacing_the_token_keeps_the_choice(McpCapabilities capabilities, bool shown)
+    [InlineData(McpCapabilities.Default)]
+    [InlineData(McpCapabilities.Default | McpCapabilities.CommitInFeatures | McpCapabilities.Destructive)]
+    public async Task Replacing_the_token_keeps_the_choice(McpCapabilities capabilities)
     {
         await using var f = await StartAsync(capabilities, Push);
-        Assert.Equal(shown, (await f.Page.HtmlAsync()).Contains(Label, StringComparison.Ordinal));
         var before = await f.GrantAsync();
 
         await f.Page.ClickAsync("Replace token");
@@ -278,13 +212,4 @@ public sealed class McpCeilingSettingsTests
         Assert.NotEqual(before.GrantId, after.GrantId);
         Assert.Equal((before.Capabilities, (McpCapabilities?)Push), (after.Capabilities, after.MaxCapabilities));
     }
-
-    [Theory]
-    [InlineData(McpCapabilities.Read, "Nothing more, Commit, Commit and push")]
-    [InlineData(McpCapabilities.Default, "Nothing more, Commit, Commit and push")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Destructive, "Nothing more, Commit, Commit and push")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit, "Nothing more, Commit and push")]
-    [InlineData(McpCapabilities.Default | McpCapabilities.Commit | McpCapabilities.RemotePush, "")]
-    public void Only_choices_that_add_something_are_offered(McpCapabilities capabilities, string expected) =>
-        Assert.Equal(expected, string.Join(", ", Settings.McpCeilingChoices(capabilities).Select(c => c.Label)));
 }

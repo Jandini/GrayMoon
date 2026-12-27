@@ -18,5 +18,5 @@ public static class McpServerInstructions
         + "In one repository git may read; never run git commit or git push yourself. "
         + "Commit, push, pull requests, CI results, merge and branches use gm_ tools. Tell the user about uncommitted changes; keep notes in .graymoon/. "
         + "Follow a receipt with gm_operation; never repeat an uncertain change. "
-        + "On a refusal, hold, approval or missing tool, ask the user. Commit, push or merge only when asked.";
+        + "On a refusal, hold, approval or missing tool, ask the user. In a Feature commit each finished step unasked if access allows; else commit, push or merge only when asked.";
 }

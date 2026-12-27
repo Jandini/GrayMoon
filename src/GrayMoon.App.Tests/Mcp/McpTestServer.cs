@@ -214,6 +214,8 @@ internal sealed class McpTestServer : IAsyncDisposable
 /// <summary>Reads a hand-built tool result: the status line and the JSON payload after it.</summary>
 internal static class McpResultReader
 {
+    public static string Text(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+
     public static (string Status, JsonElement Payload) Read(CallToolResult result)
     {
         var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
@@ -270,25 +272,36 @@ internal sealed class FakeGitChangesScanner : GrayMoon.App.Services.GitChanges.I
 
     public Func<int, IReadOnlyCollection<int>?, Task>? OnScan { get; set; }
 
+    /// <summary>The repositories whose status cannot be read, with the Worker's error code.</summary>
+    public Dictionary<int, string> Unreadable { get; } = [];
+
     public GrayMoon.App.Services.GitChanges.GitChangesScanOutcome Outcome { get; set; } =
         GrayMoon.App.Services.GitChanges.GitChangesScanOutcome.Scanned;
 
     public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanWorkspaceAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken,
         Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null, bool includeLineStats = false,
         int? repositoryId = null, bool persistImmediately = false) =>
-        RunAsync(contextId, repositoryId is { } id ? [id] : null);
+        RunAsync(contextId, repositoryId is { } id ? [id] : null, onProgress);
 
     public Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> ScanRepositoriesAsync(int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyCollection<int> repositoryIds,
-        CancellationToken cancellationToken, bool persistImmediately = false) =>
-        RunAsync(contextId, repositoryIds);
+        CancellationToken cancellationToken, bool persistImmediately = false,
+        Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress = null) =>
+        RunAsync(contextId, repositoryIds, onProgress);
 
     private async Task<GrayMoon.App.Services.GitChanges.GitChangesScanOutcome> RunAsync(
-        WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds)
+        WorkspaceFeatureContextId contextId, IReadOnlyCollection<int>? repositoryIds,
+        Action<GrayMoon.App.Services.GitChanges.GitChangesWorkspaceScanProgress>? onProgress)
     {
         lock (Scans)
             Scans.Add((contextId.Value, repositoryIds));
         if (OnScan is { } onScan)
             await onScan(contextId.Value, repositoryIds);
+        foreach (var (id, errorCode) in Unreadable)
+        {
+            if (repositoryIds?.Contains(id) != false)
+                onProgress?.Invoke(new($"repo {id}", Success: false, Completed: 1, Total: 1) { RepositoryId = id, ErrorCode = errorCode });
+        }
+
         return Outcome;
     }
 }

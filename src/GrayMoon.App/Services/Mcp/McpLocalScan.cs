@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
@@ -23,10 +24,25 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
     /// used, the context is paused (GrayMoon creates or removes its folders) or the scan did not finish in time; the
     /// stored state is then what it was, and never reads as clean.
     /// </summary>
-    public async Task<bool> ScanAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
+    public async Task<bool> ScanAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken) =>
+        await ReadAsync(context, repositoryIds, cancellationToken) is not null;
+
+    /// <summary>
+    /// The same scan for a caller that decides from it: the repositories whose status could not be read, so their stored
+    /// state may be old. One that is not on this computer is not among them: it has nothing to read. Null when
+    /// <see cref="ScanAsync"/> answers false.
+    /// </summary>
+    public async Task<IReadOnlySet<int>?> ReadAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
     {
         if (worker.GetUnavailableReason() is not null)
-            return false;
+            return null;
+
+        var unread = new ConcurrentDictionary<int, bool>();
+        void OnProgress(GitChangesWorkspaceScanProgress progress)
+        {
+            if (!progress.Success && progress.ErrorCode != "RepositoryNotFound")
+                unread[progress.RepositoryId] = true;
+        }
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(Limit);
@@ -35,14 +51,14 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
         {
             var outcome = GitChangesScanOutcome.Scanned;
             if (repositoryIds is null)
-                outcome = await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, persistImmediately: true);
+                outcome = await scanner.ScanWorkspaceAsync(context.Workspace.WorkspaceId, contextId, limit.Token, OnProgress, persistImmediately: true);
             else if (repositoryIds.Count > 0)
-                outcome = await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true);
-            return outcome == GitChangesScanOutcome.Scanned;
+                outcome = await scanner.ScanRepositoriesAsync(context.Workspace.WorkspaceId, contextId, repositoryIds, limit.Token, persistImmediately: true, OnProgress);
+            return outcome == GitChangesScanOutcome.Scanned ? unread.Keys.ToHashSet() : null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
     }
 }

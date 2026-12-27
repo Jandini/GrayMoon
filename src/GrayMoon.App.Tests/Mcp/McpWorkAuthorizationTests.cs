@@ -246,6 +246,9 @@ public sealed class McpWorkAuthorizationTests
     private static JsonElement Succeeded(CallToolResult result)
     {
         Assert.NotEqual(true, result.IsError);
+        // A finished commit is answered in one line, without a receipt.
+        if (McpResultReader.Text(result).StartsWith("Committed", StringComparison.Ordinal))
+            return default;
         var payload = McpResultReader.Read(result).Payload;
         Assert.Equal("Succeeded", payload.GetProperty("outcome").GetString());
         return payload;
@@ -296,11 +299,11 @@ public sealed class McpWorkAuthorizationTests
         Assert.Null((await f.Store.GetAsync(id))!.LastUsedAt);
         var (tool, arguments) = f.CallOf(what);
 
-        var receipt = Succeeded(await Call(client, tool, arguments));
+        Succeeded(await Call(client, tool, arguments));
 
         Assert.Contains(change, f.Changes);
-        var view = await f.Server.Services.GetRequiredService<OperationJournal>().GetAsync(new OperationId(receipt.GetProperty("operationId").GetString()!));
-        Assert.Equal(id, view!.AuthorizationId);
+        await using var db = await f.Server.CreateDbAsync();
+        Assert.Equal(id, (await db.OperationReceipts.SingleAsync()).AuthorizationId);
         Assert.Equal(f.Server.Clock.GetUtcNow(), (await f.Store.GetAsync(id))!.LastUsedAt);
     }
 
@@ -477,8 +480,8 @@ public sealed class McpWorkAuthorizationTests
         // The tool is listed: a reconnect changes nothing, so the text does not say it would.
         Assert.Contains(await client.ListToolsAsync(), t => t.Name == "gm_merge");
         Assert.Equal(
-            "Merge (it merges, commits and pushes) needs the permission commit, push, which this client does not have. Ask the user to change it in GrayMoon, Settings, AI agents: "
-            + "Permissions, or for commit and push also \"With your approval, in one Feature at a time\". Do not do this work another way.",
+            "Merge (it merges, commits and pushes) needs the permission commit, push, which this client does not have. Ask the user to change it in GrayMoon, Settings, AI agents "
+            + "(\"Work in Features\" lets it commit in a Feature, and push there with their approval). Do not do this work another way.",
             payload.GetProperty("message").GetString());
         Assert.Empty(f.Changes);
     }
@@ -503,13 +506,13 @@ public sealed class McpWorkAuthorizationTests
             + "the tool list shows it after the client reconnects. Do not do this work another way.",
             await MessageAsync(client, "gm_merge", new { workspaceId = f.WorkspaceId, contextId = f.FeatureId }));
         Assert.Equal(
-            "Returning repositories that need review needs the permission ask_to_merge_or_remove, which this client does not have. Ask the user to change it in GrayMoon, Settings, AI agents: "
-            + "Permissions. Do not do this work another way.",
+            "Returning repositories that need review needs the permission ask_to_merge_or_remove, which this client does not have. Ask the user to change it in GrayMoon, Settings, AI agents. "
+            + "Do not do this work another way.",
             await MessageAsync(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, approvalId = "anything" }));
         foreach (var (by, call) in new[] { (client, f.CallOf("prepare")), (committer, f.CallOf("commit and push")), (committer, f.CallOf("push")) })
         {
             var message = await MessageAsync(by, call.Tool, call.Arguments);
-            Assert.Contains("Permissions, or for commit and push also \"With your approval, in one Feature at a time\".", message);
+            Assert.Contains("(\"Work in Features\" lets it commit in a Feature, and push there with their approval).", message);
             Assert.DoesNotContain("tool list", message);
         }
 
@@ -598,10 +601,19 @@ public sealed class McpWorkAuthorizationTests
         var first = Succeeded(await RunAsync("k1"));
         Assert.True(await f.Store.RevokeAsync(id));
 
-        var again = Succeeded(await RunAsync("k1"));
+        var result = await RunAsync("k1");
+        var again = Succeeded(result);
 
-        Assert.Equal(first.GetProperty("operationId").GetString(), again.GetProperty("operationId").GetString());
-        Assert.True(again.GetProperty("replayed").GetBoolean());
+        if (what == "commit")
+        {
+            Assert.Contains("Same request as before: nothing new was done.", McpResultReader.Text(result));
+        }
+        else
+        {
+            Assert.Equal(first.GetProperty("operationId").GetString(), again.GetProperty("operationId").GetString());
+            Assert.True(again.GetProperty("replayed").GetBoolean());
+        }
+
         Refused(await RunAsync("k2"), "AuthorizationRequired", elevatable: true);
         Assert.Equal([what], f.Changes);
     }

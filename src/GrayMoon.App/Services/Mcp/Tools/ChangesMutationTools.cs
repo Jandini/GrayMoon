@@ -5,6 +5,8 @@ using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 using GrayMoon.Application.Repositories.Policy;
+using GrayMoon.Common.Git;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
@@ -12,7 +14,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// <summary>
 /// The shared part of the Git Changes mutation tools. One call names one or many repositories of a context, or none for
 /// every repository the Changes page would commit; the whole selection is checked before anything starts (every
-/// repository in the context), then one operation with one receipt does the work, repository by repository, through
+/// repository in the context), then one operation with one receipt does the work, several repositories at a time, through
 /// <see cref="IWorkspaceGitChangesOperations"/> with the intent descriptor the Git Changes page uses.
 /// </summary>
 internal static class McpChangesMutation
@@ -26,11 +28,10 @@ internal static class McpChangesMutation
 
     public static McpProperty CommitSelections { get; } = McpProperty.ObjectArray(
         "repositories",
-        "Only these. Omit for every repository the Changes page would commit.",
+        "Only these. Omit for every repository with changes.",
         MaxRepositories,
-        McpSchema.Object(
-            ItemRepositoryId,
-            McpProperty.String("message", "Own message; else the shared one.", maxLength: ChangesCommitTool.MaxMessageLength)));
+        McpSchema.Object(ItemRepositoryId)
+            .AcceptingLegacy(McpProperty.String("message", "Own message; else the shared one.", maxLength: ChangesCommitTool.MaxMessageLength)));
 
     /// <summary>One repository of a call, as the caller asked for it.</summary>
     public sealed record Selection(McpRepositoryRow Repository, string Message);
@@ -77,48 +78,98 @@ internal static class McpChangesMutation
                 $"Not in this context: {string.Join(", ", missing)}. Nothing was changed.", new { repositoryIds = missing }));
     }
 
+    /// <summary>What a commit of one repository did. <paramref name="Status"/> is Unknown when it may have committed.</summary>
+    public sealed record Committed(OperationOutcomeStatus Status, string? Sha, string Message);
+
     /// <summary>
-    /// Runs <paramref name="one"/> for each selection in turn inside the one admitted operation and reports every
-    /// repository on its own. A cancel stops before the next repository; what was done stays reported as done.
-    /// <paramref name="leftOut"/> are repositories the call did not run on (read only or on a tag): reported as skipped,
-    /// never counted as done.
+    /// Runs <paramref name="one"/> for the selections inside the one admitted operation, at most
+    /// <paramref name="maxParallel"/> at a time, and returns their results in the order of the selections. A cancel starts
+    /// no further repository; what was done stays reported as done.
     /// </summary>
-    public static async Task<OperationOutcomeReport> RunAsync(
-        IOperationContext operation, IReadOnlyList<Selection> selections, string verb,
-        Func<Selection, CancellationToken, Task<(bool Success, string? Message)>> one, CancellationToken cancellationToken,
-        IReadOnlyList<OperationTargetResult>? leftOut = null)
+    public static async Task<IReadOnlyList<Committed>> RunAsync(
+        IOperationContext operation, IReadOnlyList<Selection> selections, int maxParallel, ILogger logger,
+        Func<Selection, CancellationToken, Task<Committed>> one, CancellationToken cancellationToken)
     {
-        var targets = new List<OperationTargetResult>();
-        foreach (var selection in selections)
+        using var free = new SemaphoreSlim(Math.Max(1, maxParallel));
+        var done = 0;
+        return await Task.WhenAll(selections.Select(async selection =>
         {
-            if (cancellationToken.IsCancellationRequested)
+            try
             {
-                targets.Add(new OperationTargetResult(selection.Repository.Name, OperationOutcomeStatus.Cancelled, "Not started: the operation was cancelled."));
-                continue;
+                await free.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return NotStarted;
             }
 
-            if (selections.Count > 1)
-                operation.ReportProgress($"{verb} {selection.Repository.Name} ({targets.Count + 1} of {selections.Count})...");
-            var (success, message) = await one(selection, cancellationToken);
-            targets.Add(new OperationTargetResult(selection.Repository.Name, success ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Failed, message));
-        }
+            try
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return NotStarted;
+                return await one(selection, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new Committed(OperationOutcomeStatus.Unknown, null, "Cancelled while it was committing. Read gm_workspace_status for whether the commit was made.");
+            }
+            catch (Exception ex)
+            {
+                // One repository's error must not hide what the others committed.
+                logger.LogError(ex, "Commit failed for repository {RepositoryName}", selection.Repository.Name);
+                return new Committed(OperationOutcomeStatus.Unknown, null, $"{ex.Message} Read gm_workspace_status for whether the commit was made.");
+            }
+            finally
+            {
+                free.Release();
+                if (selections.Count > 1)
+                    operation.ReportProgress($"Committing: {Interlocked.Increment(ref done)} of {selections.Count} repositories...");
+            }
+        }));
+    }
+
+    private static readonly Committed NotStarted = new(OperationOutcomeStatus.Cancelled, null, "Not started: the operation was cancelled.");
+
+    /// <summary>
+    /// The report of a commit. A complete success has a summary that says everything: each repository with its commit, and
+    /// which ones were left out. <paramref name="leftOut"/> (read only or on a tag) is never counted as done;
+    /// <paramref name="notRead"/> are repositories whose changes are not known, so the result is not complete.
+    /// </summary>
+    /// <param name="pushed">Whether the commits were pushed too; only a push of all of them makes a success.</param>
+    public static OperationOutcomeReport Report(
+        IReadOnlyList<Selection> selections, IReadOnlyList<Committed> results, IReadOnlyList<OperationTargetResult> notRead,
+        IReadOnlyList<OperationTargetResult> leftOut, bool pushed)
+    {
+        var targets = selections.Select((s, i) => new OperationTargetResult(
+            s.Repository.Name, results[i].Status, results[i].Status == OperationOutcomeStatus.Succeeded && !pushed ? results[i].Message + " Not pushed." : results[i].Message)).ToList();
+        targets.AddRange(notRead);
 
         var succeeded = targets.Count(t => t.Status == OperationOutcomeStatus.Succeeded);
         var status = succeeded == targets.Count ? OperationOutcomeStatus.Succeeded
+            : targets.Any(t => t.Status == OperationOutcomeStatus.Unknown) ? OperationOutcomeStatus.Unknown
             : targets.All(t => t.Status == OperationOutcomeStatus.Cancelled) ? OperationOutcomeStatus.Cancelled
-            : succeeded == 0 && targets.All(t => t.Status == OperationOutcomeStatus.Failed) ? OperationOutcomeStatus.Failed
+            : targets.All(t => t.Status == OperationOutcomeStatus.Failed) ? OperationOutcomeStatus.Failed
             : OperationOutcomeStatus.Partial;
-        var summary = targets.Count == 1
-            ? targets[0].Message ?? (succeeded == 1 ? "Done." : "The Worker reported a failure.")
-            : $"{verb}: {succeeded} of {targets.Count} repositories.";
-        if (leftOut is { Count: > 0 })
-        {
-            summary += $" {leftOut.Count} with changes left out (read only or on a tag).";
-            targets.AddRange(leftOut);
-        }
-
-        return new OperationOutcomeReport(status, summary, targets);
+        var summary = status == OperationOutcomeStatus.Succeeded
+            ? $"{(pushed ? "Committed and pushed" : "Committed")}. {CommitList(selections, results)}.{(pushed ? string.Empty : " Not pushed.")}"
+            : targets.Count == 1 ? targets[0].Message ?? "The Worker reported a failure."
+            : $"Committing: {succeeded} of {targets.Count} repositories.";
+        targets.AddRange(leftOut);
+        return new OperationOutcomeReport(status, summary + LeftOutText(leftOut), targets);
     }
+
+    /// <summary>What a summary adds for repositories with changes that GrayMoon does not commit; empty without any.</summary>
+    internal static string LeftOutText(IReadOnlyList<OperationTargetResult> leftOut) =>
+        leftOut.Count == 0 ? string.Empty : $" Left out with changes (read only or on a tag): {Names(leftOut.Select(t => t.Target).ToList())}.";
+
+    /// <summary>The most repositories a summary names; the receipt of the operation has them all.</summary>
+    private const int NamesShown = 20;
+
+    private static string CommitList(IReadOnlyList<Selection> selections, IReadOnlyList<Committed> results) =>
+        Names(selections.Select((s, i) => results[i].Sha is { } sha ? $"{s.Repository.Name} {sha}" : s.Repository.Name).ToList());
+
+    private static string Names(IReadOnlyList<string> names) =>
+        string.Join(", ", names.Take(NamesShown)) + (names.Count > NamesShown ? $" and {names.Count - NamesShown} more" : string.Empty);
 }
 
 /// <summary>
@@ -129,24 +180,27 @@ internal static class McpChangesMutation
 /// <c>stageAll</c> overrides the mode. As the page warns, a commit onto a default branch is refused with ask_user until the
 /// caller passes <c>allowDefaultBranch</c>. With <c>push</c> it is the page's "Push committed": in the same operation it pushes
 /// exactly the repositories that committed, at once and without a package wait, so one repository needs one call.
+/// Which repositories have changes is read from Git in the same call, never taken from what was stored before, and a
+/// complete success is answered in one line, so a commit after each finished step stays cheap for the agent.
 /// </summary>
 public sealed class ChangesCommitTool(
-    McpWorkspaceAccess access, McpContextReads reads, McpOperations operations, IServiceScopeFactory scopeFactory) : IMcpTool
+    McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, McpOperations operations, IServiceScopeFactory scopeFactory,
+    IOptions<GitChangesOptions> options, ILogger<ChangesCommitTool> logger) : IMcpTool
 {
     public const int MaxMessageLength = 5000;
 
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_commit",
         "Commit changes",
-        "Commit a context like the Changes page's Commit, instead of git commit each: every repository with changes (or only those named), all changes when nothing is staged, else what is staged. push: true also pushes what it committed, so do not refresh or push after it; for repositories that use each other's packages commit, then gm_publish. Asks before a default branch. Shared message or one each.",
+        "Commit every repository with changes in one call with one message; never call it per repository. Reads local Git itself: no refresh before or after. Commits all changes, or only the staged ones when any are staged. push: true also pushes what it committed; for repositories that use each other's packages use gm_publish instead.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId, McpToolArguments.ContextId, McpChangesMutation.CommitSelections,
-            McpProperty.String("message", "Shared commit message.", maxLength: MaxMessageLength),
-            McpProperty.Boolean("stageAll", "Overrides the mode: true stages every change first, false commits only what is staged."),
-            McpProperty.Boolean("push", "Only when the user wants it pushed: also push the repositories that committed."),
+            McpProperty.String("message", "One concise message for all.", maxLength: MaxMessageLength),
+            McpProperty.Boolean("stageAll", "true: every change; false: only what is staged."),
+            McpProperty.Boolean("push", "Only when the user wants it pushed."),
             McpToolArguments.AllowDefaultBranch,
-            McpOperationArguments.IdempotencyKey, McpOperationArguments.WaitMs)
-            .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId),
+            McpOperationArguments.IdempotencyKey)
+            .AcceptingLegacy(McpChangesMutation.LegacyRepositoryId, McpOperationArguments.WaitMs),
         McpCapabilities.Commit,
         ReadOnly: false,
         Idempotent: false,
@@ -161,8 +215,16 @@ public sealed class ChangesCommitTool(
         var push = call.Arguments.BoolOrNull("push") == true;
         var needed = push ? McpCapabilities.Commit | McpCapabilities.RemotePush : McpCapabilities.Commit;
         var descriptor = push ? CommitAndPush : OperationDescriptors.ChangesCommit;
-        var start = McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, needed);
-        // The whole need of an opted-in client at once, so one refusal names all it has to ask for.
+        var start = McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, needed) with
+        {
+            // A commit takes seconds: one answer with the result is cheaper than a second call to ask for it.
+            Wait = McpOperations.WaitOf(call.Arguments, McpOperations.MaxWait),
+            BriefOnSuccess = true,
+        };
+        // Before anything is read: after a commit there is nothing left to commit, and a retry must get its receipt.
+        if (await operations.ReplayAsync(start, cancellationToken) is { } replay)
+            return replay;
+        // The whole need at once, so one refusal names all the client has to ask for.
         if (await operations.RefuseUnlessAuthorizedAsync(start, needed, push ? "Committing and pushing" : "Committing", cancellationToken) is { } notAuthorized)
             return notAuthorized;
         if (explicitStageAll == true && await operations.RefuseUnlessAllowedAsync(start, McpCapabilities.LocalMutation, "stageAll",
@@ -179,12 +241,27 @@ public sealed class ChangesCommitTool(
 
         var shared = call.Arguments.StringOrNull("message");
         var isFeature = !context!.IsWorkspace;
+        var named = items?.Select(i => i.Int("repositoryId")).ToList();
+        if (named is not null && await McpChangesMutation.RowsAsync(reads, context, named, cancellationToken) is { Refusal: { } notInContext })
+            return notInContext;
+
+        // An agent commits what it has just written, which the stored state may not know yet.
+        var unread = await scan.ReadAsync(context, named, cancellationToken);
+        if (unread is null || (named is not null && unread.Count > 0))
+        {
+            return McpResult.Refused("LocalGitNotRead", scan.UnavailableHint == "start_worker" ? McpNextAction.StartWorker : McpNextAction.Wait,
+                "Local Git could not be read now, so it is not known what there is to commit. Nothing was committed. Try again"
+                + (named is null ? ", or name the repositories you changed: only those are read then." : "."),
+                unread is { Count: > 0 } ? new { repositoryIds = unread.Order() } : null);
+        }
+
         List<McpRepositoryRow> chosen;
         var leftOut = new List<OperationTargetResult>();
+        var notRead = new List<OperationTargetResult>();
         WorkspaceCommitMode mode;
         if (items is not null)
         {
-            var (rows, missingRows) = await McpChangesMutation.RowsAsync(reads, context, items.Select(i => i.Int("repositoryId")).ToList(), cancellationToken);
+            var (rows, missingRows) = await McpChangesMutation.RowsAsync(reads, context, named!, cancellationToken);
             if (missingRows is not null)
                 return missingRows;
             chosen = items.Select(i => rows![i.Int("repositoryId")]).ToList();
@@ -194,7 +271,9 @@ public sealed class ChangesCommitTool(
         {
             // No list: the repositories the Changes page's Commit button commits, in the mode it offers.
             var all = await reads.LoadAsync(context, null, cancellationToken);
-            var allowed = all.Where(r => MayCommit(r, isFeature)).ToList();
+            var allowed = all.Where(r => MayCommit(r, isFeature) && !unread.Contains(r.RepositoryId)).ToList();
+            notRead.AddRange(all.Where(r => MayCommit(r, isFeature) && unread.Contains(r.RepositoryId)).Select(r => new OperationTargetResult(
+                r.Name, OperationOutcomeStatus.Failed, "Local Git could not be read, so it is not known whether it has changes. Nothing was committed here.")));
             mode = ModeOf(explicitStageAll, allowed);
             chosen = allowed.Where(r => IsTarget(mode, r)).ToList();
             leftOut.AddRange(all.Where(r => !MayCommit(r, isFeature) && IsTarget(mode, r)).Select(r => new OperationTargetResult(
@@ -202,6 +281,13 @@ public sealed class ChangesCommitTool(
                 Decide(r, isFeature).Reason == RepositoryOperationReason.OnTag
                     ? "Left out: " + WorkspaceCommitTargetPlanner.OnTagReason + "."
                     : "Left out: " + WorkspaceCommitTargetPlanner.ReferenceReason + ".")));
+            if (chosen.Count == 0 && notRead.Count > 0)
+            {
+                return McpResult.Refused("LocalGitNotRead", McpNextAction.Wait,
+                    "No other repository has changes to commit, but local Git could not be read in these. Nothing was committed. Try again.",
+                    new { repositories = notRead.Select(t => t.Target) });
+            }
+
             if (chosen.Count == 0)
             {
                 return McpResult.Query(McpQueryState.NoMatch, McpCoverage.Complete, new
@@ -242,22 +328,20 @@ public sealed class ChangesCommitTool(
         {
             await using var workScope = scopeFactory.CreateAsyncScope();
             var changes = workScope.ServiceProvider.GetRequiredService<IWorkspaceGitChangesOperations>();
-            var committed = new HashSet<int>();
-            var report = await McpChangesMutation.RunAsync(op, selections, "Committing", async (selection, token) =>
+            var results = await McpChangesMutation.RunAsync(op, selections, options.Value.MaxParallelRepositoryOperations, logger, async (selection, token) =>
             {
                 var result = await changes.CommitAsync(
                     context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), selection.Repository.RepositoryId,
                     selection.Message, stageAllFirst: stageAll, token);
-                if (result.Success)
-                    committed.Add(selection.Repository.RepositoryId);
-                var note = push ? string.Empty : " Not pushed.";
-                return result.Success
-                    ? (true, result.CommitSha is { } sha ? $"Committed {sha[..Math.Min(12, sha.Length)]}.{note}" : $"Committed.{note}")
-                    : (false, result.ErrorMessage ?? result.ErrorCode ?? "The Worker reported a failure.");
-            }, ct, leftOut);
+                if (!result.Success)
+                    return new McpChangesMutation.Committed(OperationOutcomeStatus.Failed, null, result.ErrorMessage ?? result.ErrorCode ?? "The Worker reported a failure.");
+                var sha = result.CommitSha is { } full ? full[..Math.Min(12, full.Length)] : null;
+                return new McpChangesMutation.Committed(OperationOutcomeStatus.Succeeded, sha, sha is null ? "Committed." : $"Committed {sha}.");
+            }, ct);
+            var committed = selections.Where((_, i) => results[i].Status == OperationOutcomeStatus.Succeeded).Select(s => s.Repository.RepositoryId).ToHashSet();
             return push && committed.Count > 0
-                ? await PushAsync(op, workScope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>(), context, selections, committed, report, ct)
-                : report;
+                ? await PushAsync(op, workScope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>(), context, selections, results, notRead, leftOut, committed, ct)
+                : McpChangesMutation.Report(selections, results, notRead, leftOut, pushed: false);
         }, cancellationToken);
     }
 
@@ -274,7 +358,8 @@ public sealed class ChangesCommitTool(
     /// </summary>
     private static async Task<OperationOutcomeReport> PushAsync(
         IOperationContext op, IWorkspacePushOperations push, McpContextRef context, IReadOnlyList<McpChangesMutation.Selection> selections,
-        IReadOnlySet<int> committed, OperationOutcomeReport report, CancellationToken cancellationToken)
+        IReadOnlyList<McpChangesMutation.Committed> results, IReadOnlyList<OperationTargetResult> notRead, IReadOnlyList<OperationTargetResult> leftOut,
+        IReadOnlySet<int> committed, CancellationToken cancellationToken)
     {
         op.ReportProgress($"Pushing {committed.Count} of {selections.Count} repositories...");
         OperationResult result;
@@ -286,9 +371,10 @@ public sealed class ChangesCommitTool(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return report with
+            var made = McpChangesMutation.Report(selections, results, notRead, leftOut, pushed: false);
+            return made with
             {
-                Status = OperationOutcomeStatus.Partial,
+                Status = made.Status == OperationOutcomeStatus.Unknown ? OperationOutcomeStatus.Unknown : OperationOutcomeStatus.Partial,
                 Message = "Committed; cancelled while pushing. Read gm_workspace_status for what reached the remote.",
             };
         }
@@ -301,7 +387,8 @@ public sealed class ChangesCommitTool(
         var errors = result.RepoErrors ?? new Dictionary<int, string>();
         var skipped = result.Skipped.ToDictionary(s => s.RepositoryId, s => s.Message);
         var pushed = 0;
-        // The report has one target per selection, in order, and then the repositories that were left out.
+        var report = McpChangesMutation.Report(selections, results, notRead, leftOut, pushed: true);
+        // The report has one target per selection, in order, and then the repositories that were not read or left out.
         var targets = (report.Targets ?? []).Select((t, i) =>
         {
             if (i >= selections.Count || !committed.Contains(selections[i].Repository.RepositoryId))
@@ -313,9 +400,13 @@ public sealed class ChangesCommitTool(
             pushed++;
             return t with { Message = $"{t.Message} Pushed." };
         }).ToList();
-        var status = pushed == committed.Count ? report.Status : OperationOutcomeStatus.Partial;
-        var summary = targets.Count == 1 ? targets[0].Message : $"{report.Message} Pushed {pushed} of {committed.Count} committed.";
-        return new OperationOutcomeReport(status, summary, targets);
+        if (pushed == committed.Count && report.Status == OperationOutcomeStatus.Succeeded)
+            return report with { Targets = targets };
+        var status = pushed == committed.Count || report.Status == OperationOutcomeStatus.Unknown ? report.Status : OperationOutcomeStatus.Partial;
+        var summary = selections.Count + notRead.Count == 1
+            ? targets[0].Message
+            : $"Committed {committed.Count} of {selections.Count + notRead.Count} repositories. Pushed {pushed} of {committed.Count} committed.";
+        return new OperationOutcomeReport(status, summary + McpChangesMutation.LeftOutText(leftOut), targets);
     }
 
     /// <summary>The caller's choice, else the mode the Changes page offers: staged only when any repository has staged files.</summary>

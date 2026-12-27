@@ -98,7 +98,7 @@
                         <div class="settings-row">
                             <div class="settings-row__text">
                                 <label class="settings-row__name" for="mcpEndpoint">Let AI agents connect to GrayMoon</label>
-                                <div class="settings-row__help">Connected AI tools can use GrayMoon in the Workspaces you turn on (Edit Workspace, AI agents tab). Off refuses every agent.</div>
+                                <div class="settings-row__help">Connected AI tools can use GrayMoon in the Workspaces you turn on (Edit Workspace, AI agents tab). Off refuses every agent. The choice below limits what an agent may do through GrayMoon, not what it runs in its own terminal.</div>
                             </div>
                             <div class="form-check form-switch m-0" @key="mcpEndpointAttempt">
                                 <input class="form-check-input" type="checkbox" role="switch" id="mcpEndpoint"
@@ -125,15 +125,15 @@
                                                     aria-label="What @client.DisplayName may do through GrayMoon"
                                                     title="What @client.DisplayName may do through GrayMoon"
                                                     @key="McpCapabilityKey(grant)"
-                                                    @onchange="e => OnMcpCapabilitiesChanged(client, grant, e)">
+                                                    @onchange="e => OnMcpAccessChanged(client, grant, e)">
                                                 <optgroup label="What @client.DisplayName may do">
                                                     @foreach (var preset in GrayMoon.App.Services.Mcp.McpCapabilityPresets.All)
                                                     {
-                                                        <option value="@((int)preset.Capabilities)" selected="@(preset.Capabilities == grant.Capabilities)">@preset.Label</option>
+                                                        <option value="@preset.Label" selected="@(preset == McpPreset(grant))">@McpPresetText(preset)</option>
                                                     }
-                                                    @if (GrayMoon.App.Services.Mcp.McpCapabilityPresets.All.All(p => p.Capabilities != grant.Capabilities))
+                                                    @if (McpPreset(grant) is null)
                                                     {
-                                                        <option value="@((int)grant.Capabilities)" selected>Custom</option>
+                                                        <option value="" selected>Custom</option>
                                                     }
                                                 </optgroup>
                                             </select>
@@ -158,23 +158,7 @@
                                 <div class="settings-row__help">@McpClientHelp(client, connection)</div>
                                 @if (grant is not null && connection is { Ready: true })
                                 {
-                                    <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant.Capabilities)</div>
-                                    @if (McpCeilingChoices(grant.Capabilities) is { Count: > 0 } ceilings)
-                                    {
-                                        <div class="d-flex flex-wrap align-items-center gap-2 mt-1">
-                                            <label class="settings-row__help settings-ai-client__label" for="mcpCeiling-@client.Id">With your approval, in one Feature at a time</label>
-                                            <select class="form-select settings-select" id="mcpCeiling-@client.Id" disabled="@mcpBusy"
-                                                    title="What @client.DisplayName may ask for in one Feature at a time"
-                                                    @key="McpCapabilityKey(grant)"
-                                                    @onchange="e => OnMcpCeilingChanged(client, grant, e)">
-                                                @foreach (var (max, label) in ceilings)
-                                                {
-                                                    <option value="@((int)max)" selected="@IsMcpCeiling(grant, max)">@label</option>
-                                                }
-                                            </select>
-                                        </div>
-                                        <div class="settings-row__help">@McpCeilingText(grant)</div>
-                                    }
+                                    <div class="settings-row__help"><span class="settings-ai-client__label">Permissions:</span> @McpPermissionText(grant)</div>
                                 }
                                 @if (mcpBusyClientId == client.Id)
                                 {
