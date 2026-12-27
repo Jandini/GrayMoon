@@ -79,6 +79,9 @@ public sealed record BranchActivityStatus
     /// </summary>
     public required int UnseenCommits { get; init; }
 
+    /// <summary>The stored histories have at least one step for the map, seen or not. False as long as none was read.</summary>
+    public bool HasCommits { get; init; }
+
     /// <summary>By <see cref="BranchActivityRepositoryStatus.Id"/>.</summary>
     public required IReadOnlyList<BranchActivityRepositoryStatus> Repositories { get; init; }
 
@@ -342,9 +345,29 @@ public sealed class BranchActivityBridge(
     }
 
     /// <summary>
-    /// Repositories that joined the context while Activity is shown. Nothing else asks for their history before the first Sync, and the map would wait for it.
+    /// For a page that shows no Activity and wants to know <see cref="BranchActivityStatus.HasCommits"/>: repositories whose history was never read are
+    /// read as when Activity opens. Each one is asked for once while the context is open, whatever comes of it, and only when its checkout can be read now.
+    /// Nothing is asked while a stored history has commits already. The answer comes as an update.
     /// </summary>
-    private async Task ReadJoinedAsync(Session session, IReadOnlyCollection<int> repositoryIds)
+    public void ReadMissingHistories(WorkspaceFeatureContextId contextId)
+    {
+        lock (_gate)
+        {
+            if (_isActivityShown || _session is not { Status: { HasCommits: false } status } session || session.ContextId != contextId
+                || PendingFiles.MonitoringOf(contextId.Value, pause, worker) != BranchActivityMonitoring.Active)
+                return;
+            // A number of changed files: the last scan found the checkout.
+            var missing = status.Repositories
+                .Where(r => r is { State: nameof(BranchHistoryState.Missing), PendingCount: not null } && session.AskedFor.Add(r.Id)).Select(r => r.Id).ToList();
+            if (missing.Count > 0)
+                _ = Task.Run(() => ReadFirstAsync(session, missing));
+        }
+    }
+
+    /// <summary>
+    /// Repositories without a history, also those that joined the context while Activity is shown. Nothing else asks for it before the first Sync, and the map would wait for it.
+    /// </summary>
+    private async Task ReadFirstAsync(Session session, IReadOnlyCollection<int> repositoryIds)
     {
         var check = BeginCheck(session);
         try
@@ -510,7 +533,7 @@ public sealed class BranchActivityBridge(
                     return;
                 if (_isActivityShown && status is not null && session.Status is { WasRead: true } before
                     && status.Repositories.Where(r => r.Source == default && !before.Repositories.Any(b => b.Id == r.Id)).Select(r => r.Id).ToList() is { Count: > 0 } joined)
-                    _ = Task.Run(() => ReadJoinedAsync(session, joined));
+                    _ = Task.Run(() => ReadFirstAsync(session, joined));
                 session.Status = status ?? (session.Status ?? Empty(session, BranchActivityMonitoring.Active) with { WasRead = false }) with { IsReadFailed = true };
                 foreach (var subscriber in _subscribers)
                     StartDelivery(subscriber);
@@ -653,6 +676,7 @@ public sealed class BranchActivityBridge(
             UnseenCommits = await CountUnseenAsync(
                 db, rows.Where(r => r.History is { SpineCount: > 0 }).Select(r => new StoredTip(r.RepositoryId, r.History!.Id, r.History.TipSha, r.History.SpineCount)),
                 lastSeen, cancellationToken),
+            HasCommits = rows.Exists(r => r.History is { SpineCount: > 0 }),
             Repositories = rows.ConvertAll(r =>
             {
                 var hasCheckout = withCheckout.Contains(r);
@@ -756,6 +780,9 @@ public sealed class BranchActivityBridge(
         public BranchActivityStatus? Status { get; set; }
         public IReadOnlyDictionary<int, BranchActivityLastSeen> LastSeen { get; set; } = new Dictionary<int, BranchActivityLastSeen>();
         public ITimer? Renewal { get; set; }
+
+        /// <summary>The repositories that <see cref="ReadMissingHistories"/> had read.</summary>
+        public HashSet<int> AskedFor { get; } = [];
 
         public bool HasCheckFailed { get; set; }
 

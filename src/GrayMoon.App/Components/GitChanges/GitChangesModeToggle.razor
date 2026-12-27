@@ -5,6 +5,7 @@
 @* Beside the button, because a change of its own description is not read. The words stay the same while more files change, so they are read once. *@
 <span class="visually-hidden" role="status">@(IsActivityShown && UncommittedFiles > 0 ? "There are uncommitted changes" : "")</span>
 <button type="button"
+        id="@ButtonId"
         class="btn text-nowrap git-changes-header__segment"
         title="@Title"
         aria-label="Branch Activity"
@@ -28,6 +29,7 @@
 </button>
 
 @code {
+    internal const string ButtonId = "git-changes-mode-toggle";
     private const string NewsId = "git-changes-mode-news";
 
     [Parameter] public bool IsActivityShown { get; set; }

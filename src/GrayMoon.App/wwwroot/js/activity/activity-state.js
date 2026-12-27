@@ -527,7 +527,7 @@
         const p = parts.playback, status = activity.playback.status(p), repositories = model.manifest.repositories;
         next.speed = status.speed;
         if (model.stepCount === 0 && !repositories.every(wasRead)) return; // not empty, only unknown
-        next.followLive = status.state === 'Live' || status.state === 'Idle';
+        next.followLive = activity.playback.isLiveState(status.state);
         next.isPlaying = status.state === 'Playing';
         next.cursor = p.position === 0 ? START : commitOf(model, p.position - 1);
         if (parts.visible !== true || !next.followLive || p.position !== model.stepCount) return;

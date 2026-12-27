@@ -195,10 +195,11 @@
      *   bed     { root, cutoff, isWide (with the fifth above), level (of everything but the notes of the largest commit, in dB) }, null without a replay and where nothing happened in Live
      *   live    { level (of the bed), glide, isEntering, restAfter, fade }: something happened in Live. The bed goes to `level` in `glide` ms, from silence with isEntering. Without
      *           another one of these, everything fades `restAfter` ms later, in `fade` ms.
+     * `result.isLive`: these are the first commits of a branch and just made, although the playback shows them as a story.
      * `result.saves`: the files whose ring began just now: { key (repository and path), kind (added, modified, deleted or reverted), x }.
      */
     function notesFor(score, result, status, room, places, time) {
-        const t = score.tuning, m = score.memory, before = time.before, answer = { notes: [], bed: null, live: null };
+        const t = score.tuning, m = score.memory, before = time.before, isLiveState = activity.playback.isLiveState, answer = { notes: [], bed: null, live: null };
         if (time.isReplay) {
             const start = score.schedule.start, speed = status.speed, isJump = result.changed && result.steps.length === 0;
             if (m.shift === null || m.speed !== speed || isJump) { m.shift = time.now - time.clock / speed; m.speed = speed; }
@@ -209,7 +210,7 @@
         }
         m.shift = null;
         // A story that goes on by itself is silent, also at its end. What is left is the next commit by hand, and a new one at the end.
-        if (before === 'Live' && status.state === 'Live') { happened(score, result, status, room, places, time.now, answer); return answer; }
+        if (result.isLive || isLiveState(before) && isLiveState(status.state)) { happened(score, result, status, room, places, time.now, answer); return answer; }
         if (result.steps.length === 0 || (before !== 'Live' && before !== 'Paused') || (status.state !== 'Live' && status.state !== 'Paused')) return answer;
         if (t.hasBells && roomFor(score, time.now) > 0) add(score, answer.notes, time.now, 0, [voiceOf(score, result.steps[0], { room: room, x: places[0], speed: status.speed, at: time.now })]);
         return answer;
@@ -227,7 +228,7 @@
     function happened(score, result, status, room, places, now, answer) {
         const t = score.tuning, live = score.memory.live, saves = (result.saves || []).filter(function (s) { return s.kind !== 'reverted'; });
         if (saves.length === 0 && result.steps.length === 0) return;
-        const isEntering = live.since === null || now - live.last >= t.liveOut, root = score.steps[clamp(result.position - 1, 0, score.steps.length - 1)].root;
+        const isEntering = live.since === null || now - live.last >= t.liveOut, root = score.steps.length === 0 ? 0 : score.steps[clamp(result.position - 1, 0, score.steps.length - 1)].root;
         if (isEntering) { live.since = now; live.arrived.clear(); }
         const isBack = isEntering && now - live.last >= t.liveRest && !result.steps.length;
         live.last = now;
@@ -731,7 +732,7 @@
     function feed(sound, playback, result, status, layout, camera, now) {
         const before = sound.state, canHear = isListening(sound) && !!playback.schedule && !!camera.world; // an empty map has no world, and no place for a sound
         sound.state = status.state;
-        if (sound.isReplay && (!status.isPlaying || (result.settled && !canHear)) || status.state !== 'Live' && sound.graph && (sound.graph.isLive || sound.graph.next && sound.graph.next.isLive)) stop(sound);
+        if (sound.isReplay && (!status.isPlaying || (result.settled && !canHear)) || !result.isLive && !activity.playback.isLiveState(status.state) && sound.graph && (sound.graph.isLive || sound.graph.next && sound.graph.next.isLive)) stop(sound);
         if (!canHear) return;
         if (!sound.score || sound.score.schedule !== playback.schedule) sound.score = prepare(playback.model, playback.schedule, sound.tuning, sound.score);
         if (!isSounding(sound, now) || !sound.room) look(sound, camera, now);

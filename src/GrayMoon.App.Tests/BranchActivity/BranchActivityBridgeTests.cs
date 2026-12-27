@@ -1322,6 +1322,54 @@ public sealed class BranchActivityBridgeTests
         Assert.Equal(1, queries.Count);
     }
 
+    /// <summary>Not a number of its own: whether there is anything to show is in the rows that are read anyway.</summary>
+    [Fact]
+    public async Task Whether_there_are_commits_is_told_without_a_query_and_also_when_all_were_seen()
+    {
+        var queries = new CommitQueries();
+        await using var fixture = await Fixture.CreateAsync(options => options.AddInterceptors(queries));
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        Assert.False((await fixture.Subscribe().NextAsync()).Status.HasCommits); // never read
+        fixture.Rig.WorkspaceCheckout.Commits = [At("two", 200, "one"), At("one", 100)];
+        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
+        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, [new BranchActivityLastSeen(fixture.Rig.Ctx.RepositoryId, Rig.Sha("two"), 200)]);
+        await fixture.SettleAsync();
+        queries.Clear();
+        fixture.Bridge.Close();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+
+        var status = (await fixture.Subscribe().NextAsync()).Status;
+
+        Assert.True(status.HasCommits);
+        Assert.Equal((0, 0), (status.UnseenCommits, queries.Count));
+    }
+
+    /// <summary>A page without the map asks. The reads are those of Activity, and nothing of Activity stays on for the page.</summary>
+    [Fact]
+    public async Task Histories_that_were_never_read_are_read_once_for_a_page_without_the_map()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Rig.WorkspaceCheckout.Commits = [At("two", 200, "one"), At("one", 100)];
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var page = fixture.Subscribe();
+        await page.NextAsync();
+        await fixture.SettleAsync();
+        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
+        Assert.Empty(fixture.Cache.Refreshes); // no scan found the checkout yet
+
+        await fixture.ScanAsync(0);
+        await fixture.SettleAsync();
+        fixture.Bridge.ReadMissingHistories(new WorkspaceFeatureContextId(fixture.Rig.Workspace.Value + 1));
+        Assert.Empty(fixture.Cache.Refreshes);
+        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
+        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
+        await fixture.AdvanceUntilAsync(() => page.TakeAll().Any(u => u.Status.HasCommits));
+
+        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
+        Assert.Equal([(fixture.Rig.Workspace, fixture.Rig.Ctx.RepositoryId.ToString())], fixture.Cache.Refreshes);
+        Assert.Empty(fixture.Cache.Calls);
+    }
+
     [Fact]
     public async Task Last_seen_commits_of_another_context_are_ignored()
     {

@@ -365,7 +365,7 @@ public sealed class ActivitySoundLiveScriptTests
 
     // The map, with made-up files that are saved.
 
-    private static HostScripts Host() => ActivitySoundHostScriptTests.Host().Run("""
+    private static HostScripts Map() => ActivitySoundHostScriptTests.Host().Run("""
         server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; });
         var lists = {}, versions = 10, entries = {}, S = window.grayMoonActivity.scene, told = [], fedSaves = [], rings = [], tellSaves = Sound.feed, scenes = null;
         Sound.feed = function (s, p, result) { if (result.saves) fedSaves.push({ at: world.now, saves: result.saves.map(function (x) { return x.kind + ' ' + x.key; }) }); return tellSaves.apply(null, arguments); };
@@ -380,7 +380,14 @@ public sealed class ActivitySoundLiveScriptTests
         }
         function heardSaves() { return fedSaves.map(function (f) { return f.saves.join('+'); }).join(' | '); }
         function engine() { return contexts.length ? contexts[contexts.length - 1].state : 'none'; }
-        """).Open().Run("host.goLive();").Go(60000).Run("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);").Go(8000).Run("host.setSound(true); fedSaves = [];").Go(1000).Run("gmRun(2); fedSaves = [];");
+        /** The bells that ring, and what the score planned: the notes of saves, and whether a commit had its voice. */
+        function bells() { return sound.graph ? sound.graph.voices.filter(function (v) { return v.isBell; }).length : 0; }
+        function planned() { var m = sound.score && sound.score.memory; return m ? m.live.sung.length + ' ' + (m.liveAt > 0) : 'nothing'; }
+        /** A new Feature: the first commit is the one of api, and more can follow. */
+        function gmFirst(generation, count) { var data = gmData(generation, ['api', 'web', 'lib'].map(function (name, i) { return { id: i + 1, name: name, commits: gmRange(0, i ? 0 : count).map(function (c) { return { sha: name + c, at: 1000 * (c + 1), files: ['M src/api.cs'] }; }) }; })); data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; }); return data; }
+        """);
+
+    private static HostScripts Host() => Map().Open().Run("host.goLive();").Go(60000).Run("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);").Go(8000).Run("host.setSound(true); fedSaves = [];").Go(1000).Run("gmRun(2); fedSaves = [];");
 
     [Fact]
     public void A_save_is_heard_when_its_ring_begins_also_the_one_that_waits()
@@ -431,6 +438,84 @@ public sealed class ActivitySoundLiveScriptTests
         Assert.Equal("", host.Text("heardSaves()"));
         host.Run("save(2, ['M src/web.cs']);").Go(4000);
         Assert.Equal("modified 2/src/web.cs", host.Text("heardSaves()"));
+    }
+
+    // A branch without commits: the usual start of the work in a new Feature. The map is Live there, and so is the ear.
+
+    /// <summary>`isKnown`: the person had the map open before, so that the first commit is not a story that plays from the start.</summary>
+    private static HostScripts New(bool isKnown = false) => Map().Run("server.data = gmFirst('g1', 0);").Open().Run(isKnown ? "host.dispose(); gmMount();" : "").Go(400).Run("save(1, []); save(2, []); save(3, []);").Go(400).Run("host.setSound(true);").Go(1000).Run("gmRun(2); fedSaves = [];");
+
+    [Fact]
+    public void Without_commits_a_save_is_heard_as_in_live_and_afterwards_the_engine_sleeps()
+    {
+        var host = New();
+        Assert.Equal("Idle suspended 0", host.Text("[last().playback.state, engine(), bells()].join(' ')"));
+
+        host.Run("save(1, ['M src/api.cs']);").Go(3000);
+        Assert.Equal("modified 1/src/api.cs", host.Text("heardSaves()"));
+        Assert.Equal("running 1 1 false", host.Text("[engine(), bells(), planned()].join(' ')"));
+
+        host.Go(70000).Run("gmRun(73);");
+        Assert.Equal("suspended", host.Text("engine()"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+        Assert.Equal(0, host.Number("world.timers.size"));
+        Assert.Equal("", host.Text("world.warnings.join()"));
+    }
+
+    [Fact]
+    public void Without_commits_the_files_that_are_there_at_the_opening_are_silent()
+    {
+        var host = Map().Run("server.data = gmFirst('g1', 0);").Run("stored.set('graymoon.activity.v1.sound', '1');").Run("gmMount(); save(1, ['M src/api.cs', 'A src/new.cs']);").Go(100).Run("root.fire('pointerup', { target: parts.stage });").Go(4000).Run("gmRun(2);");
+
+        Assert.Equal("Idle suspended 0", host.Text("[last().playback.state, engine(), bells()].join(' ')"));
+        Assert.Equal("", host.Text("heardSaves()"));
+        host.Run("save(1, ['M src/api.cs']);").Go(3000);
+        Assert.Equal("1", host.Text("String(bells())"));
+    }
+
+    /// <summary>At the first visit the playback goes from Idle over Playing to Live, and at a later one at once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_first_commit_is_heard_once_as_a_live_commit_is_and_the_atmosphere_goes_on(bool isKnown)
+    {
+        // What a commit sounds like in a branch that has some.
+        var usual = Map().Run("server.data = gmFirst('g1', 1);").Open().Run("host.goLive(); save(1, []); save(2, []); save(3, []);").Go(60000).Run("host.setSound(true);").Go(1000).Run("gmRun(2); save(1, ['M src/other.cs']);").Go(3000).Run("gmRun(4); server.data = gmFirst('g2', 2); host.load();").Go(1500);
+        Assert.Equal("1 true", usual.Text("planned()"));
+
+        var host = New(isKnown).Run("save(1, ['M src/other.cs']);").Go(3000).Run("gmRun(4); var since = sound.score.memory.live.since; server.data = gmFirst('g2', 1); host.load();").Go(1500);
+        Assert.Equal("1 true", host.Text("planned()"));
+        Assert.Equal(usual.Number("bells()"), host.Number("bells()"));
+        Assert.True(host.Number("bells()") > 0);
+        Assert.True(host.Is("engine() === 'running' && sound.score.memory.live.since === since && !sound.isReplay"));
+
+        // Not once more on the way to Live, and the next one is an ordinary one.
+        host.Run("var at = sound.score.memory.liveAt;").Go(8000);
+        Assert.Equal("Live", host.Text("last().playback.state"));
+        Assert.True(host.Is("sound.score.memory.liveAt === at"));
+        host.Run("server.data = gmFirst('g3', 2); host.load();").Go(1500);
+        Assert.True(host.Is("sound.score.memory.liveAt > at"));
+        Assert.Equal("", host.Text("world.warnings.join()"));
+    }
+
+    /// <summary>A history that is read for the first time is a story that begins by itself, and what is made up for was not made just now.</summary>
+    [Theory]
+    [InlineData("server.data = gmFirst('g1', 0); server.data.manifest.repositories[0].state = 'Failed';", "server.data = gmFirst('g2', 9); host.load();")]
+    [InlineData("", "page.hidden = true; page.fire('visibilitychange'); server.data = gmFirst('g2', 1); host.load(); page.hidden = false; page.fire('visibilitychange');")]
+    public void Commits_that_were_not_made_just_now_are_silent_in_it(string before, string act)
+    {
+        var host = Map().Run("server.data = gmFirst('g1', 0);").Run(before).Open().Run("host.setSound(true);").Go(1000).Run("gmRun(2);").Run(act).Go(9000);
+
+        Assert.Equal("Live 0", host.Text("last().playback.state + ' ' + bells()"));
+        Assert.True(host.Is("last().stepCount > 0 && engine() === 'suspended'"), host.Text("engine()"));
+    }
+
+    [Fact]
+    public void Paused_on_the_way_the_first_commit_is_the_end_of_the_atmosphere()
+    {
+        var host = New().Run("save(1, ['M src/other.cs']);").Go(3000).Run("server.data = gmFirst('g2', 3); host.load();").Go(300).Run("host.pause(); gmRun(9);").Go(300);
+
+        Assert.Equal("Paused suspended", host.Text("last().playback.state + ' ' + engine()"));
     }
 
     [Fact]

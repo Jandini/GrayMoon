@@ -137,6 +137,7 @@
         const sound = Sound.create({ isOn: State.hasSound(storage), tuning: Sound.tuningOf(soundTheme), changed: note });
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
+        let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
 
         function listen(target, type, handler, how) {
             target.addEventListener(type, handler, how);
@@ -239,7 +240,7 @@
         /** The newest commits are shown, nothing is on the way to them, and the scrubber is not held over an earlier moment. Only then uncommitted changes are about what is shown. */
         function isAtNow() {
             const status = P.status(playback), held = playback.drag;
-            return scene !== null && (status.state === 'Live' || status.state === 'Idle') && status.atEnd && (held === null || held.position === status.stepCount);
+            return scene !== null && P.isLiveState(status.state) && status.atEnd && (held === null || held.position === status.stepCount);
         }
 
         /** The map shows where work is going on: Live is on, at the end or on the way there. Not while the scrubber is held over an earlier moment. A branch without commits is always live. */
@@ -463,6 +464,7 @@
                 outline.version++;
                 // What is made up for was not made just now.
                 madeUp = isBehind ? next : null;
+                firstCommits = wasLive && !isBehind && P.status(playback).state === 'Playing' && moved.arrived.length === next.stepCount ? next : null;
                 if (wasLive && !isMakingUp) moved.shown.forEach(function (s) {
                     const id = next.manifest.repositories[next.stepRepo[s]].id, paths = [];
                     for (let e = next.stepFirstEvent[s]; e < next.stepFirstEvent[s + 1]; e++) paths.push(M.pathOf(next, next.eventNode[e]));
@@ -656,7 +658,10 @@
             if ((r.changed && !playback.drag) || r.settled) save();
             if (r.settled) { note(); lookAtSaves(); }
             if (r.show) timeline.show(P.describe(model, r.position), { playing: status.isPlaying, now: now, unseen: r.unseen });
-            if (sound.isOn) heard.push({ model: model, result: r, status: status, now: now, isSilent: model === madeUp && stateBefore === 'Live' && status.state === 'Live' }); // by Next it can become Live, too
+            if (status.state === 'Paused') firstCommits = null;
+            const answered = model === firstCommits ? Object.assign({ isLive: true }, r) : r;
+            if (sound.isOn) heard.push({ model: model, result: answered, status: status, now: now, isSilent: model === madeUp && stateBefore === 'Live' && status.state === 'Live' }); // by Next it can become Live, too
+            if (status.state !== 'Playing') firstCommits = null;
             stateBefore = status.state;
         }
 
@@ -2438,7 +2443,7 @@
                 pointers.clear();
                 stopRenderer();
                 parts.map.replaceChildren();
-                scene = layout = model = madeUp = null;
+                scene = layout = model = madeUp = firstCommits = null;
                 heard.length = 0;
                 Sound.dispose(sound);
             }

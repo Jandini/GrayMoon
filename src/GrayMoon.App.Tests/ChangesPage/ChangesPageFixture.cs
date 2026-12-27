@@ -306,6 +306,25 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
     }
 
+    /// <summary>A read of the history found this many commits of the branch itself. Stored and reported as in the App.</summary>
+    public async Task StoreCommitsAsync(int commits, WorkspaceFeatureContextId? contextId = null, BranchHistoryState state = BranchHistoryState.Ready)
+    {
+        var context = contextId ?? Workspace;
+        long generation;
+        await using (var db = await Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            var history = await db.WorkspaceGitContextBranchHistories.FirstOrDefaultAsync(h => h.WorkspaceFeatureContextId == context.Value);
+            if (history is null)
+                db.WorkspaceGitContextBranchHistories.Add(history = new WorkspaceGitContextBranchHistory { WorkspaceFeatureContextId = context.Value, WorkspaceRepositoryId = Ctx.WorkspaceRepositoryId });
+            (history.BranchName, history.TipSha, history.State) = ("feature/x", Rig.Sha("tip"), state);
+            history.SpineCount = history.CommitCount = commits;
+            generation = ++history.Generation;
+            await db.SaveChangesAsync();
+        }
+
+        Ctx.Resolve<IBranchHistoryNotifier>().Publish(new BranchHistoryChange(Ctx.WorkspaceId, context.Value, Ctx.RepositoryId, generation));
+    }
+
     /// <summary>The branch of the Workspace has another history from now on.</summary>
     public async Task RewriteHistoryAsync()
     {

@@ -55,6 +55,21 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
             return [.. _started];
     }
 
+    /// <summary>
+    /// Waits for a state that holds while no thread is in the middle of a change. The events of a real removal arrive on threads of their
+    /// own: without the lock a wait that is just being started already looks like one, and its thread finds a return as well as the test
+    /// does. The event about a change is raised after it, so a test that counts events waits for them too.
+    /// </summary>
+    private static void WaitFor(GitRepositoryWatcher watcher, Func<bool> condition)
+    {
+        var gate = typeof(GitRepositoryWatcher).GetField("_lifecycleLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(watcher)!;
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            lock (gate)
+                return condition();
+        }, TimeSpan.FromSeconds(20)));
+    }
+
     private FileSystemWatcher Last(string path) => Started().Last(w => w.Path == path);
 
     private string SharedRefs => Path.Combine(_main, ".git", "refs");
@@ -227,11 +242,12 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
         Assert.Equal(0, Volatile.Read(ref recoveries));
 
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref recoveries) > 0, TimeSpan.FromSeconds(20)));
+        // The folder can be reported before git has written its .git file.
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0);
         Assert.False(watcher.IsWaitingForReturn);
     }
 
@@ -249,18 +265,17 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         watcher.Recovered += () => Interlocked.Increment(ref recoveries);
         int Starts() => Started().Count(w => w.Path == _worktree);
         File.Delete(Path.Combine(_worktree, ".git"));
-        Assert.True(SpinWait.SpinUntil(() => Starts() == 2 && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => Starts() == 2 && watcher.IsHealthy);
         Assert.False(watcher.IsWaitingForReturn);
 
         Git(_main, "worktree prune");
         Directory.Delete(_worktree, recursive: true);
         if (!isBackAtOnce)
-            Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+            WaitFor(watcher, () => watcher.IsWaitingForReturn);
 
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
         // The git folder is watched only by a watcher that has seen the new folder. The event follows the state.
-        Assert.True(SpinWait.SpinUntil(
-            () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0);
         Assert.False(watcher.IsWaitingForReturn);
 
         var changes = 0;
@@ -279,7 +294,7 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
         Assert.False(watcher.IsHealthy);
 
         Fail(Last(_root));
@@ -303,11 +318,10 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
         var parent = Last(_root);
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
-        Assert.True(SpinWait.SpinUntil(
-            () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0);
         Assert.False(parent.EnableRaisingEvents);
         var current = Last(_worktree);
 
@@ -327,13 +341,13 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
 
         Fail(Last(_root), new InternalBufferOverflowException());
         Assert.True(watcher.IsWaitingForReturn);
 
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsMetadataWatching && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy);
     }
 
     [Fact]
@@ -345,18 +359,110 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         var workTree = Last(_worktree);
         Git(_main, $"worktree remove --force \"{_worktree}\"");
         Fail(workTree);
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
         var parent = Last(_root);
         parent.EnableRaisingEvents = false;
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
 
         Fail(parent, new InternalBufferOverflowException());
 
-        Assert.True(watcher.IsMetadataWatching);
-        Assert.True(watcher.IsHealthy);
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && Volatile.Read(ref recoveries) > 0);
         Assert.Equal(1, Volatile.Read(ref recoveries));
         watcher.Dispose();
         AssertNothingIsLeft();
+    }
+
+    /// <summary>
+    /// The thread that found the folder has not reported it yet, and the overflow arrives: the watcher is healthy already, and the return
+    /// is still reported, once.
+    /// </summary>
+    [Fact]
+    public async Task A_return_that_another_thread_has_found_is_reported_once()
+    {
+        using var isFound = new ManualResetEventSlim();
+        using var mayReport = new ManualResetEventSlim();
+        using var watcher = Watch();
+        var recoveries = 0;
+        watcher.Recovered += () =>
+        {
+            isFound.Set();
+            Assert.True(mayReport.Wait(TimeSpan.FromSeconds(20)));
+            Interlocked.Increment(ref recoveries);
+        };
+        var workTree = Last(_worktree);
+        Git(_main, $"worktree remove --force \"{_worktree}\"");
+        Fail(workTree);
+        WaitFor(watcher, () => watcher.IsWaitingForReturn);
+        var parent = Last(_root);
+        parent.EnableRaisingEvents = false;
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        var finder = Task.Factory.StartNew(
+            () => Fail(parent, new InternalBufferOverflowException()), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Assert.True(isFound.Wait(TimeSpan.FromSeconds(20)));
+        var started = Started().Length;
+
+        Fail(parent, new InternalBufferOverflowException());
+
+        Assert.True(watcher.IsHealthy);
+        Assert.Equal((started, 0), (Started().Length, Volatile.Read(ref recoveries)));
+        mayReport.Set();
+        await finder;
+        Assert.Equal(1, Volatile.Read(ref recoveries));
+    }
+
+    /// <summary>The report follows from what the restart found, not from what was there before it.</summary>
+    [Fact]
+    public void A_git_file_that_is_back_during_the_restart_is_reported_as_a_recovery()
+    {
+        using var watcher = Watch();
+        using var reports = new System.Collections.Concurrent.BlockingCollection<string>();
+        watcher.Recovered += () => reports.Add("recovered");
+        watcher.Overflowed += () => reports.Add("overflowed");
+        var pointer = Path.Combine(_worktree, ".git");
+        var text = File.ReadAllText(pointer);
+        // The parent is watched when there is no git folder, before the folder itself is watched again.
+        _onStarted = started =>
+        {
+            if (started.Path == _root)
+                File.WriteAllText(pointer, text);
+        };
+
+        File.Delete(pointer);
+        // The event of the deletion can have done it already; then its thread reports.
+        watcher.FollowGitFolder();
+
+        Assert.True(reports.TryTake(out var report, TimeSpan.FromSeconds(20)));
+        Assert.Equal("recovered", report);
+        Assert.True(watcher.IsMetadataWatching);
+        Assert.True(watcher.IsHealthy);
+    }
+
+    /// <summary>Nothing watches the folder then, so what kept scans from answering is not gone.</summary>
+    [Fact]
+    public void A_git_folder_that_cannot_be_watched_is_not_reported_as_a_recovery()
+    {
+        using var watcher = Watch();
+        using var reports = new System.Collections.Concurrent.BlockingCollection<string>();
+        watcher.Recovered += () => reports.Add("recovered");
+        watcher.Overflowed += () => reports.Add("overflowed");
+        var pointer = Path.Combine(_worktree, ".git");
+        var text = File.ReadAllText(pointer);
+        File.Delete(pointer);
+        watcher.FollowGitFolder();
+        Assert.True(reports.TryTake(out var gone, TimeSpan.FromSeconds(20)));
+        Assert.Equal("overflowed", gone);
+        _onStarted = started =>
+        {
+            if (started.Path == _worktree)
+                Fail(started);
+        };
+
+        File.WriteAllText(pointer, text);
+        watcher.FollowGitFolder();
+
+        Assert.True(reports.TryTake(out var report, TimeSpan.FromSeconds(20)));
+        Assert.Equal("overflowed", report);
+        Assert.False(watcher.IsHealthy);
     }
 
     /// <summary>On Linux nothing else reports the loss, and a folder that was replaced looks as if nothing had happened.</summary>
@@ -367,8 +473,7 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
     {
         using var watcher = Watch();
         File.Delete(Path.Combine(_worktree, ".git"));
-        Assert.True(SpinWait.SpinUntil(
-            () => Started().Count(w => w.Path == _worktree) == 2 && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => Started().Count(w => w.Path == _worktree) == 2 && watcher.IsHealthy);
         Git(_main, "worktree prune");
         var parent = Last(_root);
         parent.EnableRaisingEvents = false;
@@ -378,7 +483,7 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
 
         Fail(parent, new InternalBufferOverflowException());
 
-        Assert.True(SpinWait.SpinUntil(() => isReplaced ? watcher.IsHealthy : watcher.IsWaitingForReturn, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => isReplaced ? watcher.IsHealthy : watcher.IsWaitingForReturn);
         parent.EnableRaisingEvents = true;
         if (isReplaced)
         {
@@ -390,7 +495,7 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         }
 
         Git(_main, $"worktree add -q \"{_worktree}\" feature");
-        Assert.True(SpinWait.SpinUntil(() => watcher.IsMetadataWatching && watcher.IsHealthy, TimeSpan.FromSeconds(20)));
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy);
     }
 
     [Fact]

@@ -1264,7 +1264,7 @@ Opening `/workspaces/{id}/changes` reads SQLite only (`IWorkspaceGitChangesReadS
 
 ### While GrayMoon creates or removes a Feature's folders
 
-While the shown Feature is being created, repaired, removed or rolled back, Git Changes and Documents show the note "GrayMoon is creating or removing these folders; status appears when it is done". It appears and disappears without a reload. Git Changes does not say "No changes" then, its Refresh button does nothing, and the stored state stays on the page. Documents' Refresh still refreshes the list of documents. Git status is read once when the work ends. The note is never shown for the Workspace context.
+While the shown Feature is being created, repaired, removed or rolled back, Git Changes and Documents show the note "GrayMoon is creating or removing these folders; status appears when it is done". It appears and disappears without a reload. Git Changes does not say "No changes" then, but the Commits button at that place stays when the Feature has commits to show. Its Refresh button does nothing, and the stored state stays on the page. Documents' Refresh still refreshes the list of documents. Git status is read once when the work ends. The note is never shown for the Workspace context.
 
 ---
 

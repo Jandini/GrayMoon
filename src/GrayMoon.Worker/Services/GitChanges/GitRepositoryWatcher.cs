@@ -293,7 +293,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     /// <summary>
     /// Restarts the watchers when the git folder of this repository is not the one they were started for: the folder became
     /// a worktree after it was watched, or its <c>.git</c> file points somewhere else now. Returns whether it did.
-    /// What happened before is unseen, so <see cref="Recovered"/> is raised, or <see cref="Overflowed"/> when there is no git folder any more.
+    /// What happened before is unseen, so <see cref="Recovered"/> is raised, or <see cref="Overflowed"/> when no git folder is watched afterwards.
     /// </summary>
     public bool FollowGitFolder()
     {
@@ -317,8 +317,9 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             }
 
             Restart_NoLock();
-            // The .git file can be the first thing that goes when the whole folder is removed.
-            hasGitFolder = WaitForReturn_NoLock() || gitDir is not null;
+            // What counts is what the restart found: the .git file can be the first thing that goes when the whole folder is removed, and it
+            // can be back since it was looked for above.
+            hasGitFolder = WaitForReturn_NoLock() || (IsWorkTreeWatching && _folders.Git is not null);
         }
 
         (hasGitFolder ? Recovered : Overflowed)?.Invoke();

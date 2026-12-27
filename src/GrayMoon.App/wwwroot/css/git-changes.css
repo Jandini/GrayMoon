@@ -279,12 +279,12 @@
     color: var(--text-muted);
 }
 
-.git-changes-empty__abort {
+.git-changes-empty__button {
     color: var(--text-muted);
     border-color: var(--border-color);
 }
 
-.git-changes-empty__abort:hover {
+.git-changes-empty__button:hover {
     color: var(--text-primary);
 }
 

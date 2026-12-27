@@ -97,6 +97,9 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>"No changes", or the scan that looks for some. It has its own progress and Abort.</summary>
     private bool IsEmptyBodyShown => IsWorkingShown && _view != null && ChangedRepositoryCount == 0;
 
+    /// <summary>For the empty body: the map has a commit to show. Also while the folders are created or removed, as the Activity button works then too.</summary>
+    private bool HasCommitsToShow => !_hasActivityFailed && _activityStatus is { HasCommits: true };
+
     private string SearchText => _mode.View switch
     {
         ChangesPageView.Activity => _activitySearch,
@@ -389,6 +392,10 @@ public sealed partial class WorkspaceGitChanges
                 ActivityBridge.HideActivity();
         }
 
+        // "Commits" has to know whether there are some, also where Activity was never opened.
+        if (_isBridgeOpen && IsEmptyBodyShown && !IsScanRunning && _modeContext is { } context)
+            ActivityBridge.ReadMissingHistories(context.ContextId);
+
         var isOtherBody = _wasWorkingShown != IsWorkingShown;
         if (!isOtherBody && _wasReviewShown == _mode.IsHistorical && _wasMapExpanded == IsMapExpanded)
             return;
@@ -445,6 +452,18 @@ public sealed partial class WorkspaceGitChanges
         _isIntentKnown = true;
         SetMode(_mode.Toggle());
         return RememberIntentAsync();
+    }
+
+    /// <summary>"Commits" in the empty body: the Activity button of the header, but the second click of a double click does not lead back.</summary>
+    private async Task ShowCommitsAsync()
+    {
+        if (!IsWorkingShown)
+            return;
+
+        await ToggleModeAsync();
+        // The button that was pressed is gone. This one stays, and leads back.
+        if (!_disposed)
+            await FocusAsync(GitChangesModeToggle.ButtonId);
     }
 
     /// <summary>

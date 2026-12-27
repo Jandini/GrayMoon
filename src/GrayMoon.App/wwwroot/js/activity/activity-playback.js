@@ -413,6 +413,9 @@
         return { state: p.state, isPlaying: p.state === 'Playing' || p.state === 'Live', stepCount: total(p), atStart: p.position === 0, atEnd: p.position === total(p), speed: p.speed };
     }
 
+    /** The newest commits are what is awaited: Live, and Idle, where there are none yet. For the map and for the sound. */
+    function isLiveState(state) { return state === 'Live' || state === 'Idle'; }
+
     /** Another number when `status` is another one than after the last `advance`: only then it goes to .NET. */
     function revision(p) { return p.revision; }
 
@@ -512,7 +515,7 @@
     activity.playback = {
         create: create, open: open, adopt: adopt, advance: advance, isRunning: isRunning, timeToNextFocus: timeToNextFocus, stepsShown: stepsShown, play: play, pause: pause, next: next, previous: previous, seek: seek,
         beginSeek: beginSeek, preview: preview, endSeek: endSeek, cancelSeek: cancelSeek, replay: replay, goLive: goLive, setSpeed: setSpeed, setReducedMotion: setReducedMotion,
-        status: status, revision: revision, unseenSteps: unseenSteps, describe: describe, track: track, partsOf: partsOf, focusNodes: focusNodes,
+        status: status, isLiveState: isLiveState, revision: revision, unseenSteps: unseenSteps, describe: describe, track: track, partsOf: partsOf, focusNodes: focusNodes,
         createSchedule: createSchedule, SPEEDS: SPEEDS
     };
 })();

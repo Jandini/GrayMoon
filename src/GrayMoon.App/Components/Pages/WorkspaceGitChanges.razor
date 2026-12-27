@@ -124,7 +124,7 @@
                 </div>
                 <div class="git-changes-empty__label">@(ScanStatus ?? "Refreshing repositories...")</div>
                 <button type="button"
-                        class="btn btn-outline-secondary btn-sm git-changes-empty__abort"
+                        class="btn btn-outline-secondary btn-sm git-changes-empty__button"
                         @onclick="AbortScan">
                     Abort
                 </button>
@@ -135,6 +135,15 @@
                 @if (!IsShownContextPaused)
                 {
                     <div class="git-changes-empty__label">No changes</div>
+                }
+                @if (HasCommitsToShow)
+                {
+                    <button type="button"
+                            class="btn btn-outline-secondary text-nowrap git-changes-empty__button"
+                            title="Show the commits in Branch Activity"
+                            @onclick="ShowCommitsAsync">
+                        Commits
+                    </button>
                 }
             }
         </div>
