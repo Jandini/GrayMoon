@@ -2,7 +2,7 @@
 
 **Status:** Proposal. Not started. No code is changed by this note.
 **Written:** 2026-12-28, from the work item "Progressive Feature Materialisation".
-**Code read:** `main` at `fb3a057`. The work item names the `engineering` branch as the baseline. Check that branch before the design gate.
+**Code read:** `main` at `fb3a057`. The baseline is `main`.
 **Writing rule:** ASD-STE100 style, checked by hand. Diagrams first, text second.
 
 ## 1. Purpose
@@ -350,7 +350,7 @@ Results are labelled "measured" or "estimated". Estimates are never shown as mea
 | `CodeGraphCli` has an incremental sync | Not present | Not in the current class |
 | `codegraph sync` semantics and the watcher on nested worktrees | To verify | Upstream source and a real test on the GrayMoon layout |
 | Index build writes config in the main checkout | Open defect | Defect note |
-| Work is on `engineering` | To verify | This note read `main` |
+| Work is on `main` | Decided | The person, 2026-12-28 |
 
 ## 15. Open decisions
 
@@ -360,7 +360,7 @@ Each decision has a recommendation. The owner decides each one. They are decided
 2. **D2. Whether to add an explicit CodeGraph sync.** Recommendation: decide after the upstream test in section 14. Do not add a full rebuild.
 3. **D3. Expected-base validation.** Recommendation: leave it out of the first version. Store the base commit and provenance, which already gives reproducibility.
 4. **D4. Config written in the main checkout.** Recommendation: settle the open defect first, because this design depends on it.
-5. **D5. Baseline branch.** Recommendation: confirm `engineering` and rebase this note on it before the design gate.
+5. **D5. Baseline branch.** Decided: `main`.
 
 ## 16. Design gate
 
