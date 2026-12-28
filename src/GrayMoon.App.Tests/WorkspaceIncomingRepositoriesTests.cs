@@ -318,6 +318,31 @@ public sealed class WorkspaceIncomingRepositoriesTests
         Assert.Equal(["Extra"], drift.AddedRepositories);
     }
 
+    /// <summary>The pull before a Feature is removed adds nothing; it only says that Sync would, when it pulled the definition.</summary>
+    [Fact]
+    public async Task What_the_definition_lists_more_is_named_without_adding_it()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        await fixture.AddRepositoryAsync(await GitHubConnectorAsync(fixture), "Extra", ExtraUrl);
+        await DefinitionListsAsync(fixture, workspace, new WorkspaceManifestRepository("Extra", ExtraUrl, GitHubUrl));
+        await using var db = new AppDbContext(fixture.Options);
+        var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspace.WorkspaceId).ToListAsync();
+        var root = links.Single(l => l.Role == WorkspaceRepositoryRole.Workspace).RepositoryId;
+        var other = links.First(l => l.Role != WorkspaceRepositoryRole.Workspace).RepositoryId;
+        var refresher = new FakeRefresher();
+        var incoming = Create(fixture, refresher);
+
+        var said = await incoming.DescribeMissingAsync(workspace.WorkspaceId, [root]);
+
+        Assert.StartsWith("The Workspace definition now also lists ", said, StringComparison.Ordinal);
+        Assert.Contains("Extra. Run Sync to add it.", said, StringComparison.Ordinal);
+        // The definition did not change when another repository was pulled.
+        Assert.Null(await incoming.DescribeMissingAsync(workspace.WorkspaceId, [other]));
+        Assert.Equal(links.Count, await db.WorkspaceRepositories.CountAsync(l => l.WorkspaceId == workspace.WorkspaceId));
+        Assert.Equal(0, refresher.Calls);
+    }
+
     private static WorkspaceIncomingRepositories Create(ManifestTestFixture fixture, FakeRefresher refresher) =>
         new(fixture.Factory, fixture.CreateService(), refresher, NullLogger<WorkspaceIncomingRepositories>.Instance);
 

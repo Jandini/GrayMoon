@@ -85,7 +85,7 @@ public abstract class JobBackgroundService(
                     }
                     else
                     {
-                        await ProcessCommandAsync(job, queueWaitMs, linked.Token);
+                        await ProcessCommandAsync(job, queueWaitMs, linked.Token, stoppingToken);
                     }
                 }
             }
@@ -143,7 +143,7 @@ public abstract class JobBackgroundService(
         }
     }
 
-    private async Task ProcessCommandAsync(ICommandJob job, long queueWaitMs, CancellationToken ct)
+    private async Task ProcessCommandAsync(ICommandJob job, long queueWaitMs, CancellationToken ct, CancellationToken stoppingToken)
     {
         var sw = Stopwatch.StartNew();
         object? result;
@@ -196,7 +196,9 @@ public abstract class JobBackgroundService(
         var response = new WorkerCommandResponse(success, result, error);
         if (logger.IsEnabled(LogLevel.Trace))
             logger.LogTrace("ResponseCommand {RequestId} response content: {ResponseBody}", job.RequestId, WorkerJsonOptions.SerializeResponse(response));
-        await SendResponseAsync(job.RequestId, job.Command, response, ct);
+        // A command that ended with an answer is answered with it, also when its job was cancelled meanwhile: the answer can
+        // say what the cancelled command left behind (a merge that could not be undone).
+        await SendResponseAsync(job.RequestId, job.Command, response, stoppingToken);
     }
 
     private async Task SendCommandOutputLoopAsync(

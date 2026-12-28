@@ -24,7 +24,13 @@ public interface IWorkspaceRemoteRefresh
     /// refresh of the same Workspace is running joins that one. Throws when the refresh as a whole cannot run (no
     /// Worker, unknown Workspace); a repository whose fetch failed is logged and does not fail the others.
     /// </summary>
-    Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default);
+    /// <param name="startedAfterThisCall">
+    /// Do not join a refresh that is already running: wait for it, then use one that began after this call. For a caller
+    /// that needs what the remote has now, for example commits it merged a moment ago.
+    /// </param>
+    /// <returns>Repository id to the error of its fetch, for every repository whose fetch failed.</returns>
+    Task<IReadOnlyDictionary<int, string>> RunAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default, bool startedAfterThisCall = false);
 }
 
 public sealed class WorkspaceRemoteRefresh(
@@ -32,20 +38,38 @@ public sealed class WorkspaceRemoteRefresh(
     ILogger<WorkspaceRemoteRefresh> logger) : IWorkspaceRemoteRefresh
 {
     // Workspace id -> the refresh that is running for it.
-    private readonly ConcurrentDictionary<int, Lazy<Task>> _running = new();
+    private readonly ConcurrentDictionary<int, Lazy<Task<IReadOnlyDictionary<int, string>>>> _running = new();
 
-    public Task RunAsync(
+    public async Task<IReadOnlyDictionary<int, string>> RunAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool startedAfterThisCall = false)
     {
-        var run = _running.GetOrAdd(
-            workspaceId,
-            _ => new Lazy<Task>(() => RunSharedAsync(workspaceId, contextId, cancellationToken)));
-        return run.Value.WaitAsync(cancellationToken);
+        if (startedAfterThisCall && _running.TryGetValue(workspaceId, out var earlier))
+        {
+            // Only its end matters here; whoever started it hears how it ended.
+            await ((Task)earlier.Value.WaitAsync(cancellationToken)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        while (true)
+        {
+            var run = _running.GetOrAdd(
+                workspaceId,
+                _ => new Lazy<Task<IReadOnlyDictionary<int, string>>>(() => RunSharedAsync(workspaceId, contextId, cancellationToken)));
+            try
+            {
+                return await run.Value.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && run.Value.IsCanceled)
+            {
+                // The caller whose refresh this one joined has cancelled. That is not this caller's cancellation.
+            }
+        }
     }
 
-    private async Task RunSharedAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<int, string>> RunSharedAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
         // Leave the caller before the first step, so the entry is in the dictionary before it can be removed.
         await Task.Yield();
@@ -60,6 +84,8 @@ public sealed class WorkspaceRemoteRefresh(
                     "Workspace remote refresh: the fetch failed for {FailedCount} repositories of workspace {WorkspaceId}; their stored counts are unchanged. First error: {Error}",
                     errors.Count, workspaceId, errors.Values.First());
             }
+
+            return errors;
         }
         finally
         {

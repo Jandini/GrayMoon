@@ -290,7 +290,7 @@ public sealed class WorkspaceGitChangesListeningTests
         {
             // What this call does not use is not given.
             using var hub = new WorkerHub(
-                Worker, null!, null!, _queue, Ctx.Resolve<WorkspaceGitChangesListening>(), null!, null!, NullLogger<WorkerHub>.Instance)
+                Worker, null!, null!, _queue, Ctx.Resolve<WorkspaceGitChangesListening>(), null!, null!, null!, NullLogger<WorkerHub>.Instance)
             {
                 Context = new Caller(connectionId),
             };

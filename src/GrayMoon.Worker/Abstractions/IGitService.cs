@@ -38,14 +38,27 @@ public interface IGitService
     /// instead of fetching all remote branches and tags. Returns (success, errorMessage).
     /// </summary>
     Task<(bool Success, string? ErrorMessage)> FetchMinimalAsync(string repoPath, string branchName, string? defaultBranchOriginRef, string? bearerToken, CancellationToken ct, bool skipUpstreamCheck = false);
-    /// <summary>Pulls from origin. Returns (success, mergeConflict, errorMessage). When <paramref name="skipHooks"/> is true, hooks are disabled for the pull (orchestrated flows that already recompute and persist commit counts themselves).</summary>
-    Task<(bool Success, bool MergeConflict, string? ErrorMessage)> PullAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false);
+    /// <summary>
+    /// The unfinished merge, rebase or cherry-pick of the checkout (<see cref="Services.GitOperationInProgress"/>), or
+    /// null. <c>Known</c> is false when the git directory could not be found.
+    /// </summary>
+    Task<(bool Known, string? Operation)> GetOperationInProgressAsync(string repoPath, CancellationToken ct);
+    /// <summary>
+    /// Pulls from origin by fast-forward or merge, never by rebase, whatever <c>pull.rebase</c> says. Refused when a
+    /// merge, rebase or cherry-pick is unfinished. A merge that stops is left open
+    /// (<see cref="GitPullResult.MergeLeftOpen"/>); the caller decides whether to abort it. A pull
+    /// cancelled while git runs aborts its own merge and throws the cancellation; when that abort fails it returns
+    /// <see cref="GitPullResult.MergeAbortFailed"/> instead. When
+    /// <paramref name="skipHooks"/> is true, hooks are disabled for the pull (orchestrated flows that already recompute
+    /// and persist commit counts themselves).
+    /// </summary>
+    Task<GitPullResult> PullAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false);
     /// <summary>
     /// Pulls from origin only when the branch can be fast-forwarded: never merges and never rebases. Used for read-only
     /// repositories. <c>LocalChangesBlock</c> is true when git refused because local changes would be overwritten; the
     /// working tree is left as it was.
     /// </summary>
-    Task<(bool Success, bool LocalChangesBlock, string? ErrorMessage)> PullFastForwardOnlyAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false);
+    Task<GitPullResult> PullFastForwardOnlyAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false);
     /// <summary>Pushes to origin. When setTracking is true, uses -u so the branch is upstreamed even when there are no commits to push. Returns (success, errorMessage).</summary>
     Task<(bool Success, string? ErrorMessage)> PushAsync(string repoPath, string branchName, string? bearerToken, bool setTracking = false, CancellationToken ct = default);
     /// <summary>
@@ -60,8 +73,13 @@ public interface IGitService
     /// for the last two, a message. No upstream is configured. The caller has made sure that origin has the commit.
     /// </summary>
     Task<(string Verdict, string? ErrorMessage)> PublishBranchNameAsync(string repoPath, string branchName, string sha, string? bearerToken, CancellationToken ct);
-    /// <summary>Aborts a merge in progress.</summary>
-    Task AbortMergeAsync(string repoPath, CancellationToken ct);
+    /// <summary>
+    /// Aborts the merge a pull left open (<paramref name="openMerge"/> is its <see cref="GitPullResult.OpenMerge"/>) and
+    /// checks that it is gone: no operation in progress and no unmerged entries. Anything else is a failure, and
+    /// <c>ErrorMessage</c> is the whole text for the person. Another merge that is open there now is not aborted, which is
+    /// a failure with a message of its own. When no merge is open any more there is nothing to abort.
+    /// </summary>
+    Task<(bool Success, string? ErrorMessage)> AbortMergeAsync(string repoPath, DateTime openMerge, CancellationToken ct);
     /// <summary>
     /// Merges <paramref name="remoteBranch"/> (e.g. "origin/main") into the current branch using
     /// <c>git merge --no-edit</c>. Returns (Success, HasConflicts, ConflictFiles, ErrorMessage).

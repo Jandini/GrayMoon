@@ -67,7 +67,7 @@ public sealed class AiCliRunnerTests : IDisposable
     }
 
     /// <summary>The checked-in launcher, made executable once. Changing the mode does not open the file.</summary>
-    private static readonly Lazy<string> UnixLauncher = new(() =>
+    internal static readonly Lazy<string> UnixLauncher = new(() =>
     {
         var launcher = Path.Combine(AppContext.BaseDirectory, "TestAssets", "fake-ai-cli.sh");
         Assert.True(File.Exists(launcher), $"The fake CLI launcher is missing: {launcher}");

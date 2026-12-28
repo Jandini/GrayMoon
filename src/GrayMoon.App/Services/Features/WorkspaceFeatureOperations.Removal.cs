@@ -79,6 +79,13 @@ public sealed partial class WorkspaceFeatureOperations
                 .ToListAsync(cancellationToken))
             .ToHashSet();
 
+        // Also of the repositories an earlier removal already removed: what they merged is on the remote all the same.
+        var pullRequestsMerged = await db.WorkspaceRepositoryContextPullRequests
+            .AsNoTracking()
+            .Where(p => p.WorkspaceFeatureContextId == featureContextId.Value && p.PullRequestNumber > 0)
+            .Select(p => p.MergedAt != null)
+            .ToListAsync(cancellationToken);
+
         var live = rows.Where(r => r.State != WorkspaceFeatureRepositoryState.Removed).ToList();
         var pending = new List<RemoveFeaturePendingRepository>();
         foreach (var row in rows)
@@ -114,6 +121,8 @@ public sealed partial class WorkspaceFeatureOperations
             FeatureBranchCount = rows.Count(r => !r.IsDetached),
             RecordedPushedBranchCount = rows.Count(r => !r.IsDetached && pushedWrIds.Contains(r.WorkspaceRepositoryId)),
             RecordedChangedRepositoryCount = live.Count(r => changedWrIds.Contains(r.WorkspaceRepositoryId)),
+            RecordedPullRequestCount = pullRequestsMerged.Count,
+            RecordedMergedPullRequestCount = pullRequestsMerged.Count(merged => merged),
             Pending = pending,
         };
     }

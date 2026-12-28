@@ -1,6 +1,8 @@
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.Policy;
 using GrayMoon.App.Services.Queries;
+using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
 
@@ -218,6 +220,70 @@ public sealed class WorkspaceSyncOperations(
 
         return await WithIncomingRepositoriesAsync(
             OperationResult.Ok(), workspaceId, contextId, [repositoryId], progress, cancellationToken);
+    }
+
+    public async Task<PullBehindResult> PullBehindAsync(PullBehindRequest request, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+    {
+        // Read on its own token: a cancellation is reported per repository, and for that they have to be known.
+        var context = await contextResolver.GetRequiredAsync(request.ContextId, request.WorkspaceId, CancellationToken.None);
+        var rows = (await linkListQueryService.GetAllSnapshotsAsync(request.WorkspaceId, request.ContextId, context.IsSpecialWorkspace, CancellationToken.None))
+            .Where(row => request.RepositoryIds?.Contains(row.RepositoryId) != false)
+            .Where(row => row.IncomingCommits > 0 || request.FetchErrors.ContainsKey(row.RepositoryId))
+            .OrderBy(row => row.DependencyLevel ?? int.MaxValue)
+            .ThenBy(row => row.RepositoryName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var results = new Dictionary<int, PullBehindRepository>();
+        foreach (var row in rows)
+        {
+            var decision = RepositoryOperationPolicy.Evaluate(RepositoryOperation.Pull, RepositoryOperationScope.Bulk, row.ToPolicySubject(!context.IsSpecialWorkspace));
+            if (!decision.IsAllowed)
+                results[row.RepositoryId] = new(row.RepositoryId, row.RepositoryName, PullBehindOutcome.Skipped, $"Not pulled: {decision.Message}");
+            else if (request.FetchErrors.TryGetValue(row.RepositoryId, out var fetchError))
+                results[row.RepositoryId] = new(row.RepositoryId, row.RepositoryName, PullBehindOutcome.FetchFailed, PullBehindAnswers.FetchFailedMessage(fetchError));
+        }
+
+        var warnings = new List<string>();
+        var toPull = rows.Where(row => !results.ContainsKey(row.RepositoryId)).ToDictionary(row => row.RepositoryId);
+        if (toPull.Count > 0)
+        {
+            var started = 0;
+            var (answers, refreshError) = await commitSyncHandler.PullOneByOneWithoutPushAsync(
+                request.WorkspaceId,
+                request.ContextId,
+                [.. rows.Select(row => row.RepositoryId).Where(toPull.ContainsKey)],
+                repositoryId => progress.Report($"Pulling {toPull[repositoryId].RepositoryName} ({++started} of {toPull.Count})..."),
+                cancellationToken);
+            foreach (var answer in answers)
+                results[answer.RepositoryId] = PullBehindAnswers.Classify(toPull[answer.RepositoryId], answer);
+            if (refreshError is not null)
+                warnings.Add(refreshError);
+        }
+
+        var pulledIds = results.Values.Where(r => r.Outcome == PullBehindOutcome.Pulled).Select(r => r.RepositoryId).ToList();
+        if (pulledIds.Count > 0 && context.IsSpecialWorkspace && !cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (request.AddIncomingRepositories)
+                {
+                    var added = await WithIncomingRepositoriesAsync(
+                        OperationResult.Ok(), request.WorkspaceId, request.ContextId, pulledIds, progress, cancellationToken);
+                    warnings.AddRange(added.Warnings ?? []);
+                    warnings.AddRange(added.RepoErrors?.Values.Select(error => $"A repository the Workspace definition added could not be synced: {error}") ?? []);
+                }
+                else if (await incomingRepositories.DescribeMissingAsync(request.WorkspaceId, pulledIds, cancellationToken) is { } missing)
+                {
+                    warnings.Add(missing);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                warnings.Add("Cancelled before the repositories of the pulled Workspace definition were checked. Run Sync to add new ones.");
+            }
+        }
+
+        return new PullBehindResult([.. rows.Select(row => results[row.RepositoryId])]) { Warnings = warnings };
     }
 
     public async Task<OperationResult> PullLevelAsync(

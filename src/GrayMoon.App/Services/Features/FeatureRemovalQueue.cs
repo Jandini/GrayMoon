@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using GrayMoon.App.Components.Features;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application;
@@ -325,12 +326,16 @@ public sealed class FeatureRemovalQueue(
     private async Task RunAsync(QueuedRemoval removal, CancellationToken stoppingToken)
     {
         OperationResult result;
+        PullBehindResult? pull = null;
         var versionsStopped = false;
         try
         {
             // The host says it stops before it stops this queue. Until here nothing of the Feature was touched, so a
-            // removal that gets this far then is dropped like one that waits.
-            await RefreshWorkspaceFirstAsync(removal);
+            // removal that gets this far then is dropped like one that waits. A checkout that was pulled stays pulled.
+            if (removal.Options.PullWorkspace)
+                pull = await PullWorkspaceFirstAsync(removal);
+            else
+                await RefreshWorkspaceFirstAsync(removal);
             versionsStopped = versionStage is not null && await versionStage.StopAsync(removal.FeatureContextId);
             if (IsStopping)
             {
@@ -361,6 +366,8 @@ public sealed class FeatureRemovalQueue(
                 await StartVersionsAgainAsync(removal);
             Release(removal);
         }
+
+        result = result with { WorkspacePull = pull };
 
         // A folder the Worker had to leave behind (something still has it open) is retried every 30 minutes until it is gone.
         if (result.Success && !string.IsNullOrEmpty(result.RemoveFeaturePendingDeletionFolder))
@@ -400,6 +407,24 @@ public sealed class FeatureRemovalQueue(
             logger.LogWarning(
                 ex, "Workspace remote refresh before the Feature removal failed; removing anyway. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
                 removal.WorkspaceId, removal.FeatureName);
+        }
+    }
+
+    /// <summary>
+    /// The person ticked "Pull changes into the Workspace": the fetch of <see cref="RefreshWorkspaceFirstAsync"/>, then a pull
+    /// of every main checkout that is behind. What could not be pulled is in the result and does not stop the removal. Null
+    /// when the App stops: the caller drops the removal.
+    /// </summary>
+    private async Task<PullBehindResult?> PullWorkspaceFirstAsync(QueuedRemoval removal)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IMainCheckoutsPull>().RunAsync(removal.WorkspaceId, progress: null, _stopping.Token);
+        }
+        catch (OperationCanceledException) when (IsStopping)
+        {
+            return null;
         }
     }
 
@@ -456,7 +481,7 @@ public sealed class FeatureRemovalQueue(
         result is { Success: true, RemoveFeatureKeptFolder: { } kept }
             ? BuildKeptCard(
                 $"Feature {featureName} removed.", kept,
-                RemoveFeatureModal.BuildReportWarnings(result.RemoveFeatureReport).Select(CornerLine.Parse).ToList())
+                [.. RemoveFeatureModal.BuildReportWarnings(result.RemoveFeatureReport).Concat(PullWarnings(result)).Select(CornerLine.Parse)])
             : null;
 
     /// <summary>One message for what a Feature that is gone left behind; the same folder never has two.</summary>
@@ -468,12 +493,20 @@ public sealed class FeatureRemovalQueue(
         branches,
         DateTime.UtcNow);
 
-    /// <summary>The toast text for a finished removal: plain success, success with things to know, or the failure.</summary>
-    internal static string BuildToast(string featureName, OperationResult result, out bool isError)
+    /// <summary>What the person has to know of the pull before the removal: each checkout that was not pulled, then what else it said.</summary>
+    private static IEnumerable<string> PullWarnings(OperationResult result) =>
+        result.WorkspacePull is { } pull ? pull.Problems.Concat(pull.Warnings) : [];
+
+    /// <summary>
+    /// The toast for a finished removal: plain success, success with things to know, or the failure. A pull of the main
+    /// checkouts before it is said in each of them, and one that did not work makes a success a warning.
+    /// </summary>
+    internal static string BuildToast(string featureName, OperationResult result, out MessageSeverity severity)
     {
-        isError = !result.Success;
+        severity = !result.Success ? MessageSeverity.Error : PullWarnings(result).Any() ? MessageSeverity.Warning : MessageSeverity.Info;
+        var pulled = PullBehindReport.Toast(result.WorkspacePull);
         if (!result.Success)
-            return result.Error ?? "Remove Feature failed.";
+            return $"{result.Error ?? "Remove Feature failed."} {pulled}".TrimEnd();
 
         var report = result.RemoveFeatureReport ?? [];
         var parts = new List<string>();
@@ -483,7 +516,11 @@ public sealed class FeatureRemovalQueue(
         if (!string.IsNullOrEmpty(result.RemoveFeaturePendingDeletionFolder))
             parts.Add((parts.Count == 0 ? "Feature removed. " : "") + RemoveFeatureModal.PendingDeletionText);
 
-        return parts.Count == 0 ? "Feature removed." : string.Join(" ", parts);
+        if (parts.Count == 0)
+            parts.Add("Feature removed.");
+        if (pulled is not null)
+            parts.Add(pulled);
+        return string.Join(" ", parts);
     }
 
     private sealed record QueuedRemoval(

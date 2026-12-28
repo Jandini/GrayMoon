@@ -235,6 +235,14 @@ public interface IWorkspaceSyncOperations
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Pulls every checkout of the context that is behind its remote branch, one after another, each on the branch it is
+    /// on; never pushes. The caller fetches first and passes what failed. A read-only repository is only fast-forwarded and
+    /// a checkout on a tag is left out. One failed pull does not stop the next, and the derived state is recomputed once
+    /// at the end. Cancellation is reported per repository and not thrown.
+    /// </summary>
+    Task<PullBehindResult> PullBehindAsync(PullBehindRequest request, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+
     Task<OperationResult> PullLevelAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,

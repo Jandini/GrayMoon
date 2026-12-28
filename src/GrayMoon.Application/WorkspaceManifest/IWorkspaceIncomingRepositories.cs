@@ -29,6 +29,13 @@ public interface IWorkspaceIncomingRepositories
     /// changed. Null when there is nothing to say.
     /// </summary>
     Task<string?> DescribeAsync(int workspaceId, WorkspaceManifestDrift drift, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// For an operation that pulled <paramref name="handledRepositoryIds"/> and adds nothing itself: the sentence that names
+    /// the repositories the Workspace definition lists and the Workspace does not have. Null when there are none or the
+    /// Workspace repository was not pulled. Throws only on cancellation; any other failure is the sentence.
+    /// </summary>
+    Task<string?> DescribeMissingAsync(int workspaceId, IReadOnlyCollection<int> handledRepositoryIds, CancellationToken cancellationToken = default);
 }
 
 /// <summary>What <see cref="IWorkspaceIncomingRepositories.AddAsync"/> did.</summary>

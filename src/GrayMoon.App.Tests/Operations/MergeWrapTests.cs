@@ -39,6 +39,7 @@ public sealed class MergeWrapEngineTests
         public List<string> Log { get; } = [];
         public string? PinnedProvider { get; set; } = "claude";
         public WrapOpenResult? OpenAnswer { get; set; }
+        public PullBehindResult PullAnswer { get; set; } = PullBehindResult.Nothing;
         public WrapRemoval RemovalAnswer { get; set; } = new(true, "The Feature was removed.", []);
 
         public Fakes()
@@ -125,6 +126,12 @@ public sealed class MergeWrapEngineTests
             return Task.FromResult<string?>(null);
         }
 
+        public Task<PullBehindResult> PullMainCheckoutsAsync(int workspaceId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
+        {
+            Log.Add("pull main");
+            return Task.FromResult(PullAnswer);
+        }
+
         public Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
         {
             Log.Add("remove");
@@ -174,7 +181,7 @@ public sealed class MergeWrapEngineTests
         Assert.True(plan.RemovesFeature);
         Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
         Assert.Equal(
-            ["open 2", "update-and-push 1", "merge 1", "pull 1", "refresh", "update-and-push 2", "merge 2", "pull 2", "refresh", "update-and-push main", "remove"],
+            ["open 2", "update-and-push 1", "merge 1", "pull 1", "refresh", "update-and-push 2", "merge 2", "pull 2", "refresh", "update-and-push main", "pull main", "remove"],
             fakes.Log);
         Assert.Contains("The Feature was removed.", result.Summary);
     }
@@ -201,7 +208,7 @@ public sealed class MergeWrapEngineTests
         Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
         Assert.Equal(1, result.Waves);
         // No level orders them, so the name order does: example-api (2), then example-core (1).
-        Assert.Equal(["open 2", "merge 2", "merge 1", "pull 2", "pull 1", "refresh", "remove"], fakes.Log);
+        Assert.Equal(["open 2", "merge 2", "merge 1", "pull 2", "pull 1", "refresh", "pull main", "remove"], fakes.Log);
     }
 
     /// <summary>
@@ -233,7 +240,7 @@ public sealed class MergeWrapEngineTests
         Assert.False(plan.UpdatesWorkspace);
         Assert.Equal(OperationOutcomeStatus.Succeeded, result!.Status);
         Assert.DoesNotContain("update-and-push main", fakes.Log);
-        Assert.Equal(["pull 1", "pull 2", "remove"], fakes.Log.Where(l => l.StartsWith("pull", StringComparison.Ordinal) || l == "remove"));
+        Assert.Equal(["pull 1", "pull 2", "pull main", "remove"], fakes.Log.Where(l => l.StartsWith("pull", StringComparison.Ordinal) || l == "remove"));
     }
 
     [Fact]
@@ -337,17 +344,61 @@ public sealed class MergeWrapEngineTests
         return await Engine(fakes).RunAsync(run, null, CancellationToken.None);
     }
 
-    /// <summary>Regression (2026-12-22): a plain merge run of a Feature left the finished Feature for a person to remove.</summary>
+    /// <summary>
+    /// Regression (2026-12-22): a plain merge run of a Feature left the finished Feature for a person to remove. The main
+    /// checkouts are pulled before the removal: without it the Workspace stayed behind what the run had just merged.
+    /// </summary>
     [Fact]
-    public async Task A_complete_merge_of_a_feature_removes_it_last_without_touching_the_main_checkouts()
+    public async Task A_complete_merge_of_a_feature_pulls_the_main_checkouts_and_removes_the_feature_last()
     {
-        var fakes = new Fakes();
+        var fakes = new Fakes { PullAnswer = new([new(1, "example-core", PullBehindOutcome.Pulled, "Pulled 1 commit.")]) };
 
         var result = await MergeFeatureAsync(fakes);
 
         Assert.Equal(OperationOutcomeStatus.Succeeded, result.Status);
-        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "remove"], fakes.Log);
-        Assert.Contains("2 pull requests were merged in 2 waves. The Feature was removed.", result.Summary);
+        Assert.Equal(["update-and-push 1", "merge 1", "refresh", "update-and-push 2", "merge 2", "refresh", "pull main", "remove"], fakes.Log);
+        Assert.Contains("2 pull requests were merged in 2 waves. Pulled 1 main checkout. The Feature was removed.", result.Summary);
+        Assert.Contains(new OperationTargetResult("example-core", OperationOutcomeStatus.Succeeded, "Pulled 1 commit."), result.Targets);
+        // The pull has a result of its own and does not take the place of the merge's.
+        Assert.Equal(2, result.Targets.Count(t => t.Target == "example-core"));
+    }
+
+    private static readonly PullBehindResult NotAllPulled = new(
+    [
+        new(1, "example-core", PullBehindOutcome.Conflict, "Merge conflict in a.cs."),
+        new(2, "example-api", PullBehindOutcome.Skipped, "Not pulled: it is on a tag."),
+        new(3, "example-tools", PullBehindOutcome.Failed, "It is not known whether this repository was pulled.") { NotKnown = true },
+    ]);
+
+    /// <summary>A pull that failed never stops the removal, and the run never says that everything worked.</summary>
+    [Fact]
+    public async Task A_main_checkout_that_could_not_be_pulled_makes_the_run_partial_and_the_feature_is_still_removed()
+    {
+        var fakes = new Fakes { PullAnswer = NotAllPulled };
+
+        var result = await MergeFeatureAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Equal(["pull main", "remove"], fakes.Log[^2..]);
+        Assert.Contains("example-core: Merge conflict in a.cs.", result.Summary);
+        Assert.Contains("The Feature was removed.", result.Summary);
+        Assert.Contains(new OperationTargetResult("example-core", OperationOutcomeStatus.Failed, "Merge conflict in a.cs."), result.Targets);
+        Assert.Contains(result.Targets, t => t is { Target: "example-api", Status: OperationOutcomeStatus.Skipped });
+        Assert.Contains(result.Targets, t => t is { Target: "example-tools", Status: OperationOutcomeStatus.Unknown });
+    }
+
+    /// <summary>Other work runs in the main checkouts: nothing was pulled there, and the summary names it.</summary>
+    [Fact]
+    public async Task A_wrap_whose_last_pull_could_not_run_is_partial_and_says_why()
+    {
+        var fakes = new Fakes { PullAnswer = PullBehindResult.Nothing with { NotRunReason = "Committing is running there." } };
+        fakes.SeedMain();
+
+        var (_, result) = await WrapAsync(fakes);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result!.Status);
+        Assert.Contains("The Workspace was not pulled: Committing is running there.", result.Summary);
+        Assert.Contains("The Feature was removed.", result.Summary);
     }
 
     [Fact]
@@ -358,6 +409,21 @@ public sealed class MergeWrapEngineTests
         var result = await MergeFeatureAsync(fakes, maxWaves: 1);
 
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.DoesNotContain("pull main", fakes.Log);
+        Assert.DoesNotContain("remove", fakes.Log);
+    }
+
+    /// <summary>The pull takes time: a person who revokes the run meanwhile keeps the Feature.</summary>
+    [Fact]
+    public async Task An_authorization_that_ends_during_the_pull_keeps_the_feature_and_reports_the_pull()
+    {
+        var fakes = new Fakes { PullAnswer = NotAllPulled };
+
+        var result = await MergeFeatureAsync(fakes, authorization: () => fakes.Log.Contains("pull main") ? "A person revoked it." : null);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
+        Assert.Contains("A person revoked it. The Feature was kept", result.Summary);
+        Assert.Contains("example-core: Merge conflict in a.cs.", result.Summary);
         Assert.DoesNotContain("remove", fakes.Log);
     }
 
@@ -370,6 +436,7 @@ public sealed class MergeWrapEngineTests
 
         Assert.Equal(OperationOutcomeStatus.Partial, result.Status);
         Assert.Contains("The Feature was kept", result.Summary);
+        Assert.DoesNotContain("pull main", fakes.Log);
         Assert.DoesNotContain("remove", fakes.Log);
     }
 
@@ -393,7 +460,7 @@ public sealed class MergeWrapEngineTests
     [Theory]
     [InlineData(null)]
     [InlineData("A person revoked it.")]
-    public async Task A_leftover_feature_run_only_removes_and_never_after_the_authorization_ended(string? ended)
+    public async Task A_leftover_feature_run_only_pulls_and_removes_and_never_after_the_authorization_ended(string? ended)
     {
         var fakes = new Fakes();
         var run = new MergeRun(WorkspaceId, FeatureContext, new HashSet<int>(), new Dictionary<int, MergeMethod>(), 10, false,
@@ -402,8 +469,25 @@ public sealed class MergeWrapEngineTests
         var result = await Engine(fakes).RunAsync(run, null, CancellationToken.None);
 
         Assert.Equal(ended is null ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Blocked, result.Status);
-        Assert.Equal(ended is null ? ["remove leftover True"] : [], fakes.Log);
+        Assert.Equal(ended is null ? ["pull main", "remove leftover True"] : [], fakes.Log);
         Assert.Contains(ended ?? "The Feature was removed.", result.Summary);
+    }
+
+    /// <summary>Nothing was merged, but the Feature is gone: partial, not blocked. A kept Feature stays blocked.</summary>
+    [Theory]
+    [InlineData(true, OperationOutcomeStatus.Partial)]
+    [InlineData(false, OperationOutcomeStatus.Blocked)]
+    public async Task A_leftover_feature_run_whose_pull_had_a_problem_reports_it_with_the_outcome_of_the_removal(bool removed, OperationOutcomeStatus expected)
+    {
+        var fakes = new Fakes { PullAnswer = NotAllPulled, RemovalAnswer = new(removed, removed ? "The Feature was removed." : "The Feature was kept.", []) };
+        var run = new MergeRun(WorkspaceId, FeatureContext, new HashSet<int>(), new Dictionary<int, MergeMethod>(), 10, false,
+            _ => Task.FromResult<string?>(null), RemoveFeature: true, Leftover: new LeftoverFeatureRemoval(true));
+
+        var result = await Engine(fakes).RunAsync(run, null, CancellationToken.None);
+
+        Assert.Equal(expected, result.Status);
+        Assert.Contains("example-core: Merge conflict in a.cs.", result.Summary);
+        Assert.Equal(3, result.Targets.Count);
     }
 
     [Fact]

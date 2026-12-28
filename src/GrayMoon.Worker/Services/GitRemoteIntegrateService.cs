@@ -12,11 +12,26 @@ public sealed record GitRemoteIntegrateResult(
     bool MergeConflict,
     string? ErrorMessage)
 {
-    /// <summary>Pull-only: git refused the fast-forward because local changes would be overwritten.</summary>
+    /// <summary>With <see cref="MergeConflict"/>: the files that conflicted, relative to the repository.</summary>
+    public IReadOnlyList<string> ConflictedPaths { get; init; } = [];
+
+    /// <summary>HEAD is detached and nothing is unfinished there, so there is no branch to pull.</summary>
+    public bool NotOnBranch { get; init; }
+
+    /// <summary>The fetch before the pull failed, so nothing was pulled.</summary>
+    public bool FetchFailed { get; init; }
+
+    /// <summary>Git refused the pull because local changes would be overwritten. Nothing was changed.</summary>
     public bool LocalChangesBlockPull { get; init; }
 
     /// <summary>Pull-only: the branch has commits that are not on its remote branch, so nothing was pulled.</summary>
     public bool HasLocalCommits { get; init; }
+
+    /// <summary>"merge", "rebase" or "cherry-pick" when the pull was refused because one is unfinished. Nothing was changed.</summary>
+    public string? OperationInProgress { get; init; }
+
+    /// <summary>The pull left a merge open that could not be undone, or another merge has taken its place. A merge is open in the checkout.</summary>
+    public bool MergeAbortFailed { get; init; }
 }
 
 /// <summary>
@@ -37,6 +52,16 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
         "Not on a branch (detached HEAD): commits made here belong to no branch and cannot be pushed. "
         + "Create a branch from the current commit, or checkout a branch, then try again.";
 
+    /// <summary>Leaves out git's text of the pull: it says "merge conflict", which reads as if only that had happened.</summary>
+    public static string AbortFailedMessage(string? abortError) =>
+        "The pull stopped in the middle of a merge and could not be undone. The merge is still open in this repository: "
+        + $"finish or abort it, then try again. {abortError}".TrimEnd();
+
+    /// <summary>The merge of the pull is gone and another one is open. That one is not GrayMoon's to undo.</summary>
+    public const string AnotherMergeOpenMessage =
+        "Another merge is open in this repository. It was started after the pull ended, so it was not aborted. "
+        + "The pull's own merge is already gone. Finish or abort the other merge yourself, then try again.";
+
     public static string LocalCommitsMessage(int outgoing) =>
         outgoing == 1
             ? "The repository is read only and its branch has 1 local commit that is not on the remote. Nothing was pulled."
@@ -53,11 +78,11 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
     {
         var (fetchSuccess, fetchError) = await git.FetchAsync(repoPath, includeTags: true, bearerToken, cancellationToken);
         if (!fetchSuccess)
-            return new GitRemoteIntegrateResult(false, null, null, null, null, false, false, fetchError ?? "Fetch failed");
+            return new GitRemoteIntegrateResult(false, null, null, null, null, false, false, fetchError ?? "Fetch failed") { FetchFailed = true };
 
         var branch = await reader.GetCurrentBranchNameAsync(repoPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(branch))
-            return new GitRemoteIntegrateResult(false, null, null, null, null, false, false, NotOnBranchMessage);
+            return await NotOnBranchAsync(repoPath, cancellationToken);
 
         var (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
 
@@ -72,14 +97,15 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
         if (!incoming.HasValue || incoming.Value <= 0)
             return new GitRemoteIntegrateResult(true, branch, null, outgoing, incoming, hasUpstream, false, null);
 
-        var (pullSuccess, localChangesBlock, pullError) = await git.PullFastForwardOnlyAsync(repoPath, branch, bearerToken, cancellationToken, skipHooks: true);
-        if (!pullSuccess)
+        var pull = await git.PullFastForwardOnlyAsync(repoPath, branch, bearerToken, cancellationToken, skipHooks: true);
+        if (!pull.Success)
         {
             return new GitRemoteIntegrateResult(
                 false, branch, null, outgoing, incoming, hasUpstream, false,
-                localChangesBlock ? LocalChangesBlockPullMessage : pullError ?? "Pull failed")
+                pull.LocalChangesBlock ? LocalChangesBlockPullMessage : pull.ErrorMessage ?? "Pull failed")
             {
-                LocalChangesBlockPull = localChangesBlock,
+                LocalChangesBlockPull = pull.LocalChangesBlock,
+                OperationInProgress = pull.OperationInProgress,
             };
         }
 
@@ -103,22 +129,15 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 Incoming: null,
                 HasUpstream: false,
                 MergeConflict: false,
-                ErrorMessage: fetchError ?? "Fetch failed");
+                ErrorMessage: fetchError ?? "Fetch failed")
+            {
+                FetchFailed = true,
+            };
         }
 
         var branch = await reader.GetCurrentBranchNameAsync(repoPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(branch))
-        {
-            return new GitRemoteIntegrateResult(
-                Success: false,
-                Branch: null,
-                Version: null,
-                Outgoing: null,
-                Incoming: null,
-                HasUpstream: false,
-                MergeConflict: false,
-                ErrorMessage: NotOnBranchMessage);
-        }
+            return await NotOnBranchAsync(repoPath, cancellationToken);
 
         var (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
 
@@ -137,13 +156,30 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
 
         // Skip hooks: this service recomputes commit counts itself right after the pull (below), so a
         // hook-triggered NotifyJob racing this authoritative recompute would just clobber it later.
-        var (pullSuccess, mergeConflict, pullError) = await git.PullAsync(repoPath, branch, bearerToken, cancellationToken, skipHooks: true);
+        var pull = await git.PullAsync(repoPath, branch, bearerToken, cancellationToken, skipHooks: true);
 
-        if (mergeConflict)
+        if (pull.MergeAbortFailed)
         {
-            await git.AbortMergeAsync(repoPath, cancellationToken);
-            await git.FetchAsync(repoPath, includeTags: true, bearerToken, cancellationToken);
-            (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
+            return new GitRemoteIntegrateResult(false, branch, null, outgoing, incoming, hasUpstream, pull.MergeConflict, pull.ErrorMessage)
+            {
+                ConflictedPaths = pull.ConflictedPaths,
+                MergeAbortFailed = true,
+            };
+        }
+
+        if (pull.OpenMerge is { } openMerge)
+        {
+            // Not cancellable: a cancelled abort would leave the half-done merge behind.
+            var (aborted, abortError) = await git.AbortMergeAsync(repoPath, openMerge, CancellationToken.None);
+            try
+            {
+                await git.FetchAsync(repoPath, includeTags: true, bearerToken, cancellationToken);
+                (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
+            }
+            catch (OperationCanceledException) when (!aborted)
+            {
+                // The merge is still open, and only this result says so. The counts stay those from before the pull.
+            }
 
             return new GitRemoteIntegrateResult(
                 Success: false,
@@ -152,11 +188,15 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 Outgoing: outgoing,
                 Incoming: incoming,
                 HasUpstream: hasUpstream,
-                MergeConflict: true,
-                ErrorMessage: pullError ?? "Merge conflict detected. Merge aborted.");
+                MergeConflict: pull.MergeConflict,
+                ErrorMessage: aborted ? pull.ErrorMessage ?? "Merge conflict detected. Merge aborted." : abortError)
+            {
+                ConflictedPaths = pull.ConflictedPaths,
+                MergeAbortFailed = !aborted,
+            };
         }
 
-        if (!pullSuccess)
+        if (!pull.Success)
         {
             return new GitRemoteIntegrateResult(
                 Success: false,
@@ -166,7 +206,11 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 Incoming: incoming,
                 HasUpstream: hasUpstream,
                 MergeConflict: false,
-                ErrorMessage: pullError ?? "Pull failed");
+                ErrorMessage: pull.ErrorMessage ?? "Pull failed")
+            {
+                LocalChangesBlockPull = pull.LocalChangesBlock,
+                OperationInProgress = pull.OperationInProgress,
+            };
         }
 
         (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
@@ -180,6 +224,19 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
             HasUpstream: hasUpstream,
             MergeConflict: false,
             ErrorMessage: null);
+    }
+
+    /// <summary>A rebase detaches HEAD, so it is named before the general advice, which would lose the rebase.</summary>
+    private async Task<GitRemoteIntegrateResult> NotOnBranchAsync(string repoPath, CancellationToken cancellationToken)
+    {
+        var (_, operation) = await git.GetOperationInProgressAsync(repoPath, cancellationToken);
+        return new GitRemoteIntegrateResult(
+            false, null, null, null, null, false, false,
+            operation is null ? NotOnBranchMessage : GitOperationInProgress.RefusedMessage(operation))
+        {
+            OperationInProgress = operation,
+            NotOnBranch = operation is null,
+        };
     }
 }
 

@@ -16,6 +16,7 @@ public sealed class WorkerHub(
     WorkspaceGitChangesListening gitChangesListening,
     WorkerSecretService workerSecret,
     IServiceScopeFactory scopeFactory,
+    LateMergeFailures lateMergeFailures,
     ILogger<WorkerHub> logger) : Hub
 {
     /// <summary>
@@ -90,12 +91,16 @@ public sealed class WorkerHub(
         return Task.CompletedTask;
     }
 
-    /// <summary>Invoked by the worker when it completes a command. Delivers the response to the waiting caller.</summary>
+    /// <summary>
+    /// Invoked by the worker when it completes a command. Delivers the response to the waiting caller. A caller that
+    /// cancelled or timed out waits no more; a merge its command left open is still shown.
+    /// </summary>
     public Task ResponseCommand(string requestId, WorkerCommandResponse response)
     {
         try
         {
-            WorkerResponseDelivery.Complete(requestId, response);
+            if (!WorkerResponseDelivery.Complete(requestId, response))
+                lateMergeFailures.Look(requestId, response);
         }
         catch (Exception ex)
         {

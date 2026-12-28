@@ -110,6 +110,62 @@ public sealed class CancelCommandDispatchTests
         }
     }
 
+    /// <summary>
+    /// The job was cancelled, but its command ended with an answer: a merge it could not undo. That answer is the only
+    /// report of it, and "Command cancelled." would hide it.
+    /// </summary>
+    [Fact]
+    public async Task A_cancelled_command_that_still_answers_is_not_replaced_by_command_cancelled()
+    {
+        var state = new HubState();
+        await using var app = await StartHubAsync(state);
+        var options = Options.Create(new WorkerOptions { AppHubUrl = $"{app.Urls.First()}/hub/worker", MaxConcurrentReadCommands = 1 });
+        var readQueue = new ReadJobQueue(options);
+        var other = new NoQueue();
+        var provider = new HubConnectionProvider();
+        var cancellations = new CommandJobCancellationRegistry();
+        await using var connection = new SignalRConnectionHostedService(
+            provider, other, readQueue, other, other, other, new CommandJobFactory(), cancellations,
+            new FakeWorkerSecretProvider("secret"), options, NullLogger<SignalRConnectionHostedService>.Instance);
+        var command = new AnswersAfterCancel();
+        using var jobs = new ReadJobBackgroundService(
+            readQueue, readQueue, command, new NoNotifications(), provider, cancellations, options, NullLogger<ReadJobBackgroundService>.Instance);
+        await connection.StartAsync(CancellationToken.None);
+        await jobs.StartAsync(CancellationToken.None);
+        try
+        {
+            var connectionId = await state.Connected.Task.WaitAsync(Wait);
+            await state.VersionReported.Task.WaitAsync(Wait);
+            var client = app.Services.GetRequiredService<IHubContext<FakeWorkerHub>>().Clients.Client(connectionId);
+            await client.SendAsync(WorkerHubMethods.RequestCommand, "pull", "GetGitChangeStatus", Json("{}"), (string?)null);
+            await command.Started.Task.WaitAsync(Wait);
+            await client.SendAsync(WorkerHubMethods.CancelCommand, "pull");
+
+            var response = await state.Responses.Task.WaitAsync(Wait);
+            Assert.Equal(("pull", false, "The merge could not be undone."), (response.RequestId, response.Response.Success, response.Response.Error));
+            Assert.True(((System.Text.Json.JsonElement)response.Response.Data!).GetProperty("mergeAbortFailed").GetBoolean());
+        }
+        finally
+        {
+            await jobs.StopAsync(CancellationToken.None);
+            await connection.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class AnswersAfterCancel : Abstractions.ICommandDispatcher
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<object?> ExecuteAsync(string commandName, object request, CancellationToken cancellationToken = default)
+        {
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var _ = cancellationToken.Register(() => cancelled.TrySetResult());
+            Started.TrySetResult();
+            await cancelled.Task;
+            return new Jobs.Response.CommitSyncRepositoryResponse { Success = false, MergeAbortFailed = true, ErrorMessage = "The merge could not be undone." };
+        }
+    }
+
     private sealed class RemovedFolder : Abstractions.ICommandDispatcher
     {
         public Task<object?> ExecuteAsync(string commandName, object request, CancellationToken cancellationToken = default) =>

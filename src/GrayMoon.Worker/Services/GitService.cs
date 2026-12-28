@@ -497,64 +497,217 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
 
 
-    public async Task<(bool Success, bool MergeConflict, string? ErrorMessage)> PullAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false)
+    /// <summary>
+    /// With <c>merge.autoStash</c> set, git stashes local changes, pulls and puts them back: staged changes come back
+    /// unstaged, and changes to an incoming file come back as a conflict while git reports success. Without it git
+    /// refuses and touches nothing.
+    /// </summary>
+    private const string NoAutoStashPrefix = "-c merge.autoStash=false ";
+
+    /// <summary>The answer of an attempt that did not start git. Without text it is not tried again.</summary>
+    private static readonly (int ExitCode, string? Stdout, string? Stderr) RefusedAttempt = (-1, null, null);
+
+    public async Task<(bool Known, string? Operation)> GetOperationInProgressAsync(string repoPath, CancellationToken ct)
+    {
+        var gitDir = await GitDirectoryLocator.ResolveGitDirAsync(runner, repoPath, ct);
+        return gitDir is null ? (false, null) : (true, GitOperationInProgress.Find(gitDir));
+    }
+
+    /// <summary>
+    /// <c>Refused</c> is null when a pull may start: nothing is unfinished in the checkout, whose own git directory is
+    /// <c>GitDir</c>.
+    /// </summary>
+    private async Task<(GitPullResult? Refused, string GitDir)> RefusePullAsync(string repoPath, CancellationToken ct)
+    {
+        var gitDir = await GitDirectoryLocator.ResolveGitDirAsync(runner, repoPath, ct);
+        if (gitDir is null)
+            return (new GitPullResult(false, "The git directory of the repository could not be found. Nothing was pulled."), "");
+        return (GitOperationInProgress.Find(gitDir) is { } operation ? RefusedPull(repoPath, operation) : null, gitDir);
+    }
+
+    private GitPullResult RefusedPull(string repoPath, string operation)
+    {
+        logger.LogWarning("Git pull refused for {RepoPath}: a {Operation} is in progress", repoPath, operation);
+        return new GitPullResult(false, GitOperationInProgress.RefusedMessage(operation)) { OperationInProgress = operation };
+    }
+
+    /// <summary>
+    /// Undoes the merge that a cancelled pull left open. Null when that worked; otherwise the failure, which the caller
+    /// reports instead of the cancellation. Not cancellable: the job is cancelled already. The caller holds the write lock
+    /// and knows that the open merge is the one of its pull.
+    /// </summary>
+    private async Task<GitPullResult?> UndoCancelledPullAsync(string repoPath, DateTime openMerge)
+    {
+        var conflicted = await UnmergedPathsAsync(repoPath, CancellationToken.None) ?? [];
+        var (aborted, abortError) = await AbortMergeHoldingLockAsync(repoPath, CancellationToken.None);
+        return aborted
+            ? null
+            : new GitPullResult(false, GitRemoteIntegrateService.AbortFailedMessage(abortError))
+            {
+                OpenMerge = openMerge,
+                MergeConflict = conflicted.Count > 0,
+                ConflictedPaths = conflicted,
+                MergeAbortFailed = true,
+            };
+    }
+
+    /// <summary>True when the index has unmerged entries; null when git could not say.</summary>
+    private async Task<bool?> HasUnmergedEntriesAsync(string repoPath, CancellationToken ct) =>
+        await UnmergedPathsAsync(repoPath, ct) is { } paths ? paths.Count > 0 : null;
+
+    /// <summary>The files with unmerged entries in the index, each once; null when git could not say.</summary>
+    private async Task<IReadOnlyList<string>?> UnmergedPathsAsync(string repoPath, CancellationToken ct)
+    {
+        var (exitCode, stdout, stderr) = await runner.RunAsync(
+            "git", ["--no-optional-locks", "ls-files", "--unmerged", "-z"], repoPath, null, ct, GitLockIntent.Read);
+        if (exitCode == 0)
+        {
+            // One entry per stage of a file: <mode> SP <sha> SP <stage> TAB <path> NUL.
+            return (stdout ?? "")
+                .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                .Select(entry => entry[(entry.IndexOf('\t') + 1)..])
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        logger.LogWarning("Git ls-files --unmerged failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", repoPath, exitCode, stderr);
+        return null;
+    }
+
+    public async Task<GitPullResult> PullAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName))
-            return (false, false, "Invalid repository path or branch name");
+            return new GitPullResult(false, "Invalid repository path or branch name");
 
         var hooksPrefix = GetHooksConfigPrefix(skipHooks);
 
         if (!GitRefArgument.IsSafe(branchName))
-            return (false, false, GitRefArgument.NotValidMessage(branchName));
+            return new GitPullResult(false, GitRefArgument.NotValidMessage(branchName));
 
-        var args = $"{hooksPrefix}pull origin {branchName}";
+        var (refused, gitDir) = await RefusePullAsync(repoPath, ct);
+        if (refused is not null)
+            return refused;
+
+        // Never a rebase, whatever pull.rebase says: it rewrites the local commits, and a merge abort cannot undo it.
+        var args = $"{hooksPrefix}{NoAutoStashPrefix}pull --no-rebase origin {branchName}";
         var logArgs = args;
 
+        // The merge this pull has open, by the time it was opened. The repository is free while the pull waits for its turn
+        // and between two attempts, and somebody can open a merge, or abort this one and open another, in that time.
+        DateTime? ownMerge = null;
+        IReadOnlyList<string> conflicted = [];
+        GitPullResult? notUndone = null;
+
+        async Task<(int ExitCode, string? Stdout, string? Stderr)> AttemptAsync(Func<Task<(int ExitCode, string? Stdout, string? Stderr)>> runGit)
+        {
+            refused = null;
+            notUndone = null;
+            if (GitOperationInProgress.Find(gitDir) is { } operation && !(ownMerge is not null && GitOperationInProgress.MergeOpenedAt(gitDir) == ownMerge))
+            {
+                ownMerge = null;
+                refused = RefusedPull(repoPath, operation);
+                return RefusedAttempt;
+            }
+
+            try
+            {
+                var result = await runGit();
+                ownMerge = result.ExitCode != 0 ? GitOperationInProgress.MergeOpenedAt(gitDir) : null;
+                // The answer decides whether the merge is undone, so a cancellation that arrives after git has exited does
+                // not stop the question.
+                conflicted = ownMerge is null ? [] : await UnmergedPathsAsync(repoPath, CancellationToken.None) ?? [];
+                return result;
+            }
+            catch (OperationCanceledException ex) when (ex is not PathUnderRemovalException)
+            {
+                // Cancelled while git ran. In a folder that is being removed no git may start, and the merge goes with the folder.
+                ownMerge = GitOperationInProgress.MergeOpenedAt(gitDir);
+                if (ownMerge is { } openMerge)
+                    notUndone = await UndoCancelledPullAsync(repoPath, openMerge);
+                if (notUndone is null)
+                    ownMerge = null;
+                throw;
+            }
+        }
+
         var sw = Stopwatch.StartNew();
-        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(GitRemoteOperation.Pull, args, repoPath, bearerToken, ct);
+        GitRemoteResult run;
+        try
+        {
+            run = await runner.RunRemoteAsync(GitRemoteOperation.Pull, args, repoPath, bearerToken, ct, inTurn: AttemptAsync);
+        }
+        catch (OperationCanceledException ex) when (ownMerge is not null && ex is not PathUnderRemovalException)
+        {
+            // Cancelled between two attempts, the first of which left its merge open.
+            notUndone ??= await runner.WithRepoWriteLockAsync(
+                repoPath,
+                async _ => GitOperationInProgress.MergeOpenedAt(gitDir) == ownMerge ? await UndoCancelledPullAsync(repoPath, ownMerge.Value) : null,
+                CancellationToken.None);
+            if (notUndone is not null)
+                return notUndone;
+            throw;
+        }
+
+        if (refused is not null)
+            return refused;
+
+        var (exitCode, stdout, stderr) = run;
         sw.Stop();
 
         if (exitCode != 0)
         {
             var combinedOutput = GitRemoteAuth.WithAuthHint(CombineOutput(stdout, stderr)) ?? "";
-            if (GitResiliencePipelines.IsMergeConflict(stdout, stderr))
+            if (ownMerge is not null)
             {
-                logger.LogWarning("Git pull merge conflict detected for {RepoPath}. Branch={Branch}", repoPath, branchName);
-                return (false, true, combinedOutput);
+                logger.LogWarning("Git pull left a merge open for {RepoPath}. Branch={Branch}, Conflict={Conflict}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, branchName, conflicted.Count > 0, exitCode, stdout, stderr);
+                return new GitPullResult(false, combinedOutput) { OpenMerge = ownMerge, MergeConflict = conflicted.Count > 0, ConflictedPaths = conflicted };
             }
 
             logger.LogError("Git pull failed in {ElapsedMs}ms for {RepoPath}. Args={Args}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", sw.ElapsedMilliseconds, repoPath, logArgs, exitCode, stdout, stderr);
-            return (false, false, combinedOutput);
+            return new GitPullResult(false, combinedOutput) { LocalChangesBlock = IsBlockedByLocalChanges(stdout, stderr) };
         }
 
         logger.LogInformation("Git pull completed in {ElapsedMs}ms for {RepoPath}. Args={Args}, Branch={Branch}", sw.ElapsedMilliseconds, repoPath, logArgs, branchName);
-        return (true, false, null);
+        return new GitPullResult(true);
     }
 
-    public async Task<(bool Success, bool LocalChangesBlock, string? ErrorMessage)> PullFastForwardOnlyAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false)
+    public async Task<GitPullResult> PullFastForwardOnlyAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct, bool skipHooks = false)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(branchName) || branchName.StartsWith('-'))
-            return (false, false, "Invalid repository path or branch name");
+            return new GitPullResult(false, "Invalid repository path or branch name");
 
         if (!GitRefArgument.IsSafe(branchName))
-            return (false, false, GitRefArgument.NotValidMessage(branchName));
+            return new GitPullResult(false, GitRefArgument.NotValidMessage(branchName));
 
-        var args = $"{GetHooksConfigPrefix(skipHooks)}pull --ff-only origin {branchName}";
+        var (refused, gitDir) = await RefusePullAsync(repoPath, ct);
+        if (refused is not null)
+            return refused;
+
+        var args = $"{GetHooksConfigPrefix(skipHooks)}{NoAutoStashPrefix}pull --no-rebase --ff-only origin {branchName}";
+
+        // Asked again in the pull's turn: somebody can start an operation while the pull waits for it.
+        async Task<(int ExitCode, string? Stdout, string? Stderr)> AttemptAsync(Func<Task<(int ExitCode, string? Stdout, string? Stderr)>> runGit)
+        {
+            refused = GitOperationInProgress.Find(gitDir) is { } operation ? RefusedPull(repoPath, operation) : null;
+            return refused is null ? await runGit() : RefusedAttempt;
+        }
 
         var sw = Stopwatch.StartNew();
-        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(GitRemoteOperation.Pull, args, repoPath, bearerToken, ct);
+        var (exitCode, stdout, stderr) = await runner.RunRemoteAsync(GitRemoteOperation.Pull, args, repoPath, bearerToken, ct, inTurn: AttemptAsync);
         sw.Stop();
+        if (refused is not null)
+            return refused;
 
         if (exitCode != 0)
         {
             var combinedOutput = GitRemoteAuth.WithAuthHint(CombineOutput(stdout, stderr)) ?? "";
             var localChangesBlock = IsBlockedByLocalChanges(stdout, stderr);
             logger.LogWarning("Git fast-forward pull refused in {ElapsedMs}ms for {RepoPath}. Args={Args}, ExitCode={ExitCode}, LocalChangesBlock={LocalChangesBlock}, Stdout={Stdout}, Stderr={Stderr}", sw.ElapsedMilliseconds, repoPath, args, exitCode, localChangesBlock, stdout, stderr);
-            return (false, localChangesBlock, combinedOutput);
+            return new GitPullResult(false, combinedOutput) { LocalChangesBlock = localChangesBlock };
         }
 
         logger.LogInformation("Git fast-forward pull completed in {ElapsedMs}ms for {RepoPath}. Args={Args}, Branch={Branch}", sw.ElapsedMilliseconds, repoPath, args, branchName);
-        return (true, false, null);
+        return new GitPullResult(true);
     }
 
     /// <summary>Git's refusal to update the working tree because tracked or untracked local files are in the way.</summary>
@@ -655,16 +808,58 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             : (PublishBranchNameVerdicts.Failed, combined);
     }
 
-    public async Task AbortMergeAsync(string repoPath, CancellationToken ct)
+    public async Task<(bool Success, string? ErrorMessage)> AbortMergeAsync(string repoPath, DateTime openMerge, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
-            return;
+            return (false, GitRemoteIntegrateService.AbortFailedMessage("Invalid repository path"));
 
-        var (exitCode, stdout, stderr) = await runner.RunAsync("git", "merge --abort", repoPath, ct);
+        return await runner.WithRepoWriteLockAsync(repoPath, AbortOwnMergeAsync, ct);
+
+        async Task<(bool Success, string? ErrorMessage)> AbortOwnMergeAsync(CancellationToken c)
+        {
+            var gitDir = await GitDirectoryLocator.ResolveGitDirAsync(runner, repoPath, c);
+            if (gitDir is null)
+                return (false, GitRemoteIntegrateService.AbortFailedMessage("The git directory of the repository could not be found."));
+
+            var openNow = GitOperationInProgress.MergeOpenedAt(gitDir);
+            if (openNow is null)
+            {
+                logger.LogInformation("Nothing to abort for {RepoPath}: the merge of the pull is not open any more", repoPath);
+                return (true, null);
+            }
+
+            if (openNow != openMerge)
+            {
+                logger.LogWarning("Git merge --abort not run for {RepoPath}: the open merge is not the one of the pull", repoPath);
+                return (false, GitRemoteIntegrateService.AnotherMergeOpenMessage);
+            }
+
+            var (aborted, abortError) = await AbortMergeHoldingLockAsync(repoPath, c);
+            return (aborted, aborted ? null : GitRemoteIntegrateService.AbortFailedMessage(abortError));
+        }
+    }
+
+    /// <summary>
+    /// Aborts whatever merge is open. The caller holds the repository's write lock and knows that it is the merge of its pull.
+    /// </summary>
+    private async Task<(bool Success, string? ErrorMessage)> AbortMergeHoldingLockAsync(string repoPath, CancellationToken ct)
+    {
+        var (exitCode, stdout, stderr) = await runner.RunHoldingLockAsync("git", ["merge", "--abort"], repoPath, null, ct);
         if (exitCode != 0)
-            logger.LogWarning("Git merge --abort failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);
-        else
-            logger.LogInformation("Git merge aborted for {RepoPath}", repoPath);
+        {
+            logger.LogError("Git merge --abort failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);
+            return (false, CombineOutput(stdout, stderr) ?? $"git merge --abort failed (exit code {exitCode})");
+        }
+
+        var (known, operation) = await GetOperationInProgressAsync(repoPath, ct);
+        if (!known || operation is not null || await HasUnmergedEntriesAsync(repoPath, ct) != false)
+        {
+            logger.LogError("Git merge --abort reported success for {RepoPath}, but the checkout is not clean of the merge. GitDirKnown={Known}, Operation={Operation}", repoPath, known, operation);
+            return (false, "git merge --abort reported success, but the merge is still there or could not be checked.");
+        }
+
+        logger.LogInformation("Git merge aborted for {RepoPath}", repoPath);
+        return (true, null);
     }
 
     public async Task<(bool Success, bool HasConflicts, IReadOnlyList<string> ConflictFiles, string? ErrorMessage)> MergeFromRemoteAsync(string repoPath, string remoteBranch, CancellationToken ct)
