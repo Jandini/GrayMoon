@@ -43,6 +43,14 @@ public sealed class CommitSyncRepositoryResponse : ICommandOutcome
     [JsonPropertyName("hasLocalCommits")]
     public bool HasLocalCommits { get; set; }
 
+    /// <summary>"merge", "rebase" or "cherry-pick" when the pull was refused because one is unfinished. Nothing was changed.</summary>
+    [JsonPropertyName("operationInProgress")]
+    public string? OperationInProgress { get; set; }
+
+    /// <summary>The pull left a merge open and undoing it failed, so the checkout is not as it was before the pull.</summary>
+    [JsonPropertyName("mergeAbortFailed")]
+    public bool MergeAbortFailed { get; set; }
+
     /// <summary>Full sha of HEAD after the command. Null when it could not be read.</summary>
     [JsonPropertyName("commit")]
     public string? Commit { get; set; }

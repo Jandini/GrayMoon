@@ -93,8 +93,8 @@ public sealed class ReturnToDefaultBranchCommand(IGitService git, IGitRepository
         // flow recomputes and returns commit counts/version itself below, so a hook-triggered NotifyJob
         // racing (and, under multi-repo sync, queuing well behind) this authoritative write would just
         // clobber it later with a redundant recompute.
-        var (pullSuccess, mergeConflict, pullError) = await git.PullAsync(repoPath, defaultBranch, request.BearerToken, cancellationToken, skipHooks: true);
-        if (!pullSuccess)
+        var pull = await git.PullAsync(repoPath, defaultBranch, request.BearerToken, cancellationToken, skipHooks: true);
+        if (!pull.Success)
         {
             // The checkout above already moved HEAD and ran with hooks off, so nothing else reports where the
             // repository is now. The failure carries that state; the App stores it and still reports the failure.
@@ -108,7 +108,7 @@ public sealed class ReturnToDefaultBranchCommand(IGitService git, IGitRepository
             return new ReturnToDefaultBranchResponse
             {
                 Success = false,
-                ErrorMessage = mergeConflict ? (pullError ?? "Merge conflict after pull.") : (pullError ?? "Failed to pull after switching to default branch"),
+                ErrorMessage = pull.ErrorMessage ?? (pull.MergeConflict ? "Merge conflict after pull." : "Failed to pull after switching to default branch"),
                 State = failedPullState,
                 CurrentBranch = defaultBranch,
                 DefaultBranch = defaultBranch,

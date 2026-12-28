@@ -58,14 +58,33 @@ public sealed class CommitSyncRepositoryCommand(
                 {
                     Success = false,
                     MergeConflict = integrate.MergeConflict,
+                    OperationInProgress = integrate.OperationInProgress,
                     Version = await ResolveVersionAsync(repoPath, request, cancellationToken),
                     ErrorMessage = integrate.ErrorMessage
                 };
             }
 
-            var refused = await BuildStateResponseAsync(repoPath, request, integrate.Branch, success: false, integrate.MergeConflict, integrate.ErrorMessage, cancellationToken);
+            CommitSyncRepositoryResponse refused;
+            try
+            {
+                refused = await BuildStateResponseAsync(repoPath, request, integrate.Branch, success: false, integrate.MergeConflict, integrate.ErrorMessage, cancellationToken);
+            }
+            catch (OperationCanceledException) when (integrate.MergeAbortFailed)
+            {
+                // The merge is still open, and only this response says so. It goes out without the state, which was not read.
+                refused = new CommitSyncRepositoryResponse
+                {
+                    Success = false,
+                    MergeConflict = integrate.MergeConflict,
+                    Branch = integrate.Branch,
+                    ErrorMessage = integrate.ErrorMessage
+                };
+            }
+
             refused.LocalChangesBlockPull = integrate.LocalChangesBlockPull;
             refused.HasLocalCommits = integrate.HasLocalCommits;
+            refused.OperationInProgress = integrate.OperationInProgress;
+            refused.MergeAbortFailed = integrate.MergeAbortFailed;
             return refused;
         }
 

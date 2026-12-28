@@ -111,7 +111,7 @@ internal static class GitResiliencePipelines
         };
 
     /// <summary>
-    /// Result-mapping helper for pull/merge callers: a conflict is a definitive local state, not a
+    /// Result-mapping helper for the merge of Update from default (a pull reads the index instead): a conflict is a definitive local state, not a
     /// retry signal. Retry decisions go through <see cref="GitRetryClassifier"/>.
     /// </summary>
     internal static bool IsMergeConflict(string? stdout, string? stderr)
