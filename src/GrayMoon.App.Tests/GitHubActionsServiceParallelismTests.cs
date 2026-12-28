@@ -237,6 +237,50 @@ public sealed class GitHubActionsServiceParallelismTests
         Assert.Equal("success", status.Status);
     }
 
+    /// <summary>
+    /// One commit can get a push run and a pull request run of the same workflow. The row must not show only the one
+    /// created last: a failed one has to stay visible, with its run id, so it can be re-run.
+    /// </summary>
+    [Theory]
+    [InlineData("completed", "\"failure\"", "completed", "\"success\"", "failed", 1)]
+    [InlineData("completed", "\"startup_failure\"", "completed", "\"success\"", "failed", 1)]
+    [InlineData("in_progress", "null", "completed", "\"success\"", "running", 1)]
+    [InlineData("completed", "\"success\"", "completed", "\"success\"", "success", 2)]
+    public async Task GetWorkflowStatusesForBranch_shows_the_worst_run_of_the_newest_commit(
+        string pushStatus, string pushConclusion, string pullStatus, string pullConclusion, string expected, long expectedRun)
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.RunsJson = RunsOfTwoTriggers("abc", pushStatus, pushConclusion, "abc", pullStatus, pullConclusion);
+
+        var status = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+
+        Assert.Equal(expected, status.Status);
+        Assert.Equal(expectedRun, status.RunId);
+    }
+
+    [Fact]
+    public async Task GetWorkflowStatusesForBranch_does_not_keep_the_failure_of_an_earlier_commit()
+    {
+        await using var context = await ActionsTestContext.CreateAsync(limit: 1, repositoryCount: 1);
+        context.Http.HasActiveWorkflow = true;
+        context.Http.RunsJson = RunsOfTwoTriggers("old", "completed", "\"failure\"", "new", "completed", "\"success\"");
+
+        var status = Assert.Single((await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main"))!);
+
+        Assert.Equal("success", status.Status);
+        Assert.Equal(2, status.RunId);
+    }
+
+    /// <summary>Run 1 is a push run, run 2 a pull request run of the same workflow, created a few seconds later.</summary>
+    private static string RunsOfTwoTriggers(
+        string pushSha, string pushStatus, string pushConclusion, string pullSha, string pullStatus, string pullConclusion) => $$"""
+        {"total_count":2,"workflow_runs":[
+        {"id":2,"workflow_id":1,"name":"wf01","event":"pull_request","head_branch":"main","head_sha":"{{pullSha}}","status":"{{pullStatus}}","conclusion":{{pullConclusion}},"created_at":"2026-12-28T22:47:57Z","html_url":""},
+        {"id":1,"workflow_id":1,"name":"wf01","event":"push","head_branch":"main","head_sha":"{{pushSha}}","status":"{{pushStatus}}","conclusion":{{pushConclusion}},"created_at":"2026-12-28T22:47:50Z","html_url":""}
+        ]}
+        """;
+
     private static void AssertPeakBounded(int peak, int limit)
     {
         Assert.True(peak <= limit, $"Peak concurrency {peak} exceeded limit {limit}.");
