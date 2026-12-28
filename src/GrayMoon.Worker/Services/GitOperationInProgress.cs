@@ -20,6 +20,13 @@ internal static class GitOperationInProgress
         return File.Exists(Path.Combine(gitDir, "CHERRY_PICK_HEAD")) || HasCommitsLeftToPick(gitDir) ? CherryPick : null;
     }
 
+    /// <summary>
+    /// When the merge that is open now was started; null when none is open. Tells one merge from a later one, also of the
+    /// same commit: git writes <c>MERGE_HEAD</c> once per merge.
+    /// </summary>
+    internal static DateTime? MergeOpenedAt(string gitDir) =>
+        Find(gitDir) == Merge ? File.GetLastWriteTimeUtc(Path.Combine(gitDir, "MERGE_HEAD")) : null;
+
     internal static string RefusedMessage(string operation) =>
         $"A {operation} is in progress in this repository. Nothing was pulled and nothing was changed. Finish or abort the {operation}, then try again.";
 

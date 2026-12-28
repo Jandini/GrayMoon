@@ -1,5 +1,6 @@
 using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Services.Ui;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Tests.ChangesPage;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -84,6 +85,8 @@ public sealed class FeatureKeptFolderMessageTests
                 .AddSingleton<IFeatureRemovalQueue>(queue)
                 .AddSingleton<IToastService, ToastService>()
                 .AddSingleton<MessageCornerService>()
+                .AddLogging()
+                .AddSingleton<LateMergeFailures>()
                 .BuildServiceProvider();
             var page = new ComponentTestRenderer(services);
             await page.RenderAsync<MessageCorner>();

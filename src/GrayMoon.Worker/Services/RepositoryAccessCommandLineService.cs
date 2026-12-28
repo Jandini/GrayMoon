@@ -110,8 +110,9 @@ internal static class RepositoryAccessGuard
         {
             return await run(linked.Token);
         }
-        catch (OperationCanceledException) when (lease.Yield.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (lease.Yield.IsCancellationRequested || access.IsUnderRemoval(workingDirectory))
         {
+            // Also when the caller cancelled at the same time: it must learn that nothing may be cleaned up there any more.
             throw new PathUnderRemovalException(workingDirectory);
         }
     }

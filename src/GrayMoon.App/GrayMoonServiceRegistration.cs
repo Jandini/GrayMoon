@@ -94,6 +94,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<AppBackgroundWorkStateService>();
         services.AddSingleton<WorkerCommandActivity>();
         services.AddSingleton<WorkerCommandCancelSender>();
+        services.AddSingleton<LateMergeFailures>();
         services.AddSingleton<OverlayCommandTerminalService>();
         services.AddScoped<IToastService, ToastService>();
         services.AddScoped<MessageCornerService>();

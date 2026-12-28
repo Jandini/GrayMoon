@@ -47,9 +47,13 @@ public sealed class CommitSyncRepositoryResponse : ICommandOutcome
     [JsonPropertyName("operationInProgress")]
     public string? OperationInProgress { get; set; }
 
-    /// <summary>The pull left a merge open and undoing it failed, so the checkout is not as it was before the pull.</summary>
+    /// <summary>The pull left a merge open that could not be undone, or another merge has taken its place. A merge is open in the checkout.</summary>
     [JsonPropertyName("mergeAbortFailed")]
     public bool MergeAbortFailed { get; set; }
+
+    /// <summary>With <see cref="MergeAbortFailed"/>: the folder of the checkout. The App can get this answer when nobody waits for it any more.</summary>
+    [JsonPropertyName("mergeLeftOpenIn")]
+    public string? MergeLeftOpenIn { get; set; }
 
     /// <summary>Full sha of HEAD after the command. Null when it could not be read.</summary>
     [JsonPropertyName("commit")]

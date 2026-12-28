@@ -8,6 +8,7 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Merging;
 using GrayMoon.App.Services.Ui;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
@@ -833,6 +834,8 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
                 .AddSingleton(queue)
                 .AddSingleton<IToastService, ToastService>()
                 .AddSingleton<MessageCornerService>()
+                .AddLogging()
+                .AddSingleton<LateMergeFailures>()
                 .BuildServiceProvider();
             var page = new ComponentTestRenderer(services);
             await page.RenderAsync<MessageCorner>();

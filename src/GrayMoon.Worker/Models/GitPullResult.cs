@@ -9,11 +9,23 @@ public sealed record GitPullResult(bool Success, string? ErrorMessage = null)
     /// </summary>
     public string? OperationInProgress { get; init; }
 
+    /// <summary>
+    /// When the merge that this pull started and did not finish was opened (<see cref="Services.GitOperationInProgress.MergeOpenedAt"/>);
+    /// null when it left none. The repository is free once the pull has returned, so only this tells its merge from a later one.
+    /// </summary>
+    public DateTime? OpenMerge { get; init; }
+
     /// <summary>This pull started a merge and did not finish it: <c>MERGE_HEAD</c> is there now and was not before.</summary>
-    public bool MergeLeftOpen { get; init; }
+    public bool MergeLeftOpen => OpenMerge is not null;
 
     /// <summary>The merge this pull left open has unmerged entries in the index.</summary>
     public bool MergeConflict { get; init; }
+
+    /// <summary>
+    /// The pull was cancelled while git ran and its merge could not be undone, so it is still open. Set only with
+    /// <see cref="MergeLeftOpen"/>; <see cref="ErrorMessage"/> says it.
+    /// </summary>
+    public bool MergeAbortFailed { get; init; }
 
     /// <summary>Fast-forward only: git refused because local changes would be overwritten.</summary>
     public bool LocalChangesBlock { get; init; }

@@ -1,10 +1,12 @@
 @implements IDisposable
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @using GrayMoon.App.Services.Features
+@using GrayMoon.App.Services.Worker
 @using GrayMoon.Application.Features
 @inject IToastService ToastService
 @inject MessageCornerService Corner
 @inject IFeatureRemovalQueue RemovalQueue
+@inject LateMergeFailures LateMergeFailures
 
 @* The top part of the bottom-right corner (css/messages.css): the "N more" line, toasts (newest first) and
    operation results (newest first). The Workspace action cards and the Worker card render below it, in MainLayout's
@@ -132,6 +134,9 @@
         // Each open tab shows the outcome of a finished Feature removal itself.
         RemovalQueue.Completed += OnFeatureRemovalCompleted;
 
+        // The same for a merge that a cancelled command left open: the job that asked for it has ended.
+        LateMergeFailures.Reported += Corner.Post;
+
         // Subscribed first, then read: a tab that opens while a removal waits shows its card too.
         RemovalQueue.Waiting += SyncWaitingRemovals;
         SyncWaitingRemovals();
@@ -244,6 +249,7 @@
         ToastService.OnShow -= NotifyStateChanged;
         Corner.Changed -= NotifyStateChanged;
         RemovalQueue.Completed -= OnFeatureRemovalCompleted;
+        LateMergeFailures.Reported -= Corner.Post;
         RemovalQueue.Waiting -= SyncWaitingRemovals;
     }
 }

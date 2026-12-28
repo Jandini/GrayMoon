@@ -1,3 +1,4 @@
+using GrayMoon.Abstractions.Notifications;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Jobs.Response;
@@ -94,16 +95,33 @@ public sealed class ReturnToDefaultBranchCommand(IGitService git, IGitRepository
         // racing (and, under multi-repo sync, queuing well behind) this authoritative write would just
         // clobber it later with a redundant recompute.
         var pull = await git.PullAsync(repoPath, defaultBranch, request.BearerToken, cancellationToken, skipHooks: true);
+        if (pull.MergeAbortFailed)
+            return MergeStillOpen(pull.ErrorMessage);
+
         if (!pull.Success)
         {
             // The checkout above already moved HEAD and ran with hooks off, so nothing else reports where the
             // repository is now. The failure carries that state; the App stores it and still reports the failure.
-            var (failedPullState, _) = await stateProbe.CaptureAsync(repoPath, new RepositoryStateProbeOptions
+            RepositoryStateSnapshot failedPullState;
+            try
             {
-                IncludeGitVersion = true,
-                IncludeBranchLists = true,
-                Capabilities = request.Capabilities
-            }, cancellationToken);
+                (failedPullState, _) = await stateProbe.CaptureAsync(repoPath, new RepositoryStateProbeOptions
+                {
+                    IncludeGitVersion = true,
+                    IncludeBranchLists = true,
+                    Capabilities = request.Capabilities
+                }, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException ex) when (pull.OpenMerge is not null && ex is not PathUnderRemovalException)
+            {
+                // A conflict that is reported stays open for the user. Cancelled, nothing reports it, so it is undone,
+                // unless somebody has opened another merge since the pull returned.
+                var (aborted, abortError) = await git.AbortMergeAsync(repoPath, pull.OpenMerge.Value, CancellationToken.None);
+                if (!aborted)
+                    return MergeStillOpen(abortError);
+                throw;
+            }
 
             return new ReturnToDefaultBranchResponse
             {
@@ -145,6 +163,19 @@ public sealed class ReturnToDefaultBranchCommand(IGitService git, IGitRepository
             State = state,
             RemoteBranchDeleteError = remoteBranchDeleteError,
             LocalBranchDeleteError = localBranchDeleteError
+        };
+
+        // Only for a cancelled return: the state is not read any more.
+        ReturnToDefaultBranchResponse MergeStillOpen(string? message) => new()
+        {
+            Success = false,
+            ErrorMessage = message,
+            CurrentBranch = defaultBranch,
+            DefaultBranch = defaultBranch,
+            RemoteBranchDeleteError = remoteBranchDeleteError,
+            LocalBranchDeleteError = localBranchDeleteError,
+            MergeAbortFailed = true,
+            MergeLeftOpenIn = repoPath
         };
     }
 }

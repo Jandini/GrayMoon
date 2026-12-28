@@ -122,6 +122,11 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
     /// method applies authentication, the operation's resilience pipeline, and non-interactive behaviour, so no
     /// individual caller can forget or hand-roll auth.
     /// </summary>
+    /// <param name="inTurn">
+    /// Runs instead of git, once per attempt, with the repository's write lock held; its argument runs git. What it looks at
+    /// and does around git cannot be mixed with another command. It must not take the lock again
+    /// (<see cref="RunHoldingLockAsync"/>). Not for a clone, which takes no lock.
+    /// </param>
     internal Task<GitRemoteResult> RunRemoteAsync(
         GitRemoteOperation operation,
         string arguments,
@@ -129,7 +134,8 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         string? bearerToken,
         CancellationToken ct,
         Action? beforeAttempt = null,
-        bool? mirrorFailureOutputAsStderr = null)
+        bool? mirrorFailureOutputAsStderr = null,
+        Func<Func<Task<(int ExitCode, string? Stdout, string? Stderr)>>, Task<(int ExitCode, string? Stdout, string? Stderr)>>? inTurn = null)
         => RunRemoteCoreAsync(
             operation,
             bearerToken,
@@ -140,7 +146,8 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
                 workingDirectory,
                 c,
                 mirrorFailureOutputAsStderr: mirrorFailureOutputAsStderr,
-                intent: intent),
+                intent: intent,
+                inTurn: inTurn),
             ct);
 
     /// <summary>
@@ -220,15 +227,18 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         CancellationToken ct,
         bool? streamStderrAsStdout = null,
         bool? mirrorFailureOutputAsStderr = null,
-        GitLockIntent intent = GitLockIntent.Write)
+        GitLockIntent intent = GitLockIntent.Write,
+        Func<Func<Task<(int ExitCode, string? Stdout, string? Stderr)>>, Task<(int ExitCode, string? Stdout, string? Stderr)>>? inTurn = null)
     {
         if (intent == GitLockIntent.Write && RequiresRepoLock(fileName, arguments) && !string.IsNullOrWhiteSpace(workingDirectory))
         {
             var repoLock = GetRepoLock(workingDirectory);
-            await repoLock.WaitAsync(ct);
+            await WaitForTurnAsync(repoLock, workingDirectory, ct);
             try
             {
-                return await RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
+                return inTurn is null
+                    ? await RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr)
+                    : await inTurn(() => RunCoreAsync(fileName, arguments, workingDirectory, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr));
             }
             finally
             {
@@ -265,7 +275,7 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         if (RequiresRepoLock(fileName, arguments) && !string.IsNullOrWhiteSpace(workingDirectory))
         {
             var repoLock = GetRepoLock(workingDirectory);
-            await repoLock.WaitAsync(ct);
+            await WaitForTurnAsync(repoLock, workingDirectory, ct);
             try
             {
                 return await RunWithStdinCoreAsync(fileName, arguments, workingDirectory, stdinContent, ct);
@@ -313,7 +323,7 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         if (intent == GitLockIntent.Write && RequiresRepoLock(fileName) && !string.IsNullOrWhiteSpace(workingDirectory))
         {
             var repoLock = GetRepoLock(workingDirectory);
-            await repoLock.WaitAsync(ct);
+            await WaitForTurnAsync(repoLock, workingDirectory, ct);
             try
             {
                 return await RunCoreAsync(fileName, arguments, workingDirectory, stdinBytes, ct, streamStderrAsStdout, mirrorFailureOutputAsStderr);
@@ -339,7 +349,7 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         CancellationToken ct)
     {
         var repoLock = GetRepoLock(workingDirectory);
-        await repoLock.WaitAsync(ct);
+        await WaitForTurnAsync(repoLock, workingDirectory, ct);
         try
         {
             return await action(ct);
@@ -392,6 +402,15 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         {
             logger.LogDebug(ex, "Failed to report overlay stderr: {Message}", message);
         }
+    }
+
+    /// <summary>The log line comes after the call has queued, so everything that asks later goes later.</summary>
+    private Task WaitForTurnAsync(SemaphoreSlim repoLock, string workingDirectory, CancellationToken ct)
+    {
+        var turn = repoLock.WaitAsync(ct);
+        if (!turn.IsCompleted)
+            logger.LogDebug("Waiting for the turn of a git command in {WorkingDirectory}", workingDirectory);
+        return turn;
     }
 
     private static SemaphoreSlim GetRepoLock(string repoPath)

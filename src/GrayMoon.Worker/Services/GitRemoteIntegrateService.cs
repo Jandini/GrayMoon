@@ -21,7 +21,7 @@ public sealed record GitRemoteIntegrateResult(
     /// <summary>"merge", "rebase" or "cherry-pick" when the pull was refused because one is unfinished. Nothing was changed.</summary>
     public string? OperationInProgress { get; init; }
 
-    /// <summary>The pull left a merge open and undoing it failed, so the checkout is not as it was before the pull.</summary>
+    /// <summary>The pull left a merge open that could not be undone, or another merge has taken its place. A merge is open in the checkout.</summary>
     public bool MergeAbortFailed { get; init; }
 }
 
@@ -47,6 +47,11 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
     public static string AbortFailedMessage(string? abortError) =>
         "The pull stopped in the middle of a merge and could not be undone. The merge is still open in this repository: "
         + $"finish or abort it, then try again. {abortError}".TrimEnd();
+
+    /// <summary>The merge of the pull is gone and another one is open. That one is not GrayMoon's to undo.</summary>
+    public const string AnotherMergeOpenMessage =
+        "Another merge is open in this repository. It was started after the pull ended, so it was not aborted. "
+        + "The pull's own merge is already gone. Finish or abort the other merge yourself, then try again.";
 
     public static string LocalCommitsMessage(int outgoing) =>
         outgoing == 1
@@ -141,10 +146,18 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
         // hook-triggered NotifyJob racing this authoritative recompute would just clobber it later.
         var pull = await git.PullAsync(repoPath, branch, bearerToken, cancellationToken, skipHooks: true);
 
-        if (pull.MergeLeftOpen)
+        if (pull.MergeAbortFailed)
+        {
+            return new GitRemoteIntegrateResult(false, branch, null, outgoing, incoming, hasUpstream, pull.MergeConflict, pull.ErrorMessage)
+            {
+                MergeAbortFailed = true,
+            };
+        }
+
+        if (pull.OpenMerge is { } openMerge)
         {
             // Not cancellable: a cancelled abort would leave the half-done merge behind.
-            var (aborted, abortError) = await git.AbortMergeAsync(repoPath, CancellationToken.None);
+            var (aborted, abortError) = await git.AbortMergeAsync(repoPath, openMerge, CancellationToken.None);
             try
             {
                 await git.FetchAsync(repoPath, includeTags: true, bearerToken, cancellationToken);
@@ -163,7 +176,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 Incoming: incoming,
                 HasUpstream: hasUpstream,
                 MergeConflict: pull.MergeConflict,
-                ErrorMessage: aborted ? pull.ErrorMessage ?? "Merge conflict detected. Merge aborted." : AbortFailedMessage(abortError))
+                ErrorMessage: aborted ? pull.ErrorMessage ?? "Merge conflict detected. Merge aborted." : abortError)
             {
                 MergeAbortFailed = !aborted,
             };

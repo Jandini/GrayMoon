@@ -17,7 +17,7 @@ public sealed class CommitSyncRepositoryCommand(
         {
             return await ExecuteCoreAsync(request, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new CommitSyncRepositoryResponse
             {
@@ -85,6 +85,7 @@ public sealed class CommitSyncRepositoryCommand(
             refused.HasLocalCommits = integrate.HasLocalCommits;
             refused.OperationInProgress = integrate.OperationInProgress;
             refused.MergeAbortFailed = integrate.MergeAbortFailed;
+            refused.MergeLeftOpenIn = integrate.MergeAbortFailed ? repoPath : null;
             return refused;
         }
 

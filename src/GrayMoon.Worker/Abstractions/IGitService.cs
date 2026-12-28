@@ -46,7 +46,9 @@ public interface IGitService
     /// <summary>
     /// Pulls from origin by fast-forward or merge, never by rebase, whatever <c>pull.rebase</c> says. Refused when a
     /// merge, rebase or cherry-pick is unfinished. A merge that stops is left open
-    /// (<see cref="GitPullResult.MergeLeftOpen"/>); the caller decides whether to abort it. When
+    /// (<see cref="GitPullResult.MergeLeftOpen"/>); the caller decides whether to abort it. A pull
+    /// cancelled while git runs aborts its own merge and throws the cancellation; when that abort fails it returns
+    /// <see cref="GitPullResult.MergeAbortFailed"/> instead. When
     /// <paramref name="skipHooks"/> is true, hooks are disabled for the pull (orchestrated flows that already recompute
     /// and persist commit counts themselves).
     /// </summary>
@@ -72,10 +74,12 @@ public interface IGitService
     /// </summary>
     Task<(string Verdict, string? ErrorMessage)> PublishBranchNameAsync(string repoPath, string branchName, string sha, string? bearerToken, CancellationToken ct);
     /// <summary>
-    /// Aborts a merge in progress and checks that it is gone: no operation in progress and no unmerged entries.
-    /// Anything else is a failure with a message.
+    /// Aborts the merge a pull left open (<paramref name="openMerge"/> is its <see cref="GitPullResult.OpenMerge"/>) and
+    /// checks that it is gone: no operation in progress and no unmerged entries. Anything else is a failure, and
+    /// <c>ErrorMessage</c> is the whole text for the person. Another merge that is open there now is not aborted, which is
+    /// a failure with a message of its own. When no merge is open any more there is nothing to abort.
     /// </summary>
-    Task<(bool Success, string? ErrorMessage)> AbortMergeAsync(string repoPath, CancellationToken ct);
+    Task<(bool Success, string? ErrorMessage)> AbortMergeAsync(string repoPath, DateTime openMerge, CancellationToken ct);
     /// <summary>
     /// Merges <paramref name="remoteBranch"/> (e.g. "origin/main") into the current branch using
     /// <c>git merge --no-edit</c>. Returns (Success, HasConflicts, ConflictFiles, ErrorMessage).
