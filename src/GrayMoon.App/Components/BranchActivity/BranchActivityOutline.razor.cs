@@ -488,8 +488,7 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
     /// <summary>What a repository or a folder has at the right, where a file has its letter.</summary>
     private static string Detail(BranchActivityOutlineRow node) =>
         node is { Kind: BranchActivityNodeKind.Repository, State: { } state } && state != "Ready" ? BranchActivityText.State(state)
-        : node.Uncommitted is { Count: 0 } ? "Status unknown"
-        : node.Uncommitted is { NotListed: > 0 and var left } ? $"{left.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} not listed"
+        : node.IsUnknown ? "Status unknown"
         : node.TouchedCount > 0 && HasNumbers(node) ? BranchActivityText.Count(node.TouchedCount, "file", "files")
         : "";
 }

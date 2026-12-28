@@ -26,7 +26,7 @@ public sealed class ActivityOutlineCommitScriptTests
         Assert.Equal(Second, host.Text("rows()"));
         Assert.True(host.Is("last().outlineCommit !== '' && version !== last().outlineVersion"));
         // All of it is of the commit, so nothing is marked as that, and what is not committed is no part of it.
-        Assert.True(host.Is("host.outline(0, 99).rows.every(function (r) { return !r.isCurrent && r.uncommitted === null; })"));
+        Assert.True(host.Is("host.outline(0, 99).rows.every(function (r) { return !r.isCurrent && !r.isUnknown; })"));
         host.Run("host.goTo(1, 'a1');").Go(1000);
         Assert.Equal("0 api 3-, 1 docs 1-, 2 guide.md 1, 1 src/core 2-, 2 reader.cs 1, 2 writer.cs 1", host.Text("rows()"));
         // A merge without files of its own, and before the first commit the tree of always.

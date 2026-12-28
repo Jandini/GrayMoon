@@ -36,7 +36,7 @@ public sealed class ActivityBenchmarkSceneTests
     {
         var scripts = Scripts();
         var names = Regex.Matches(File.ReadAllText(Renderer), @"activity\.scene\.(\w+)").Select(m => m.Groups[1].Value).Distinct().ToList();
-        Assert.Contains("DOT", names);
+        Assert.Contains("BESIDE_PX", names);
         foreach (var name in names)
             Assert.Equal($"{name} {scripts.Text($"JSON.stringify(product.{name})")}", $"{name} {scripts.Text($"String(JSON.stringify(own.{name}))")}");
 
@@ -46,7 +46,7 @@ public sealed class ActivityBenchmarkSceneTests
         Assert.Equal(["folder", "file", "dependency"], scripts.Get<string[]>("product.EDGE_STYLES.slice(0, 3)"));
         Assert.Equal("match", scripts.Text("product.RING_STYLES[0]"));
         Assert.Equal(["repository", "path", "highlighted"], scripts.Get<string[]>("product.LABEL_STYLES.slice(0, 3)"));
-        Assert.Equal(["none", "renamed", "copied", "type-changed"], scripts.Get<string[]>("product.SIGNS"));
+        Assert.Equal(["none", "renamed", "copied", "type-changed", "conflict"], scripts.Get<string[]>("product.SIGNS"));
         Assert.Equal("saved", scripts.Text("product.PULSE_STYLES[own.SAVED]"));
     }
 }

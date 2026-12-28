@@ -274,7 +274,7 @@ public sealed class ActivityKeptPlacesScriptTests
         S.resize(scene, 1000, 800);
         for (var round = 0; round < 4; round++) {
             L.keep(layout, 1, ['f' + round + '/1.cs', 'f' + round + '/2.cs']);
-            S.set(scene, { edits: new Map([[M.nodeAt(layout.model, 1, 'f' + round + '/1.cs'), { kind: 1 }]]) });
+            S.set(scene, { edits: new Map([[M.nodeAt(layout.model, 1, 'f' + round + '/1.cs'), 1]]) });
             var at = L.placeOf(layout, M.nodeAt(layout.model, 1, 'f' + round));
             S.update(scene, { k: 2, x: 500 - at.x * 2, y: 400 - at.y * 2 }, round * 5000);
             var n = scene.list.nodes, here = 0;

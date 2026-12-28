@@ -75,6 +75,9 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
     /// <summary>Selects a file by its path below the folder of the context. False when the map does not have it.</summary>
     public Task<bool> SelectFileAsync(string path) => AskAsync(false, "selectFile", path);
 
+    /// <summary>Selects a file by its repository and path. The camera goes on following when it does. False when it has no place on the map: then nothing is selected there.</summary>
+    public Task<bool> VisitAsync(int repositoryId, string path) => AskAsync(false, "visit", repositoryId, path);
+
     public async ValueTask DisposeAsync()
     {
         if (_isDisposed)

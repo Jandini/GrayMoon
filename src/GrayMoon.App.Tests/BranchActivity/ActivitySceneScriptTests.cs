@@ -391,7 +391,6 @@ public sealed class ActivitySceneScriptTests
             """);
 
         Assert.Equal(["match", "selected"], scripts.Get<string[]>("rings"));
-        Assert.Equal(2, scripts.Number("scene.list.edits.count"));
         Assert.Equal(["1 uncommitted change", "3 uncommitted changes"], scripts.Get<string[]>("scene.list.labels.text.filter(function (t) { return t.indexOf('uncommitted') > 0; }).sort()"));
         // The match is not touched yet at this moment, and is shown with the way to it all the same.
         Assert.Equal("file", scripts.Text("gmStyle(scene, 'lib.txt', 2)"));

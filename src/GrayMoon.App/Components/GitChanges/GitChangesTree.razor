@@ -2,6 +2,7 @@
 @implements IDisposable
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
+@using GrayMoon.App.Components.BranchActivity
 
 @if (IsReadOnly)
 {
@@ -74,10 +75,6 @@ else
                   else if (row.Kind == GitChangesTreeRowKind.Section)
                   {
                       @row.Label
-                      @if (row.Count.HasValue)
-                      {
-                          <span class="git-changes-tree__count-badge">@row.Count</span>
-                      }
                   }
                   else if (row.IsDirectoryEntry)
                   {
@@ -94,6 +91,10 @@ else
                   }
               </span>
 
+              @if (row.Kind is GitChangesTreeRowKind.Section or GitChangesTreeRowKind.Repository && row.Count is { } count)
+              {
+                  <span class="git-changes-tree__detail">@BranchActivityText.Count(count, "file", "files")</span>
+              }
               @if (row.StateText is { } state)
               {
                   <span class="git-changes-tree__state" title="@row.StateTitle">@state</span>

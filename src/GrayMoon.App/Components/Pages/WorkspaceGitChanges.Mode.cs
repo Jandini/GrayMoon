@@ -128,6 +128,7 @@ public sealed partial class WorkspaceGitChanges
     private void SearchMap(string text)
     {
         _activitySearch = text;
+        ApplyTreeFilter();
         Remember(v => v with { MapSearch = text });
     }
 
@@ -199,6 +200,8 @@ public sealed partial class WorkspaceGitChanges
             return;
 
         _modeContext = context;
+        _outlineRow = null;
+        _isRestoreOwed = false;
         _mode = _mode.SwitchContext();
         CloseQuestions();
         ForgetDiff();
@@ -237,7 +240,7 @@ public sealed partial class WorkspaceGitChanges
             WorkspaceGitChangesSelectionMemory.Review? review = null;
             if (!_isIntentKnown)
             {
-                _mode = _mode.SwitchContext(remembered.Intent);
+                ChangeMode(_mode.SwitchContext(remembered.Intent));
                 review = _mode.View == ChangesPageView.Activity ? SelectionMemory.Of(context.WorkspaceId, context.ContextId).Review : null;
                 _isIntentKnown = review is null;
             }
@@ -348,7 +351,7 @@ public sealed partial class WorkspaceGitChanges
     {
         var before = _mode.View;
         _hasViewChanged |= IsViewKnown && next.View != before;
-        _mode = next;
+        ChangeMode(next);
         if (next.View == before)
             return;
 
@@ -356,6 +359,15 @@ public sealed partial class WorkspaceGitChanges
         CloseQuestions();
         if (before == ChangesPageView.Historical)
             CloseMoment();
+    }
+
+    /// <summary>The list and the map show the same tree, each with its own search.</summary>
+    private void ChangeMode(ChangesPageMode next)
+    {
+        var filter = TreeFilter;
+        _mode = next;
+        if (TreeFilter != filter)
+            ApplyTreeFilter();
     }
 
     /// <summary>What a dialog asks is about what the page showed when it opened. <see cref="ChangesPageMode.MayConfirm"/> refuses an answer that was on its way.</summary>
@@ -414,6 +426,13 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task RestoreWorkingBodyAsync()
     {
+        if (_isRestoreOwed)
+        {
+            _isRestoreOwed = false;
+            _ = RestoreOwedSelectionAsync();
+            return;
+        }
+
         if (IsDiffOwed || _selectedRow is not { Kind: GrayMoon.App.Services.GitChanges.GitChangesTreeRowKind.File })
             return;
 
@@ -432,6 +451,18 @@ public sealed partial class WorkspaceGitChanges
             await viewer.SetDiffAsync(diff);
         if (ReferenceEquals(diff, _selectedDiff) && IsMarkdownFile && _mdSurface == MdSurface.Preview)
             await PushMarkdownPreviewAsync();
+    }
+
+    /// <summary>The file that the search of the map left out. Its diff is read and its row is scrolled to as after a load, see <see cref="CompletePendingPaintAsync"/>.</summary>
+    private async Task RestoreOwedSelectionAsync()
+    {
+        var generation = _loadGeneration;
+        // The render that asked for this ends first: the viewer is made in the next one, and has to be there before the diff.
+        await Task.Yield();
+        if (generation != _loadGeneration)
+            return; // that load restores it itself
+        if (await TryPrepareRestoredSelectionAsync(generation))
+            StateHasChanged();
     }
 
     /// <summary>Whether the last check failed is in the status of the bridge, which knows about every check: this one, Refresh and the renewal.</summary>
@@ -594,7 +625,7 @@ public sealed partial class WorkspaceGitChanges
         _isIntentKnown = true;
         if (!isThere || _mode.IsContextRemoved)
             return;
-        _mode = _mode.ReviewMoment();
+        ChangeMode(_mode.ReviewMoment());
         _moment = review.Moment;
         _comparison = review.Comparison;
         _momentFile = review is { FileRepositoryId: { } repositoryId, FilePath: { } path } ? new HistoricalFileKey(repositoryId, path) : null;

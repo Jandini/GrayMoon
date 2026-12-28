@@ -13,7 +13,7 @@
 // mount(root, options) returns what BranchActivityView.razor.cs calls. `options`:
 //   workspaceId, contextId
 //   visit             names the visit of the page: the next map of the same visit goes on with what this one learned about the machine
-//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnFocusSearch(number), OnLastSeen(number, list). The number
+//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnChanges(number, file), OnFocusSearch(number), OnLastSeen(number, list). The number
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
@@ -40,7 +40,7 @@
     const RECENT_MS = 20000, BETWEEN_MOVES_MS = 4000; // files that were saved so shortly ago are looked at together; the time between two moves for them
     const NARROW_MS = 8000; // so long after the last new place the camera comes nearer again
     const FRESH_MS = 60000, FALL_STEP_MS = 5000; // so long a changed file has its ring and name in Live; then those of some seconds lose them together
-    const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20, CHANGED_MS = 4000; // see followOutline
+    const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20; // see followOutline
     const CALM_MS = 30000, MOST_CALM_MS = 480000, AGAIN_MS = 10000; // see judge
     const STOP_MS = 250; // see isStop
     const GONE = new Error('The generation is gone.');
@@ -99,10 +99,9 @@
         const outline = { open: new Set(), version: 0, rows: null, key: '', commit: null, shut: new Set() };
         // The outline goes with the camera, see followOutline. steps: what the camera was given last. current: see currentNodes. done, at: what was followed last, and
         // when. auto: the folders this opened, with the number of the last target that needed them; shut: the ones the person closed since following began.
-        // wentTo: the number of the newest save that it went to, see areSavesWaiting.
         // handAt: when a hand was in the list. isChosen: it goes to what the person selected, see showInOutline.
         const trail = {
-            isOn: false, isChosen: false, steps: null, current: null, done: '', at: -Infinity, number: 0, row: -1, isCommits: false, auto: new Map(), shut: new Set(), wentTo: 0,
+            isOn: false, isChosen: false, steps: null, current: null, done: '', at: -Infinity, number: 0, row: -1, isCommits: false, auto: new Map(), shut: new Set(),
             handAt: -Infinity, handX: NaN, handY: NaN, isOnBar: false, isWaiting: false
         };
         let query = newQuery();
@@ -112,7 +111,7 @@
         let isFindLate = false;
         // What was saved last, by repository id and path: { id, path, at, isNew, number }. The playback or a save moved the camera at `movedAt`.
         const saves = new Map();
-        // A save waits for the camera and for the outline until each went to it. What the person does drops all up to `dropped`, for both. Nothing else says that one waits.
+        // A save waits until the camera went to it. What the person does drops all up to `dropped`. Nothing else says that one waits.
         let movedAt = -Infinity, isLooking = false, wentTo = 0, dropped = 0, newest = 0;
         // wantsFrame: the camera goes to all that is live next, whenever it was saved. saveFrame: where it went for a save, { bounds, layout, at }, at: when the last new place was added.
         let wantsFrame = false, saveFrame = null;
@@ -120,7 +119,7 @@
         const fresh = new Map();
         let waitingNumber = 0; // of the large commits whose history is not here yet
         let fallsAt = Infinity, wakesAt = Infinity, isMeasured = false;
-        let edits = { model: null, key: [], files: new Map(), counts: new Map(), left: new Map(), states: new Map() }; // the uncommitted files by node, for the outline and the details
+        let edits = { model: null, key: [], files: new Map(), counts: new Map(), states: new Map() }; // the uncommitted files by node, for the outline and the details
         // While the person goes from file to file, neither the work of an agent nor a new commit moves the camera or the outline. walk: the uncommitted files of that
         // way, { list: [{ key, repositoryId, path }], at, isIn }, see M.walk, and start: the newest commit when it came there; null as long as it was only at the
         // commits. walkedAt: the commit of the last press, { repositoryId, sha }.
@@ -197,6 +196,7 @@
                 search: describeSearch(),
                 isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
                 outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
+                hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
             };
@@ -727,20 +727,19 @@
 
         /**
          * The same for the outline and the details, by the nodes of the model: the file, and for everything above it how many there are. A file without a place on
-         * the map counts for the nearest folder that has one, and is named there as not listed.
+         * the map counts for the nearest folder that has one.
          */
         function listUncommitted(now) {
             const lists = [];
             if (showsPending) uncommittedFiles.forEach(function (found, id) { lists.push(id, found.files); });
             const key = [model, model.nodeCount].concat(lists, ...now.pending, ...now.statuses);
             if (key.length === edits.key.length && key.every(function (part, i) { return part === edits.key[i]; })) return;
-            edits = { model: model, key: key, files: new Map(), counts: new Map(), left: new Map(), states: now.statuses };
+            edits = { model: model, key: key, files: new Map(), counts: new Map(), states: now.statuses };
             if (showsPending) uncommittedFiles.forEach(function (found, id) {
                 found.files.forEach(function (f) {
                     let at = f.path, node = f.node >= 0 ? f.node : nodeAt(id, at);
                     if (node >= 0) { edits.files.set(node, f); node = model.parent[node]; } else {
                         while (node < 0) { at = at.slice(0, Math.max(0, at.lastIndexOf('/'))); node = nodeAt(id, at); }
-                        edits.left.set(node, (edits.left.get(node) || 0) + 1);
                     }
                     for (; node >= 0; node = model.parent[node]) edits.counts.set(node, (edits.counts.get(node) || 0) + 1);
                 });
@@ -754,15 +753,22 @@
         /** The node is a file with changes that are not committed, or something in it is. */
         function isUncommitted(node) { return edits.model === model && (edits.files.has(node) || edits.counts.get(node) > 0); }
 
-        /** { count, kind, notListed, state } of a node, or null when there is nothing to say: the kind only of a file, the state Known, TooMany or Unknown. */
+        /** Something is not committed, and the map is where that is shown. Then it is all that stands out, and the panel lists the working changes in place of the outline. */
+        function hasUncommitted() { return isAtNow() && edits.model === model && model.manifest.repositories.some(function (_, r) { return edits.counts.get(r) > 0; }); }
+
+        /** The person goes on in the Changes view, and not in a review: there is no commit to review, or the working changes are what is shown. */
+        function opensChanges() { return scene !== null && (model.stepCount === 0 || hasUncommitted()); }
+
+        /** { count, state } of a node, or null when there is nothing to say: the state is Known, TooMany or Unknown. */
         function uncommittedAt(node) {
             if (edits.model !== model) return null;
             const file = edits.files.get(node), state = edits.states.get(model.manifest.repositories[model.repoOf[node]].id) || 'Known';
             if (!isUncommitted(node) && !(node < model.repoCount && state !== 'Known')) return null;
-            return { count: file ? 1 : edits.counts.get(node) || 0, kind: file ? signOf(file) : null, notListed: edits.left.get(node) || 0, state: state };
+            return { count: file ? 1 : edits.counts.get(node) || 0, state: state };
         }
 
-        function signOf(file) { return file.isConflicted ? '!' : file.kind; }
+        /** The letter of the Changes tree. */
+        function signOf(file) { return file.isConflicted ? 'U' : file.kind; }
 
         /** A row of the details: { repository, file }. */
         function uncommittedRow(row) {
@@ -796,7 +802,7 @@
                 if (!files) return;
                 files.files.forEach(function (f) {
                     const node = f.node >= 0 ? f.node : nodeAt(id, f.path);
-                    if (node >= 0 && L.placeOf(layout, node)) now.edits.set(node, S.EDIT_KINDS.indexOf(f.isConflicted ? '!' : f.kind));
+                    if (node >= 0 && L.placeOf(layout, node)) now.edits.set(node, S.EDIT_KINDS.indexOf(signOf(f)));
                 });
                 if (unplaced.has(id)) unplaced.get(id).forEach(function (count, folder) { const node = nodeAt(id, folder); if (node >= 0) now.more.set(node, count); });
                 // Those of the last list are there until the next one says that they are gone, or nobody knows.
@@ -820,13 +826,17 @@
             return Array.from(nodes);
         }
 
-        /** What stands out in Live, for the scene. The newest commit does not do so for being the last one, only as long as it is fresh. */
+        /**
+         * What stands out in Live, for the scene: what is not committed, and nothing else while there is any. Without it, or while commits that arrived are played, also what was
+         * committed just now: the newest commit does not stand out for being the last one, only as long as it is fresh.
+         */
         function liveNow() {
             if (!isLive()) return { live: null, fresh: new Set(), freshSteps: [] };
-            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [] };
+            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [] }, isOnly = isAtNow() && now.live.size > 0;
             fresh.forEach(function (f) {
                 const node = nodeAt(f.id, f.path);
                 if (node < 0 || !L.placeOf(layout, node) || !f.isCommitted && State.pendingState(uncommitted.get(f.id)) === 'Unknown') return;
+                if (isOnly && (f.isCommitted || !now.live.has(node))) return;
                 now.live.add(node);
                 now.fresh.add(node);
                 if (f.waiting) nodesOfWaiting(f).forEach(function (file) { if (!M.isUnlisted(model, file) && L.placeOf(layout, file)) now.live.add(file); });
@@ -963,7 +973,7 @@
             if (before === null || ['cx', 'cy', 'k'].some(function (part) { return before[part] !== after[part]; })) movedAt = now;
         }
 
-        /** Whether something was saved in the last seconds, is still listed and was not dropped, after the save with this number: the last one that the camera or the outline went to. */
+        /** Whether something was saved in the last seconds, is still listed and was not dropped, after the save with this number: the last one that the camera went to. */
         function areSavesWaiting(after) {
             const now = clock();
             return Array.from(saves.values()).some(function (s) { return !s.isNew && s.number > Math.max(after, dropped) && now - s.at < RECENT_MS && savedNode(s) >= 0; });
@@ -972,7 +982,7 @@
         /** The number of the newest save that is shown, or was: one whose ring was kept is new for its ring only. */
         function newestShown() { return Array.from(saves.values()).reduce(function (most, s) { return s.isShown ? Math.max(most, s.number) : most; }, 0); }
 
-        /** The person chose something, began the walk, switched Follow off or left the page: neither the camera nor the outline goes to what was saved before that. */
+        /** The person chose something, began the walk, switched Follow off or left the page: the camera does not go to what was saved before that. */
         function dropSaves() { dropped = newest; wantsFrame = false; }
 
         /** What was saved in the last seconds, is still listed and was not dropped, the newest first. */
@@ -1592,6 +1602,15 @@
             return renamed ? renamed.path : null;
         }
 
+        /** Asks the page for the Changes view, with the selected file when that is not committed. */
+        function openChanges() {
+            const id = selected >= 0 ? model.manifest.repositories[model.repoOf[selected]].id : null, file = edits.model === model ? edits.files.get(selected) : undefined;
+            // The old place of a renamed file is uncommitted too, but the list of the page has the new path only.
+            const listed = selected >= 0 ? listedPath(id, M.pathOf(model, selected)) : null, path = listed === null && file ? file.path : listed;
+            saveNow();
+            call('OnChanges', { repositoryId: path === null ? null : id, path: path });
+        }
+
         /** The review of what is not committed. The map stays live behind it. */
         function openUncommitted(review) {
             saveNow();
@@ -1873,11 +1892,11 @@
         }
         function keyOfCommit() { const one = ofCommit(); return one ? one.name : ''; }
 
-        /** It has a row when its folder is open: a commit changed it or it is not committed. */
+        /** It has a row when its folder is open: a commit changed it. What is not committed is in the tree of the working changes, which is there in place of this one. */
         function isInOutline(node) {
             const one = ofCommit();
             if (one) return one.nodes.has(node) || one.above.has(node);
-            return isTouched(node) || isUncommitted(node);
+            return isTouched(node);
         }
 
         /**
@@ -1976,16 +1995,12 @@
             if (hold) return;
             if (!trail.isOn) startTrail();
             const list = listOfOutline(), isCommits = !!list && listsCommits(list), key = momentKey(), now = clock();
-            // A commit goes first, and what was saved after it, for as long as it is recent. Saved files are no rows of the list of commits.
-            if (!list || isCommits) trail.wentTo = newestShown();
-            const isCommit = model.position > 0 && key !== trail.done, isWaiting = areSavesWaiting(trail.wentTo);
-            if (!list || !isCommit && !(isWaiting && isAtNow()) || playback.drag) return;
-            const wait = Math.max(trail.handAt + HAND_MS - now, isCommit ? P.isRunning(playback) ? trail.at + REPORT_MS - now : 0 : trail.at + CHANGED_MS - now);
+            if (!list || model.position === 0 || key === trail.done || playback.drag) return;
+            const wait = Math.max(trail.handAt + HAND_MS - now, P.isRunning(playback) ? trail.at + REPORT_MS - now : 0);
             if (wait > 0) { noteAfter(wait); return; }
-            let nodes = null;
-            if (isCommit) { trail.done = key; nodes = currentNodes().list; if (isWaiting) noteAfter(CHANGED_MS); } else { nodes = recentNodes(now); trail.wentTo = newestShown(); }
+            trail.done = key;
             // Everything in the tree of one commit is new: it begins at the top.
-            const row = isCommits ? rowOfStep(model.position - 1) : ofCommit() ? outlineNodes().length > 0 ? 0 : -1 : openWay(list, nodes);
+            const row = isCommits ? rowOfStep(model.position - 1) : ofCommit() ? outlineNodes().length > 0 ? 0 : -1 : openWay(list, currentNodes().list);
             if (row < 0) return; // a merge without files of its own, or nothing that was searched for
             trail.at = now;
             goInOutline(row, isCommits, false);
@@ -2098,13 +2113,13 @@
         function canList(node, folder, key) { const found = matching(); return isListedIn(node, folder, key) || (!!found && (found.own.has(folder) || !found.nodes.has(folder)) && isInOutline(node)); }
 
         function outlineRow(row) {
-            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), chain = chainOf(row), isOpen = isOpenRow(row, key), one = ofCommit();
+            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), chain = chainOf(row), isOpen = isOpenRow(row, key), one = ofCommit(), open = one ? null : uncommittedAt(node);
             let hasRows = false;
             for (let id = model.firstChild[node]; id >= 0 && !hasRows; id = model.nextSibling[id]) hasRows = canList(id, node, key);
             return {
                 repositoryId: at.repositoryId, path: at.path, name: chain.map(function (id) { return clean(model.name[id]); }).reverse().join('/'), kind: kind, depth: row.depth, place: row.place, siblings: row.of, net: model.net[node], sign: model.sign[node],
                 change: one && one.nodes.has(node) ? one.nodes.get(node) : null, touchedCount: one ? one.above.get(node) || 0 : M.touchedIn(model, node), canExpand: hasRows, isExpanded: isOpen, isSelected: chain.indexOf(selected) >= 0, isCurrent: !one && isShownNow(node, isOpen),
-                state: kind === 'Repository' ? model.manifest.repositories[node].state : null, uncommitted: one ? null : uncommittedAt(node)
+                state: kind === 'Repository' ? model.manifest.repositories[node].state : null, isUnknown: open !== null && open.count === 0
             };
         }
 
@@ -2229,14 +2244,15 @@
             select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) { selectNode(node); showInOutline(node); focusNode(node); } },
             /** The next file (1) or the one before (-1): through the files of a commit, then through the commit beside it, and after the last one through what is not committed. */
             stepFile: function (way) { stepFile(way); },
-            /** A row of the outline: as select, but the camera goes on following when it does. */
+            /** A row of the outline or of the working changes: as select, but the camera goes on following when it does. False when it has no place on the map; then nothing is selected there. */
             visit: function (repositoryId, path) {
                 const node = scene ? nodeAt(repositoryId, path) : -1;
-                if (node < 0) return;
+                if (node < 0) { if (scene) choose(-1); return false; }
                 choose(node);
-                if (!camera.following) { focusNode(node); return; }
+                if (!camera.following) { focusNode(node); return true; }
                 const bounds = C.boundsFor(layout, [node]);
                 if (bounds) C.look(camera, bounds, clock());
+                return true;
             },
             /** Selects a file by its path below the folder of the context. False when no commit here has it. */
             selectFile: function (path) {
@@ -2346,8 +2362,9 @@
             uncommitted: function (repositoryId, offset, count, folder) {
                 return Object.assign(part(uncommittedIn(repositoryId, folder || ''), offset, count, uncommittedRow), { state: State.pendingState(uncommitted.get(repositoryId)) });
             },
-            /** Asks the page to open the review of a commit, or of the one at this moment, or of the selected file when it is uncommitted now. The playback waits at a commit. One that a merge brought in is not a step: the map stays where it is. */
+            /** Asks the page to open the review of a commit, or of the one at this moment, or without one for the Changes view when that is where the person goes on. The playback waits at a commit. One that a merge brought in is not a step: the map stays where it is. */
             review: function (repositoryId, sha) {
+                if (!sha && opensChanges()) { openChanges(); return; }
                 // The same as a double click on the file. One that has nothing to review leaves the commit.
                 const review = scene && !sha && selected >= 0 && kindOf(selected) === 'File' ? reviewOf(selected) : null;
                 if (review) { if (review.isUncommitted) openUncommitted(review); else openReview(review); return; }

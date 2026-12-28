@@ -70,7 +70,7 @@ public sealed partial class WorkspaceGitChanges
 
                 // The previous rows (browse tree or earlier results) stay on screen while the first page loads and
                 // are swapped for the new results in one render, so the tree never blanks between searches.
-                var state = new SearchState(_filterQuery) { IsLoading = true };
+                var state = new SearchState(TreeFilter) { IsLoading = true };
                 _searchInFlight = true;
                 StateHasChanged();
 
@@ -241,7 +241,7 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task LoadSearchForProjectionAsync(int generation)
     {
-        if (string.IsNullOrWhiteSpace(_filterQuery))
+        if (string.IsNullOrWhiteSpace(TreeFilter))
         {
             ClearSearch();
             return;
@@ -251,7 +251,7 @@ public sealed partial class WorkspaceGitChanges
         CancelSearch();
         _searchInFlight = false;
         _searchCollapsedKeys.Clear();
-        var state = new SearchState(_filterQuery);
+        var state = new SearchState(TreeFilter);
         await FetchSearchPageAsync(state, CancellationToken.None);
         if (generation == _loadGeneration)
             _search = state;

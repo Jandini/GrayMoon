@@ -29,7 +29,7 @@ public sealed class FileTreeLookTests
     {
         var row = Rule(Css("git-changes.css"), ".git-changes-tree__row");
 
-        Assert.Equal(26f, FileTree.RowHeightPx);
+        Assert.Equal(28f, FileTree.RowHeightPx);
         Assert.Matches($"(^|\\s)height: {FileTree.RowHeightPx}px;", row);
         Assert.Contains("box-sizing: border-box;", row, StringComparison.Ordinal);
         foreach (var tree in Trees)
@@ -71,10 +71,21 @@ public sealed class FileTreeLookTests
     public void The_names_have_one_size_and_weight()
     {
         var css = Css("git-changes.css");
-        Assert.Contains("font-size: 0.8125rem;", Rule(css, ".git-changes-tree"), StringComparison.Ordinal);
-        Assert.Contains("font-size: 0.8125rem;", Rule(Css("branch-activity.css"), ".branch-activity-panel"), StringComparison.Ordinal); // the Outline is in it
-        Assert.DoesNotContain("font-weight", Rule(css, ".git-changes-tree__row--repository"), StringComparison.Ordinal);
+        Assert.Contains("font-size: 0.85rem;", Rule(css, ".git-changes-tree"), StringComparison.Ordinal);
+        Assert.Contains("font-size: 0.85rem;", Rule(Css("branch-activity.css"), ".branch-activity-panel"), StringComparison.Ordinal); // the Outline is in it
+        Assert.Contains("font-weight: 600;", Rule(css, ".git-changes-tree__row--repository"), StringComparison.Ordinal);
         Assert.Contains("color: var(--text-secondary);", Rule(css, ".git-changes-tree__icon"), StringComparison.Ordinal);
+    }
+
+    /// <summary>A number of files is quiet text at the end of the row, as in the Outline, and not a pill.</summary>
+    [Fact]
+    public void The_trees_of_files_say_how_many_files_in_words()
+    {
+        foreach (var file in new[] { "GitChanges/GitChangesTree.razor", "GitChanges/GitChangesRepositoryLabel.razor", "Documents/DocumentsTree.razor" })
+            Assert.DoesNotContain("git-changes-tree__count-badge", Read(["Components", .. file.Split('/')]), StringComparison.Ordinal);
+        var detail = Rule(Css("git-changes.css"), ".git-changes-tree__detail");
+        Assert.Contains("color: var(--text-secondary);", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("background", detail, StringComparison.Ordinal);
     }
 
     /// <summary>In Changes a click on the icon copies the path. In the Outline and in Documents it is only a picture and must not look like a button.</summary>
@@ -145,7 +156,8 @@ public sealed class FileTreeLookTests
         var html = await renderer.HtmlAsync();
 
         Assert.Equal(["bi-git", "bi-folder", "bi-folder"], Regex.Matches(html, "git-changes-tree__icon\"[^>]*><i class=\"bi ([a-z0-9-]+)\"").Select(m => m.Groups[1].Value));
-        Assert.Equal(3, Regex.Count(html, "git-changes-tree__count-badge"));
+        Assert.Equal(["2 files", "2 files", "1 file"], Regex.Matches(html, "git-changes-tree__detail\">([^<]+)<").Select(m => m.Groups[1].Value));
+        Assert.DoesNotContain("git-changes-tree__count-badge", html, StringComparison.Ordinal);
         Assert.Equal(["1", "2", "1"], Regex.Matches(html, "role=\"treeitem\" aria-level=\"([0-9]+)\"").Select(m => m.Groups[1].Value));
     }
 

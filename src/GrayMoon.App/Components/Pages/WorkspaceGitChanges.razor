@@ -87,7 +87,23 @@
                                 OnSearchChanged="OnActivityMatchesChanged"
                                 OnFileStepsChanged="OnActivityFileStepsChanged"
                                 OnSearchRequested="FocusSearchAsync"
-                                OnReviewRequested="ReviewMomentAsync" />
+                                OnReviewRequested="ReviewMomentAsync"
+                                OnChangesRequested="ShowChangesAsync">
+                <WorkingChanges Context="selected">
+                    <WorkingChangesOutline Rows="@(IsTreeOfShownContext ? _rows : [])"
+                                           File="@OutlineFileOf(selected)"
+                                           Pressed="_outlineRow"
+                                           SearchSummary="@SearchSummaryText"
+                                           IsFilterActive="@(!string.IsNullOrWhiteSpace(TreeFilter))"
+                                           HasChanges="@(ChangedRepositoryCount > 0)"
+                                           IsSearching="@_searchInFlight"
+                                           OnToggleExpand="ToggleExpanded"
+                                           OnLoadMore="LoadMoreAsync"
+                                           OnCopyPath="CopyPathAsync"
+                                           OnSelectFile="SelectOnMapAsync"
+                                           OnFileHidden="OpenFoldersOfAsync" />
+                </WorkingChanges>
+            </BranchActivityView>
         </div>
     }
     @if (_moment is { } moment)

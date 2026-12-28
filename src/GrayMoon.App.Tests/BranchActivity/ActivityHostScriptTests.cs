@@ -936,7 +936,7 @@ public sealed class ActivityHostScriptTests
     public void Edits_are_marked_only_where_the_newest_commit_is_shown()
     {
         var host = Rested().Run("""
-            function badges() { return drawing.list.edits.count; }
+            function badges() { return last().hasUncommitted ? 1 : 0; }
             host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
             """).Go();
         Assert.Equal("Live 1 4", host.Text("last().playback.state + ' ' + badges() + ' ' + last().selection.about.pendingCount"));
@@ -953,19 +953,19 @@ public sealed class ActivityHostScriptTests
     public void Edits_that_are_not_committed_belong_to_now()
     {
         var host = Rested().Run("host.setPending([{ repositoryId: 1, count: 4 }, { repositoryId: 2, count: null }]); host.select(1, '');").Go();
-        Assert.Equal("4 1", host.Text("last().selection.about.pendingCount + ' ' + drawing.list.edits.count"));
+        Assert.Equal("4 1", host.Text("last().selection.about.pendingCount + ' ' + (last().hasUncommitted ? 1 : 0)"));
         host.Run("host.select(2, '');").Go();
         Assert.True(host.Is("last().selection.about.pendingCount === null && last().selection.about.isLive"));
 
         host.Run("host.goTo(1, 'api2'); host.select(1, '');").Go();
-        Assert.Equal("null false 0", host.Text("last().selection.about.pendingCount + ' ' + last().selection.about.isLive + ' ' + drawing.list.edits.count"));
+        Assert.Equal("null false 0", host.Text("last().selection.about.pendingCount + ' ' + last().selection.about.isLive + ' ' + (last().hasUncommitted ? 1 : 0)"));
     }
 
     [Fact]
     public void A_held_preview_of_an_earlier_moment_is_not_now()
     {
         var host = Rested().Run("""
-            function badges() { return drawing.list.edits.count; }
+            function badges() { return last().hasUncommitted ? 1 : 0; }
             function now() { return badges() + ' ' + last().selection.about.pendingCount + ' ' + last().isAtNow; }
             host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
             """).Go(3000);

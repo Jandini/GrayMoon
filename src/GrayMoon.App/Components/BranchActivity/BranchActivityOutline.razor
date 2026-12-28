@@ -71,10 +71,6 @@
                     {
                         <BranchActivityLetter Net="node.Net" Origin="node.Sign" Kind="node.Change" />
                     }
-                    @if (node.Uncommitted is { Count: > 0 } uncommitted && HasNumbers(node))
-                    {
-                        <BranchActivityUncommittedSign Value="uncommitted" />
-                    }
                 </div>
             }
             @Spacer(Total - _offset - RowCount)
