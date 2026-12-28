@@ -36,13 +36,33 @@ public sealed class CommitSyncResponse
     [JsonPropertyName("errorMessage")]
     public string? ErrorMessage { get; set; }
 
-    /// <summary>Pull-only: git refused the fast-forward because local changes would be overwritten. Nothing was changed.</summary>
+    /// <summary>Git refused the pull because local changes would be overwritten. Nothing was changed.</summary>
     [JsonPropertyName("localChangesBlockPull")]
     public bool LocalChangesBlockPull { get; set; }
 
     /// <summary>Pull-only: the branch has commits that are not on its remote branch, so nothing was pulled.</summary>
     [JsonPropertyName("hasLocalCommits")]
     public bool HasLocalCommits { get; set; }
+
+    /// <summary>"merge", "rebase" or "cherry-pick" when the pull was refused because one is unfinished. Nothing was changed.</summary>
+    [JsonPropertyName("operationInProgress")]
+    public string? OperationInProgress { get; set; }
+
+    /// <summary>The pull left a merge open that could not be undone, or another merge has taken its place.</summary>
+    [JsonPropertyName("mergeAbortFailed")]
+    public bool MergeAbortFailed { get; set; }
+
+    /// <summary>With <see cref="MergeConflict"/>: the files that conflicted, relative to the repository.</summary>
+    [JsonPropertyName("conflictedPaths")]
+    public string[]? ConflictedPaths { get; set; }
+
+    /// <summary>The checkout is on no branch, so there is nothing to pull.</summary>
+    [JsonPropertyName("notOnBranch")]
+    public bool NotOnBranch { get; set; }
+
+    /// <summary>The fetch before the pull failed, so nothing was pulled.</summary>
+    [JsonPropertyName("fetchFailed")]
+    public bool FetchFailed { get; set; }
 
     /// <summary>Full sha of HEAD after the command. Null from workers that predate it or when it could not be read.</summary>
     [JsonPropertyName("commit")]

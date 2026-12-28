@@ -274,13 +274,15 @@ public sealed class WorkspaceFeatureReconcilerTests
         /// <summary>When set, RunAsync ends only when this does.</summary>
         public TaskCompletionSource? LetRunFinish { get; init; }
 
-        public async Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<int, string>> RunAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default, bool startedAfterThisCall = false)
         {
             lock (Ran)
                 Ran.Add((workspaceId, contextId.Value));
             RunStarted.TrySetResult();
             if (LetRunFinish != null)
                 await LetRunFinish.Task.WaitAsync(cancellationToken);
+            return new Dictionary<int, string>();
         }
     }
 

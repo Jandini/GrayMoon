@@ -1,11 +1,10 @@
 using System.Collections.Concurrent;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Application;
 using GrayMoon.App.Services.Jobs;
-using GrayMoon.App.Services.Policy;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
-using GrayMoon.Application.Repositories.Policy;
 using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp.Tools;
@@ -70,7 +69,7 @@ internal static class McpMutationStarts
 /// Locks the whole Workspace, as the page's Sync and Pull do.
 /// </summary>
 public sealed class WorkspaceRefreshTool(
-    McpWorkspaceAccess access, McpContextReads reads, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
+    McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_workspace_refresh",
@@ -110,7 +109,7 @@ public sealed class WorkspaceRefreshTool(
                 summary += await PullAsync(op, context!, repositoryIds, targets, ct);
 
             var results = targets.OrderBy(t => t.Key).Select(t => t.Value).ToList();
-            var problems = results.Count(t => t.Status is OperationOutcomeStatus.Failed or OperationOutcomeStatus.Cancelled);
+            var problems = results.Count(t => t.Status is OperationOutcomeStatus.Failed or OperationOutcomeStatus.Unknown or OperationOutcomeStatus.Cancelled);
             var status = problems == 0 ? OperationOutcomeStatus.Succeeded
                 : problems < results.Count ? OperationOutcomeStatus.Partial
                 : results.All(t => t.Status == OperationOutcomeStatus.Cancelled) ? OperationOutcomeStatus.Cancelled
@@ -136,43 +135,28 @@ public sealed class WorkspaceRefreshTool(
 
     /// <summary>
     /// Pulls after the fetch, from the state it stored, and puts each result in <paramref name="targets"/>. A repository
-    /// whose fetch failed is not pulled: how far it is behind is not known, and its failure is already reported.
+    /// whose fetch failed is not pulled: how far it is behind is not known. Its failure is already in the targets and stays.
     /// </summary>
     private async Task<string> PullAsync(
         IOperationContext op, McpContextRef context, IReadOnlyList<int>? repositoryIds, Dictionary<int, OperationTargetResult> targets, CancellationToken cancellationToken)
     {
-        var behind = (await reads.LoadAsync(context, repositoryIds?.ToList(), cancellationToken))
-            .Where(r => r.State?.IncomingCommits > 0 && targets.GetValueOrDefault(r.RepositoryId)?.Status != OperationOutcomeStatus.Failed)
-            .ToList();
-        var isFeature = !context.IsWorkspace;
-        var pulled = 0;
-        for (var i = 0; i < behind.Count; i++)
-        {
-            var row = behind[i];
-            var decision = RepositoryOperationPolicy.Evaluate(RepositoryOperation.Pull, RepositoryOperationScope.Bulk, row.ToPolicySubject(isFeature));
-            if (!decision.IsAllowed)
+        var fetchErrors = targets.Where(t => t.Value.Status == OperationOutcomeStatus.Failed)
+            .ToDictionary(t => t.Key, t => t.Value.Message ?? "no reason was given.");
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>().PullBehindAsync(
+            new PullBehindRequest(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId))
             {
-                targets[row.RepositoryId] = new OperationTargetResult(row.Name, OperationOutcomeStatus.Skipped, $"Not pulled: {decision.Message}");
-                continue;
-            }
+                RepositoryIds = repositoryIds,
+                FetchErrors = fetchErrors,
+                AddIncomingRepositories = true,
+            },
+            op.ToOperationProgress(), cancellationToken);
 
-            if (cancellationToken.IsCancellationRequested)
-            {
-                targets[row.RepositoryId] = new OperationTargetResult(row.Name, OperationOutcomeStatus.Cancelled, "Not pulled: the operation was cancelled.");
-                continue;
-            }
-
-            op.ReportProgress($"Pulling {row.Name} ({i + 1} of {behind.Count})...");
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceSyncOperations>()
-                .PullWithoutPushAsync(context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), row.RepositoryId, null, cancellationToken);
-            pulled += result.Success ? 1 : 0;
-            targets[row.RepositoryId] = result.Success
-                ? new OperationTargetResult(row.Name, OperationOutcomeStatus.Succeeded, $"Pulled {row.State!.IncomingCommits} commits.")
-                : new OperationTargetResult(row.Name, OperationOutcomeStatus.Failed, result.RepoErrors?.Values.FirstOrDefault() ?? result.Error ?? "The pull failed.");
-        }
-
-        return behind.Count == 0 ? " Nothing was behind." : $" Pulled {pulled} of {behind.Count} that were behind; nothing was pushed.";
+        var behind = result.Repositories.Where(r => !fetchErrors.ContainsKey(r.RepositoryId)).ToList();
+        foreach (var repository in behind)
+            targets[repository.RepositoryId] = PullBehindReport.ToTarget(repository);
+        var summary = behind.Count == 0 ? " Nothing was behind." : $" Pulled {result.PulledCount} of {behind.Count} that were behind; nothing was pushed.";
+        return result.Warnings.Count == 0 ? summary : $"{summary} {string.Join(" ", result.Warnings)}";
     }
 }
 

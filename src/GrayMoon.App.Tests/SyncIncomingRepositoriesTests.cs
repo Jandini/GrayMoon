@@ -186,4 +186,10 @@ internal sealed class RecordingIncomingRepositories : IWorkspaceIncomingReposito
 
     public Task<string?> DescribeAsync(int workspaceId, WorkspaceManifestDrift drift, CancellationToken cancellationToken = default) =>
         Task.FromResult<string?>(null);
+
+    /// <summary>The sentence for a caller that adds nothing; null answers as if the definition lists nothing new.</summary>
+    public string? Missing { get; set; }
+
+    public Task<string?> DescribeMissingAsync(int workspaceId, IReadOnlyCollection<int> handledRepositoryIds, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Missing);
 }

@@ -86,13 +86,15 @@ public static class WorkerResponseDelivery
         pending.OnStreamLine?.Invoke(line);
     }
 
-    public static void Complete(string requestId, WorkerCommandResponse response)
+    /// <summary>Gives the answer to the caller that waits for it. False when nobody does (any more).</summary>
+    public static bool Complete(string requestId, WorkerCommandResponse response)
     {
         if (!Pending.TryRemove(requestId, out var pending))
-            return;
+            return false;
 
         pending.Registration.Dispose();
         pending.Completion.TrySetResult(response);
+        return true;
     }
 
     public static void Fail(string requestId, Exception exception)

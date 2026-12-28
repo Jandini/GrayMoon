@@ -182,6 +182,7 @@ public sealed class McpLeftoverFeatureTests
         public required McpFake<IMergeSteps> Steps { get; init; }
         public required McpFake<IWorkspaceFeatureOperations> Features { get; init; }
         public required Queue Removals { get; init; }
+        public required FakeMainCheckoutsPull Pull { get; init; }
 
         /// <summary>The stored state of the context's repositories, and the Remove dialog's review, as they are now.</summary>
         public List<MergeRepositoryFacts> Facts { get; set; } = [Merged(1, "example-core"), Untouched(2, "example-docs")];
@@ -284,9 +285,10 @@ public sealed class McpLeftoverFeatureTests
             },
         });
         var queue = new Queue();
+        var pull = new FakeMainCheckoutsPull { Answer = new([new(1, "example-core", PullBehindOutcome.Pulled, "Pulled 2 commits.")]) };
         var server = await McpTestServer.StartAsync(s => s.AddScoped<IWorkspaceMergeOperations>(_ => new WorkspaceMergeOperations(
             steps, TimeProvider.System, NullLogger<WorkspaceMergeOperations>.Instance, timing: null,
-            new MergeWrapSteps(null!, null!, null!, null!, null!, null!, features, queue, null!, new RunningHost()))));
+            new MergeWrapSteps(null!, null!, null!, null!, null!, null!, features, queue, null!, new RunningHost(), pull))));
         server.Worker.IsWorkerConnected = true;
         var (workspaceId, workspaceContextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
@@ -304,7 +306,7 @@ public sealed class McpLeftoverFeatureTests
         return fixture = new Fixture
         {
             Server = server, WorkspaceId = workspaceId, WorkspaceContextId = workspaceContextId, FeatureId = featureId,
-            Steps = stepCalls, Features = featureCalls, Removals = queue,
+            Steps = stepCalls, Features = featureCalls, Removals = queue, Pull = pull,
         };
     }
 
@@ -350,6 +352,10 @@ public sealed class McpLeftoverFeatureTests
         Assert.True(receipt.GetProperty("plan").GetProperty("removesFeature").GetBoolean());
         Assert.Contains("Remove Feature feature-one of alpha", asked.Summary);
         Assert.Contains("nothing is merged", asked.Summary);
+        Assert.Contains("the main checkouts are pulled", asked.Summary);
+        Assert.Contains("0|the run|pulls the main checkouts|yes", asked.PlanLines);
+        Assert.True(asked.OnlyRemovesFeature);
+        Assert.Equal(0, f.Pull.Calls);
         Assert.Contains("D" + IgnoredFiles, asked.Summary);
         Assert.DoesNotContain("Not listed", asked.Summary);
         Assert.Contains(pushed ? "its pushed branches are deleted on the remote" : "no branch is deleted on the remote", asked.Summary);
@@ -362,6 +368,10 @@ public sealed class McpLeftoverFeatureTests
         Assert.Equal("Succeeded", settled.GetProperty("outcome").GetString());
         Assert.Contains("The Feature was removed.", settled.GetProperty("summary").GetString());
         var (context, options) = Assert.Single(f.Removals.Queued);
+        Assert.Equal(1, f.Pull.Calls);
+        Assert.Contains("Pulled 1 main checkout.", settled.GetProperty("summary").GetString());
+        // The run pulled already: the queue is not told to.
+        Assert.False(options.PullWorkspace);
         Assert.Equal(f.FeatureId, context.Value);
         Assert.Equal(pushed, options.DeleteRemoteBranches);
         Assert.Same(f.Review, options.AnalyzedPlan);

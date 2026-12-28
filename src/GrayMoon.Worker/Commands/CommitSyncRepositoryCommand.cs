@@ -17,7 +17,7 @@ public sealed class CommitSyncRepositoryCommand(
         {
             return await ExecuteCoreAsync(request, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new CommitSyncRepositoryResponse
             {
@@ -58,14 +58,37 @@ public sealed class CommitSyncRepositoryCommand(
                 {
                     Success = false,
                     MergeConflict = integrate.MergeConflict,
+                    OperationInProgress = integrate.OperationInProgress,
+                    NotOnBranch = integrate.NotOnBranch,
+                    FetchFailed = integrate.FetchFailed,
                     Version = await ResolveVersionAsync(repoPath, request, cancellationToken),
                     ErrorMessage = integrate.ErrorMessage
                 };
             }
 
-            var refused = await BuildStateResponseAsync(repoPath, request, integrate.Branch, success: false, integrate.MergeConflict, integrate.ErrorMessage, cancellationToken);
+            CommitSyncRepositoryResponse refused;
+            try
+            {
+                refused = await BuildStateResponseAsync(repoPath, request, integrate.Branch, success: false, integrate.MergeConflict, integrate.ErrorMessage, cancellationToken);
+            }
+            catch (OperationCanceledException) when (integrate.MergeAbortFailed)
+            {
+                // The merge is still open, and only this response says so. It goes out without the state, which was not read.
+                refused = new CommitSyncRepositoryResponse
+                {
+                    Success = false,
+                    MergeConflict = integrate.MergeConflict,
+                    Branch = integrate.Branch,
+                    ErrorMessage = integrate.ErrorMessage
+                };
+            }
+
+            refused.ConflictedPaths = integrate.ConflictedPaths.Count > 0 ? [.. integrate.ConflictedPaths] : null;
             refused.LocalChangesBlockPull = integrate.LocalChangesBlockPull;
             refused.HasLocalCommits = integrate.HasLocalCommits;
+            refused.OperationInProgress = integrate.OperationInProgress;
+            refused.MergeAbortFailed = integrate.MergeAbortFailed;
+            refused.MergeLeftOpenIn = integrate.MergeAbortFailed ? repoPath : null;
             return refused;
         }
 

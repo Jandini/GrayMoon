@@ -1,4 +1,5 @@
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Application;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Merging;
@@ -28,7 +29,8 @@ public sealed record MergeTiming(TimeSpan Poll, TimeSpan ReadinessTimeout)
 /// when the authorization is no longer active. When nothing is left to merge in the Workspace context, every other
 /// repository still on the merged branch returns to the default branch, lowest level first. With no pull request at
 /// all, the run is only that return: the branches are then the ones the repositories are on (<see cref="MergePlan.Branches"/>).
-/// In a Feature with nothing left to merge, <see cref="MergeRun.RemoveFeature"/> removes the Feature when nothing can be lost.
+/// In a Feature with nothing left to merge, <see cref="MergeRun.RemoveFeature"/> pulls the main checkouts that are behind and
+/// removes the Feature when nothing can be lost. A pull that did not work never stops the removal; the run is then partial.
 /// A Feature that had nothing to merge from the start gets a run that is only that removal (<see cref="MergeRun.Leftover"/>).
 /// <para>
 /// A Workspace without a dependency graph (the Basic profile, <see cref="MergePlan.UsesDependencyLevels"/> false) has no
@@ -651,12 +653,23 @@ public sealed class WorkspaceMergeOperations(
             return await RemoveFinishedFeatureAsync(done, waves);
         }
 
-        // The last step of a Feature's run, with or without the wrap (and the only one of a leftover Feature): the approval of the merge covers the removal, which
-        // reads the Remove dialog's review now and keeps the whole Feature when anything could be lost.
+        // The last steps of a Feature's run, with or without the wrap (and the only ones of a leftover Feature): the approval of the merge covers the removal, which
+        // reads the Remove dialog's review now and keeps the whole Feature when anything could be lost. The main checkouts are
+        // pulled before it: the run has just put commits on their remote.
         async Task<MergeRunResult> RemoveFinishedFeatureAsync(string done, int waves)
         {
+            // The answer of a leftover Feature's authorization already says that the Feature was not removed.
+            var kept = run.Leftover is null ? " The Feature was kept." : "";
             if (await run.CheckAuthorization(cancellationToken) is { } stopped)
-                return Stop(OperationOutcomeStatus.Blocked, run.Leftover is null ? $"{done} {stopped} The Feature was kept." : $"{done} {stopped}", waves);
+                return Stop(OperationOutcomeStatus.Blocked, $"{done} {stopped}{kept}", waves);
+            var pull = await Wrap.PullMainCheckoutsAsync(run.WorkspaceId, progress, cancellationToken);
+            foreach (var (repository, index) in pull.Repositories.Select((r, i) => (r, i)))
+                results[-2000 - index] = PullBehindReport.ToTarget(repository);
+            done = $"{done} {PullBehindReport.Summary(pull)}";
+            cancellationToken.ThrowIfCancellationRequested();
+            // The fetch and the pulls take time, and the removal is the step that cannot be undone.
+            if (await run.CheckAuthorization(cancellationToken) is { } ended)
+                return Stop(OperationOutcomeStatus.Blocked, $"{done} {ended}{kept}", waves);
             progress.Report("Removing the Feature");
             var removal = run.Leftover is { } leftover
                 ? await Wrap.RemoveLeftoverFeatureAsync(run.ContextId, leftover, cancellationToken)
@@ -664,7 +677,7 @@ public sealed class WorkspaceMergeOperations(
             foreach (var (target, index) in removal.Targets.Select((t, i) => (t, i)))
                 results[-1000 - index] = target;
             return removal.Removed
-                ? Stop(OperationOutcomeStatus.Succeeded, $"{done} {removal.Message}", waves)
+                ? Stop(pull.Problems.Count == 0 ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Partial, $"{done} {removal.Message}", waves)
                 : Stop(OperationOutcomeStatus.Blocked, $"{done} {removal.Message}", waves);
         }
 

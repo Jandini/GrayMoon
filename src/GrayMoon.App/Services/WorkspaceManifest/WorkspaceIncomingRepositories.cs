@@ -107,27 +107,46 @@ public sealed class WorkspaceIncomingRepositories(
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
+    public async Task<string?> DescribeMissingAsync(int workspaceId, IReadOnlyCollection<int> handledRepositoryIds, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (!await HandledTheDefinitionAsync(workspaceId, handledRepositoryIds, cancellationToken))
+                return null;
+
+            var missing = (await manifestService.DetectDriftAsync(workspaceId, cancellationToken)).AddedRepositories;
+            return missing.Count == 0
+                ? null
+                : $"The Workspace definition now also lists {Names(missing)}. Run Sync to add {(missing.Count == 1 ? "it" : "them")}.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The repositories of the Workspace definition could not be read. WorkspaceId={WorkspaceId}", workspaceId);
+            return $"The repositories of the Workspace definition could not be checked: {ex.Message}";
+        }
+    }
+
+    /// <summary>The definition can only have changed when the operation touched the repository that holds it.</summary>
+    private async Task<bool> HandledTheDefinitionAsync(int workspaceId, IReadOnlyCollection<int>? handledRepositoryIds, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var workspaceRepositoryId = await db.WorkspaceRepositories
+            .AsNoTracking()
+            .Where(l => l.WorkspaceId == workspaceId && l.Role == WorkspaceRepositoryRole.Workspace)
+            .Select(l => (int?)l.RepositoryId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return workspaceRepositoryId is not null
+            && (handledRepositoryIds is null || handledRepositoryIds.Contains(workspaceRepositoryId.Value));
+    }
+
     private async Task<IncomingRepositoriesResult> AddCoreAsync(
         int workspaceId,
         IReadOnlyCollection<int>? handledRepositoryIds,
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
-        {
-            var workspaceRepositoryId = await db.WorkspaceRepositories
-                .AsNoTracking()
-                .Where(l => l.WorkspaceId == workspaceId && l.Role == WorkspaceRepositoryRole.Workspace)
-                .Select(l => (int?)l.RepositoryId)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            // The definition can only have changed when the operation touched the repository that holds it.
-            if (workspaceRepositoryId is null
-                || (handledRepositoryIds is not null && !handledRepositoryIds.Contains(workspaceRepositoryId.Value)))
-            {
-                return IncomingRepositoriesResult.None;
-            }
-        }
+        if (!await HandledTheDefinitionAsync(workspaceId, handledRepositoryIds, cancellationToken))
+            return IncomingRepositoriesResult.None;
 
         var drift = await manifestService.DetectDriftAsync(workspaceId, cancellationToken);
         if (drift.IncomingRepositories.Count == 0)

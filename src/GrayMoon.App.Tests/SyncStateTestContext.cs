@@ -152,6 +152,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddSingleton<OperationCoordinator>();
         services.AddSingleton<IWorkspaceOperationLock>(sp => sp.GetRequiredService<OperationCoordinator>());
         services.AddSingleton<IWorkspaceRemoteRefresh, WorkspaceRemoteRefresh>();
+        services.AddSingleton<IMainCheckoutsPull, MainCheckoutsPull>();
         services.AddScoped<GitHubService>();
         services.AddScoped<GitHubPullRequestService>();
         services.AddScoped<GrayMoon.App.Services.GitProviders.GitHubGitProvider>();

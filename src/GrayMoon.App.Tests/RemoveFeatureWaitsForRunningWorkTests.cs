@@ -8,6 +8,7 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Merging;
 using GrayMoon.App.Services.Ui;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
@@ -833,6 +834,8 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
                 .AddSingleton(queue)
                 .AddSingleton<IToastService, ToastService>()
                 .AddSingleton<MessageCornerService>()
+                .AddLogging()
+                .AddSingleton<LateMergeFailures>()
                 .BuildServiceProvider();
             var page = new ComponentTestRenderer(services);
             await page.RenderAsync<MessageCorner>();
@@ -989,7 +992,7 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
         });
 
         public MergeWrapSteps MergeSteps(AsyncServiceScope scope) => new(null!, null!, null!, null!, null!, null!,
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), Queue, null!, Host);
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), Queue, null!, Host, new FakeMainCheckoutsPull());
 
         public Task<FeatureRemovalCompleted> CompletedAsync() => _completed.Task.WaitAsync(Patience);
 
@@ -1156,13 +1159,15 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
 
         public bool RanAfter(OperationId id) => RunStarted.Task.IsCompleted && !_runningWhenItRan.Contains(id);
 
-        public async Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<int, string>> RunAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default, bool startedAfterThisCall = false)
         {
             _runningWhenItRan = [.. Running()];
             Interlocked.Increment(ref _runs);
             RunStarted.TrySetResult();
             if (LetRunFinish is { } gate)
                 await gate.Task.WaitAsync(cancellationToken);
+            return new Dictionary<int, string>();
         }
     }
 

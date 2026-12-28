@@ -160,6 +160,12 @@ public sealed class RemoveFeatureOptions
     /// <summary>True when the user authorized unlocking locked worktrees before removal (D5).</summary>
     public bool AllowUnlockWorktrees { get; init; }
     /// <summary>
+    /// When true, the removal queue pulls the main checkouts that are behind before it removes the Feature: each on the branch
+    /// it is on, never a push. A checkout that cannot be pulled is reported and does not stop the removal. Default false: the
+    /// queue then only fetches.
+    /// </summary>
+    public bool PullWorkspace { get; init; }
+    /// <summary>
     /// The live details the user reviewed in the Remove dialog, when they did. Remove never analyzes on its own.
     /// Without it nothing is forced: <see cref="AllowDiscardUncommitted"/>, <see cref="AllowUnlockWorktrees"/> and
     /// <see cref="AllowForceDeleteLocalBranches"/> apply only to the repositories this plan showed with that risk,

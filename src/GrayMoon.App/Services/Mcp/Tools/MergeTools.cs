@@ -19,8 +19,9 @@ internal static class McpMerge
 
     /// <summary>
     /// The merge run of a Feature: Update and Push of a level, the merges, a Sync of the Feature only and, when nothing is
-    /// left to merge, the Feature's removal. It returns nothing to the default branch, a Feature's Sync never touches the
-    /// Workspace definition, and the removal goes through the queue of the Remove dialog, which takes no lock, so it
+    /// left to merge, the pull of the main checkouts and the Feature's removal. The pull is an operation of its own that
+    /// locks the main checkouts (<see cref="OperationDescriptors.PullMainCheckouts"/>). It returns nothing to the default
+    /// branch, a Feature's Sync never touches the Workspace definition, and the removal goes through the queue of the Remove dialog, which takes no lock, so it
     /// locks only the Feature (triage 2026-12-17, #3).
     /// </summary>
     public static OperationDescriptor FeatureIntent { get; } = Intent with
@@ -83,9 +84,19 @@ internal static class McpMerge
         if (returnToDefault)
             lines.AddRange(plan.Targets.Where(t => t.ReturnsToDefault).OrderBy(t => t.RepositoryId).Select(t => Line(t.RepositoryId, t.RepositoryName, "returns to default", "yes")));
         if (removesFeature)
+        {
+            lines.Add(PullsMainCheckoutsLine);
             lines.Add(Line(0, "the run", "removes the Feature", "yes"));
+        }
+
         return lines;
     }
+
+    /// <summary>
+    /// Always the same: which checkouts are behind is known only after the fetch that the run makes, and a checkout that falls
+    /// behind meanwhile must not read as a changed plan.
+    /// </summary>
+    private static string PullsMainCheckoutsLine => Line(0, "the run", "pulls the main checkouts", "yes");
 
     /// <summary>The wrap the person saw: the merge plan, the pull requests to open, the main checkouts and the follow-up.</summary>
     public static IReadOnlyList<string> PlanLines(WrapPlan wrap, IReadOnlyDictionary<int, MergeMethod> methods) =>
@@ -94,6 +105,7 @@ internal static class McpMerge
         .. wrap.PullRequestsToOpen.OrderBy(p => p.RepositoryId).Select(p => Line(p.RepositoryId, p.RepositoryName, "pull request to open", $"{p.HeadBranch} into {p.BaseBranch}")),
         .. wrap.BaseCheckouts.OrderBy(b => b.RepositoryId).Select(b => Line(b.RepositoryId, b.RepositoryName, "main checkout", b.BaseBranch)),
         Line(0, "the wrap", "updates the main checkouts", wrap.UpdatesWorkspace ? "yes" : "no"),
+        .. wrap.RemovesFeature ? new[] { PullsMainCheckoutsLine } : [],
         Line(0, "the wrap", "removes the Feature", wrap.RemovesFeature ? "yes" : "no"),
     ];
 
@@ -105,6 +117,7 @@ internal static class McpMerge
     [
         .. PlanLines(plan, new Dictionary<int, MergeMethod>(), returnToDefault: false),
         .. plan.Targets.OrderBy(t => t.RepositoryId).Select(t => Line(t.RepositoryId, t.RepositoryName, "state", McpResult.Name(t.State))),
+        PullsMainCheckoutsLine,
         MergeAuthorization.OnlyRemovesFeatureLine,
         Line(0, "the run", "deletes pushed branches on the remote", leftover.DeleteRemoteBranches ? "yes" : "no"),
     ];
@@ -178,6 +191,10 @@ internal static class McpMerge
                 McpCapabilityPresets.MissingMessageOfListedTool("Merge (it merges, commits and pushes)", McpCapabilityPresets.NamesOf(Needed & ~caller.Ceiling)),
                 new { missing = McpCapabilityPresets.NamesOf(Needed & ~caller.Ceiling) });
 
+    /// <summary>The pull before the Feature's removal, as the person reads it before approving.</summary>
+    public const string PullText =
+        "the main checkouts are pulled: each one that is behind, on the branch it is on, without a push. One that cannot be pulled is left as it was and named, and does not stop the removal.";
+
     /// <summary>The Feature's removal at the end of a run, as the person reads it before approving: the same in a merge and a wrap.</summary>
     public static string RemovalText(string where) =>
         $"{where} is removed, with its pushed branches on the remote, only when nothing can be lost; otherwise it is kept and the reason named. {UncommittedChanges.IgnoredFilesNote}";
@@ -186,7 +203,7 @@ internal static class McpMerge
     public static string Effects(bool isWorkspaceContext, bool usesDependencyLevels = true, bool removesFeature = false) =>
         MergeEffects(isWorkspaceContext, usesDependencyLevels)
         + (isWorkspaceContext ? ""
-            : removesFeature ? $" When everything is merged, {RemovalText("the Feature")}"
+            : removesFeature ? $" When everything is merged, {PullText} Then {RemovalText("the Feature")}"
             : " The Feature is kept: pull requests of higher levels stay open.");
 
     private static string MergeEffects(bool isWorkspaceContext, bool usesDependencyLevels) => !usesDependencyLevels
@@ -212,8 +229,8 @@ internal static class McpMerge
 /// <c>repositoryId</c> merges that repository's one pull request instead (<see cref="McpSinglePullRequestMerge"/>). A
 /// plan that cannot run (uncommitted changes, a repository that needs a pull request, a merge method a repository
 /// forbids) is refused before anything is requested. A run that merges every open pull request of a Feature ends with
-/// the Feature's removal under the same authorization, only when nothing can be lost; a run that leaves some open keeps it.
-/// A Feature with no pull request to merge gets a run that is only its removal, or a refusal that names what could be lost.
+/// a pull of the main checkouts and the Feature's removal under the same authorization, only when nothing can be lost; a
+/// run that leaves some open keeps it. A Feature with no pull request to merge gets a run of only these two steps, or a refusal that names what could be lost.
 /// </summary>
 public sealed class MergeTool(
     McpWorkspaceAccess access,
@@ -493,7 +510,7 @@ public sealed class MergeTool(
         if (later > 0)
             summary += $" {later} pull requests of higher levels stay open for a later plan{(context.IsWorkspace ? "" : ", and the Feature is kept")}.";
         if (removesFeature)
-            summary += $" When everything is merged, {McpMerge.RemovalText(where)}";
+            summary += $" When everything is merged, {McpMerge.PullText} Then {McpMerge.RemovalText(where)}";
         if (plan.IsWorkspaceContext && !returnToDefault)
             summary += " Return to Default is off: the merged repositories stay on their branch.";
         else if (plan.IsWorkspaceContext)
@@ -639,7 +656,7 @@ public sealed class MergeTool(
 
         var leftover = new LeftoverFeatureRemoval(review.DeletesRemoteBranches);
         var branches = leftover.DeleteRemoteBranches ? "its pushed branches are deleted on the remote" : "no branch is deleted on the remote";
-        var effects = $"The run only removes the Feature: its worktrees and local branches are deleted, and {branches}. It checks again first and keeps the whole Feature when anything could be lost. {UncommittedChanges.IgnoredFilesNote}";
+        var effects = $"First {McpMerge.PullText} Then the run only removes the Feature: its worktrees and local branches are deleted, and {branches}. It checks again first and keeps the whole Feature when anything could be lost. {UncommittedChanges.IgnoredFilesNote}";
         var methods = new Dictionary<int, MergeMethod>();
         return (new Proposal([], methods, maxWaves, ReturnToDefault: false, Wrap: false, McpMerge.PlanLines(plan, leftover),
             $"Remove Feature {context.FeatureName} of {context.Workspace.Name}. No pull request is open, so nothing is merged. {effects}", new
@@ -650,7 +667,7 @@ public sealed class MergeTool(
                 Targets = TargetsOf(plan),
                 Effects = effects,
                 Lifetime = McpMerge.Lifetime,
-                Message = $"Nothing is left to merge: the run only removes Feature {context.FeatureName}, and {branches}. Tell the user that. {McpMerge.AuthorizeText}",
+                Message = $"Nothing is left to merge: the run only pulls the main checkouts that are behind and removes Feature {context.FeatureName}, and {branches}. Tell the user that. {McpMerge.AuthorizeText}",
             }, RemovesFeature: true, Leftover: leftover), null);
     }
 
@@ -722,6 +739,7 @@ public sealed class MergeTool(
                 : $"After the wave the main checkouts are pulled on the branch it merged into ({bases}), so they have the merged work.");
             if (wrap.UpdatesWorkspace)
                 steps.Add($"At the end Update and Push of the main checkouts, so {string.Join(", ", wrap.BaseCheckouts.Where(b => !b.IsDefaultBranch).Select(b => b.BaseBranch).Distinct(StringComparer.Ordinal))} use the merged packages.");
+            steps.Add($"Then {McpMerge.PullText}");
             steps.Add($"Last, {McpMerge.RemovalText(where)}");
         }
 

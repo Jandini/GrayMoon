@@ -24,7 +24,7 @@ public sealed class PushRepositoryCommand(
         {
             return await ExecuteCoreAsync(request, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new PushRepositoryResponse
             {
@@ -61,7 +61,9 @@ public sealed class PushRepositoryCommand(
             return new PushRepositoryResponse
             {
                 Success = false,
-                ErrorMessage = integrate.ErrorMessage
+                ErrorMessage = integrate.ErrorMessage,
+                MergeAbortFailed = integrate.MergeAbortFailed,
+                MergeLeftOpenIn = integrate.MergeAbortFailed ? repoPath : null
             };
         }
 

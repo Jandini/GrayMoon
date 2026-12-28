@@ -80,6 +80,12 @@
                             {
                                 <p class="text-muted small mb-2">@RemoveFeatureQuickDialog.BranchNote</p>
                             }
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" id="quick-pull-workspace" @bind="_pullWorkspace" />
+                                <label class="form-check-label" for="quick-pull-workspace">
+                                    @RemoveFeatureQuickDialog.PullWorkspaceLabel
+                                </label>
+                            </div>
                             <p class="text-muted small mb-0">@RemoveFeatureQuickDialog.ReviewHint</p>
                         }
                         else if (string.IsNullOrEmpty(_error))
@@ -150,6 +156,12 @@
                         {
                             <p class="text-muted small mb-2">No remote Feature branches to delete (this Feature was never pushed).</p>
                         }
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="pull-workspace" @bind="_pullWorkspace" disabled="@_analyzing" />
+                            <label class="form-check-label" for="pull-workspace">
+                                @RemoveFeatureQuickDialog.PullWorkspaceLabel
+                            </label>
+                        </div>
                         @if (AnyRepoStatusUnknown)
                         {
                             <Callout Severity="MessageSeverity.Warning" Text="Could not check this repository. Make sure the Worker is running, then try again." Class="mb-3" />
@@ -277,6 +289,8 @@
     private bool _allowUnlock;
     private bool _deleteLocalBranches = true;
     private bool _deleteRemoteBranches;
+    /// <summary>Set once, when the dialog opens. A review leaves it alone: the person can have changed it by then.</summary>
+    private bool _pullWorkspace;
     /// <summary>The Feature the dialog shows; null while it is closed. The details and the consents belong to it.</summary>
     private int? _shownFor;
     /// <summary>The Features whose confirmed removal has no answer yet. The dialog can show another one meanwhile, and this one again.</summary>
@@ -767,6 +781,7 @@
             CancelLoad();
             _analyzing = false;
             ApplyPlan(InitialPlan);
+            _pullWorkspace = AllPullRequestsMerged;
             _appliedInitialPlanFor = FeatureContextId.Value.Value;
             return;
         }
@@ -793,6 +808,7 @@
             _summary = summary;
             _deleteLocalBranches = summary.Success && RemoveFeatureQuickDialog.ShowDeleteLocalBranches(summary);
             _deleteRemoteBranches = summary.Success && RemoveFeatureQuickDialog.ShowDeleteRemoteBranches(summary);
+            _pullWorkspace = summary.Success && RemoveFeatureQuickDialog.PullWorkspaceByDefault(summary);
             if (!summary.Success)
                 _error = summary.Error;
         }
@@ -939,6 +955,7 @@
                     AllowUnlockWorktrees = _allowUnlock,
                     DeleteLocalBranches = _deleteLocalBranches,
                     DeleteRemoteBranches = _deleteRemoteBranches,
+                    PullWorkspace = _pullWorkspace,
                     // Null when the user did not review: nothing is forced then.
                     AnalyzedPlan = _plan
                 },
@@ -1004,6 +1021,7 @@
         _allowUnlock = false;
         _deleteLocalBranches = true;
         _deleteRemoteBranches = false;
+        _pullWorkspace = false;
         _error = null;
     }
 

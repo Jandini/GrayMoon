@@ -237,7 +237,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         await using var scope = ctx.CreateScope();
         var queue = new RecordingQueue();
         var steps = new MergeWrapSteps(null!, null!, null!, null!, null!, null!,
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), queue, null!, new RunningHost());
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), queue, null!, new RunningHost(), new FakeMainCheckoutsPull());
 
         var review = await steps.ReviewLeftoverFeatureAsync(contextId, CancellationToken.None);
         var removal = await steps.RemoveLeftoverFeatureAsync(contextId, new GrayMoon.Application.Merging.LeftoverFeatureRemoval(true), CancellationToken.None);
@@ -399,7 +399,7 @@ public sealed class RemoveFeatureDetachedRepositoryRiskTests
         queue ??= new RecordingQueue();
         // The removal step reads only the Feature operations, the queue and the host lifetime.
         var steps = new MergeWrapSteps(null!, null!, null!, null!, null!, null!,
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), queue, null!, new RunningHost());
+            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>(), queue, null!, new RunningHost(), new FakeMainCheckoutsPull());
         return (await steps.RemoveFeatureAsync(ctx.WorkspaceId, contextId, CancellationToken.None), queue.Queued);
     }
 

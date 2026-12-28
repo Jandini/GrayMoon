@@ -356,12 +356,64 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
             "SyncRepository", "RefreshRepositoryVersion", "GetRepositoryVersion", "GetGitVersionAtDefaultTip",
             "CheckFileVersions", "SyncRepositoryDependencies", "RefreshRepositoryProjects");
         counts.AssertCount("FetchCommits", 1);
+        // The person did not tick the pull: the six commits stay on the remote.
+        counts.AssertNone("CommitSyncRepository");
         // The fetch ran before anything of the Feature was removed.
         var commands = ctx.WorkerBridge.Calls.Select(c => c.Command).ToList();
         Assert.True(
             commands.IndexOf("FetchCommits") < commands.IndexOf(WorkerHubMethods.RemoveGitWorktree),
             $"Expected the fetch before the removal: {string.Join(", ", commands)}");
         Assert.Equal(6, (await ctx.ReadLinkAsync()).IncomingCommits);
+    }
+
+    /// <summary>
+    /// The pull is asked for in the dialog, and runs before anything of the Feature goes. One that failed does not stop the
+    /// removal; what became of it is in the result, also of a removal that failed after it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true, 1)]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 0)]
+    public async Task The_removal_queue_pulls_the_main_checkouts_first_when_the_person_ticked_it(bool ticked, bool removalWorks, int pulls)
+    {
+        var pull = new FakeMainCheckoutsPull { Answer = new PullBehindResult([new(1, "graymoon-api", PullBehindOutcome.Conflict, "Merge conflict in a.cs.")]) };
+        var callsWhenRemoved = -1;
+        await using var ctx = await SyncStateTestContext.CreateWithoutPullRequestsAsync(s => s.AddSingleton<IMainCheckoutsPull>(pull));
+        var featureContextId = await SeedRemovableFeatureAsync(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, CleanInspectWorktree());
+        ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ =>
+        {
+            callsWhenRemoved = pull.Calls;
+            return removalWorks
+                ? new WorkerCommandResponse(true, new { success = true }, null)
+                : new WorkerCommandResponse(false, new { success = false, errorMessage = "The worktree is locked.", failureKind = "WorktreeLocked" }, "locked");
+        });
+        ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
+        ctx.WorkerBridge.Respond("FetchCommits", new { success = true, commitCountsProbed = false });
+        using var queue = new FeatureRemovalQueue(
+            ctx.Resolve<IServiceScopeFactory>(),
+            new NoFolderCleanup(),
+            ctx.Resolve<IWorkspaceRemoteRefresh>(),
+            ctx.Resolve<IWorkspaceOperationLock>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<FeatureRemovalQueue>.Instance);
+        var completed = new TaskCompletionSource<FeatureRemovalCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.Completed += c => completed.TrySetResult(c);
+        await queue.StartAsync(CancellationToken.None);
+        OperationResult result;
+        try
+        {
+            Assert.True(await queue.TryEnqueueAsync(featureContextId, new RemoveFeatureOptions { PullWorkspace = ticked }));
+            result = (await completed.Task.WaitAsync(TimeSpan.FromSeconds(30))).Result;
+        }
+        finally
+        {
+            await queue.StopAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(removalWorks, result.Success);
+        Assert.Equal(pulls, pull.Calls);
+        Assert.Equal(pulls, callsWhenRemoved);
+        Assert.Same(ticked ? pull.Answer : null, result.WorkspacePull);
     }
 
     private static async Task SeedBranchRowsAsync(SyncStateTestContext ctx, params (string Name, bool IsRemote)[] branches)
