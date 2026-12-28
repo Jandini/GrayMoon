@@ -213,6 +213,75 @@ public sealed class DiscardConsentDialogTests
         Assert.Equal((MessageSeverity.Error, "Remove Feature login-page", said), (card.Severity, card.Title, card.Text));
     }
 
+    /// <summary>
+    /// The tick follows the recorded pull requests until the person decides; a review of the details does not decide again.
+    /// What is ticked when the person confirms is what the removal gets.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 1, false, null, true)]
+    [InlineData(2, 1, false, null, false)]
+    [InlineData(0, 0, true, null, false)]
+    [InlineData(1, 1, true, null, true)]
+    [InlineData(1, 1, true, false, false)]
+    [InlineData(2, 1, true, true, true)]
+    [InlineData(1, 1, false, false, false)]
+    public async Task The_pull_of_the_Workspace_is_ticked_for_a_merged_Feature_and_the_choice_of_the_person_stays(
+        int pullRequests, int merged, bool isReviewed, bool? choice, bool expected)
+    {
+        var features = Recorder<IWorkspaceFeatureOperations>.Create();
+        features.Answers["GetRemoveFeatureSummaryAsync"] = _ => Task.FromResult(new RemoveFeatureSummary
+        {
+            Success = true, FeatureName = "login-page", RepositoryCount = 2, RecordedPullRequestCount = pullRequests, RecordedMergedPullRequestCount = merged,
+        });
+        features.Answers["AnalyzeRemoveFeatureAsync"] = _ => Task.FromResult(new RemoveFeaturePlan { Success = true, Repositories = [CleanRepository("api")] });
+        RemoveFeatureOptions? confirmed = null;
+        var departure = Recorder<IFeatureRemovalDeparture>.Create();
+        departure.Answers[nameof(IFeatureRemovalDeparture.ConfirmAsync)] = args =>
+        {
+            confirmed = (RemoveFeatureOptions)args[1]!;
+            return Task.FromResult(FeatureRemovalLeave.AlreadyQueued());
+        };
+        await using var services = Services(features, departure).BuildServiceProvider();
+        await using var page = new ComponentTestRenderer(services);
+        await page.RenderAsync<RemoveFeatureModal>(RemovePlanParameters(7, null));
+
+        Assert.Contains("Pull changes into the Workspace", await page.HtmlAsync(), StringComparison.Ordinal);
+        if (choice is { } ticked)
+            await page.CheckAsync("quick-pull-workspace", ticked);
+        if (isReviewed)
+        {
+            await page.ClickAsync("Review details");
+            Assert.Contains("id=\"pull-workspace\"", await page.HtmlAsync(), StringComparison.Ordinal);
+        }
+
+        await page.ClickAsync("Remove Feature");
+
+        Assert.Equal(expected, confirmed!.PullWorkspace);
+    }
+
+    /// <summary>The dialog opened on details a page already has: the same rule, from the pull requests in them.</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    public async Task A_dialog_that_opens_on_the_details_ticks_the_pull_by_the_same_rule(bool? isMerged, bool expected)
+    {
+        RemoveFeatureOptions? confirmed = null;
+        var departure = Recorder<IFeatureRemovalDeparture>.Create();
+        departure.Answers[nameof(IFeatureRemovalDeparture.ConfirmAsync)] = args =>
+        {
+            confirmed = (RemoveFeatureOptions)args[1]!;
+            return Task.FromResult(FeatureRemovalLeave.AlreadyQueued());
+        };
+        await using var services = Services(departure: departure).BuildServiceProvider();
+        await using var page = new ComponentTestRenderer(services);
+        await RenderRemoveAsync(page, new() { RepositoryName = "api", LiveStatusEstablished = true, WorktreeExists = true, PullRequestNumber = isMerged is null ? null : 11, PullRequestMerged = isMerged });
+
+        await page.ClickAsync("Remove Feature");
+
+        Assert.Equal(expected, confirmed!.PullWorkspace);
+    }
+
     /// <summary>The second click was answered "already being removed" after the dialog had closed: an error card, although all was well.</summary>
     [Fact]
     public async Task A_second_click_while_the_removal_is_confirmed_asks_for_nothing_and_says_nothing()

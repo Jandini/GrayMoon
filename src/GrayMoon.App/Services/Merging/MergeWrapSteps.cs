@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.App.Services.PullRequests;
@@ -48,6 +49,12 @@ public interface IMergeWrapSteps
     Task<string?> PullAsync(int workspaceId, WorkspaceFeatureContextId workspaceContextId, int repositoryId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Before the Feature is removed: fetches the main checkouts and pulls each one that is behind on the branch it is on,
+    /// never a push. What could not be pulled is in the result; it never stops the removal.
+    /// </summary>
+    Task<PullBehindResult> PullMainCheckoutsAsync(int workspaceId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Removes the Feature only when nothing can be lost: the Remove dialog's review is read now, and a repository with
     /// any risk keeps the whole Feature. Pushed Feature branches are deleted on the remote, as the dialog ticks.
     /// </summary>
@@ -73,7 +80,8 @@ public sealed class MergeWrapSteps(
     IWorkspaceFeatureOperations features,
     IFeatureRemovalQueue removals,
     IWorkspaceFeatureContextResolver contexts,
-    IHostApplicationLifetime lifetime) : IMergeWrapSteps
+    IHostApplicationLifetime lifetime,
+    IMainCheckoutsPull mainCheckouts) : IMergeWrapSteps
 {
     public async Task<(IReadOnlyList<WrapPullRequest> PullRequests, string? Refusal)> PlanPullRequestsAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
@@ -162,8 +170,12 @@ public sealed class MergeWrapSteps(
     public async Task<string?> PullAsync(int workspaceId, WorkspaceFeatureContextId workspaceContextId, int repositoryId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
     {
         var result = await sync.PullWithoutPushAsync(workspaceId, workspaceContextId, repositoryId, progress, cancellationToken);
-        return result.Success ? null : result.Error ?? "The pull failed.";
+        // The reason of the repository itself (a conflict, for example), not only that the pull failed.
+        return result.Success ? null : result.RepoErrors?.GetValueOrDefault(repositoryId) ?? result.Error ?? "The pull failed.";
     }
+
+    public Task<PullBehindResult> PullMainCheckoutsAsync(int workspaceId, IProgress<OperationProgress>? progress, CancellationToken cancellationToken) =>
+        mainCheckouts.RunAsync(workspaceId, progress, cancellationToken);
 
     public Task<WrapRemoval> RemoveFeatureAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
         RemoveReviewedAsync(contextId, deleteRemoteBranches: null, cancellationToken);

@@ -49,6 +49,12 @@ public sealed class RemoveFeatureSummary
     /// <summary>Repositories with changes in the last recorded Git Changes scan. A hint for the reader, never a check.</summary>
     public int RecordedChangedRepositoryCount { get; init; }
 
+    /// <summary>Repositories of the Feature with a pull request, as last recorded.</summary>
+    public int RecordedPullRequestCount { get; init; }
+
+    /// <summary>Of those, how many are merged, as last recorded. When all are, the pull of the main checkouts is ticked.</summary>
+    public int RecordedMergedPullRequestCount { get; init; }
+
     /// <summary>What an earlier, incomplete removal left to do, one entry per repository that still needs attention.</summary>
     public IReadOnlyList<RemoveFeaturePendingRepository> Pending { get; init; } = [];
 }

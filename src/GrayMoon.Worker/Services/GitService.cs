@@ -538,20 +538,37 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     /// </summary>
     private async Task<GitPullResult?> UndoCancelledPullAsync(string repoPath, DateTime openMerge)
     {
-        var conflict = await HasUnmergedEntriesAsync(repoPath, CancellationToken.None) == true;
+        var conflicted = await UnmergedPathsAsync(repoPath, CancellationToken.None) ?? [];
         var (aborted, abortError) = await AbortMergeHoldingLockAsync(repoPath, CancellationToken.None);
         return aborted
             ? null
-            : new GitPullResult(false, GitRemoteIntegrateService.AbortFailedMessage(abortError)) { OpenMerge = openMerge, MergeConflict = conflict, MergeAbortFailed = true };
+            : new GitPullResult(false, GitRemoteIntegrateService.AbortFailedMessage(abortError))
+            {
+                OpenMerge = openMerge,
+                MergeConflict = conflicted.Count > 0,
+                ConflictedPaths = conflicted,
+                MergeAbortFailed = true,
+            };
     }
 
     /// <summary>True when the index has unmerged entries; null when git could not say.</summary>
-    private async Task<bool?> HasUnmergedEntriesAsync(string repoPath, CancellationToken ct)
+    private async Task<bool?> HasUnmergedEntriesAsync(string repoPath, CancellationToken ct) =>
+        await UnmergedPathsAsync(repoPath, ct) is { } paths ? paths.Count > 0 : null;
+
+    /// <summary>The files with unmerged entries in the index, each once; null when git could not say.</summary>
+    private async Task<IReadOnlyList<string>?> UnmergedPathsAsync(string repoPath, CancellationToken ct)
     {
         var (exitCode, stdout, stderr) = await runner.RunAsync(
             "git", ["--no-optional-locks", "ls-files", "--unmerged", "-z"], repoPath, null, ct, GitLockIntent.Read);
         if (exitCode == 0)
-            return !string.IsNullOrEmpty(stdout);
+        {
+            // One entry per stage of a file: <mode> SP <sha> SP <stage> TAB <path> NUL.
+            return (stdout ?? "")
+                .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                .Select(entry => entry[(entry.IndexOf('\t') + 1)..])
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
 
         logger.LogWarning("Git ls-files --unmerged failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", repoPath, exitCode, stderr);
         return null;
@@ -578,7 +595,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         // The merge this pull has open, by the time it was opened. The repository is free while the pull waits for its turn
         // and between two attempts, and somebody can open a merge, or abort this one and open another, in that time.
         DateTime? ownMerge = null;
-        var conflict = false;
+        IReadOnlyList<string> conflicted = [];
         GitPullResult? notUndone = null;
 
         async Task<(int ExitCode, string? Stdout, string? Stderr)> AttemptAsync(Func<Task<(int ExitCode, string? Stdout, string? Stderr)>> runGit)
@@ -598,7 +615,7 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
                 ownMerge = result.ExitCode != 0 ? GitOperationInProgress.MergeOpenedAt(gitDir) : null;
                 // The answer decides whether the merge is undone, so a cancellation that arrives after git has exited does
                 // not stop the question.
-                conflict = ownMerge is not null && await HasUnmergedEntriesAsync(repoPath, CancellationToken.None) == true;
+                conflicted = ownMerge is null ? [] : await UnmergedPathsAsync(repoPath, CancellationToken.None) ?? [];
                 return result;
             }
             catch (OperationCanceledException ex) when (ex is not PathUnderRemovalException)
@@ -642,12 +659,12 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             var combinedOutput = GitRemoteAuth.WithAuthHint(CombineOutput(stdout, stderr)) ?? "";
             if (ownMerge is not null)
             {
-                logger.LogWarning("Git pull left a merge open for {RepoPath}. Branch={Branch}, Conflict={Conflict}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, branchName, conflict, exitCode, stdout, stderr);
-                return new GitPullResult(false, combinedOutput) { OpenMerge = ownMerge, MergeConflict = conflict };
+                logger.LogWarning("Git pull left a merge open for {RepoPath}. Branch={Branch}, Conflict={Conflict}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, branchName, conflicted.Count > 0, exitCode, stdout, stderr);
+                return new GitPullResult(false, combinedOutput) { OpenMerge = ownMerge, MergeConflict = conflicted.Count > 0, ConflictedPaths = conflicted };
             }
 
             logger.LogError("Git pull failed in {ElapsedMs}ms for {RepoPath}. Args={Args}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", sw.ElapsedMilliseconds, repoPath, logArgs, exitCode, stdout, stderr);
-            return new GitPullResult(false, combinedOutput);
+            return new GitPullResult(false, combinedOutput) { LocalChangesBlock = IsBlockedByLocalChanges(stdout, stderr) };
         }
 
         logger.LogInformation("Git pull completed in {ElapsedMs}ms for {RepoPath}. Args={Args}, Branch={Branch}", sw.ElapsedMilliseconds, repoPath, logArgs, branchName);

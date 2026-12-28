@@ -145,6 +145,59 @@ public sealed class PullSafetyTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pull_that_hits_a_conflict_names_the_files_after_it_undid_the_merge()
+    {
+        var repo = DivergedClone(localFile: "README.md");
+        var before = Snapshot(repo);
+
+        var response = await PullAsync();
+
+        Assert.Equal(before, Snapshot(repo));
+        Assert.True(response.MergeConflict);
+        // Once, although git lists the file with three stages.
+        Assert.Equal(["README.md"], response.ConflictedPaths ?? []);
+        var sent = System.Text.Json.JsonSerializer.Serialize(response, WorkerJsonContext.Default.CommitSyncRepositoryResponse);
+        Assert.Contains("\"conflictedPaths\":[\"README.md\"]", sent, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_pull_that_local_changes_block_says_so(bool pullOnly)
+    {
+        var repo = GitScenarios.CloneBehindRemote(_root);
+        File.WriteAllText(Path.Combine(repo, "README.md"), "my edit\n");
+        var before = Snapshot(repo);
+
+        var response = await PullAsync(pullOnly);
+
+        Assert.Equal(before, Snapshot(repo));
+        Assert.True(response.LocalChangesBlockPull);
+        Assert.False(response.MergeConflict);
+        Assert.Null(response.ConflictedPaths);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_checkout_that_is_not_on_a_branch_is_told_from_a_fetch_that_failed(bool pullOnly)
+    {
+        var repo = GitScenarios.CloneBehindRemote(_root);
+        Git(repo, "checkout -q --detach");
+        var detached = await PullAsync(pullOnly);
+        Git(repo, "checkout -q main");
+        Git(repo, $"remote set-url origin \"{Path.Combine(_root, "no-such-remote")}\"");
+        var before = Snapshot(repo);
+        var notFetched = await PullAsync(pullOnly);
+
+        Assert.True(detached.NotOnBranch);
+        Assert.False(detached.FetchFailed);
+        Assert.False(notFetched.NotOnBranch);
+        Assert.True(notFetched.FetchFailed);
+        Assert.Equal(before, Snapshot(repo));
+    }
+
+    [Fact]
     public async Task A_pull_with_pull_rebase_set_merges_and_keeps_the_local_commit()
     {
         var repo = DivergedClone(localFile: "local.txt");

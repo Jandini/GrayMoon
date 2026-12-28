@@ -128,6 +128,7 @@ public static class GrayMoonServiceRegistration
         services.AddSingleton<IFeatureRemovalQueue>(sp => sp.GetRequiredService<FeatureRemovalQueue>());
         services.AddHostedService(sp => sp.GetRequiredService<FeatureRemovalQueue>());
         services.AddSingleton<IWorkspaceRemoteRefresh, WorkspaceRemoteRefresh>();
+        services.AddSingleton<IMainCheckoutsPull, MainCheckoutsPull>();
         services.AddScoped<IFeatureRemovalDeparture, FeatureRemovalDeparture>();
         services.AddSingleton<FeatureFolderCleanupService>();
         services.AddSingleton<IFeatureFolderCleanupService>(sp => sp.GetRequiredService<FeatureFolderCleanupService>());

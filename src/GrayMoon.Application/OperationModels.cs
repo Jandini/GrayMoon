@@ -265,6 +265,13 @@ public sealed record OperationResult(
     public KeptFeatureFolder? RemoveFeatureKeptFolder { get; init; }
 
     /// <summary>
+    /// For a Remove Feature that pulled the main checkouts first (<see cref="Features.RemoveFeatureOptions.PullWorkspace"/>):
+    /// what became of each one, also when the removal itself failed. Null when no pull was asked for. Not part of the JSON.
+    /// </summary>
+    [JsonIgnore]
+    public PullBehindResult? WorkspacePull { get; init; }
+
+    /// <summary>
     /// What went wrong in a follow-up step of a run whose main work succeeded (a package restore that failed after
     /// the push landed). <see cref="Success"/> stays true; the caller reports these as "done with a warning", never
     /// as a failure and never silently. Null when there is nothing to warn about. A return to default that failed for some

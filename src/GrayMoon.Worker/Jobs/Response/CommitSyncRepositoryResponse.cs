@@ -35,7 +35,7 @@ public sealed class CommitSyncRepositoryResponse : ICommandOutcome
     [JsonPropertyName("errorMessage")]
     public string? ErrorMessage { get; set; }
 
-    /// <summary>Pull-only: git refused the fast-forward because local changes would be overwritten. Nothing was changed.</summary>
+    /// <summary>Git refused the pull because local changes would be overwritten. Nothing was changed.</summary>
     [JsonPropertyName("localChangesBlockPull")]
     public bool LocalChangesBlockPull { get; set; }
 
@@ -54,6 +54,18 @@ public sealed class CommitSyncRepositoryResponse : ICommandOutcome
     /// <summary>With <see cref="MergeAbortFailed"/>: the folder of the checkout. The App can get this answer when nobody waits for it any more.</summary>
     [JsonPropertyName("mergeLeftOpenIn")]
     public string? MergeLeftOpenIn { get; set; }
+
+    /// <summary>With <see cref="MergeConflict"/>: the files that conflicted, relative to the repository. The merge itself was undone.</summary>
+    [JsonPropertyName("conflictedPaths")]
+    public string[]? ConflictedPaths { get; set; }
+
+    /// <summary>HEAD is detached and nothing is unfinished there, so there is no branch to pull. Nothing was changed.</summary>
+    [JsonPropertyName("notOnBranch")]
+    public bool NotOnBranch { get; set; }
+
+    /// <summary>The fetch before the pull failed, so nothing was pulled.</summary>
+    [JsonPropertyName("fetchFailed")]
+    public bool FetchFailed { get; set; }
 
     /// <summary>Full sha of HEAD after the command. Null when it could not be read.</summary>
     [JsonPropertyName("commit")]

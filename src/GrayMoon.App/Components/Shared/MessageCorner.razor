@@ -194,9 +194,11 @@
             return;
         }
 
-        var message = FeatureRemovalQueue.BuildToast(completed.FeatureName, completed.Result, out var isError);
-        if (isError)
+        var message = FeatureRemovalQueue.BuildToast(completed.FeatureName, completed.Result, out var severity);
+        if (severity == MessageSeverity.Error)
             ToastService.ShowError(message);
+        else if (severity == MessageSeverity.Warning)
+            ToastService.ShowWarning(message);
         else
             ToastService.Show(message);
     }

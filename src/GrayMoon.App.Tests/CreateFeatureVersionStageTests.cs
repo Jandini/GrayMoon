@@ -320,7 +320,9 @@ public sealed class CreateFeatureVersionStageTests
 
     private sealed class NoRefresh : IWorkspaceRemoteRefresh
     {
-        public Task RunAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<int, string>> RunAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default, bool startedAfterThisCall = false) =>
+            Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
     }
 
     [Fact]

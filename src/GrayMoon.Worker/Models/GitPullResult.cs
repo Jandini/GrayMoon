@@ -21,12 +21,15 @@ public sealed record GitPullResult(bool Success, string? ErrorMessage = null)
     /// <summary>The merge this pull left open has unmerged entries in the index.</summary>
     public bool MergeConflict { get; init; }
 
+    /// <summary>With <see cref="MergeConflict"/>: the files that have unmerged entries, relative to the repository.</summary>
+    public IReadOnlyList<string> ConflictedPaths { get; init; } = [];
+
     /// <summary>
     /// The pull was cancelled while git ran and its merge could not be undone, so it is still open. Set only with
     /// <see cref="MergeLeftOpen"/>; <see cref="ErrorMessage"/> says it.
     /// </summary>
     public bool MergeAbortFailed { get; init; }
 
-    /// <summary>Fast-forward only: git refused because local changes would be overwritten.</summary>
+    /// <summary>Git refused because local changes would be overwritten. It touched nothing.</summary>
     public bool LocalChangesBlock { get; init; }
 }

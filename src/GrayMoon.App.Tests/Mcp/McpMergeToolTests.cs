@@ -186,6 +186,10 @@ public sealed class McpMergeToolTests
         Assert.Contains("Feature feature-one is removed, with its pushed branches on the remote, only when nothing can be lost", authorization.Summary);
         Assert.Contains("the reason named. Deleted with the folders too: files that Git ignores, such as build output or local settings, and files that Git was told not to check for changes.", authorization.Summary);
         Assert.Contains("0|the run|removes the Feature|yes", authorization.PlanLines);
+        // One constant line: which checkouts are behind changes between the plan and the pull, and is no change of the plan.
+        Assert.Contains("0|the run|pulls the main checkouts|yes", authorization.PlanLines);
+        Assert.Contains("the main checkouts are pulled", authorization.Summary);
+        Assert.Contains("the main checkouts are pulled", receipt.GetProperty("plan").GetProperty("effects").GetString());
         Assert.True(receipt.GetProperty("plan").GetProperty("removesFeature").GetBoolean());
         Assert.True(await f.Store.ApproveAsync(authorization.AuthorizationId));
         await f.SettledAsync(client, receipt);
@@ -208,6 +212,7 @@ public sealed class McpMergeToolTests
         Assert.DoesNotContain("is removed", authorization.Summary);
         Assert.Equal(inFeature, authorization.Summary.Contains("the Feature is kept", StringComparison.Ordinal));
         Assert.DoesNotContain(authorization.PlanLines, l => l.Contains("removes the Feature", StringComparison.Ordinal));
+        Assert.DoesNotContain(authorization.PlanLines, l => l.Contains("pulls the main checkouts", StringComparison.Ordinal));
         Assert.True(await f.Store.ApproveAsync(authorization.AuthorizationId));
         await f.SettledAsync(client, receipt);
         Assert.False(Assert.Single(f.Runs).RemoveFeature);

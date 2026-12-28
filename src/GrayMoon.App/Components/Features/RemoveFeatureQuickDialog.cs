@@ -50,11 +50,20 @@ internal static class RemoveFeatureQuickDialog
         var n => $"{n} repositories had uncommitted changes when GrayMoon last looked. They are kept unless you review the details and choose to discard them.",
     };
 
+    internal const string PullWorkspaceLabel = "Pull changes into the Workspace";
+
     /// <summary>The local-branch choice is offered when any repository of the Feature has a Feature branch.</summary>
     internal static bool ShowDeleteLocalBranches(RemoveFeatureSummary summary) => summary.FeatureBranchCount > 0;
 
     /// <summary>The remote-branch choice is offered when GrayMoon recorded a push for a Feature branch.</summary>
     internal static bool ShowDeleteRemoteBranches(RemoveFeatureSummary summary) => summary.RecordedPushedBranchCount > 0;
+
+    /// <summary>
+    /// The pull of the main checkouts is ticked when a pull request is recorded and every recorded one is merged: then the
+    /// remote has commits the Workspace does not.
+    /// </summary>
+    internal static bool PullWorkspaceByDefault(RemoveFeatureSummary summary) =>
+        summary.RecordedPullRequestCount > 0 && summary.RecordedMergedPullRequestCount == summary.RecordedPullRequestCount;
 
     /// <summary>The line for one repository an earlier removal left unfinished.</summary>
     internal static string PendingText(RemoveFeaturePendingRepository pending)

@@ -59,6 +59,8 @@ public sealed class CommitSyncRepositoryCommand(
                     Success = false,
                     MergeConflict = integrate.MergeConflict,
                     OperationInProgress = integrate.OperationInProgress,
+                    NotOnBranch = integrate.NotOnBranch,
+                    FetchFailed = integrate.FetchFailed,
                     Version = await ResolveVersionAsync(repoPath, request, cancellationToken),
                     ErrorMessage = integrate.ErrorMessage
                 };
@@ -81,6 +83,7 @@ public sealed class CommitSyncRepositoryCommand(
                 };
             }
 
+            refused.ConflictedPaths = integrate.ConflictedPaths.Count > 0 ? [.. integrate.ConflictedPaths] : null;
             refused.LocalChangesBlockPull = integrate.LocalChangesBlockPull;
             refused.HasLocalCommits = integrate.HasLocalCommits;
             refused.OperationInProgress = integrate.OperationInProgress;

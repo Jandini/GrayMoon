@@ -45,13 +45,16 @@ public sealed class McpWorkspaceMutationToolTests
         public Task<UnattendedReturnToDefaultResult> ReturnToDefaultAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
         public Task<UnattendedReturnToDefaultBatchResult> ReturnToDefaultBatchAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
         public Task<OperationResult> PullAsync(int w, WorkspaceFeatureContextId c, int r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
-        public List<int> PulledWithoutPush { get; } = [];
+        public List<PullBehindRequest> Pulls { get; } = [];
+        public PullBehindResult PullAnswer { get; init; } = PullBehindResult.Nothing;
 
-        public Task<OperationResult> PullWithoutPushAsync(int w, WorkspaceFeatureContextId c, int r, IProgress<OperationProgress>? p, CancellationToken t)
+        public Task<PullBehindResult> PullBehindAsync(PullBehindRequest request, IProgress<OperationProgress>? progress, CancellationToken cancellationToken)
         {
-            PulledWithoutPush.Add(r);
-            return Task.FromResult(r == 2 ? OperationResult.Fail("Pull failed.", new Dictionary<int, string> { [2] = "Merge conflict detected. Merge aborted." }) : OperationResult.Ok());
+            Pulls.Add(request);
+            return Task.FromResult(PullAnswer);
         }
+
+        public Task<OperationResult> PullWithoutPushAsync(int w, WorkspaceFeatureContextId c, int r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
 
         public Task<OperationResult> PullLevelAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
         public Task<OperationResult> UndoPushAsync(int w, WorkspaceFeatureContextId c, bool k, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
@@ -179,58 +182,58 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Null(view!.Scope.ContextId);
     }
 
-    /// <summary>Refresh with pull fetches once, then pulls only what is behind; a failed pull is named and nothing is pushed.</summary>
+    /// <summary>
+    /// Refresh with pull fetches once, then hands the pull to the one that the merge run and a Feature's removal use
+    /// (<see cref="PullBehindTests"/> has what it does); a failed pull is named and nothing is pushed.
+    /// </summary>
     [Fact]
-    public async Task Refresh_with_pull_pulls_only_what_is_behind_never_pushes_and_reports_each_repository()
+    public async Task Refresh_with_pull_uses_the_shared_pull_and_reports_each_repository()
     {
-        var sync = new RecordingSync { FetchFailure = null };
+        var sync = new RecordingSync
+        {
+            FetchFailure = null,
+            PullAnswer = new PullBehindResult(
+            [
+                new(1, "alpha-repo0", PullBehindOutcome.Pulled, "Pulled 3 commits."),
+                new(2, "alpha-repo1", PullBehindOutcome.Conflict, "Merge conflict in a.cs."),
+                new(3, "alpha-repo2", PullBehindOutcome.Failed, "It is not known whether this repository was pulled.") { NotKnown = true },
+            ]) { Warnings = ["A thing to know."] },
+        };
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 3);
-        await using (var db = await server.CreateDbAsync())
-        {
-            var links = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).OrderBy(l => l.WorkspaceRepositoryId).ToListAsync();
-            for (var i = 0; i < links.Count; i++)
-            {
-                db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
-                {
-                    WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = links[i].WorkspaceRepositoryId, BranchName = "main", BranchHasUpstream = true, IncomingCommits = i == 2 ? 0 : 3,
-                });
-            }
-
-            await db.SaveChangesAsync();
-        }
-
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
         var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, pull = true, waitMs = 15000 })).Payload;
 
         Assert.Null(Assert.Single(sync.Calls));
-        Assert.Equal([1, 2], sync.PulledWithoutPush);
+        var request = Assert.Single(sync.Pulls);
+        Assert.Equal((workspaceId, contextId), (request.WorkspaceId, request.ContextId.Value));
+        Assert.Null(request.RepositoryIds);
+        Assert.Empty(request.FetchErrors);
+        // As the page's Pull: a repository the pulled Workspace definition lists is added.
+        Assert.True(request.AddIncomingRepositories);
         Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
-        Assert.Contains("Merge conflict detected. Merge aborted.", receipt.GetProperty("targets").GetRawText());
-        Assert.Contains("Pulled 1 of 2 that were behind; nothing was pushed.", receipt.GetProperty("summary").GetString());
+        Assert.Contains("Merge conflict in a.cs.", receipt.GetProperty("targets").GetRawText());
+        Assert.Contains("Unknown", receipt.GetProperty("targets").GetRawText());
+        Assert.Contains("Pulled 1 of 3 that were behind; nothing was pushed. A thing to know.", receipt.GetProperty("summary").GetString());
     }
 
     /// <summary>A repository whose fetch failed is not pulled: how far it is behind is not known.</summary>
     [Fact]
     public async Task A_repository_that_could_not_be_fetched_is_not_pulled()
     {
-        var sync = new RecordingSync { FetchFailure = 1 };
+        var sync = new RecordingSync { FetchFailure = 1, PullAnswer = new PullBehindResult([new(1, "alpha-repo0", PullBehindOutcome.FetchFailed, "Not pulled.")]) };
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
-        var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
-        await using (var db = await server.CreateDbAsync())
-        {
-            var link = await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceId == workspaceId);
-            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = link.WorkspaceRepositoryId, BranchName = "main", BranchHasUpstream = true, IncomingCommits = 3 });
-            await db.SaveChangesAsync();
-        }
-
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var client = await server.ConnectAsync(await server.GrantAsync());
 
         var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, pull = true, waitMs = 15000 })).Payload;
 
-        Assert.Empty(sync.PulledWithoutPush);
+        Assert.Equal([1], Assert.Single(sync.Pulls).FetchErrors.Keys);
         Assert.NotEqual("Succeeded", receipt.GetProperty("outcome").GetString());
+        // The failed fetch is the result of the repository, and it was not behind as far as anybody knows.
+        Assert.Contains("Nothing was behind.", receipt.GetProperty("summary").GetString());
+        Assert.DoesNotContain("Not pulled.", receipt.GetProperty("targets").GetRawText());
     }
 
     [Fact]

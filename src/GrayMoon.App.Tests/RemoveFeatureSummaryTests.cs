@@ -101,6 +101,53 @@ public sealed class RemoveFeatureSummaryTests
         Assert.Contains(status!.Repositories, r => r.RepositoryName == "repo-1" && r.LastError!.Contains("locked", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// The tick on "Pull changes into the Workspace": the commits of a merged Feature are on the remote, so the Workspace is
+    /// behind. A Feature without a pull request, or with one that is not merged, says nothing of the kind.
+    /// </summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("merged", true)]
+    [InlineData("merged,merged", true)]
+    [InlineData("merged,open", false)]
+    [InlineData("merged,closed", false)]
+    [InlineData("merged,none", true)]
+    [InlineData("none", false)]
+    public async Task The_pull_is_ticked_when_there_is_a_recorded_pull_request_and_every_one_is_merged(string recorded, bool ticked)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var featureContextId = await SeedFeatureAsync(ctx, repositories: 3, pushed: 2, recordedChanged: 0, tagPinned: 0);
+        await using var scope = ctx.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var links = await db.WorkspaceRepositories.OrderBy(l => l.WorkspaceRepositoryId).Select(l => l.WorkspaceRepositoryId).ToListAsync();
+        foreach (var (state, i) in recorded.Split(',', StringSplitOptions.RemoveEmptyEntries).Select((s, i) => (s, i)))
+        {
+            db.WorkspaceRepositoryContextPullRequests.Add(new WorkspaceRepositoryContextPullRequest
+            {
+                WorkspaceFeatureContextId = featureContextId.Value,
+                WorkspaceRepositoryId = links[i],
+                // A row without a number records that there is no pull request.
+                PullRequestNumber = state == "none" ? null : 10 + i,
+                State = state switch { "none" => null, "open" => "open", _ => "closed" },
+                MergedAt = state == "merged" ? DateTimeOffset.UtcNow : null,
+                LastCheckedAt = DateTime.UtcNow,
+            });
+        }
+
+        // The main checkouts' own pull request is not the Feature's.
+        db.WorkspaceRepositoryContextPullRequests.Add(new WorkspaceRepositoryContextPullRequest
+        {
+            WorkspaceFeatureContextId = (await ctx.GetSpecialContextIdAsync()).Value, WorkspaceRepositoryId = links[2],
+            PullRequestNumber = 99, State = "closed", MergedAt = DateTimeOffset.UtcNow, LastCheckedAt = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+
+        var summary = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().GetRemoveFeatureSummaryAsync(featureContextId);
+
+        Assert.Equal(ticked, RemoveFeatureQuickDialog.PullWorkspaceByDefault(summary));
+        Assert.Equal(0, WorkerCommandCounts.Of(ctx.WorkerBridge).Total);
+    }
+
     [Fact]
     public async Task The_special_Workspace_has_no_removal_summary()
     {

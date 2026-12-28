@@ -80,6 +80,14 @@ public static class OperationDescriptors
     /// <summary>Repositories: Fetch branches of one repository or of all repositories of the selected context (branch dialogs).</summary>
     public static OperationDescriptor RepositoriesFetchBranches { get; } = new("repositories.fetch-branches", OperationRisk.Local, Structural: false, "Fetching branches...", FetchScopeReason);
 
+    /// <summary>
+    /// The pull of the main checkouts before a Feature is removed. Its context is the special Workspace, whose files it
+    /// changes; the shared rows it writes besides are the ones the lock-free hook sync writes the same way.
+    /// </summary>
+    public static OperationDescriptor PullMainCheckouts { get; } = new(
+        "workspace.pull-behind", OperationRisk.Local, Structural: false, "Pulling the main checkouts...",
+        "Pulls only the main checkouts and writes that context's state and its recompute; it adds no repository and pushes nothing.");
+
     /// <summary>An application facade that takes the structural lock itself (Create Feature, enable the Workspace repository, ...).</summary>
     public static OperationDescriptor Facade(string operationKind, string displayMessage) =>
         new(operationKind, OperationRisk.Local, Structural: true, displayMessage);

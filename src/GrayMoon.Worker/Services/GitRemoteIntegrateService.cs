@@ -12,7 +12,16 @@ public sealed record GitRemoteIntegrateResult(
     bool MergeConflict,
     string? ErrorMessage)
 {
-    /// <summary>Pull-only: git refused the fast-forward because local changes would be overwritten.</summary>
+    /// <summary>With <see cref="MergeConflict"/>: the files that conflicted, relative to the repository.</summary>
+    public IReadOnlyList<string> ConflictedPaths { get; init; } = [];
+
+    /// <summary>HEAD is detached and nothing is unfinished there, so there is no branch to pull.</summary>
+    public bool NotOnBranch { get; init; }
+
+    /// <summary>The fetch before the pull failed, so nothing was pulled.</summary>
+    public bool FetchFailed { get; init; }
+
+    /// <summary>Git refused the pull because local changes would be overwritten. Nothing was changed.</summary>
     public bool LocalChangesBlockPull { get; init; }
 
     /// <summary>Pull-only: the branch has commits that are not on its remote branch, so nothing was pulled.</summary>
@@ -69,7 +78,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
     {
         var (fetchSuccess, fetchError) = await git.FetchAsync(repoPath, includeTags: true, bearerToken, cancellationToken);
         if (!fetchSuccess)
-            return new GitRemoteIntegrateResult(false, null, null, null, null, false, false, fetchError ?? "Fetch failed");
+            return new GitRemoteIntegrateResult(false, null, null, null, null, false, false, fetchError ?? "Fetch failed") { FetchFailed = true };
 
         var branch = await reader.GetCurrentBranchNameAsync(repoPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(branch))
@@ -120,7 +129,10 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 Incoming: null,
                 HasUpstream: false,
                 MergeConflict: false,
-                ErrorMessage: fetchError ?? "Fetch failed");
+                ErrorMessage: fetchError ?? "Fetch failed")
+            {
+                FetchFailed = true,
+            };
         }
 
         var branch = await reader.GetCurrentBranchNameAsync(repoPath, cancellationToken);
@@ -150,6 +162,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
         {
             return new GitRemoteIntegrateResult(false, branch, null, outgoing, incoming, hasUpstream, pull.MergeConflict, pull.ErrorMessage)
             {
+                ConflictedPaths = pull.ConflictedPaths,
                 MergeAbortFailed = true,
             };
         }
@@ -178,6 +191,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 MergeConflict: pull.MergeConflict,
                 ErrorMessage: aborted ? pull.ErrorMessage ?? "Merge conflict detected. Merge aborted." : abortError)
             {
+                ConflictedPaths = pull.ConflictedPaths,
                 MergeAbortFailed = !aborted,
             };
         }
@@ -194,6 +208,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
                 MergeConflict: false,
                 ErrorMessage: pull.ErrorMessage ?? "Pull failed")
             {
+                LocalChangesBlockPull = pull.LocalChangesBlock,
                 OperationInProgress = pull.OperationInProgress,
             };
         }
@@ -220,6 +235,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
             operation is null ? NotOnBranchMessage : GitOperationInProgress.RefusedMessage(operation))
         {
             OperationInProgress = operation,
+            NotOnBranch = operation is null,
         };
     }
 }
