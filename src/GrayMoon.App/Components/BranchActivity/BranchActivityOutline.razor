@@ -43,7 +43,7 @@
                 var index = _offset + i;
                 var node = _nodes.Rows[i];
                 <div @key="(node.RepositoryId, node.Path)" id="@RowId(index)" role="treeitem" aria-level="@(node.Depth + 1)" aria-posinset="@node.Place" aria-setsize="@node.Siblings" aria-selected="@(node.IsSelected ? "true" : "false")" aria-expanded="@Expanded(node)"
-                     class="git-changes-tree__row @(node.IsSelected ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(node.IsCurrent ? "git-changes-tree__row--current" : "")"
+                     class="git-changes-tree__row @(node.Kind == BranchActivityNodeKind.Repository ? "git-changes-tree__row--repository" : "") @(node.IsSelected ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(node.IsCurrent ? "git-changes-tree__row--current" : "")"
                      style="@FileTree.Indent(node.Depth)" @onclick="() => ActAsync(index)">
                     <span class="git-changes-tree__toggle" @onclick="() => node.CanExpand ? ToggleAsync(index) : Task.CompletedTask" @onclick:stopPropagation="node.CanExpand">
                         @if (node.CanExpand)
@@ -57,6 +57,10 @@
                         @if (node.Kind == BranchActivityNodeKind.Folder && node.Name.Contains('/'))
                         {
                             <FilePath Path="@node.Name" Title="@node.Path" />
+                        }
+                        else if (node.Kind == BranchActivityNodeKind.Repository)
+                        {
+                            <bdi class="git-changes-tree__repo-name">@node.Name</bdi>
                         }
                         else
                         {

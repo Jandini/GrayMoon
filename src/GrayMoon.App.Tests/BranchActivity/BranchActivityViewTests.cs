@@ -250,7 +250,7 @@ public sealed class BranchActivityViewTests
         var html = await fixture.Page.HtmlAsync();
         // The parts git-changes-splitter.js looks for, in this order, and a width for each Workspace that the review has too.
         Assert.Matches($"<div class=\"graymoon-splitter git-changes-splitter branch-activity__body *\" id=\"activity-splitter\" data-workspace-id=\"{fixture.Rig.Ctx.WorkspaceId}\" data-width-of=\"activity\" data-min-width-percent=\"\\d+\"", html);
-        Assert.Matches("<aside class=\"graymoon-splitter__left git-changes-splitter__left branch-activity-side [\\s\\S]*</aside>\\s*<div class=\"graymoon-splitter__handle [^>]*></div>\\s*<div class=\"graymoon-splitter__right branch-activity__stage\" data-activity=\"stage\"", html);
+        Assert.Matches("<aside class=\"graymoon-splitter__left git-changes-splitter__left branch-activity-panel\"[\\s\\S]*</aside>\\s*<div class=\"graymoon-splitter__handle [^>]*></div>\\s*<div class=\"graymoon-splitter__right branch-activity__stage\" data-activity=\"stage\"", html);
         Assert.Contains("Fix it", html);
 
         // The script knows the element it set the width of.

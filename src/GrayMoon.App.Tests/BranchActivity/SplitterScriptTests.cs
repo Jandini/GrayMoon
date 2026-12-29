@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using GrayMoon.App.Tests.Conventions;
 using Jint;
 
@@ -15,7 +16,7 @@ public sealed class SplitterScriptTests
             var handle = { addEventListener: function (t, h) { handle[t] = h; } };
             return { id: id, isConnected: true, offsetWidth: 2000, clientWidth: 2000, dataset: Object.assign({ workspaceId: '7' }, data), left: left, handle: handle, querySelector: function (s) { return s === '.graymoon-splitter__left' ? left : handle; }, getBoundingClientRect: function () { return { left: 0, width: 2000 }; } };
         }
-        var shared = gmSplitter('git-changes-splitter', {}), own = gmSplitter('activity-splitter', { minWidthPercent: '10', widthOf: 'activity' }), review = gmSplitter('review-splitter', { minWidthPercent: '10', widthOf: 'activity' });
+        var shared = gmSplitter('other-splitter', {}), own = gmSplitter('activity-splitter', { minWidthPercent: '10', widthOf: 'activity' }), review = gmSplitter('review-splitter', { minWidthPercent: '10', widthOf: 'activity' });
         var document = { body: { style: {} }, addEventListener: function (t, h) { (onPage[t] = onPage[t] || []).push(h); }, removeEventListener: function (t, h) { onPage[t] = (onPage[t] || []).filter(function (x) { return x !== h; }); }, querySelectorAll: function (s) { return s === '.graymoon-splitter' ? [shared, own, review] : []; } };
         function gmPage(type, event) { (onPage[type] || []).slice().forEach(function (h) { h(event); }); }
         function gmHeard() { return ['mousemove', 'mouseup'].reduce(function (n, t) { return n + (onPage[t] || []).length; }, 0); }
@@ -31,7 +32,7 @@ public sealed class SplitterScriptTests
     }
 
     [Theory]
-    [InlineData("shared", 100, "20%")] // as it always was
+    [InlineData("shared", 100, "20%")] // what a splitter gets that says nothing
     [InlineData("own", 100, "10%")]
     [InlineData("own", 300, "15%")]
     [InlineData("own", 1900, "70%")]
@@ -42,7 +43,7 @@ public sealed class SplitterScriptTests
     public void A_width_is_kept_for_each_splitter_and_comes_back_as_it_was()
     {
         const string Kept = "stored['graymoon-splitter-width-activity-workspace-7']";
-        Assert.Equal("15 undefined", Run().Evaluate($"(gmDrag(own, 300), {Kept} + ' ' + stored['graymoon-splitter-width-git-changes-splitter-workspace-7'])").AsString());
+        Assert.Equal("15 undefined", Run().Evaluate($"(gmDrag(own, 300), {Kept} + ' ' + stored['graymoon-splitter-width-other-splitter-workspace-7'])").AsString());
         Assert.Equal("15%", Run(Kept + " = '15';").Evaluate("own.left.style.width").AsString());
     }
 
@@ -65,6 +66,58 @@ public sealed class SplitterScriptTests
         Assert.Equal("30% 40%", engine.Evaluate("(gmDrag(shared, 600), shared.left.style.width + ' ' + own.left.style.width)").AsString());
         // Of another Workspace: not the same width.
         Assert.Equal("40%", engine.Evaluate("(review.dataset.workspaceId = '8', gmDrag(review, 1000), own.left.style.width)").AsString());
+    }
+
+    // ---- One width for the map, the review and Changes
+
+    private static readonly string[] Views = ["BranchActivity/BranchActivityView.razor", "GitChanges/HistoricalChangesView.razor", "Pages/WorkspaceGitChanges.razor"];
+
+    /// <summary>The splitters as the three views write them, in <c>views</c>, on a window of 2000 pixels where no side is ever narrower than 320.</summary>
+    private static Engine RunViews()
+    {
+        var elements = Views.Select(view => Regex.Match(FileTreeLookTests.Read(["Components", .. view.Split('/')]), "<div class=\"graymoon-splitter [^>]*?id=\"(?<id>[^\"]+)\" data-workspace-id=\"@(Moment\\.)?WorkspaceId\"(?<data>[^>]*)>")).ToList();
+        Assert.All(elements, e => Assert.True(e.Success));
+        var made = elements.Select(e => $"gmSide('{e.Groups["id"].Value}', {{ {string.Join(", ", Regex.Matches(e.Groups["data"].Value, "data-([a-z-]+)=\"([^\"]*)\"").Select(d => $"{Regex.Replace(d.Groups[1].Value, "-([a-z])", m => m.Groups[1].Value.ToUpperInvariant())}: '{d.Groups[2].Value}'"))} }})");
+        return Run($$"""
+            var gmMutated;
+            MutationObserver = function (changed) { gmMutated = changed; this.observe = function () {}; };
+            function gmSide(id, data) {
+                var splitter = gmSplitter(id, data), left = splitter.left;
+                left.getBoundingClientRect = function () { return { width: Math.max(320, 20 * parseFloat(left.style.width || '17.6')) }; };
+                return splitter;
+            }
+            function gmViews() { return [{{string.Join(", ", made)}}]; }
+            var views = gmViews(), inPage = views;
+            document.querySelectorAll = function (s) { return s === '.graymoon-splitter' ? inPage : []; };
+            function gmWidths(list) { return list.map(function (v) { return v.left.style.width; }).join(' '); }
+            """);
+    }
+
+    public static TheoryData<int, int, string> DragsOfEachView()
+    {
+        var data = new TheoryData<int, int, string>();
+        for (var view = 0; view < Views.Length; view++)
+        {
+            data.Add(view, 600, "30%");
+            data.Add(view, 5, "16%"); // the 320 pixels that are shown, and not the 10 percent that the hand asked for
+            data.Add(view, 1900, "70%");
+        }
+
+        return data;
+    }
+
+    /// <summary>The map stays in the page while Changes or the review is shown, and those two are new each time. All of them have the width of the last drag, whichever view it was in.</summary>
+    [Theory]
+    [MemberData(nameof(DragsOfEachView))]
+    public void The_map_the_review_and_Changes_have_one_width_whichever_is_dragged(int dragged, int x, string width)
+    {
+        var engine = RunViews();
+        engine.Execute($"gmDrag(views[{dragged}], {x});");
+        Assert.Equal($"{width} {width} {width}", engine.Evaluate("gmWidths(views)").AsString());
+
+        // One that comes later, or after a reload.
+        Assert.Equal($"{width} {width} {width}", engine.Evaluate("(inPage = gmViews(), gmMutated(), gmWidths(inPage))").AsString());
+        Assert.Equal(1, engine.Evaluate("Object.keys(stored).length").AsNumber());
     }
 
     /// <summary>Each visit to Changes or to the map brings a new splitter, and the page is the same for hours.</summary>

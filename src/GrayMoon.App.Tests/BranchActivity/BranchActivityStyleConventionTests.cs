@@ -123,9 +123,30 @@ public sealed class BranchActivityStyleConventionTests
     public void The_frame_of_the_focus_has_room_at_both_ends_of_the_controls() =>
         Assert.Contains("padding-inline: 0.125rem;", File.ReadAllText(Path.Combine(Components, "BranchActivityTimeline.razor.css")), StringComparison.Ordinal);
 
+    /// <summary>
+    /// The two switches with "Changes", the widest button, need 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). The splitter stops at the least width.
+    /// </summary>
     [Fact]
-    public void The_width_of_the_panel_does_not_depend_on_the_order_of_the_stylesheets() =>
-        Assert.Matches("flex: 0 0 22rem;\\s*min-width: 20.5rem;", Rule(".git-changes-splitter > .branch-activity-side"));
+    public void Both_switches_and_the_button_fit_into_the_least_width()
+    {
+        Assert.Contains("gap: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
+        Assert.Contains("padding: 0.125rem 0.3125rem;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
+        Assert.Contains("min-width: 20rem;", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter__left"), StringComparison.Ordinal);
+    }
+
+    /// <summary>With a larger or another font the switches give way, and "Review" and "Changes" are never cut off.</summary>
+    [Fact]
+    public void The_switches_give_way_and_the_button_does_not()
+    {
+        Assert.Contains("min-width: 0;", Rule(".branch-activity-switch"), StringComparison.Ordinal);
+        Assert.Matches("min-width: 0;\\s*overflow: hidden;\\s*text-overflow: ellipsis;", Rule(".branch-activity-switch__option"));
+        Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
+    }
+
+    /// <summary>Below the map the panel is as wide as the view. This has to win over the least width of the side, which is in another stylesheet.</summary>
+    [Fact]
+    public void Below_the_map_the_panel_has_all_of_the_width() =>
+        Assert.Contains("min-width: 100%;", Rule(".branch-activity__body > .branch-activity-panel"), StringComparison.Ordinal);
 
     /// <summary>"Review" and "Back" stand at the same place: the map and the read-only Changes have the same line in a side of the same width.</summary>
     [Fact]
@@ -134,16 +155,13 @@ public sealed class BranchActivityStyleConventionTests
         var (map, review) = (File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")), File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "HistoricalChangesView.razor")));
         foreach (var markup in new[] { map, review })
         {
-            Assert.Matches("graymoon-splitter__left git-changes-splitter__left branch-activity-side", markup);
             Assert.Single(Regex.Matches(markup, "<div class=\"branch-activity-panel__switches\">"));
-            Assert.Matches("data-width-of=\"activity\" data-min-width-percent=\"10\"", markup);
         }
 
         // All of its measures are its own; no line is below it.
         Assert.Contains("padding: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.Contains("font-size: 0.85rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.DoesNotContain("border", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
-        Assert.DoesNotMatch("(padding|gap)", Rule(".git-changes-splitter > .branch-activity-side"));
     }
 
     /// <summary><c>.btn:focus</c> in app.css frames a button after a click too. In the search box a line below says where the keyboard is, and a click leaves nothing.</summary>

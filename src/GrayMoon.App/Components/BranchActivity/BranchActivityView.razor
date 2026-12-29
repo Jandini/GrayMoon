@@ -52,9 +52,9 @@
             }
         </div>
     }
-    @* The splitter of Changes (git-changes-splitter.js), with a width that the read-only Changes share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
+    @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
     <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-        <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-side branch-activity-panel" aria-label="Details and outline">
+        <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" aria-label="Details and outline">
             @if (_script is not null && IsOpen && _report.IsInspectorOpen)
             {
                 <div class="branch-activity-panel__switches">

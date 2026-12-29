@@ -9,8 +9,8 @@
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
  *
- * Splitters with the same "data-width-of" have one width: it is kept under that name in place of the id, and a drag of one
- * reaches the others that are in the page.
+ * Splitters with the same "data-width-of" have one width (the map, the review of a commit and Changes): it is kept under that
+ * name in place of the id, and a drag of one reaches the others that are in the page.
  *
  * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
  */
@@ -102,7 +102,10 @@
             endDrag();
             if (!container.isConnected) return;
             try {
-                const percent = (left.getBoundingClientRect().width / innerWidthOf(container)) * 100;
+                // What is shown, which the least width of the stylesheet can make wider than the hand asked for. The dragged one gets it too,
+                // or it would be narrower than the others once the window is wider.
+                const percent = clampPercent(container, (left.getBoundingClientRect().width / innerWidthOf(container)) * 100);
+                applyWidth(left, percent);
                 const key = getStorageKey(container);
                 if (container.dataset.widthOf) {
                     document.querySelectorAll('.graymoon-splitter').forEach(function (other) {

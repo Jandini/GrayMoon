@@ -100,7 +100,7 @@ They are shown only in Live: at the newest commit and not stopped. Stop, a seek 
 
 ## Outline and panel
 
-The panel on the left switches between Details and Outline; the outline between Files and Commits. It has a splitter and a width that is shared with the review.
+The panel on the left switches between Details and Outline; the outline between Files and Commits. It has a splitter and a width that is shared with the review and with Working Changes: a drag in one of the three gives all of them the width that is then shown (`data-width-of="activity"` in `git-changes-splitter.js`, stored in the browser per Workspace), so nothing jumps from one view to the next. The default width (22rem) and the least width (20rem: both switches and the button "Changes" in one line) are written once, in `.git-changes-splitter__left` (`git-changes.css`). The rows of the trees begin and end at the same place in all three: the Outline has its inset from the panel, a tree that is itself in the side from `.graymoon-splitter__left > .git-changes-tree`.
 
 While the map shows uncommitted files (`hasUncommitted` in the report), the list of files is the tree of Working Changes: the same rows, sections, letters and paging, with only the uncommitted files and without staging or undoing. The page has the rows and gives them to the view as `WorkingChanges` (`WorkingChangesOutline`, `WorkspaceGitChanges.Outline.cs`), so what is open in the tree is the same in both views.
 
