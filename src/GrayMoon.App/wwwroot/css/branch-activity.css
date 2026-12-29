@@ -145,11 +145,6 @@
 .branch-activity__progress-bar {
     width: 0;
     height: 100%;
-    background: var(--accent-blue);
-}
-
-/* activity-host.js: the histories are still being read. */
-.branch-activity__progress-bar[data-reading] {
     background: var(--text-secondary);
 }
 
@@ -167,8 +162,15 @@
     flex-shrink: 0;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.5rem;
+    height: calc(var(--side-control-height) + 1rem); /* as in Changes, so that the first row stays at its place */
+    padding: 0 0.5rem;
     font-size: 0.85rem;
+}
+
+/* The controls are lower than those of Changes. */
+.branch-activity-switch__option,
+.branch-activity-switch__action {
+    height: 1.5rem;
 }
 
 /* With a larger font the words end with an ellipsis, and the button at the end stays whole. */
@@ -182,7 +184,7 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    padding: 0.125rem 0.3125rem;
+    padding: 0 0.3125rem;
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
@@ -205,12 +207,12 @@
     opacity: 0.5;
 }
 
-/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as small as they are, at the
+/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as high as they are, at the
    right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
 .branch-activity-switch__action {
     flex: 0 0 auto;
     margin-left: auto;
-    padding: 0.125rem 0.5rem;
+    padding: 0 0.5rem;
     border: 0;
     font-size: inherit;
 }

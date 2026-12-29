@@ -51,12 +51,37 @@ public sealed class ActivitySoundHostScriptTests
         host.Run("host.dispose();").Run("contexts = []; gmMount(2);").Go();
         Assert.True(host.Is("last().isSoundOn"));
         Assert.Equal(0, host.Number("contexts.length")); // no press yet
-        host.Run("root.fire('pointerup', { target: parts.stage });").Go();
+        host.Run("page.fire('pointerup', { target: parts.stage });").Go();
         Assert.Equal(1, host.Number("contexts.length"));
 
         host.Run("host.setSound(false);").Go();
         Assert.Equal("0", host.Text("stored.get('graymoon.activity.v1.sound')"));
         Assert.False(host.Is("last().isSoundOn"));
+    }
+
+    /// <summary>Another page and back is a new map in the same document: the browser still allows the sound, and in Live nobody presses anything.</summary>
+    [Fact]
+    public void After_a_change_of_the_page_the_sound_that_is_on_needs_no_new_press()
+    {
+        var host = Host().Open().Run("key('m'); window.navigator.userActivation.hasBeenActive = true;").Go().Run("host.dispose(); contexts = []; gmMount();").Go(3000);
+        Assert.True(host.Is("last().isSoundOn && sound.isAllowed"));
+        Assert.Equal(1, host.Number("contexts.length"));
+
+        host.Run("host.dispose(); contexts = []; page.hidden = true; gmMount();").Go(100);
+        Assert.Equal(0, host.Number("contexts.length"));
+        host.Run("page.hidden = false; page.fire('visibilitychange');").Go(100);
+        Assert.Equal(1, host.Number("contexts.length"));
+
+        host.Run("host.setSound(false); host.dispose(); contexts = []; gmMount();").Go(100);
+        Assert.Equal(0, host.Number("contexts.length"));
+    }
+
+    /// <summary>After the page is loaded anew the first press counts wherever it is, also beside the map.</summary>
+    [Fact]
+    public void A_press_beside_the_map_allows_the_sound()
+    {
+        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("page.fire('pointerup', { target: page.body });").Go(100);
+        Assert.True(host.Is("sound.isAllowed"));
     }
 
     [Fact]
@@ -75,7 +100,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void A_story_that_begins_by_itself_is_silent_until_the_person_asks_for_it()
     {
-        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("root.fire('pointerup', { target: parts.stage });").Go();
+        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("page.fire('pointerup', { target: parts.stage });").Go();
         Assert.Equal("Playing", host.Text("last().playback.state"));
         Assert.False(host.Is("sound.isReplay"));
 
@@ -286,7 +311,7 @@ public sealed class ActivitySoundHostScriptTests
         Assert.Equal("", host.Text("last().soundProblem"));
 
         // Kept from another day: the first press makes the engine, and nothing plays that would report it.
-        host = Host().Run("isRefused = true; stored.set('graymoon.activity.v1.sound', '1');").Open().Run("host.pause();").Go(3000).Run("root.fire('pointerup', { target: parts.stage });").Go(50);
+        host = Host().Run("isRefused = true; stored.set('graymoon.activity.v1.sound', '1');").Open().Run("host.pause();").Go(3000).Run("page.fire('pointerup', { target: parts.stage });").Go(50);
         Assert.Equal("The browser has not started the sound yet.", host.Text("last().soundProblem"));
     }
 
@@ -343,7 +368,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void Who_had_the_sound_on_and_chose_no_theme_has_blade_and_keeps_it_on()
     {
-        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("root.fire('pointerup', { target: parts.stage });").Go();
+        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("page.fire('pointerup', { target: parts.stage });").Go();
 
         Assert.True(host.Is("last().isSoundOn && sound.graph.tuning.mode === 'Blade'"));
         Assert.Equal("1", host.Text("stored.get('graymoon.activity.v1.sound')"));
@@ -363,7 +388,7 @@ public sealed class ActivitySoundHostScriptTests
 
     [Theory]
     [InlineData("")]
-    [InlineData("root.fire('pointerup', { target: parts.stage }); host.setSound(false);")]
+    [InlineData("page.fire('pointerup', { target: parts.stage }); host.setSound(false);")]
     public void Coming_back_makes_no_engine_without_a_press_or_while_it_is_off(string before)
     {
         var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run(before).Go(100).Run("gmRun(1); contexts = []; page.hidden = true; page.fire('visibilitychange');").Go(500).Run("page.hidden = false; page.fire('visibilitychange');").Go(500);

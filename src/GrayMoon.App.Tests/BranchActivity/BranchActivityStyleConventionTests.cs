@@ -130,7 +130,7 @@ public sealed class BranchActivityStyleConventionTests
     public void Both_switches_and_the_button_fit_into_the_least_width()
     {
         Assert.Contains("gap: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
-        Assert.Contains("padding: 0.125rem 0.3125rem;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
+        Assert.Contains("padding: 0 0.3125rem;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
         Assert.Contains("min-width: 20rem;", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter__left"), StringComparison.Ordinal);
     }
 
@@ -159,7 +159,8 @@ public sealed class BranchActivityStyleConventionTests
         }
 
         // All of its measures are its own; no line is below it.
-        Assert.Contains("padding: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
+        Assert.Contains("height: calc(var(--side-control-height) + 1rem);", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
+        Assert.Contains("padding: 0 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.Contains("font-size: 0.85rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.DoesNotContain("border", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
     }
@@ -228,5 +229,14 @@ public sealed class BranchActivityStyleConventionTests
         // The host takes what is registered. A stand-in in it would hide that activity-renderer.js is missing or fails.
         var host = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js"));
         Assert.DoesNotMatch("getContext\\(|activity\\.renderer\\s*=\\s*[^={]", host[host.IndexOf("(function", StringComparison.Ordinal)..]);
+    }
+
+    /// <summary>One quiet bar for all of the loading: reading the commits, loading the history and arranging the map.</summary>
+    [Fact]
+    public void The_bar_of_the_loading_is_gray_in_every_step()
+    {
+        var css = FileTreeLookTests.Css("branch-activity.css");
+        Assert.Contains("background: var(--text-secondary);", FileTreeLookTests.Rule(css, ".branch-activity__progress-bar"), StringComparison.Ordinal);
+        Assert.DoesNotContain("data-reading", css, StringComparison.Ordinal);
     }
 }

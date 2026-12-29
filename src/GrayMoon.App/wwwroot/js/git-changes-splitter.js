@@ -9,7 +9,7 @@
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
  *
- * Splitters with the same "data-width-of" have one width (the map, the review of a commit and Changes): it is kept under that
+ * Splitters with the same "data-width-of" have one width (the map, the review of a commit, Changes and Documents): it is kept under that
  * name in place of the id, and a drag of one reaches the others that are in the page.
  *
  * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
@@ -150,10 +150,38 @@
         }, true);
     }
 
+    // The Commit control is beside a message of one line and below a longer one (git-changes.css). What counts is the whole width, not the
+    // place that is left beside the control: so a box of one line never has the control below it. A new text from the server comes with a new
+    // box, so the text is only measured then, while it is typed and when the width changes.
+    let measure = null;
+
+    function placeCommitControl(el) {
+        const composer = el.closest('.git-changes-workspace-commit__composer');
+        if (!composer || composer.clientWidth === 0) return;
+        const style = window.getComputedStyle(el);
+        measure = measure || document.createElement('canvas').getContext('2d');
+        measure.font = style.font;
+        const room = composer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        composer.toggleAttribute('data-message-long', el.value.includes('\n') || measure.measureText(el.value).width > room);
+    }
+
+    function initCommitControlPlace(el) {
+        if (el.dataset.commitPlaceInit === '1') return;
+        el.dataset.commitPlaceInit = '1';
+        el.addEventListener('input', function () { placeCommitControl(el); });
+        const observer = new ResizeObserver(function () {
+            if (el.isConnected) placeCommitControl(el);
+            else observer.disconnect();
+        });
+        observer.observe(el.closest('.git-changes-workspace-commit__composer'));
+        placeCommitControl(el);
+    }
+
     function initAll() {
         document.querySelectorAll('.graymoon-splitter').forEach(initSplitter);
         clearCommitMessageInlineSizing();
         document.querySelectorAll('.git-changes-workspace-commit__message').forEach(initCommitMessageShortcut);
+        document.querySelectorAll('.git-changes-workspace-commit__message').forEach(initCommitControlPlace);
     }
 
     document.addEventListener('DOMContentLoaded', initAll);

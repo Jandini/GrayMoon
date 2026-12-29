@@ -103,8 +103,8 @@
             @* The tree column and its drag handle are the shared splitter of Changes (git-changes-splitter.js). Both stay
                in the page while the tree is hidden: the script keeps the elements it found, and a class (not the style
                attribute, which holds the dragged width) hides them. The tree is next to the list and next to a document. *@
-            <div class="graymoon-splitter documents-reader" id="documents-reader-splitter" data-workspace-id="@WorkspaceId" data-min-width-percent="10">
-                <div class="graymoon-splitter__left documents-reader__tree @(_showTree ? null : "documents-reader__tree--hidden")">
+            <div class="graymoon-splitter documents-reader" id="documents-reader-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
+                <div class="graymoon-splitter__left git-changes-splitter__left documents-reader__tree @(_showTree ? null : "documents-reader__tree--hidden")">
                 @if (_showTree)
                 {
                         <div class="git-diff-chrome documents-tree-head">

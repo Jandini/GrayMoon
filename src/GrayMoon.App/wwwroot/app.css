@@ -26,6 +26,8 @@
 
 /* VS Code Dark+ Inspired Theme */
 :root {
+    /* The controls in the first line of the left side of Changes and Documents: the commit box and its buttons, the search box. The line of the map and of the review is as high, with lower controls. */
+    --side-control-height: 2rem;
     --bg-primary: #1e1e1e;
     --bg-secondary: #252526;
     --bg-tertiary: #2d2d30;

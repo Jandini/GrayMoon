@@ -68,6 +68,41 @@ public sealed class SplitterScriptTests
         Assert.Equal("40%", engine.Evaluate("(review.dataset.workspaceId = '8', gmDrag(review, 1000), own.left.style.width)").AsString());
     }
 
+    // ---- The Commit control of Changes
+
+    /// <summary>A letter is 10 pixels wide and the composer 320, 304 without the padding of the box: 30 letters are one line.</summary>
+    private const string Composer = """
+        var observers = [], composer = { clientWidth: 320, isLong: false, toggleAttribute: function (n, on) { if (n === 'data-message-long') composer.isLong = on; } };
+        function ResizeObserver(f) { var own = this; own.on = false; own.observe = function () { own.on = true; }; own.disconnect = function () { own.on = false; }; own.tell = f; observers.push(own); }
+        window.getComputedStyle = function () { return { font: '13px Arial', paddingLeft: '8px', paddingRight: '8px' }; };
+        document.createElement = function () { return { getContext: function () { return { measureText: function (t) { return { width: 10 * t.length }; } }; } }; };
+        function gmBox(text) { var on = {}; return { value: text, dataset: {}, isConnected: true, style: { removeProperty: function () {} }, closest: function () { return composer; }, addEventListener: function (t, h) { on[t] = h; }, type: function (t) { this.value = t; on.input(); } }; }
+        var box = gmBox(TEXT), splitters = document.querySelectorAll;
+        document.querySelectorAll = function (s) { return s === '.git-changes-workspace-commit__message' ? [box] : splitters(s); };
+        """;
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("Fix it", false)]
+    [InlineData("123456789012345678901234567890", false)] // more than the place beside the buttons, and still one line
+    [InlineData("1234567890123456789012345678901", true)]
+    [InlineData("Fix\\nit", true)]
+    public void The_commit_buttons_go_below_a_message_only_when_it_needs_more_than_one_line(string text, bool isLong)
+    {
+        Assert.Equal(isLong, Run(Composer.Replace("TEXT", $"'{text}'")).Evaluate("composer.isLong").AsBoolean()); // a text that is there
+        Assert.Equal(isLong, Run(Composer.Replace("TEXT", "''")).Evaluate($"box.type('{text}'), composer.isLong").AsBoolean()); // one that is typed
+    }
+
+    [Fact]
+    public void The_commit_buttons_follow_the_width_until_the_box_is_gone()
+    {
+        var engine = Run(Composer.Replace("TEXT", "'12345678901234567890123456789012345'"));
+        Assert.True(engine.Evaluate("composer.isLong").AsBoolean());
+        Assert.False(engine.Evaluate("composer.clientWidth = 500, observers[0].tell(), composer.isLong").AsBoolean());
+        Assert.False(engine.Evaluate("composer.clientWidth = 0, observers[0].tell(), composer.isLong").AsBoolean()); // hidden: nothing to measure
+        Assert.False(engine.Evaluate("box.isConnected = false, observers[0].tell(), observers[0].on").AsBoolean());
+    }
+
     // ---- One width for the map, the review and Changes
 
     private static readonly string[] Views = ["BranchActivity/BranchActivityView.razor", "GitChanges/HistoricalChangesView.razor", "Pages/WorkspaceGitChanges.razor"];

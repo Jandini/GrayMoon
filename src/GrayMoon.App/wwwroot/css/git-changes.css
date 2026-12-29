@@ -302,7 +302,7 @@
     background-color: var(--bg-card, var(--bg-secondary));
 }
 
-/* The left side of Changes, of the map and of the review: one width, so that nothing jumps from one to the next. Below the map it is as wide as
+/* The left side of Changes, of the map, of the review and of Documents: one width, so that nothing jumps from one to the next. Below the map it is as wide as
    the view (.branch-activity__body > .branch-activity-panel, branch-activity.css). */
 .git-changes-splitter__left {
     flex: 0 0 22rem;
@@ -346,7 +346,7 @@
     border-left: none;
 }
 
-/* The first line of Changes. With an empty message box it has the place, the height and the text size of the line that the map and the review
+/* The first line of Changes. With a message of one line it has the place, the height and the text size of the line that the map and the review
    have there (.branch-activity-panel__switches), and as there no line is below it. */
 .git-changes-workspace-commit {
     flex: 0 0 auto;
@@ -360,7 +360,7 @@
 
 /* "textarea" for the least height, which Bootstrap has on textarea.form-control. */
 textarea.git-changes-workspace-commit__message {
-    padding: 0.125rem 0.5rem;
+    padding: calc((var(--side-control-height) - 1.5em) / 2) 0.5rem;
     border: 0 !important; /* over .form-control (app.css) */
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -368,8 +368,8 @@ textarea.git-changes-workspace-commit__message {
     line-height: 1.5;
     /* Grow with typed/pasted lines; start at one line, scroll after ~8 content lines. */
     field-sizing: content;
-    min-height: calc(1.5em + 0.25rem);
-    max-height: calc(12em + 0.25rem);
+    min-height: var(--side-control-height);
+    max-height: calc(10.5em + var(--side-control-height)); /* 7 more lines */
     resize: none;
     overflow-y: auto;
     scrollbar-width: auto;
@@ -439,9 +439,10 @@ textarea.git-changes-workspace-commit__message {
     flex-shrink: 0;
 }
 
-/* As small and flat as "Review" in the map (.branch-activity-switch__action). */
+/* As flat as "Review" in the map (.branch-activity-switch__action). */
 .git-changes-workspace-commit__buttons > .btn {
-    padding: 0.125rem 0.5rem;
+    height: var(--side-control-height);
+    padding: 0 0.5rem;
     border: 0;
     border-radius: 0.25rem;
     font-size: 0.85rem;
@@ -481,39 +482,43 @@ textarea.git-changes-workspace-commit__message {
     display: none;
 }
 
-/* Empty message box: the Commit control joins the box's right edge as one control, like a search box with its button,
-   so the commit area takes a single row. The least width of the side (.git-changes-splitter__left) has room for both. */
-.git-changes-workspace-commit__composer--attached {
+/* No message, or one of one line: the Commit control joins the box's right edge as one control, like a search box with its button,
+   so the commit area takes a single row. The least width of the side (.git-changes-splitter__left) has room for both.
+   git-changes-splitter.js sets data-message-long when the message needs more than one line of the whole width; then the control is below the box. */
+.git-changes-workspace-commit__composer:not([data-message-long]) {
     display: flex;
     align-items: stretch;
 }
 
-.git-changes-workspace-commit__composer--attached > form {
+.git-changes-workspace-commit__composer:not([data-message-long]) > form {
     display: flex;
     flex: 1 1 0%;
     min-width: 0;
 }
 
-.git-changes-workspace-commit__composer--attached .git-changes-workspace-commit__message {
+.git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__message {
+    /* One line that moves with the caret, as in a search box. */
+    overflow: hidden;
+    white-space: pre;
     border-top-right-radius: 0;
     border-bottom-right-radius: 0;
 }
 
 /* No query container here: in a row it would size to nothing. The AI menu's 100cqw then measures the whole
    commit area, which it fits exactly since it opens from the area's right edge (below). */
-.git-changes-workspace-commit__composer--attached .git-changes-workspace-commit__actions {
+.git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__actions {
     flex: 0 0 auto;
     align-items: stretch;
     margin-top: 0;
     container-type: normal;
 }
 
-.git-changes-workspace-commit__composer--attached .git-changes-workspace-commit__buttons {
+.git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__buttons {
     align-items: stretch;
     margin-left: 1px;
 }
 
-.git-changes-workspace-commit__composer--attached .git-changes-workspace-commit__buttons > .btn:first-of-type {
+.git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__buttons > .btn:first-of-type {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
@@ -521,7 +526,7 @@ textarea.git-changes-workspace-commit__message {
     border-bottom-left-radius: 0;
 }
 
-.git-changes-workspace-commit__composer--attached .gm-ai-menu--start {
+.git-changes-workspace-commit__composer:not([data-message-long]) .gm-ai-menu--start {
     left: auto;
     right: 0;
 }

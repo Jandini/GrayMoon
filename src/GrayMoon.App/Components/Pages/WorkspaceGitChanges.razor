@@ -176,7 +176,7 @@
                           the textarea keeps focus and caret when the first typed character moves the Commit control
                           below it.
                         *@
-                        <div class="git-changes-workspace-commit__composer @(CommitControlAttached ? "git-changes-workspace-commit__composer--attached" : null)">
+                        <div class="git-changes-workspace-commit__composer">
                         <form autocomplete="off" @onsubmit:preventDefault="true">
                         <textarea id="git-changes-commit-message"
                                   @key="_commitMessageBoxKey"

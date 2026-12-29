@@ -96,13 +96,13 @@ public sealed class FileTreeLookTests
         Assert.DoesNotMatch("padding|margin", Rule(css, ".git-changes-tree"));
         Assert.DoesNotMatch("padding|margin", Rule(css, ".git-changes-tree--kept"));
         Assert.DoesNotContain(":not(.git-changes-tree--kept)", css, StringComparison.Ordinal);
-        Assert.DoesNotMatch("(padding|margin)(-inline|-left|-right)?:", Rule(Css("documents.css"), ".documents-reader__tree .documents-tree"));
+        Assert.DoesNotMatch("padding|margin", Rule(Css("documents.css"), ".documents-reader__tree .documents-tree"));
         Assert.DoesNotMatch("search-summary[^\"]*\\bp[xse]-", Read("Components", "GitChanges", "GitChangesTree.razor"));
         // The same free place below the rows, for all three views.
         Assert.Contains("padding-bottom: 0.5rem;", Rule(css, ".git-changes-splitter__left"), StringComparison.Ordinal);
         Assert.DoesNotContain("padding", Rule(Css("branch-activity.css"), ".branch-activity-panel"), StringComparison.Ordinal);
         // The bar above the tree of Documents begins and ends with the rows.
-        Assert.Contains("padding: 0.3rem 0.5rem;", Rule(Css("documents.css"), ".documents-tree-head"), StringComparison.Ordinal);
+        Assert.Contains("padding: 0.5rem;", Rule(Css("documents.css"), ".documents-tree-head"), StringComparison.Ordinal);
     }
 
     /// <summary>
