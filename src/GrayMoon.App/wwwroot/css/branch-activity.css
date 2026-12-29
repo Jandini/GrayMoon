@@ -164,7 +164,7 @@
 
 .branch-activity-panel {
     padding-bottom: 0.5rem;
-    font-size: 0.8125rem;
+    font-size: 0.85rem;
 }
 
 /* The first line of both, with all of its measures here: "Review" and "Back" stand at the same place. */
@@ -174,7 +174,7 @@
     align-items: center;
     gap: 0.75rem;
     padding: 0.5rem;
-    font-size: 0.8125rem;
+    font-size: 0.85rem;
 }
 
 .branch-activity-switch {
@@ -360,7 +360,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     align-items: baseline;
     gap: 0.375rem;
     width: 100%;
-    padding: 0.1875rem 0.25rem;
+    padding: 0.25rem; /* one line is as high as a row of a file tree */
 }
 
 .branch-activity-panel__item {
@@ -518,25 +518,6 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 .branch-activity-outline__new {
     background: var(--accent-blue);
     color: var(--text-primary);
-}
-
-/* The light sign of the map for what is not committed: a letter at a file, a number at a folder. */
-.branch-activity-uncommitted {
-    flex: 0 0 auto;
-    display: inline-block;
-    min-width: 1.1rem;
-    padding-inline: 0.25rem;
-    border-radius: 0.5rem;
-    background: var(--text-primary);
-    color: var(--bg-primary);
-    font-size: 0.66rem;
-    font-weight: 600;
-    line-height: 0.95rem;
-    text-align: center;
-}
-
-.branch-activity-uncommitted--unknown {
-    opacity: 0.5;
 }
 
 /* "The same again" and "added and removed again" have no letter in Git and no color of a change. */

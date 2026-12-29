@@ -159,6 +159,57 @@ public sealed class BranchActivityViewTests
         Assert.Empty(fixture.Browser.Commands);
     }
 
+    /// <summary>With nothing but uncommitted files there is no commit to review, and the button leads back to them. It is never gray then.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_button_of_the_panel_leads_to_the_changes_or_to_the_review(bool isMoment)
+    {
+        var asked = new List<BranchActivityWorkingFile>();
+        var (fixture, raised) = await StartAsync(more: new() { [nameof(BranchActivityView.OnChangesRequested)] = EventCallback.Factory.Create<BranchActivityWorkingFile>(this, asked.Add) });
+        await using var _f = fixture;
+        static string ActionOf(string html) => Regex.Match(html, "<button[^>]*branch-activity-switch__action[^>]*>[^<]*</button>").Value;
+        var report = Open with { Moment = isMoment ? Open.Moment : null };
+
+        var review = ActionOf(await fixture.ReportAsync(report));
+        Assert.Contains(">Review<", review);
+        Assert.Equal(!isMoment, review.Contains("disabled"));
+
+        var changes = ActionOf(await fixture.ReportAsync(report with { OpensChanges = true }));
+        Assert.Contains(">Changes<", changes);
+        Assert.Contains("title=\"Show the working changes (Enter)\"", changes);
+        Assert.DoesNotContain("disabled", changes);
+        await fixture.ClickAsync("Changes");
+        Assert.Equal("review(null, null)", fixture.Browser.Commands[^1]); // the script knows what is selected
+        await fixture.OnPageAsync(() => fixture.View.OnChanges(0, new(1, "src/a.cs")));
+        await fixture.OnPageAsync(() => fixture.View.OnChanges(7, new(1, "of a map that ended")));
+        Assert.Equal([new BranchActivityWorkingFile(1, "src/a.cs")], asked);
+        Assert.DoesNotContain(raised, r => r is BranchActivityReview);
+    }
+
+    /// <summary>The list of files is the tree of the page while the map shows what is not committed, and only then.</summary>
+    [Fact]
+    public async Task The_outline_lists_the_working_changes_while_the_map_shows_them()
+    {
+        RenderFragment<BranchActivitySelection?> tree = selected => builder => builder.AddContent(0, "the tree of the page, " + (selected?.Path ?? "nothing"));
+        var (fixture, _) = await StartAsync(f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])), new() { [nameof(BranchActivityView.WorkingChanges)] = tree });
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open with { IsInspectorOpen = true });
+        await fixture.ClickAsync("Outline");
+
+        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, HasUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
+        Assert.Contains("the tree of the page, src/a.cs", html);
+        Assert.DoesNotContain("of the commits", html);
+        await fixture.ClickAsync("Commits");
+        Assert.DoesNotContain("the tree of the page", await fixture.Page.HtmlAsync());
+        await fixture.ClickAsync("Files");
+        Assert.Contains("the tree of the page", await fixture.Page.HtmlAsync());
+
+        html = await fixture.ReportAsync(Open with { IsInspectorOpen = true });
+        Assert.DoesNotContain("the tree of the page", html);
+        Assert.Contains("of the commits", html);
+    }
+
     [Fact]
     public async Task Until_the_first_status_the_controls_take_no_command_and_keep_none()
     {

@@ -340,7 +340,7 @@ public sealed class HistoricalChangesViewTests
         Assert.Equal("src/b.cs", rig.Tree.SelectedRow?.FilePath);
         Assert.Equal(shown, rig.Shown.Count);
         // Its rows are above, and what is in view goes down with them.
-        Assert.Equal(shift + 30 * 26, ShiftOf(await rig.Renderer.HtmlAsync()));
+        Assert.Equal(shift + 30 * 28, ShiftOf(await rig.Renderer.HtmlAsync()));
     }
 
     private static int ShiftOf(string html) => int.Parse(System.Text.RegularExpressions.Regex.Match(html, "data-scroll-shift=\"(\\d+)\"").Groups[1].Value);
@@ -361,7 +361,7 @@ public sealed class HistoricalChangesViewTests
         rig.Renderer.OnDrawn += html =>
         {
             var index = rig.Tree.Rows.ToList().FindIndex(r => r.Key == rig.Tree.SelectedRow?.Key);
-            (bool, bool, int) state = (html.Contains("git-changes-tree__row", StringComparison.Ordinal), index >= 0, index * 26 - ShiftOf(html));
+            (bool, bool, int) state = (html.Contains("git-changes-tree__row", StringComparison.Ordinal), index >= 0, index * 28 - ShiftOf(html));
             if (states.Count == 0 || states[^1] != state)
                 states.Add(state);
         };
@@ -416,7 +416,7 @@ public sealed class HistoricalChangesViewTests
 
         held.SetResult();
         await showing.WaitAsync(Limit);
-        Assert.Equal(rowsDown * 26, ShiftOf(await rig.Renderer.HtmlAsync()));
+        Assert.Equal(rowsDown * 28, ShiftOf(await rig.Renderer.HtmlAsync()));
         Assert.Empty(rig.Shown);
 
         async Task ScrollAsync(params double[] places)

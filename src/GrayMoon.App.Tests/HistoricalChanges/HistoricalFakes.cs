@@ -248,12 +248,12 @@ internal sealed class ViewRig : IAsyncDisposable
 
     private void Hear(string html)
     {
-        var place = System.Text.RegularExpressions.Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):26\"");
+        var place = System.Text.RegularExpressions.Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):28\"");
         // As the script: each number once. The place of a number changes when rows come above.
         if (!place.Success || place.Groups[1].Value == _lastShown)
             return;
         _lastShown = place.Groups[1].Value;
-        Shown.Add(Tree.Rows.ElementAt(int.Parse(place.Groups[2].Value) / 26).FilePath);
+        Shown.Add(Tree.Rows.ElementAt(int.Parse(place.Groups[2].Value) / 28).FilePath);
     }
     private Host Page => _activator.Created.OfType<Host>().Single();
 

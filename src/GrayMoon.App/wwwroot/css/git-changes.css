@@ -360,7 +360,7 @@
     background: var(--bg-input);
     color: var(--text-primary);
     border-color: var(--border-input);
-    font-size: 0.84rem;
+    font-size: 0.85rem;
     line-height: 1.5;
     /* Grow with typed/pasted lines; start at one line, scroll after ~8 content lines. */
     field-sizing: content;
@@ -627,11 +627,17 @@
     flex: 1 1 0;
     overflow-y: auto;
     min-height: 0;
-    font-size: 0.8125rem;
+    font-size: 0.85rem;
     /* Tree rows are click/select targets - disable browser text selection so Shift/Ctrl
        multi-select does not highlight labels between clicks. */
     user-select: none;
     -webkit-user-select: none;
+}
+
+/* Room above and below the rows. Not for the tree of read-only Changes: it has the line with the number of files above it, and it
+   places its rows by their height. */
+.git-changes-tree:not(.git-changes-tree--kept) {
+    padding-block: 0.25rem;
 }
 
 /* The number of files above the tree of read-only Changes, in the line that the panel of the map has too (.branch-activity-panel__switches).
@@ -707,7 +713,7 @@
     display: flex;
     align-items: center;
     gap: 0.375rem;
-    height: 26px;
+    height: 28px;
     box-sizing: border-box;
     padding-top: 0;
     padding-bottom: 0;
@@ -716,10 +722,6 @@
     cursor: default;
     min-width: 0;
     overflow: hidden;
-}
-
-.git-changes-tree__row--repository .git-changes-tree__count-badge {
-    margin-left: 0.25rem;
 }
 
 /* Spinner replaces the folder/repo icon while children are fetched (no "Loading…" child row). */
@@ -763,6 +765,7 @@
 }
 
 .git-changes-tree__row--repository {
+    font-weight: 600;
     color: var(--text-primary);
 }
 
@@ -812,7 +815,19 @@
     gap: 0.35rem;
 }
 
-/* Compact count badge for the CHANGES/STAGED section rows only. Fixed height/line-height (rather
+/* How many files are in a section, a repository or a folder: quiet text at the right end of the row, as in the Outline of
+   Branch Activity (.branch-activity-outline__detail). Its own size, weight and case, also in a section or repository row. */
+.git-changes-tree__detail {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: normal;
+}
+
+/* Compact count badge for the section rows of the list beside the dependency graph. Fixed height/line-height (rather
    than relying on default badge padding) keeps it shorter than the row's own line box so it never
    stretches the row; box-sizing: border-box keeps padding from pushing past that height. */
 .git-changes-tree__count-badge {
@@ -920,7 +935,7 @@
     opacity: 1;
 }
 
-/* 24 px, the least size of a target (WCAG 2.5.8), in a row of 26. Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
+/* 24 px, the least size of a target (WCAG 2.5.8), in a row of 28. Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
    spinner - or between the two different icon glyphs - never changes the button's own footprint,
    which would otherwise nudge sibling actions or the row's measured height. */
 .git-changes-tree__action-btn {

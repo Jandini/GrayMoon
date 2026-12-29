@@ -14,8 +14,8 @@
     <canvas id="out" style="position: absolute; left: 0; top: 140px"></canvas>
     <script>
         // The marks of files at radii around the one where the letter begins, drawn by the renderer of the App and read back from its canvas. All lengths are in device pixels.
-        const A = window.grayMoonActivity, S = A.scene, R = A.renderer, STEP = 52, SIZE = 56, WIDTH = 9 * STEP;
-        const FILES = [['A', 'file-added', 0, 0], ['M', 'file-modified', 0, 0], ['D', 'file-deleted', 0, 0], ['R', 'file-added', 1, 0], ['C', 'file-added', 2, 0], ['T', 'file-modified', 3, 0], ['new A', 'file-added', 0, 1], ['new R', 'file-added', 1, 1], ['new C', 'file-added', 2, 1]];
+        const A = window.grayMoonActivity, S = A.scene, R = A.renderer, STEP = 52, SIZE = 56, WIDTH = 10 * STEP;
+        const FILES = [['A', 'file-added', 0, 0], ['M', 'file-modified', 0, 0], ['D', 'file-deleted', 0, 0], ['R', 'file-added', 1, 0], ['C', 'file-added', 2, 0], ['T', 'file-modified', 3, 0], ['U', 'file-deleted', 4, 0], ['new A', 'file-added', 0, 1], ['new R', 'file-added', 1, 1], ['new C', 'file-added', 2, 1]];
 
         function run() {
             const css = getComputedStyle(document.documentElement), theme = R.theme(name => css.getPropertyValue(name).trim()), from = theme.letters.from, dpr = devicePixelRatio;

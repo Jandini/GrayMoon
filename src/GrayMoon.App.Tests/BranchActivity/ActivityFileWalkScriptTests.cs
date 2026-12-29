@@ -356,7 +356,8 @@ public sealed class ActivityFileWalkScriptTests
             server.data = more; host.load();
             """).Go(9000);
         Assert.Equal("c5 true true", host.Text("[last().moment.sha, JSON.stringify(drawing.at) === at, last().outlineFollow.number === row].join(' ')"));
-        host.Run(end).Go(6000);
+        // While something is not committed the camera stays with that.
+        host.Run("host.setPending([list(1, 4, [])]);").Go(500).Run(end).Go(6000);
         Assert.Equal("false away.ts", host.Text("(JSON.stringify(drawing.at) === at) + ' ' + gmGoal()"));
         Assert.True(host.Is("isInView(2, 'far/away.ts')"));
     }

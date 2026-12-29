@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.Ci;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
@@ -162,7 +163,7 @@ public sealed class GitHubActionsService(
     }
 
     /// <summary>
-    /// Fetches active workflows and the latest run per workflow for <paramref name="branch"/>.
+    /// Fetches active workflows and, per workflow, the run of <paramref name="branch"/> to show (<see cref="ShownRun"/>).
     /// Each entry is independent (not cross-workflow aggregate). Always includes AI-driven workflows
     /// (see <see cref="AiWorkflowFilter"/>); the Actions page decides whether to show them.
     /// </summary>
@@ -194,7 +195,7 @@ public sealed class GitHubActionsService(
             connector, owner, repoName, branch, expectRuns: workflows.Count > 0, cancellationToken);
         var latestByWorkflowId = runs
             .GroupBy(r => r.WorkflowId)
-            .ToDictionary(g => g.Key, g => g.NewestFirst().First());
+            .ToDictionary(g => g.Key, ShownRun);
         var lastActivityByRunId = await GetLastActivityAsync(connector, owner, repoName, latestByWorkflowId.Values, cancellationToken);
 
         var result = new List<ActionStatusInfo>();
@@ -281,6 +282,24 @@ public sealed class GitHubActionsService(
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The run that stands for one workflow. One commit can get a run per trigger (a push and a pull request), so the
+    /// newest run alone can hide a failed one. Of the newest commit's latest run per trigger, the one with the worst state
+    /// is shown (<see cref="CiStates.Combine"/>, the rule of <c>gm_ci</c>); among equals the newest.
+    /// </summary>
+    private static GitHubWorkflowRunDto ShownRun(IEnumerable<GitHubWorkflowRunDto> workflowRuns)
+    {
+        var runs = workflowRuns.NewestFirst().ToList();
+        var ofCommit = runs
+            .Where(r => string.Equals(r.HeadSha, runs[0].HeadSha, StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(r => r.Event)
+            .ToList();
+        var worst = CiStates.Combine(ofCommit.Select(StateOfRun));
+        return ofCommit.First(r => StateOfRun(r) == worst);
+
+        static CiState StateOfRun(GitHubWorkflowRunDto run) => GitHubActionsCommitCi.StateOf(run.Status, run.Conclusion);
     }
 
     /// <summary>
@@ -476,7 +495,8 @@ public sealed class GitHubActionsService(
 
     private static bool IsFailureConclusion(string? conclusion) =>
         string.Equals(conclusion, "failure", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(conclusion, "timed_out", StringComparison.OrdinalIgnoreCase);
+        string.Equals(conclusion, "timed_out", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(conclusion, "startup_failure", StringComparison.OrdinalIgnoreCase);
 
     public async Task RerunWorkflowAsync(GitHubActionEntry action)
     {

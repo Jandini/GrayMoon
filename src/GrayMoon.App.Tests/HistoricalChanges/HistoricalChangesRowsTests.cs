@@ -15,7 +15,7 @@ namespace GrayMoon.App.Tests.HistoricalChanges;
 /// </summary>
 public sealed class HistoricalChangesRowsTests
 {
-    private const int Row = 26;
+    private const int Row = 28;
     private const int High = 520;
 
     /// <summary>One row, which counts how often it is made.</summary>
@@ -117,7 +117,7 @@ public sealed class HistoricalChangesRowsTests
             var most = Math.Max(0, spaces.Sum() + _keys.Count * Row - _high);
             Top = Math.Clamp(Top + shift - _shifted, 0, most);
             _shifted = shift;
-            if (Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):26\"") is { Success: true } row && row.Groups[1].Value != _shown)
+            if (Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):28\"") is { Success: true } row && row.Groups[1].Value != _shown)
             {
                 _shown = row.Groups[1].Value;
                 var at = double.Parse(row.Groups[2].Value);

@@ -22,6 +22,45 @@ public sealed class ActivityOneCommitScriptTests
         Assert.True(scripts.Is("scene.list.rings.count === 0 && scene.levels.arrows.join() === '3,3,3'"));
     }
 
+    /// <summary>The letters and colors are of what the shown commit did, as in the outline, and not of the whole branch up to it.</summary>
+    [Fact]
+    public void Its_files_have_the_letter_and_color_of_what_it_did()
+    {
+        var scripts = Scripts().Run(ActivityUncommittedScriptTests.Letter).Run("""
+            function look(id, path) { var n = scene.list.nodes; for (var i = n.under; i < n.count; i++) if (n.node[i] === at(id, path)) return S.NODE_STYLES[n.style[i]] + ' ' + letterOf(n, i); return 'none'; }
+            function looks() { return [look(1, 'src/core/one.cs'), look(1, 'docs/new.md'), look(1, 'docs/read.md')].join(', '); }
+            function folder(id, path) { return look(id, path).split(' ')[0]; }
+            show({ lit: [2, 3] }); var branch = looks() + ', ' + folder(1, 'src/core'); show({ isAlone: true });
+            """);
+        Assert.Equal("file-added A, file-added R, file-transient -, folder-added", scripts.Text("branch"));
+        Assert.Equal("file-modified M, file-added R, file-deleted D", scripts.Text("looks()"));
+        Assert.Equal("folder-modified", scripts.Text("folder(1, 'src/core')"));
+        // What it did not touch is dark and tells what the branch did.
+        Assert.Equal("file-added A, file-added A, folder-added", scripts.Text("[look(1, 'src/core/two.cs'), look(2, 'pages/a.ts'), folder(2, 'pages')].join(', ')"));
+        // Another commit, and the branch again.
+        scripts.Run("M.seek(model, 1); show({ lit: [0, 1] });");
+        Assert.Equal("file-added A, none, file-added A", scripts.Text("looks()"));
+        scripts.Run("M.seek(model, 4); show({ lit: [2, 3], isAlone: false });");
+        Assert.True(scripts.Is("looks() + ', ' + folder(1, 'src/core') === branch"), scripts.Text("looks()"));
+    }
+
+    /// <summary>Far away one mark stands for the files of a repository, in the color of what the commit did to them.</summary>
+    [Fact]
+    public void The_mark_that_stands_for_its_files_has_the_color_of_the_commit()
+    {
+        var scripts = PlaybackScripts.Create().Run("""
+            var files = Array.from({ length: 900 }, function (_, i) { return ' big/f' + i + '.cs'; }), model = gmModel(gmData('g', [{ id: 1, name: 'api', commits: [{ sha: 'a1', at: 1, files: files.map(function (f) { return 'A' + f; }) }, { sha: 'a2', at: 2, files: ['D' + files[7], 'D' + files[8], 'M' + files[9]] }] }]));
+            M.seek(model, 2); var layout = L.create(model), at = L.placeOf(layout, M.nodeAt(model, 1, 'big/f7.cs'));
+            function bright(isAlone, zoom) {
+                var scene = gmScene(model, layout), n = scene.list.nodes, found = {}; S.set(scene, { lit: [1, 2], isAlone: isAlone }); S.update(scene, { k: zoom, x: 800 - at.x * zoom, y: 450 - at.y * zoom }, 0);
+                for (var i = n.under; i < n.count; i++) if (n.level[i] === 0 && /^aggregate/.test(S.NODE_STYLES[n.style[i]])) found[S.NODE_STYLES[n.style[i]].split('-').pop()] = 1;
+                return Object.keys(found).join();
+            }
+            """);
+        foreach (var zoom in new[] { "0.05", "0.012" })
+            Assert.Equal("deleted added", scripts.Text($"bright(true, {zoom}) + ' ' + bright(false, {zoom})"));
+    }
+
     [Fact]
     public void What_a_person_looks_at_can_be_read()
     {

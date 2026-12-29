@@ -172,11 +172,15 @@
             {
                 <li><BranchActivityLetter Net="net" HasWord="true" /> @BranchActivityText.Nets[net]</li>
             }
-            @if (Report.IsAtNow)
+            @if (Report.HasUncommitted)
             {
-                <li><BranchActivityUncommittedSign Value="@(new(1, "Known", "M"))" /> Not committed yet</li>
+                <li><BranchActivityLetter Uncommitted="@BranchActivityText.Conflict" HasWord="true" /> @BranchActivityText.Uncommitted(BranchActivityText.Conflict)</li>
             }
         </ul>
+        @if (Report.HasUncommitted)
+        {
+            <p class="branch-activity-panel__quiet">The files in color are not committed yet, with the letters of Changes. The commits are dark until the map shows one of them.</p>
+        }
         <p class="branch-activity-panel__quiet">A state compares with the start of the branch; in the list of files of a commit and in the list of commits of a file, the letters say what that commit did. On the map a file that was renamed, copied or changed its type has the color of its state. A line without an arrow leads to what is in a folder. A curve with an arrow is a dependency, or leads from where a file was renamed or copied. The brighter the glow, the more commits changed it.</p>
     </BranchActivityDetails>
 </div>

@@ -324,7 +324,7 @@ test('the memory gate goes from the first to the tenth mount', () => {
     assert.deepEqual(run([100, 105]), [false, 0.05, 1.1]);
 });
 
-test('the measured picture has what the App draws: letters, light dots, dashed rings, circles, rings of saved files and what steps back', () => {
+test('the measured picture has what the App draws: letters, dashed rings, circles, rings of saved files and what steps back', () => {
     const activity = modules(), { model, layout } = load(activity, 'S'), scene = activity.scene.create(model, layout), list = scene.list;
     const count = column => [...column].filter(v => v !== 0).length, part = (columns, name) => columns[name].slice(0, columns.count);
     scene.width = 1920; scene.height = 1080;
@@ -334,7 +334,7 @@ test('the measured picture has what the App draws: letters, light dots, dashed r
 
     activity.scene.update(scene, near, 1000);
     assert.deepEqual([...new Set(part(list.nodes, 'sign'))].sort(), [0, 1, 2, 3], 'letters of every kind');
-    assert.ok(list.edits.count > 0 && count(part(list.edits, 'kind')) > 0 && count(part(list.nodes, 'isNew')) > 0, 'light dots with letters, and dashed rings');
+    assert.ok(scene.uncommitted.length > 0 && count(part(list.nodes, 'isNew')) > 0, 'uncommitted files, and dashed rings');
     assert.equal(count(part(list.nodes, 'level')) + list.pulses.count, 0, 'at rest nothing steps back and nothing runs');
     activity.scene.touch(scene, 1000);
     activity.scene.update(scene, near, 1100);
@@ -356,7 +356,7 @@ test('the measured picture has what the App draws: letters, light dots, dashed r
     assert.ok(part(list.nodes, 'level').includes(2) && part(list.nodes, 'level').includes(0) && part(list.edges, 'level').includes(2) && part(list.labels, 'level').includes(2));
     assert.ok(part(list.nodes, 'was').some((v, i) => v !== list.nodes.level[i]), 'another repository than before');
     assert.equal(list.fade, 1);
-    assert.equal(list.edits.count, 0, 'a replay has no uncommitted files');
+    assert.equal(scene.uncommitted.length, 0, 'a replay has no uncommitted files');
     const version = list.version;
     activity.scene.pulse(scene, model.steps[at], 4000);
     activity.scene.update(scene, wide, 4000);
