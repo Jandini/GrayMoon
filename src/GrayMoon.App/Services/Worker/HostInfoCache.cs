@@ -78,6 +78,9 @@ public sealed class HostInfoCache(ILogger<HostInfoCache> logger, CursorCliChoice
         AiProviders = [.. read.AiProviders.Select(p => p.ProviderId == AiProviderIds.Cursor ? Missing(p.ProviderId) with { Problem = problem } : p)],
     };
 
+    /// <summary>The Cursor CLI that is chosen now, for a request that starts it. Read from the database each time, never from the last check.</summary>
+    public Task<string?> GetCursorCliNameAsync(CancellationToken cancellationToken) => cursorCli.GetAsync(cancellationToken);
+
     /// <param name="refresh">Ask the Worker again. False returns the last successful read, or loads one when startup has not finished or the Cursor CLI choice changed.</param>
     public async Task<HostInfoQuery> GetAsync(IWorkerBridge workerBridge, bool refresh, CancellationToken cancellationToken)
     {

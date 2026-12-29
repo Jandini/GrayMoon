@@ -133,7 +133,6 @@ public sealed class AiGenerationTests
         var ids = await db.Repositories.ToDictionaryAsync(r => r.RepositoryName, r => r.RepositoryId);
 
         var environment = new AgentEnvironmentStore(fixture.Factory, new TestTokenProtector(), NullLogger<AgentEnvironmentStore>.Instance);
-        var cursorCli = new CursorCliChoice(fixture.Factory);
         var harness = new Harness
         {
             Fixture = fixture,
@@ -146,10 +145,9 @@ public sealed class AiGenerationTests
                 fixture.Factory,
                 new FakeWorkspacePathResolver(fixture.Factory),
                 manifestService,
-                new AiProviderAvailabilityCache(new HostInfoCache(NullLogger<HostInfoCache>.Instance, cursorCli)),
+                new AiProviderAvailabilityCache(new HostInfoCache(NullLogger<HostInfoCache>.Instance, new CursorCliChoice(fixture.Factory))),
                 new WorkspaceAiProviderPins(fixture.Factory),
                 environment,
-                cursorCli,
                 Options.Create(new GitChangesOptions()),
                 Options.Create(new AiGenerationOptions()),
                 new GrayMoon.App.Services.Policy.WorkspaceRepositoryOperationPolicyService(
@@ -670,6 +668,23 @@ public sealed class AiGenerationTests
         var asked = h.Sent.Where(s => s.Command is WorkerHubMethods.GetHostInfo or WorkerHubMethods.GenerateAiText).ToList();
         Assert.Equal([WorkerHubMethods.GetHostInfo, WorkerHubMethods.GenerateAiText], asked.Select(s => s.Command));
         Assert.All(asked, s => Assert.Equal(cli, s.Args.GetProperty("cursorCliName").GetString()));
+    }
+
+    /// <summary>The host check is kept between runs; the name of the CLI is not taken from it.</summary>
+    [Fact]
+    public async Task A_choice_stored_after_the_host_check_is_the_one_that_writes()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.CursorInstalled = true;
+        h.Evidence = request => EvidenceFor(request);
+        await StoreCursorChoiceAsync(h, "cli");
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Cursor)).Success);
+
+        await StoreCursorChoiceAsync(h, "cursorAgent");
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Cursor)).Success);
+
+        Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GetHostInfo);
+        Assert.Equal(["grok", "cursor-agent"], h.Sent.Where(s => s.Command == WorkerHubMethods.GenerateAiText).Select(s => s.Args.GetProperty("cursorCliName").GetString()));
     }
 
     [Fact]

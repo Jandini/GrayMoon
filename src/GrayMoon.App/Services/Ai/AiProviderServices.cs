@@ -37,6 +37,10 @@ public sealed class AiProviderAvailabilityCache(HostInfoCache hostInfo)
         return query.Read?.AiProviders ?? Unavailable(query.Error ?? "The Worker could not check the AI CLIs.");
     }
 
+    /// <summary>The CLI name to send with a generation for this provider, or null when the Worker picks. Only Cursor has a choice; it is read fresh each time.</summary>
+    public async Task<string?> GetCliNameAsync(string providerId, CancellationToken cancellationToken) =>
+        providerId == AiProviderIds.Cursor ? await hostInfo.GetCursorCliNameAsync(cancellationToken) : null;
+
     private static IReadOnlyList<AiProviderAvailability> Unavailable(string reason) =>
         AiProviderIds.All.Select(id => new AiProviderAvailability(id, false, null, id != AiProviderIds.Cursor, reason)).ToList();
 }

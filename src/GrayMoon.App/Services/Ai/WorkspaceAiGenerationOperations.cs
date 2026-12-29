@@ -27,7 +27,6 @@ public sealed partial class WorkspaceAiGenerationOperations(
     AiProviderAvailabilityCache availability,
     WorkspaceAiProviderPins pins,
     AgentEnvironmentStore agentEnvironment,
-    CursorCliChoice cursorCli,
     IOptions<GitChangesOptions> gitChangesOptions,
     IOptions<AiGenerationOptions> aiOptions,
     IWorkspaceRepositoryOperationPolicy operationPolicy,
@@ -454,7 +453,7 @@ public sealed partial class WorkspaceAiGenerationOperations(
                 jsonSchema = prompt.JsonSchema,
                 timeoutSeconds = Math.Clamp(aiOptions.Value.TimeoutSeconds, 10, 600),
                 environment = environment.Count == 0 ? null : environment,
-                cursorCliName = providerId == AiProviderIds.Cursor ? await cursorCli.GetAsync(cancellationToken) : null,
+                cursorCliName = await availability.GetCliNameAsync(providerId, cancellationToken),
             },
             cancellationToken);
         return (response, response.Success
