@@ -46,6 +46,7 @@ internal sealed class HostScripts
         var console = window.console = { warn: function (t) { world.warnings.push(String(t)); }, error: function (t, e) { world.warnings.push(t + ' ' + (e && e.message)); }, log: function () {} };
         window.performance = { now: function () { return world.now; } };
         window.devicePixelRatio = 1;
+        window.navigator = { userActivation: { hasBeenActive: false } }; // whether the person pressed anything since the page was loaded
         window.setTimeout = function (act, ms) { var id = world.next++; world.timers.set(id, { act: act, at: world.now + (ms || 0) }); return id; };
         window.clearTimeout = function (id) { world.timers.delete(id); };
         window.requestAnimationFrame = function (act) { var id = world.next++; world.frames.set(id, act); return id; };

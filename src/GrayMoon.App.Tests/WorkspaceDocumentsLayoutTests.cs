@@ -114,7 +114,7 @@ public sealed class WorkspaceDocumentsLayoutTests
     {
         var shared = Rule(".documents-reader__bar,\n.documents-tree-head,\n.documents-grid__head");
 
-        Assert.Contains("height: 2.5rem;", shared);
+        Assert.Contains("height: calc(var(--side-control-height) + 1rem);", shared);
         Assert.Contains("box-sizing: border-box;", shared);
         Assert.DoesNotContain("height:", Rule(".documents-grid__head"));
     }

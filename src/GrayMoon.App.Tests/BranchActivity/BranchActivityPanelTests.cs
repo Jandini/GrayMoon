@@ -246,7 +246,7 @@ public sealed class BranchActivityPanelTests
         fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows));
         await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
         var html = await fixture.Page.HtmlAsync();
-        Assert.Matches("<bdi>web</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">Status unknown</span>\\s*</div>", html);
+        Assert.Matches("git-changes-tree__row--repository [^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*<bdi class=\"git-changes-tree__repo-name\">web</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">Status unknown</span>\\s*</div>", html);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "Status unknown"));
         Assert.DoesNotContain("ncommitted", html);
     }
@@ -697,12 +697,15 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("role=\"treeitem\" aria-level=\"2\" aria-posinset=\"2\" aria-setsize=\"2\" aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"2\"[^>]*aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"1\"[^>]*aria-expanded=\"true\"", html);
-        Assert.Matches("<i class=\"bi bi-git\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>api<", html);
+        Assert.Matches("<i class=\"bi bi-git\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi class=\"git-changes-tree__repo-name\">api<", html);
         Assert.DoesNotContain("bi-box", html);
         Assert.Contains("Could not be read", html);
         // A file: the icon, the name, and the letter at the right edge, with its word for a screen reader. A repository has the number of its files there.
         Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
-        Assert.Matches("<bdi>api</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">2 files</span>", html);
+        Assert.Matches("<bdi class=\"git-changes-tree__repo-name\">api</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">2 files</span>", html);
+        // Bold, as in Changes and in the review. A folder and a file are not.
+        Assert.Matches("class=\"git-changes-tree__row [^\"]*git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*bi-git", html);
+        Assert.DoesNotMatch("git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*bi-(folder|file)", html);
 
         Task ShowAsync(string version) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = true })));
         await ShowAsync("1");
@@ -1286,7 +1289,7 @@ public sealed class BranchActivityPanelTests
 
         var html = await showAsync("2", "1/b", Enumerable.Range(0, 420).Select(i => "b" + i), null);
         Assert.Matches("data-scroll-to=\"\\d+:0\"", html);
-        Assert.Contains("<bdi>api</bdi>", html);
+        Assert.Contains("<bdi class=\"git-changes-tree__repo-name\">api</bdi>", html);
         Assert.Contains("<bdi>b0</bdi>", html);
 
         // The same commit with other rows stays where the person reads.

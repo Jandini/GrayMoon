@@ -48,8 +48,8 @@
     </div>
 }
 <div class="graymoon-splitter git-changes-splitter @(_expanded ? "git-changes-splitter--review-expanded" : null)" id="review-splitter" data-workspace-id="@Moment.WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-    @* As wide as the panel of the map, and with the same line at the top: "Back" stands where "Review" was. *@
-    <div class="graymoon-splitter__left git-changes-splitter__left branch-activity-side">
+    @* As wide as the panel of the map and as Changes, and with the same line at the top: "Back" stands where "Review" was. *@
+    <div class="graymoon-splitter__left git-changes-splitter__left">
         <div class="branch-activity-panel__switches">
             @if (!Moment.IsUncommitted)
             {

@@ -344,12 +344,13 @@
     background: var(--bg-primary);
 }
 
-/* One line across the page: the tree's bar, and next to it the header of the grid or the bar of the document. */
+/* One line across the page: the tree's bar, and next to it the header of the grid or the bar of the document. As high as the first line of the
+   left side in Changes and in the map: a control, and 0.5rem around it. */
 .documents-reader__bar,
 .documents-tree-head,
 .documents-grid__head {
     box-sizing: border-box;
-    height: 2.5rem;
+    height: calc(var(--side-control-height) + 1rem);
 }
 
 .documents-reader__bar {
@@ -357,24 +358,31 @@
     gap: 0.75rem;
 }
 
-/* The tree's own bar: a filter for the tree only, then its switches. */
+/* The tree's own bar: a filter for the tree only, then its switches. As in Changes no line is below it, and the box has the dark fill of the
+   commit message box. */
 .documents-tree-head {
-    padding: 0.3rem 0.35rem 0.3rem 0.4rem;
+    --bg-input: var(--bg-primary);
+    padding: 0.5rem;
     gap: 0.15rem;
+    border-bottom: 0;
 }
 
-/* Lower than the page's filter box. The horizontal padding stays: the colored copy of the text repeats it. */
 .documents-tree-head .filter-search-input {
-    height: 1.8rem;
+    height: var(--side-control-height);
     min-height: 0;
     padding-top: 0;
     padding-bottom: 0;
 }
 
-/* Smaller text, close to the tree rows below. The input and its colored copy must have the same font size. */
+.documents-tree-head .filter-search-input:not(:focus) {
+    border-color: transparent !important; /* over .form-control (app.css) */
+}
+
+/* The input and its colored copy must have the same font size and the same start. With the frame the text starts at 0.5rem. */
 .documents-tree-head .filter-search-input,
 .documents-tree-head .filter-search-backdrop {
-    font-size: 0.8rem;
+    padding-left: calc(0.5rem - 1px);
+    font-size: 0.85rem;
 }
 
 .documents-tree-head .git-diff-expand-btn {
@@ -393,7 +401,7 @@
 
 .documents-tree-foot {
     flex: 0 0 auto;
-    padding: 0.2rem 0.6rem;
+    padding: 0.2rem 0.5rem;
     border-top: 1px solid var(--border-color);
     font-size: 0.72rem;
     font-variant-numeric: tabular-nums;
@@ -481,17 +489,10 @@
     min-width: 0;
 }
 
-/* The width is this default until the handle is dragged; then the splitter script sets it (a percentage, stored
-   per Workspace) on the element. */
+/* Its width is that of the left side of Changes: .git-changes-splitter__left (git-changes.css). The number of documents is at the bottom edge. */
 .documents-reader__tree {
-    display: flex;
-    flex-direction: column;
-    flex: 0 0 auto;
-    width: 19rem;
-    min-width: 12rem;
-    border-right: 1px solid var(--border-color);
+    padding-bottom: 0;
     background: var(--bg-secondary);
-    overflow: hidden;
 }
 
 .documents-reader__tree--hidden,

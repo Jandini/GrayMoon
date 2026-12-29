@@ -16,12 +16,12 @@ public sealed class FileTreeLookTests
 {
     private static readonly string[] Trees = ["GitChanges/GitChangesTree.razor", "Documents/DocumentsTree.razor", "BranchActivity/BranchActivityOutline.razor"];
 
-    private static string Read(params string[] path) => File.ReadAllText(Path.Combine([ConventionSource.AppDirectory, .. path]));
+    internal static string Read(params string[] path) => File.ReadAllText(Path.Combine([ConventionSource.AppDirectory, .. path]));
 
-    private static string Css(string file) => Regex.Replace(Read("wwwroot", "css", file), "/\\*.*?\\*/", "", RegexOptions.Singleline);
+    internal static string Css(string file) => Regex.Replace(Read("wwwroot", "css", file), "/\\*.*?\\*/", "", RegexOptions.Singleline);
 
-    private static string Rule(string css, string selector) =>
-        string.Join(' ', Regex.Matches(css, "(?<selectors>[^{}]+)\\{(?<body>[^{}]*)\\}").Where(m => m.Groups["selectors"].Value.Split(',').Any(s => s.Trim() == selector)).Select(m => m.Groups["body"].Value));
+    internal static string Rule(string css, string selector) =>
+        string.Join(' ', Regex.Matches(css, "(?<selectors>[^{}]+)\\{(?<body>[^{}]*)\\}").Where(m => m.Groups["selectors"].Value.Trim() == selector || m.Groups["selectors"].Value.Split(',').Any(s => s.Trim() == selector)).Select(m => m.Groups["body"].Value));
 
     /// <summary>Virtualize multiplies this height by the number of rows: with another height in the CSS the list jumps, and it ends in the wrong place.</summary>
     [Fact]
@@ -75,6 +75,57 @@ public sealed class FileTreeLookTests
         Assert.Contains("font-size: 0.85rem;", Rule(Css("branch-activity.css"), ".branch-activity-panel"), StringComparison.Ordinal); // the Outline is in it
         Assert.Contains("font-weight: 600;", Rule(css, ".git-changes-tree__row--repository"), StringComparison.Ordinal);
         Assert.Contains("color: var(--text-secondary);", Rule(css, ".git-changes-tree__icon"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The number beside a repository is quiet, also in a bold row.</summary>
+    [Fact]
+    public void The_number_beside_a_bold_repository_is_not_bold()
+    {
+        Assert.Contains("font-weight: 400;", Rule(Css("git-changes.css"), ".git-changes-tree__detail"), StringComparison.Ordinal);
+        Assert.Contains("font-weight: 400;", Rule(Css("branch-activity.css"), ".branch-activity-outline__detail"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The rows begin and end at the same place in every tree. The Outline has the inset from the panel, and the uncommitted Outline is a tree inside of that panel: it must not get it twice.</summary>
+    [Fact]
+    public void Every_tree_has_the_inset_of_the_Outline_and_none_has_it_twice()
+    {
+        var css = Css("git-changes.css");
+        Assert.Contains("padding-inline: 0.5rem;", Rule(Css("branch-activity.css"), ".branch-activity-panel__content"), StringComparison.Ordinal);
+        Assert.Contains("margin-inline: 0.5rem;", Rule(css, ".graymoon-splitter__left > .git-changes-tree"), StringComparison.Ordinal);
+        // No other rule moves the rows: only a tree that is itself in the side has the inset, and the first row is right below the line above it.
+        Assert.DoesNotMatch("padding|margin", Rule(css, ".git-changes-tree"));
+        Assert.DoesNotMatch("padding|margin", Rule(css, ".git-changes-tree--kept"));
+        Assert.DoesNotContain(":not(.git-changes-tree--kept)", css, StringComparison.Ordinal);
+        Assert.DoesNotMatch("padding|margin", Rule(Css("documents.css"), ".documents-reader__tree .documents-tree"));
+        Assert.DoesNotMatch("search-summary[^\"]*\\bp[xse]-", Read("Components", "GitChanges", "GitChangesTree.razor"));
+        // The same free place below the rows, for all three views.
+        Assert.Contains("padding-bottom: 0.5rem;", Rule(css, ".git-changes-splitter__left"), StringComparison.Ordinal);
+        Assert.DoesNotContain("padding", Rule(Css("branch-activity.css"), ".branch-activity-panel"), StringComparison.Ordinal);
+        // The bar above the tree of Documents begins and ends with the rows.
+        Assert.Contains("padding: 0.5rem;", Rule(Css("documents.css"), ".documents-tree-head"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The letter and the number of files stand where they stand in the views without buttons. The buttons come in their place under the pointer, with the
+    /// keyboard, and while one of them works. :focus-within would keep them after a click, and display: none at rest would keep the keyboard out.
+    /// </summary>
+    [Fact]
+    public void The_buttons_of_a_row_have_no_place_of_their_own_and_take_the_one_of_the_letter()
+    {
+        const string Shown = ".git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn)";
+        var css = Css("git-changes.css");
+        var rest = Rule(css, ".git-changes-tree__actions");
+        foreach (var declaration in new[] { "position: absolute;", "opacity: 0;", "pointer-events: none;" })
+            Assert.Contains(declaration, rest, StringComparison.Ordinal);
+        Assert.DoesNotMatch("display: none|visibility|transition", rest); // a transition would fade over the letter that is back
+        Assert.Contains("position: relative;", Rule(css, ".git-changes-tree__row:has(> .git-changes-tree__actions)"), StringComparison.Ordinal);
+
+        var shown = Rule(css, Shown + " > .git-changes-tree__actions");
+        foreach (var declaration in new[] { "position: static;", "opacity: 1;", "pointer-events: auto;" })
+            Assert.Contains(declaration, shown, StringComparison.Ordinal);
+        Assert.Contains("display: none;", Rule(css, Shown + " > :is(.git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
+        Assert.Equal(3, Regex.Matches(css, "[^{}]*git-changes-tree__actions[^{}]*(?=\\{)").Count(m => !m.Value.Contains("> :is", StringComparison.Ordinal))); // no other rule for them
+        Assert.DoesNotMatch("git-changes-tree__[^{}]*focus-within", css);
     }
 
     /// <summary>A number of files is quiet text at the end of the row, as in the Outline, and not a pill.</summary>
@@ -158,6 +209,9 @@ public sealed class FileTreeLookTests
         Assert.Equal(["bi-git", "bi-folder", "bi-folder"], Regex.Matches(html, "git-changes-tree__icon\"[^>]*><i class=\"bi ([a-z0-9-]+)\"").Select(m => m.Groups[1].Value));
         Assert.Equal(["2 files", "2 files", "1 file"], Regex.Matches(html, "git-changes-tree__detail\">([^<]+)<").Select(m => m.Groups[1].Value));
         Assert.DoesNotContain("git-changes-tree__count-badge", html, StringComparison.Ordinal);
+        // Bold, as in the other trees; the number of its files is not.
+        Assert.Matches("git-changes-tree__row--repository[^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*<span class=\"git-changes-tree__repo-name\"[^>]*>api</span>", html);
+        Assert.Single(Regex.Matches(html, "git-changes-tree__row--repository"));
         Assert.Equal(["1", "2", "1"], Regex.Matches(html, "role=\"treeitem\" aria-level=\"([0-9]+)\"").Select(m => m.Groups[1].Value));
     }
 

@@ -7,7 +7,7 @@
     <Virtualize Items="Rows" ItemSize="FileTree.RowHeightPx" OverscanCount="16" Context="row">
         @if (row.IsFolder)
         {
-            <div class="git-changes-tree__row git-changes-tree__row--folder"
+            <div class="git-changes-tree__row git-changes-tree__row--folder @(row.IsRepository ? "git-changes-tree__row--repository" : null)"
                  role="treeitem"
                  aria-level="@(row.Depth + 1)"
                  aria-expanded="@(row.IsExpanded ? "true" : "false")"
@@ -19,7 +19,16 @@
                     <i class="bi @(row.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
                 </span>
                 <span class="git-changes-tree__icon"><i class="bi @(row.IsRepository ? "bi-git" : "bi-folder")" aria-hidden="true"></i></span>
-                <span class="git-changes-tree__label">@row.Label</span>
+                <span class="git-changes-tree__label">
+                    @if (row.IsRepository)
+                    {
+                        <span class="git-changes-tree__repo-name">@row.Label</span>
+                    }
+                    else
+                    {
+                        @row.Label
+                    }
+                </span>
                 <span class="git-changes-tree__detail">@BranchActivityText.Count(row.DocumentCount, "file", "files")</span>
             </div>
         }

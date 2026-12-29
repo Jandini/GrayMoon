@@ -518,14 +518,14 @@
 
     /**
      * `options`: { isOn (the stored choice), tuning, changed, context, clock }. changed: called when `problemOf` can be another one. context: makes the AudioContext, clock: milliseconds; both for tests.
-     * With a stored choice the engine starts with the first `unlock`, which the host calls when the person presses something in the view: a browser allows no sound before that.
+     * With a stored choice the engine starts with the first `unlock`, which the host calls when the person presses something in the page, or at once when that was before: a browser allows no sound before that.
      */
     function create(options) {
         const o = options || {};
         return {
             isOn: !!o.isOn, tuning: o.tuning || TUNING, changed: o.changed || function () { }, makeContext: o.context || function () { return new window.AudioContext(ENGINE); }, clock: o.clock || function () { return window.performance.now(); },
             problem: '', isBroken: false, // what failed; an engine that could not be made is not tried again before the next `setOn`
-            graph: null, isAllowed: false, isHidden: false, isOwed: false, // isOwed: the person pressed something while it was hidden, and the engine is made when it is back
+            graph: null, isAllowed: false, isHidden: false, isOwed: false, // isOwed: it was allowed while it was hidden, and the engine is made when it is back
             playback: null, isReplay: false, endsAt: -Infinity, // the replay that sounds; until when its last flight does, or the atmosphere of Live
             state: '', score: null, flight: null, room: null // state: that of the playback, also while nothing is heard
         };
@@ -540,7 +540,7 @@
         sound.changed();
     }
 
-    /** Creates the engine, or wakes it. Only in an event of the person does the browser allow it. */
+    /** Creates the engine, or wakes it. The browser allows it only after the person pressed something in the page. */
     function unlock(sound) {
         if (!sound.isOn || sound.isBroken) return;
         if (sound.isHidden) { sound.isOwed = !sound.graph; return; }

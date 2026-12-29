@@ -465,7 +465,7 @@ public sealed class ActivitySoundLiveScriptTests
     [Fact]
     public void Without_commits_the_files_that_are_there_at_the_opening_are_silent()
     {
-        var host = Map().Run("server.data = gmFirst('g1', 0);").Run("stored.set('graymoon.activity.v1.sound', '1');").Run("gmMount(); save(1, ['M src/api.cs', 'A src/new.cs']);").Go(100).Run("root.fire('pointerup', { target: parts.stage });").Go(4000).Run("gmRun(2);");
+        var host = Map().Run("server.data = gmFirst('g1', 0);").Run("stored.set('graymoon.activity.v1.sound', '1');").Run("gmMount(); save(1, ['M src/api.cs', 'A src/new.cs']);").Go(100).Run("page.fire('pointerup', { target: parts.stage });").Go(4000).Run("gmRun(2);");
 
         Assert.Equal("Idle suspended 0", host.Text("[last().playback.state, engine(), bells()].join(' ')"));
         Assert.Equal("", host.Text("heardSaves()"));
@@ -549,9 +549,9 @@ public sealed class ActivitySoundLiveScriptTests
         var host = Host().Run("host.dispose(); contexts = []; gmMount(1);").Go(2000).Run("host.goLive();").Go(60000).Run("lists = {}; entries = {}; save(1, ['M src/api.cs']);").Go(4000).Run("save(1, ['M src/api.cs']);").Go(4000);
         Assert.Equal(0, host.Number("contexts.length"));
 
-        host.Run("isRefused = true; root.fire('pointerup', { target: parts.stage });").Go(100);
+        host.Run("isRefused = true; page.fire('pointerup', { target: parts.stage });").Go(100);
         Assert.Equal("The browser has not started the sound yet.", host.Text("last().soundProblem"));
-        host.Run("isRefused = false; root.fire('pointerup', { target: parts.stage });").Go(100).Run("save(1, ['M src/api.cs']);").Go(4000);
+        host.Run("isRefused = false; page.fire('pointerup', { target: parts.stage });").Go(100).Run("save(1, ['M src/api.cs']);").Go(4000);
         Assert.Equal("", host.Text("last().soundProblem"));
         Assert.Equal("running", host.Text("engine()"));
     }

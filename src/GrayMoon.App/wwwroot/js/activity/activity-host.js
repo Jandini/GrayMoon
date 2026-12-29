@@ -62,7 +62,6 @@
     }
 
     /** As BranchActivityText.Count. */
-    function counted(count, one, many) { return count.toLocaleString('en-US') + ' ' + (count === 1 ? one : many); }
 
     let machine = null; // what the maps of this visit of the page know about its speed
 
@@ -89,7 +88,7 @@
         let state = store.state, savedSeen = '', sendingSeen = '', isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0;
         let model = null, layout = null, scene = null; // null until the first data is open
         let phase = 'loading', error = null, loadError = null, notice = null;
-        let commitsRead = 0, repositoriesRead = 0, shareRead = 0; // of the first histories: the most that was shown
+        let shareRead = 0; // of the first histories: the most that was shown
         let loading = null, needsLoad = false, isMakingUp = false; // the next new data is what came while the page was hidden
         let isBehind = false, away = 0; // the same for the sound, but also after a read that failed, until one does not; how often the page was hidden
         let renderer = null, rendererError = null, dpr = 0, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
@@ -547,23 +546,19 @@
 
         /**
          * The first histories while they are read. A repository whose read ended without commits counts too, also a failed one: else the bar would never be full. The bar is that
-         * of the repositories, because nobody knows before how many commits there are. A history can be read again and be shorter, and a repository can join or leave; the numbers never go down.
+         * of the repositories, and the text has no numbers: a history comes as a whole, so a count of its commits would stand still at 0 until then. A repository can join or leave; the bar never goes back.
          */
         function showReading(manifest) {
             const all = manifest.repositories, over = all.filter(function (r) { return !isAwaited(r); }).length;
-            commitsRead = Math.max(commitsRead, manifest.stepCount);
-            repositoriesRead = Math.max(repositoriesRead, over);
             shareRead = Math.max(shareRead, over / all.length);
-            showProgress(shareRead, 'Read ' + counted(commitsRead, 'commit', 'commits') + ' in ' + counted(repositoriesRead, 'repository', 'repositories') + '...', true);
+            showProgress(shareRead, 'Loading commits...');
         }
 
-        function showProgress(share, text, isReading) {
+        function showProgress(share, text) {
             if (scene) return; // the picture before it stays, and nothing covers it
             const percent = String(Math.round(share * 100));
             parts.progress.style.width = percent + '%';
             parts.progress.parentNode.setAttribute('aria-valuenow', percent);
-            parts.progress.toggleAttribute('data-reading', !!isReading);
-            parts.progressText.setAttribute('aria-live', isReading ? 'off' : 'polite'); // a screen reader would say each number; the bar has them
             if (parts.progressText.textContent !== text) parts.progressText.textContent = text;
         }
 
@@ -2424,7 +2419,7 @@
         ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) { listen(parts.minimap, type, onMinimapEnd); });
         listen(parts.minimap, 'wheel', onMinimapWheel, { passive: false });
         listen(page, 'keydown', allowSound, { capture: true, passive: true });
-        listen(root, 'pointerup', allowSound, { capture: true, passive: true });
+        listen(page, 'pointerup', allowSound, { capture: true, passive: true }); // also beside the map: the browser asks for a press in the page
         listen(page, 'keydown', onKeyDown);
         listen(page, 'visibilitychange', onVisibility);
         listen(window, 'pagehide', saveNow);
@@ -2448,6 +2443,9 @@
         removals.push(function () { sizes.disconnect(); sights.disconnect(); });
         onSize();
         Sound.setVisible(sound, isVisible());
+        // After a change of the page this is a new map in the same document. What the person pressed there before still counts for the browser, and in Live perhaps nobody presses anything more.
+        const activation = window.navigator.userActivation;
+        if (activation && activation.hasBeenActive) allowSound();
         note();
         load();
         return api;

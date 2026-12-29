@@ -145,45 +145,46 @@
 .branch-activity__progress-bar {
     width: 0;
     height: 100%;
-    background: var(--accent-blue);
-}
-
-/* activity-host.js: the histories are still being read. */
-.branch-activity__progress-bar[data-reading] {
     background: var(--text-secondary);
 }
 
 /* The panel: details, search results and outline. */
 
-/* The left side of the splitter: the panel of the map, and the files of the read-only Changes, which are always as wide. Narrower than the tree of
-   Changes until the person makes it wider. Must win over .git-changes-splitter__left (git-changes.css), which has the width and the least width of that tree. */
-.git-changes-splitter > .branch-activity-side {
-    flex: 0 0 22rem;
-    min-width: 20.5rem; /* both switches and "Review" in one line */
-}
-
+/* Its width is that of the left side of Changes and of the review: .git-changes-splitter__left (git-changes.css). */
 .branch-activity-panel {
-    padding-bottom: 0.5rem;
     font-size: 0.85rem;
 }
 
-/* The first line of both, with all of its measures here: "Review" and "Back" stand at the same place. */
+/* The first line of the panel and of the review, with all of its measures here: "Review" and "Back" stand at the same place. The commit box of Changes
+   (.git-changes-workspace-commit) is as high. With both switches and "Changes" it needs 314.5px, and the least width of the side is 320px. */
 .branch-activity-panel__switches {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 0.75rem;
-    padding: 0.5rem;
+    gap: 0.5rem;
+    height: calc(var(--side-control-height) + 1rem); /* as in Changes, so that the first row stays at its place */
+    padding: 0 0.5rem;
     font-size: 0.85rem;
 }
 
+/* The controls are lower than those of Changes. */
+.branch-activity-switch__option,
+.branch-activity-switch__action {
+    height: 1.5rem;
+}
+
+/* With a larger font the words end with an ellipsis, and the button at the end stays whole. */
 .branch-activity-switch {
     display: flex;
     gap: 0.125rem;
+    min-width: 0;
 }
 
 .branch-activity-switch__option {
-    padding: 0.125rem 0.5rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 0.3125rem;
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
@@ -206,12 +207,12 @@
     opacity: 0.5;
 }
 
-/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as small as they are, at the
+/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as high as they are, at the
    right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
 .branch-activity-switch__action {
     flex: 0 0 auto;
     margin-left: auto;
-    padding: 0.125rem 0.5rem;
+    padding: 0 0.5rem;
     border: 0;
     font-size: inherit;
 }
@@ -440,9 +441,10 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     color: var(--text-secondary);
 }
 
-/* The number of files, or the repository of a commit: a name that is too long gives way. */
+/* The number of files, or the repository of a commit: a name that is too long gives way. Not bold in the row of a repository. */
 .branch-activity-outline__detail {
     flex: 0 0 auto;
+    font-weight: 400;
 }
 
 .branch-activity-panel__detail {
