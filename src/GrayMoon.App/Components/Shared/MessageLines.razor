@@ -1,0 +1,35 @@
+@* The lines of a message, one row each without a bullet (css/messages.css): the only markup of a CornerLine. The
+   message corner and the rename notice of the repositories dialog use it. No lines, no element. *@
+@if (Lines.Count > 0)
+{
+    <div class="gm-corner-lines">
+        @foreach (var line in Lines)
+        {
+            <div class="gm-corner-line" title="@line">
+                @if (line.Owner is not null)
+                {
+                    <span class="gm-corner-line__owner">@line.Owner /</span>
+                }
+                @if (line.RenamedTo is not null)
+                {
+                    <span class="gm-corner-line__old">@line.Name</span>
+                    <i class="bi bi-arrow-right gm-corner-line__arrow" aria-label="renamed to"></i>
+                    <span class="gm-corner-line__name">@line.RenamedTo</span>
+                }
+                else
+                {
+                    <span class="gm-corner-line__name">@line.Name</span>
+                }
+                @if (line.Detail is not null)
+                {
+                    <span class="gm-corner-line__detail">@line.Detail</span>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>The lines, in the order they show.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<CornerLine> Lines { get; set; } = [];
+}
