@@ -1,10 +1,14 @@
 using GrayMoon.App.Components.AiOperations;
+using GrayMoon.App.Components.Features;
 using GrayMoon.App.Components.Pages;
+using GrayMoon.App.Data;
+using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Operations;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.JSInterop;
 
@@ -26,7 +30,7 @@ public sealed class McpCeilingSettingsTests
         public Dictionary<string, string> Tokens { get; } = [];
 
         /// <summary>What Desktop found installed, by install id.</summary>
-        public Dictionary<string, bool> Installed { get; } = new() { ["cursor"] = true, ["cursorCli"] = true, ["claudeCli"] = true, ["claudeApp"] = true, ["codexCli"] = true };
+        public Dictionary<string, bool> Installed { get; } = new() { ["cursor"] = true, ["grokCli"] = true, ["claudeCli"] = true, ["claudeApp"] = true, ["codexCli"] = true };
 
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
 
@@ -47,6 +51,20 @@ public sealed class McpCeilingSettingsTests
         }
 
         private static object Read(object payload, string name) => payload.GetType().GetProperty(name)!.GetValue(payload)!;
+    }
+
+    /// <summary>The database of the Open in... choices; a test can make its next use wait, as a busy database does.</summary>
+    private sealed class WaitingDatabase(IDbContextFactory<AppDbContext> inner) : IDbContextFactory<AppDbContext>
+    {
+        public Task Ready { get; set; } = Task.CompletedTask;
+
+        public AppDbContext CreateDbContext() => inner.CreateDbContext();
+
+        public async Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+        {
+            await Ready;
+            return await inner.CreateDbContextAsync(cancellationToken);
+        }
     }
 
     private sealed class Fixture : IAsyncDisposable
@@ -94,18 +112,28 @@ public sealed class McpCeilingSettingsTests
     }
 
     /// <summary>Settings in GrayMoon Desktop with Claude Code connected.</summary>
-    private static async Task<Fixture> StartAsync(McpCapabilities capabilities, McpCapabilities? max = null)
+    private static async Task<Fixture> StartAsync(
+        McpCapabilities capabilities, McpCapabilities? max = null, string? installed = null, string? cursorChoice = null)
     {
         var desktop = new DesktopBridge();
+        if (installed is not null)
+        {
+            foreach (var id in FeatureOpenInTools.All.Where(t => t.RequiresInstall).Select(t => t.InstallId))
+                desktop.Installed[id] = installed.Split(',').Contains(id);
+        }
+
         var context = await SyncStateTestContext.CreateAsync(configureServices: services =>
         {
             AddSettingsPage(services, desktop);
+            services.AddSingleton(provider => new WaitingDatabase(provider.GetRequiredService<IDbContextFactory<AppDbContext>>()));
+            services.AddScoped(provider => new AgentOpenInPreferences(provider.GetRequiredService<WaitingDatabase>(), provider.GetRequiredService<HostInfoCache>()));
         });
         var (_, token) = await context.Resolve<McpGrantStore>().CreateAsync("claude", capabilities, maxCapabilities: max);
         desktop.Tokens[McpClients.Claude.TokenVariable] = token;
 
         var scope = context.CreateScope();
         scope.ServiceProvider.GetRequiredService<WorkspaceOpenInRecentTools>().InDesktopWebView = true;
+        await scope.ServiceProvider.GetRequiredService<AppSettingRepository>().SetValueAsync("OpenIn.WindowsApp.cursor", cursorChoice);
         var fixture = new Fixture { Context = context, Scope = scope, Page = new ComponentTestRenderer(scope.ServiceProvider), Desktop = desktop };
         await fixture.Page.RenderAsync<Settings>();
         await fixture.Page.HtmlWhenAsync(h => h.Contains(">Replace token<", StringComparison.Ordinal));
@@ -124,17 +152,138 @@ public sealed class McpCeilingSettingsTests
         await using var f = await StartAsync(McpCapabilities.Default);
         var preferences = f.Scope.ServiceProvider.GetRequiredService<AgentOpenInPreferences>();
         var html = await f.Page.HtmlAsync();
-        Assert.Equal(["Command line", "Command line", "Command line"], ComponentTestRenderer.SelectedOptions(html).Take(3));
-        Assert.Contains("Opens Grok Build CLI in a terminal in the folder.", html);
-        // The Codex app is not on this computer, so it is named but cannot be chosen.
-        Assert.Contains("Windows app (not installed)", html);
+        Assert.Equal(["Cursor: Grok CLI", "Claude: Command line", "Codex: Command line"], Fields(html));
+        Assert.Contains("Opens Grok CLI in a terminal in the folder.", html);
+        Assert.DoesNotContain("not installed)", html);
 
-        await f.Page.SelectAsync(select => Equals(select.GetValueOrDefault("id"), "openIn-claude"), "app");
+        await f.Page.ClickWhereAsync(IsField("claude"));
+        await f.Page.ClickAsync("Windows app");
 
-        Assert.Equal(["claude"], await preferences.GetAsync());
+        Assert.Equal([new("claude", "app")], await preferences.GetAsync());
         html = await f.Page.HtmlAsync();
-        Assert.Equal(["Command line", "Windows app", "Command line"], ComponentTestRenderer.SelectedOptions(html).Take(3));
+        Assert.Equal(["Cursor: Grok CLI", "Claude: Windows app", "Codex: Command line"], Fields(html));
+        Assert.DoesNotContain("role=\"menu\"", html);
         Assert.Contains("Opens the folder in the Claude app. Environment variables from the Worker page are not used.", html);
+    }
+
+    /// <summary>What the closed Open in... fields say, in row order.</summary>
+    private static IReadOnlyList<string> Fields(string html) =>
+        System.Text.RegularExpressions.Regex.Matches(html, "id=\"openIn-[^>]*aria-label=\"(?<text>[^\"]*)\"").Select(m => m.Groups["text"].Value).ToList();
+
+    private static Func<IReadOnlyDictionary<string, object?>, bool> IsField(string providerId) =>
+        button => Equals(button.GetValueOrDefault("id"), "openIn-" + providerId);
+
+    /// <summary>The entries of the open list as "[x] text" (the marked one) or "[ ] text", with "| gray text" and "(disabled)" where they have it.</summary>
+    private static IReadOnlyList<string> Entries(string html) =>
+        System.Text.RegularExpressions.Regex.Matches(html, "<button[^>]*role=\"menuitemradio\"(?<attributes>[^>]*)>(?<content>.*?)</button>", System.Text.RegularExpressions.RegexOptions.Singleline)
+            .Select(m =>
+            {
+                var attributes = m.Groups["attributes"].Value;
+                var text = System.Text.RegularExpressions.Regex.Replace(m.Groups["content"].Value, "<span class=\"text-muted[^>]*>", " |");
+                text = System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(text, "<[^>]*>", ""), "\\s+", " ").Trim();
+                return $"[{(attributes.Contains("aria-checked=\"true\"") ? "x" : " ")}] {text}{(attributes.Contains("disabled") ? " (disabled)" : "")}";
+            }).ToList();
+
+    [Fact]
+    public async Task The_cursor_row_offers_three_ways_and_saves_a_choice_of_the_shown_one_too()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default, installed: "cursorCli,cursor");
+        var preferences = f.Scope.ServiceProvider.GetRequiredService<AgentOpenInPreferences>();
+        var html = await f.Page.HtmlAsync();
+        Assert.Equal("Cursor: Cursor Agent", Fields(html)[0]);
+        Assert.Contains("Grok CLI is not installed. Opens Cursor Agent in a terminal in the folder.", html);
+
+        await f.Page.ClickWhereAsync(IsField("cursor"));
+        Assert.Equal(["[ ] Grok CLI | Not installed (disabled)", "[x] Cursor Agent", "[ ] Windows app"], Entries(await f.Page.HtmlAsync()));
+
+        await f.Page.ClickWhereAsync(button => Equals(button.GetValueOrDefault("aria-checked"), "true"));
+        Assert.Equal([new("cursor", "cursorAgent")], await preferences.GetAsync());
+        Assert.DoesNotContain("Grok CLI is not installed.", await f.Page.HtmlAsync());
+    }
+
+    [Theory]
+    [InlineData("cli", "cursor", "Cursor: Windows app", "Grok CLI is not installed. Opens the folder in the Cursor app.")]
+    [InlineData("cursorAgent", "grokCli,cursor", "Cursor: Grok CLI", "Cursor Agent is not installed. Opens Grok CLI in a terminal in the folder.")]
+    [InlineData("true", "cursorCli", "Cursor: Cursor Agent", "Windows app is not installed. Opens Cursor Agent in a terminal in the folder.")]
+    [InlineData("false", "grokCli,cursorCli,cursor", "Cursor: Grok CLI", ">Opens Grok CLI in a terminal in the folder.")]
+    [InlineData("true", "grokCli,cursorCli,cursor", "Cursor: Windows app", ">Opens the folder in the Cursor app.")]
+    public async Task The_field_shows_what_opens_and_the_help_names_what_is_missing(string stored, string installed, string field, string help)
+    {
+        await using var f = await StartAsync(McpCapabilities.Default, installed: installed, cursorChoice: stored);
+        var html = await f.Page.HtmlAsync();
+
+        Assert.Equal(field, Fields(html)[0]);
+        Assert.Contains(help, html);
+    }
+
+    [Fact]
+    public async Task An_agent_that_is_not_installed_shows_only_that_and_its_list_stays_closed()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default, installed: "claudeApp");
+        var html = await f.Page.HtmlAsync();
+        Assert.Equal(["Cursor: Not installed", "Claude: Windows app", "Codex: Not installed"], Fields(html));
+        Assert.Contains("Command line is not installed. Opens the folder in the Claude app.", html);
+        Assert.Matches("<span class=\"text-muted\"[^>]*>Not installed</span>", html);
+        Assert.Matches("id=\"openIn-cursor\"[^>]* disabled", html);
+
+        await f.Page.ClickWhereAsync(IsField("cursor"));
+        Assert.Empty(Entries(await f.Page.HtmlAsync()));
+    }
+
+    /// <summary>A second choice made during a save would be dropped, so no field opens until it is done.</summary>
+    [Fact]
+    public async Task No_choice_can_be_made_while_one_is_saved()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default);
+        var saved = new TaskCompletionSource();
+        f.Context.Resolve<WaitingDatabase>().Ready = saved.Task;
+        await f.Page.ClickWhereAsync(IsField("claude"));
+
+        var choosing = f.Page.ClickAsync("Windows app");
+        try
+        {
+            var html = await f.Page.HtmlAsync();
+            Assert.Equal(3, DisabledFields(html));
+            Assert.Equal(["Cursor: Grok CLI", "Claude: Command line", "Codex: Command line"], Fields(html));
+        }
+        finally
+        {
+            saved.SetResult();
+            await choosing;
+        }
+
+        var after = await f.Page.HtmlAsync();
+        Assert.Equal(0, DisabledFields(after));
+        Assert.Equal("Claude: Windows app", Fields(after)[1]);
+    }
+
+    private static int DisabledFields(string html) => System.Text.RegularExpressions.Regex.Count(html, "id=\"openIn-[^>]* disabled");
+
+    /// <summary>Keys pass the entries that cannot be chosen, and Escape leaves the choice as it was.</summary>
+    [Fact]
+    public async Task The_list_works_with_the_keyboard()
+    {
+        await using var f = await StartAsync(McpCapabilities.Default, installed: "grokCli,cursor");
+        var preferences = f.Scope.ServiceProvider.GetRequiredService<AgentOpenInPreferences>();
+        Task PressAsync(string key) => f.Page.PressAsync(key, e => Equals(e.GetValueOrDefault("role"), "menu"));
+
+        await f.Page.ClickWhereAsync(IsField("cursor"));
+        await PressAsync("ArrowDown");
+        await PressAsync("Escape");
+        Assert.Empty(Entries(await f.Page.HtmlAsync()));
+        Assert.Empty(await preferences.GetAsync());
+
+        await f.Page.ClickWhereAsync(IsField("cursor"));
+        await PressAsync("ArrowDown");
+        await PressAsync("ArrowDown");
+        await PressAsync("Enter");
+        Assert.Equal([new("cursor", "app")], await preferences.GetAsync());
+
+        await f.Page.ClickWhereAsync(IsField("cursor"));
+        await PressAsync("ArrowUp");
+        await PressAsync(" ");
+        Assert.Equal([new("cursor", "cli")], await preferences.GetAsync());
+        Assert.Empty(Entries(await f.Page.HtmlAsync()));
     }
 
     /// <summary>One choice sets both halves of the grant, so no second list can contradict the first.</summary>

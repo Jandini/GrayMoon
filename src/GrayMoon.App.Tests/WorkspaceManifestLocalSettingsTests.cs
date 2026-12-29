@@ -168,7 +168,7 @@ public sealed class WorkspaceManifestLocalSettingsTests
         var codeGraph = new GrayMoon.App.Services.Features.FeatureCodeGraphService(
             s.Service, s.Fixture.Bridge, null!, null!,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Features.FeatureCodeGraphService>.Instance,
-            new GrayMoon.App.Services.Worker.HostInfoCache(Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Worker.HostInfoCache>.Instance));
+            new GrayMoon.App.Services.Worker.HostInfoCache(Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Worker.HostInfoCache>.Instance, TestCursorCli.NoChoice));
 
         Assert.False(await codeGraph.ShouldIndexByDefaultAsync(s.WorkspaceId));
         Assert.Contains("graymoon.json could not be read", (await s.Service.GetCodeGraphSettingAsync(s.WorkspaceId)).SharedProblem);

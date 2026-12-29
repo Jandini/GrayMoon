@@ -140,6 +140,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddScoped<IWorkspaceExternalWorktreeOperations, WorkspaceExternalWorktreeOperations>();
         services.AddSingleton<WorkerConnectionTracker>();
         services.AddSingleton<FeatureFinalizationCoordinator>();
+        services.AddSingleton<GrayMoon.App.Services.Ai.CursorCliChoice>();
         services.AddSingleton<HostInfoCache>();
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
         services.AddSingleton<WorkspaceOperationRunner>();

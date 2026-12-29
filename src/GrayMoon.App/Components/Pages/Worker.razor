@@ -141,7 +141,7 @@
                                         <span class="text-muted">@PrerequisiteLabel(HostPrerequisiteIds.Codex)</span>
                                         <span>@PrerequisiteCell(hostInfo.Versions.CodexVersion, HostPrerequisiteInstallCommands.Codex)</span>
                                         <span class="text-muted">@PrerequisiteLabel(HostPrerequisiteIds.CursorAgent)</span>
-                                        <span>@PrerequisiteCell(hostInfo.Versions.CursorAgentVersion, HostPrerequisiteInstallCommands.CursorAgent)</span>
+                                        <span>@(hostInfo.Versions.IsCursorAgentChosen ? VersionBadge(hostInfo.Versions.CursorAgentVersion) : PrerequisiteCell(hostInfo.Versions.CursorAgentVersion, HostPrerequisiteInstallCommands.CursorAgent))</span>
                                     </div>
                                     <p class="small text-muted mt-3 mb-0">@HostPrerequisiteState.Note(CurrentHostVersions, hostRequirements)</p>
                                 }
@@ -410,12 +410,12 @@
     private bool HostTabMissingPrerequisites =>
         hostInfo != null && HostPrerequisiteState.AnyRequiredMissing(CurrentHostVersions, hostRequirements);
 
-    private bool HostTabAnyMissing =>
-        hostInfo != null && HostPrerequisiteState.AnyMissing(CurrentHostVersions);
+    private bool HostTabAnyInstallable =>
+        hostInfo != null && HostPrerequisiteState.GetInstallableMissingIds(CurrentHostVersions).Count > 0;
 
     private RenderFragment PrerequisiteLabel(string id) => builder =>
     {
-        builder.AddContent(0, HostPrerequisiteState.DisplayName(id));
+        builder.AddContent(0, HostPrerequisiteState.DisplayName(id, CurrentHostVersions));
     };
 
     private bool ShowHostDesktopFooter =>
@@ -425,7 +425,7 @@
 
     private bool ShowHostInstallAllFooter =>
         ShowHostDesktopFooter
-        && HostTabAnyMissing
+        && HostTabAnyInstallable
         && hostInfoLoadError is null;
 
     private string HostFooterText =>
@@ -512,7 +512,7 @@
         if (HostPrerequisiteInstall.IsInstalling || hostInfo is null || !_isDesktopHost)
             return;
 
-        var missing = HostPrerequisiteState.GetMissingIds(CurrentHostVersions);
+        var missing = HostPrerequisiteState.GetInstallableMissingIds(CurrentHostVersions);
         if (missing.Count == 0)
             return;
 

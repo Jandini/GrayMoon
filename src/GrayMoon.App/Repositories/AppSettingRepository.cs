@@ -33,7 +33,10 @@ public sealed class AppSettingRepository(AppDbContext db)
     /// <summary>True once some Worker has presented the correct Worker secret (F2); from then on a Worker without a secret is rejected.</summary>
     public const string WorkerSecretSeenKey = "Security:WorkerSecretSeen";
 
-    /// <summary>When true, the Open-in button of this agent opens its Windows app instead of the command line.</summary>
+    /// <summary>
+    /// How the Open-in button of this agent opens it: a way id, or the boolean of an earlier version
+    /// (<see cref="Services.Ui.OpenInWayIds.FromStored"/>). The key keeps the name from when it was that boolean.
+    /// </summary>
     public static string OpenAgentInAppKey(string providerId) => $"OpenIn.WindowsApp.{providerId}";
 
     public async Task<string?> GetValueAsync(string key)

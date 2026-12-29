@@ -218,6 +218,7 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspaceFileOperations, WorkspaceFileOperations>();
         services.AddScoped<IWorkspaceGitChangesOperations, WorkspaceGitChangesOperations>();
         services.AddScoped<GrayMoon.Application.Documents.IWorkspaceDocumentsOperations, WorkspaceDocumentsOperations>();
+        services.AddSingleton<CursorCliChoice>();
         services.AddSingleton<HostInfoCache>();
         services.AddSingleton<AiProviderAvailabilityCache>();
         services.AddSingleton<AgentEnvironmentStore>();

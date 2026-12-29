@@ -4,7 +4,7 @@ namespace GrayMoon.App.Components.Features;
 
 /// <summary>
 /// One Open-in tool. <see cref="Id"/> is stored in the workspace database. <see cref="InstallId"/> is the key in
-/// GrayMoon.Desktop's tool-availability message; it differs from the Id only for an agent, whose command line and
+/// GrayMoon.Desktop's tool-availability message; it differs from the Id only for an agent, whose command lines and
 /// Windows app share one button (<see cref="OpenInAgent"/>). <see cref="DesktopCommand"/> is the WebView2
 /// message GrayMoon.Desktop handles to launch it. <see cref="AgentScope"/> is set for an AI tool: the
 /// <see cref="AiProviderIds"/> value whose environment variables (Worker page, Environment) the tool
@@ -25,22 +25,24 @@ internal sealed record OpenInTool(
     public string Title => "Open in " + Label;
 }
 
+/// <summary>One manner to open an agent. <see cref="Id"/> is an <see cref="OpenInWayIds"/> value, <see cref="Name"/> its text in Settings.</summary>
+internal sealed record OpenInWay(string Id, string Name, OpenInTool Tool);
+
 /// <summary>
-/// An AI agent with one button and two ways to open it. Settings (Open in...) chooses which one the button opens; both
-/// tools have the same <see cref="OpenInTool.Id"/>, so a button on the bar stays when the choice changes.
+/// An AI agent with one button and several ways to open it, the preferred one first. Settings (Open in...) chooses which
+/// one the button opens; all its tools have the same <see cref="OpenInTool.Id"/>, so a button on the bar stays when the
+/// choice changes.
 /// </summary>
-internal sealed record OpenInAgent(string ProviderId, string Name, OpenInTool Cli, OpenInTool App)
+internal sealed record OpenInAgent(string ProviderId, string Name, IReadOnlyList<OpenInWay> Ways)
 {
-    /// <summary>
-    /// The way the button opens: the preferred one, or the other one when only that is installed. Null when neither is.
-    /// </summary>
-    public OpenInTool? Choose(bool preferApp, IReadOnlySet<string> installed)
-    {
-        var (first, second) = preferApp ? (App, Cli) : (Cli, App);
-        return FeatureOpenInTools.IsAvailable(first, installed) ? first
-            : FeatureOpenInTools.IsAvailable(second, installed) ? second
-            : null;
-    }
+    /// <summary>The saved way, or the first of the list when there is no saved choice (null, or a way this agent does not have).</summary>
+    public OpenInWay Preferred(string? savedWay) => Ways.FirstOrDefault(w => w.Id == savedWay) ?? Ways[0];
+
+    /// <summary>The way the button opens: the preferred one, or the first installed one of the list. Null when none is installed.</summary>
+    public OpenInWay? Choose(string? savedWay, IReadOnlySet<string> installed) =>
+        Preferred(savedWay) is var preferred && FeatureOpenInTools.IsAvailable(preferred.Tool, installed)
+            ? preferred
+            : Ways.FirstOrDefault(w => FeatureOpenInTools.IsAvailable(w.Tool, installed));
 }
 
 /// <summary>
@@ -64,20 +66,30 @@ internal static class FeatureOpenInTools
     public const string Terminal = "terminal";
     public const string Explorer = "explorer";
 
+    private const string CommandLine = "Command line";
+    private const string WindowsApp = "Windows app";
+
     /// <summary>The AI agents, in Open in... menu order. They come before <see cref="Others"/>.</summary>
     public static readonly IReadOnlyList<OpenInAgent> Agents =
     [
-        // The CLI is Grok Build now; its Windows app still installs and shows itself as Cursor.
-        new(AiProviderIds.Cursor, "Grok Build",
-            Cli: new(Cursor, "Grok Build CLI", "OpenInCursorCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "cursorCli"),
-            App: new(Cursor, "Cursor", "OpenInCursor", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor)),
+        // Two CLIs: a company policy can block Grok while it is installed, so the person says which one opens.
+        new(AiProviderIds.Cursor, "Cursor",
+        [
+            new(OpenInWayIds.Cli, "Grok CLI", new(Cursor, "Grok CLI", "OpenInGrokCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "grokCli")),
+            new(OpenInWayIds.CursorAgent, "Cursor Agent", new(Cursor, "Cursor Agent", "OpenInCursorCli", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor, InstallKey: "cursorCli")),
+            new(OpenInWayIds.App, WindowsApp, new(Cursor, "Cursor", "OpenInCursor", RequiresInstall: true, IconImageSrc: "icons/cursor.svg", AgentScope: AiProviderIds.Cursor)),
+        ]),
         // Windows starts the Claude and Codex apps from a link, so they cannot get the agent's environment variables: no AgentScope.
         new(AiProviderIds.Claude, "Claude",
-            Cli: new(ClaudeCli, "Claude CLI", "OpenInClaudeCli", RequiresInstall: true, IconImageSrc: "icons/claude.svg", AgentScope: AiProviderIds.Claude),
-            App: new(ClaudeCli, "Claude", "OpenInClaudeApp", RequiresInstall: true, IconImageSrc: "icons/claude.svg", InstallKey: "claudeApp")),
+        [
+            new(OpenInWayIds.Cli, CommandLine, new(ClaudeCli, "Claude CLI", "OpenInClaudeCli", RequiresInstall: true, IconImageSrc: "icons/claude.svg", AgentScope: AiProviderIds.Claude)),
+            new(OpenInWayIds.App, WindowsApp, new(ClaudeCli, "Claude", "OpenInClaudeApp", RequiresInstall: true, IconImageSrc: "icons/claude.svg", InstallKey: "claudeApp")),
+        ]),
         new(AiProviderIds.Codex, "Codex",
-            Cli: new(CodexCli, "Codex CLI", "OpenInCodexCli", RequiresInstall: true, IconImageSrc: "icons/codex.svg", AgentScope: AiProviderIds.Codex),
-            App: new(CodexCli, "Codex", "OpenInCodexApp", RequiresInstall: true, IconImageSrc: "icons/codex.svg", InstallKey: "codexApp")),
+        [
+            new(OpenInWayIds.Cli, CommandLine, new(CodexCli, "Codex CLI", "OpenInCodexCli", RequiresInstall: true, IconImageSrc: "icons/codex.svg", AgentScope: AiProviderIds.Codex)),
+            new(OpenInWayIds.App, WindowsApp, new(CodexCli, "Codex", "OpenInCodexApp", RequiresInstall: true, IconImageSrc: "icons/codex.svg", InstallKey: "codexApp")),
+        ]),
     ];
 
     /// <summary>The tools that open in one way. Terminal and Explorer are always there on Desktop.</summary>
@@ -89,8 +101,8 @@ internal static class FeatureOpenInTools
         new(Explorer, "Explorer", "ShowInExplorer", RequiresInstall: false, IconClass: "bi-folder2-open"),
     ];
 
-    /// <summary>Everything Desktop can be asked to open: both ways of every agent, then the others.</summary>
-    public static readonly IReadOnlyList<OpenInTool> All = [.. Agents.SelectMany(a => new[] { a.Cli, a.App }), .. Others];
+    /// <summary>Everything Desktop can be asked to open: every way of every agent, then the others.</summary>
+    public static readonly IReadOnlyList<OpenInTool> All = [.. Agents.SelectMany(a => a.Ways.Select(w => w.Tool)), .. Others];
 
     private static readonly HashSet<string> Ids = All.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
 
@@ -100,10 +112,10 @@ internal static class FeatureOpenInTools
     /// The tools that can be launched, in menu order and one per button.
     /// </summary>
     /// <param name="installed">Install ids found on this machine.</param>
-    /// <param name="agentsInApp">Provider ids of the agents the user wants opened in their Windows app.</param>
-    public static IReadOnlyList<OpenInTool> Available(IReadOnlySet<string> installed, IReadOnlySet<string> agentsInApp) =>
+    /// <param name="savedWays">The saved way id by provider id (<c>AgentOpenInPreferences</c>). An agent without one has no saved choice.</param>
+    public static IReadOnlyList<OpenInTool> Available(IReadOnlySet<string> installed, IReadOnlyDictionary<string, string> savedWays) =>
     [
-        .. Agents.Select(a => a.Choose(agentsInApp.Contains(a.ProviderId), installed)).OfType<OpenInTool>(),
+        .. Agents.Select(a => a.Choose(savedWays.GetValueOrDefault(a.ProviderId), installed)?.Tool).OfType<OpenInTool>(),
         .. Others.Where(t => IsAvailable(t, installed)),
     ];
 

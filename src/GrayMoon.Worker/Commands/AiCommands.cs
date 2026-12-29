@@ -36,7 +36,11 @@ public sealed class GenerateAiTextCommand(AiCliRunner aiCli) : ICommandHandler<G
         var started = Stopwatch.GetTimestamp();
         var outcome = await aiCli.GenerateAsync(
             providerId,
-            new AiCliRequest(systemPrompt, userPrompt, schema, model) { Environment = request.Environment },
+            new AiCliRequest(systemPrompt, userPrompt, schema, model)
+            {
+                Environment = request.Environment,
+                CliName = providerId == AiProviderIds.Cursor ? request.CursorCliName : null,
+            },
             TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 10, 600)),
             cancellationToken);
 

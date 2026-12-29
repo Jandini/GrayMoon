@@ -52,6 +52,15 @@ public sealed record HostPrerequisiteVersions(
     string? CodeGraphVersion = null,
     string? NodeVersion = null)
 {
+    /// <summary>
+    /// The only CLI the check looked at for <see cref="CursorAgentVersion"/> (<see cref="Ai.CursorCliChoice"/>), or null
+    /// when the Worker took the first one it found.
+    /// </summary>
+    public string? CursorCliName { get; init; }
+
+    /// <summary>Cursor Agent is chosen in Settings, so a missing <see cref="CursorAgentVersion"/> is about it and not about Grok Build.</summary>
+    public bool IsCursorAgentChosen => CursorCliName == Ai.CursorCliChoice.CursorAgent;
+
     public bool IsNodeInstalled => !HostPrerequisiteState.IsMissing(NodeVersion);
 }
 
@@ -94,13 +103,20 @@ public static class HostPrerequisiteState
     }
 
     /// <summary>
+    /// The missing prerequisites that Install Now installs. A chosen Cursor Agent is not one of them: the installer behind
+    /// its id installs Grok Build, which that choice does not use.
+    /// </summary>
+    public static IReadOnlyList<string> GetInstallableMissingIds(HostPrerequisiteVersions versions) =>
+        GetMissingIds(versions).Where(id => id != HostPrerequisiteIds.CursorAgent || !versions.IsCursorAgentChosen).ToList();
+
+    /// <summary>
     /// True only when a prerequisite some workspace actually needs is missing. This, not
     /// <see cref="AnyMissing"/>, decides whether the host needs attention.
     /// </summary>
     public static bool AnyRequiredMissing(HostPrerequisiteVersions versions, HostPrerequisiteRequirements requirements) =>
         GetMissingIds(versions).Any(requirements.IsRequired);
 
-    /// <summary>Missing prerequisites that no workspace needs: shown and installable, but informational.</summary>
+    /// <summary>Missing prerequisites that no workspace needs: shown, but informational.</summary>
     public static IReadOnlyList<string> GetMissingOptionalIds(
         HostPrerequisiteVersions versions,
         HostPrerequisiteRequirements requirements) =>
@@ -130,7 +146,7 @@ public static class HostPrerequisiteState
             sentences.Add(CodeGraphNote);
 
         foreach (var id in optional.Where(IsAiCli))
-            sentences.Add(AiCliNote(id));
+            sentences.Add(id == HostPrerequisiteIds.CursorAgent && versions.IsCursorAgentChosen ? ChosenCursorAgentNote : AiCliNote(id));
 
         return string.Join(' ', sentences);
     }
@@ -141,6 +157,8 @@ public static class HostPrerequisiteState
 
     /// <summary>CodeGraph is never required by a Workspace profile; a Workspace or a Feature can still ask for an index.</summary>
     private const string CodeGraphNote = "CodeGraph is optional: it is only needed to build a CodeGraph index for a Workspace or a Feature.";
+
+    private const string ChosenCursorAgentNote = "Cursor Agent is optional: it is only needed to write AI text with Cursor Agent. GrayMoon does not install it.";
 
     private static string AiCliNote(string id) => id switch
     {
@@ -163,6 +181,11 @@ public static class HostPrerequisiteState
         _ => throw new ArgumentOutOfRangeException(nameof(id), id, "Unknown Host prerequisite id.")
     };
 
+    /// <summary>The name of the tool that <paramref name="versions"/> is about: for the Cursor CLI it follows the choice in Settings.</summary>
+    public static string DisplayName(string id, HostPrerequisiteVersions versions) =>
+        id == HostPrerequisiteIds.CursorAgent && versions.IsCursorAgentChosen ? "Cursor Agent" : DisplayName(id);
+
+    /// <summary>The name of what GrayMoon installs for <paramref name="id"/>.</summary>
     public static string DisplayName(string id) => id switch
     {
         HostPrerequisiteIds.DotnetSdk => ".NET SDK",

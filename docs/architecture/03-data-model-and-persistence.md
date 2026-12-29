@@ -1010,7 +1010,12 @@ Terminal.ShowByDefault     (default true: GetTerminalShowByDefaultAsync, read by
 Terminal.TransparentBackdrop
 Sidebar.Collapsed
 TopBar.Show
-OpenIn.WindowsApp.{cursor|claude|codex}   (true: the Open-in button opens the Windows app; default false, the command line)
+OpenIn.WindowsApp.{cursor|claude|codex}   (the way the Open-in button opens the agent, OpenInWayIds.FromStored:
+                           cli = command line (Grok CLI for cursor), cursorAgent = Cursor Agent (cursor only),
+                           app = Windows app, true = Windows app as an earlier version saved it;
+                           no value or false = no saved choice, the first way of the list.
+                           For cursor it also names the CLI that AI text uses: cli = grok,
+                           cursorAgent = cursor-agent, else the Worker's own order)
 Security:WorkerSecretSeen   (true once a Worker presented the correct Worker secret; from then on a Worker without one is rejected)
 ```
 

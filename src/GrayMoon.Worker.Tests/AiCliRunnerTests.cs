@@ -3,6 +3,9 @@ using System.Text;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common;
 using GrayMoon.Common.Ai;
+using GrayMoon.Worker.Commands;
+using GrayMoon.Worker.Jobs.Requests;
+using GrayMoon.Worker.Services;
 using GrayMoon.Worker.Services.Ai;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -327,6 +330,124 @@ public sealed class AiCliRunnerTests : IDisposable
         Assert.True(cursor.IsInstalled);
         Assert.Equal("grok 2.0.25 (d45bc0d81417) [unified]", cursor.Version);
         Assert.False(cursor.HasNoTools);
+    }
+
+    private const string CursorAnswer = """{"type":"result","subtype":"success","is_error":false,"result":"{\"subject\":\"Add X\",\"body\":\"\"}"}""";
+
+    /// <summary>A company can block Grok while it is installed, and <c>agent</c> can be Grok: neither may start, not even for its version.</summary>
+    [Theory]
+    [InlineData("cursor-agent", "cursor-agent")]
+    [InlineData("grok", "grok")]
+    [InlineData(null, "agent")]
+    public async Task Only_the_chosen_cursor_cli_is_started_for_the_check_and_the_text(string? cliName, string started)
+    {
+        foreach (var name in new[] { "agent", "cursor-agent", "grok" })
+            FakeCli(name, $"if \"%1\"==\"--version\" (echo {name} 1.0) else (echo {CursorAnswer})", $"if [ \"$1\" = --version ]; then echo '{name} 1.0'; else echo '{CursorAnswer}'; fi");
+        var runner = Runner();
+
+        var probe = await runner.ProbeProviderAsync(AiProviderIds.Cursor, cliName, refresh: false, CancellationToken.None);
+        var outcome = await runner.GenerateAsync(AiProviderIds.Cursor, Request with { CliName = cliName }, TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Equal($"{started} 1.0", probe!.Version);
+        Assert.Equal(AiGenerationErrorKind.None, outcome.Error);
+        Assert.Equal([_locator.Paths[started], _locator.Paths[started]], _runner.Requests.Select(r => r.FileName));
+    }
+
+    [Theory]
+    [InlineData("cursor-agent", "grok")]
+    [InlineData("grok", "cursor-agent")]
+    public async Task A_chosen_cursor_cli_that_is_missing_is_named_and_the_other_one_is_not_started(string cliName, string installed)
+    {
+        FakeCli(installed, "echo 1.0", "echo 1.0");
+        FakeCli("agent", "echo 1.0", "echo 1.0");
+
+        var probe = await Runner().ProbeProviderAsync(AiProviderIds.Cursor, cliName, refresh: true, CancellationToken.None);
+        var outcome = await Runner().GenerateAsync(AiProviderIds.Cursor, Request with { CliName = cliName }, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.False(probe!.IsInstalled);
+        Assert.Equal($"{cliName} was not found on the Worker's PATH.", probe.Problem);
+        Assert.Equal(AiGenerationErrorKind.NotInstalled, outcome.Error);
+        Assert.Contains($"({cliName})", outcome.Message);
+        Assert.Empty(_runner.Requests);
+    }
+
+    [Fact]
+    public async Task Each_cursor_cli_has_its_own_cached_check()
+    {
+        FakeCli("cursor-agent", "echo cursor-agent 1.0", "echo 'cursor-agent 1.0'");
+        FakeCli("grok", "echo grok 2.0", "echo 'grok 2.0'");
+        var runner = Runner();
+        async Task<string?> VersionAsync(string cliName) =>
+            (await runner.ProbeProviderAsync(AiProviderIds.Cursor, cliName, refresh: false, CancellationToken.None))!.Version;
+
+        Assert.Equal("grok 2.0", await VersionAsync("grok"));
+        Assert.Equal("cursor-agent 1.0", await VersionAsync("cursor-agent"));
+        Assert.Equal("grok 2.0", await VersionAsync("grok"));
+        Assert.Equal(2, _runner.Requests.Count);
+    }
+
+    /// <summary>The name comes from outside the Worker, so only a name the adapter knows is ever looked up.</summary>
+    [Theory]
+    [InlineData("powershell")]
+    [InlineData("..\\grok")]
+    public async Task A_cli_name_the_provider_does_not_have_is_never_started(string cliName)
+    {
+        FakeCli(cliName, "echo 1.0", "echo 1.0");
+
+        var probe = await Runner().ProbeProviderAsync(AiProviderIds.Cursor, cliName, refresh: true, CancellationToken.None);
+        var outcome = await Runner().GenerateAsync(AiProviderIds.Cursor, Request with { CliName = cliName }, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.False(probe!.IsInstalled);
+        Assert.Equal(AiGenerationErrorKind.Configuration, outcome.Error);
+        Assert.Empty(_runner.Requests);
+    }
+
+    /// <summary>From the JSON the App sends to the process: the names of the two request fields are the contract.</summary>
+    [Fact]
+    public async Task The_requests_of_the_app_carry_the_chosen_cursor_cli_to_the_process()
+    {
+        FakeCli("grok", $"if \"%1\"==\"--version\" (echo grok 2.0) else (echo {CursorAnswer})", $"if [ \"$1\" = --version ]; then echo 'grok 2.0'; else echo '{CursorAnswer}'; fi");
+        FakeCli("agent", "echo agent 1.0", "echo 'agent 1.0'");
+        FakeCli("claude", "echo 2.1 (Claude Code)", "echo '2.1 (Claude Code)'");
+        var commandLine = new NoCommandLine();
+        var hostInfo = new GetHostInfoCommand(commandLine, new CodeGraphCli(commandLine, new NoLifetime(), NullLogger<CodeGraphCli>.Instance) { ExecutableResolver = () => null }, Runner());
+
+        var checkedHost = await hostInfo.ExecuteAsync(Read<GetHostInfoRequest>("GetHostInfo", """{"cursorCliName":"grok"}"""), CancellationToken.None);
+        Assert.Equal("grok 2.0", checkedHost.CursorAgentVersion);
+        Assert.Equal("2.1 (Claude Code)", checkedHost.ClaudeVersion);
+
+        _runner.Requests.Clear();
+        var written = await new GenerateAiTextCommand(Runner()).ExecuteAsync(
+            Read<GenerateAiTextRequest>(WorkerHubMethods.GenerateAiText, """{"providerId":"cursor","systemPrompt":"s","userPrompt":"u","jsonSchema":"{}","cursorCliName":"grok"}"""), CancellationToken.None);
+        Assert.True(written.Success);
+        Assert.Equal(_locator.Paths["grok"], Assert.Single(_runner.Requests).FileName);
+    }
+
+    private static T Read<T>(string command, string json)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        return Assert.IsType<T>(new CommandJobFactory().CreateCommandJob("1", command, document.RootElement).CommandJob!.Request);
+    }
+
+    private sealed class NoCommandLine : ICommandLineService
+    {
+        public Task<CommandLineResult> RunAsync(
+            string fileName, string arguments, string? workingDirectory = null, string? stdin = null, CancellationToken cancellationToken = default,
+            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null) =>
+            Task.FromResult(new CommandLineResult(1, "", ""));
+
+        public Task<CommandLineResult> RunAsync(
+            string fileName, IReadOnlyList<string> arguments, string? workingDirectory = null, byte[]? stdin = null, CancellationToken cancellationToken = default,
+            bool streamStderrAsStdout = false, bool mirrorFailureOutputAsStderr = false, TimeSpan? timeout = null, TimeSpan? idleTimeout = null) =>
+            Task.FromResult(new CommandLineResult(1, "", ""));
+    }
+
+    private sealed class NoLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => default;
+        public CancellationToken ApplicationStopping => default;
+        public CancellationToken ApplicationStopped => default;
+        public void StopApplication() { }
     }
 
     [Fact]
