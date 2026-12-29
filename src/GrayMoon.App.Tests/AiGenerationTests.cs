@@ -89,6 +89,9 @@ public sealed class AiGenerationTests
         /// <summary>Answers one GenerateAiText request from its arguments; null uses <see cref="Generation"/>.</summary>
         public Func<JsonElement, object>? GenerationFor { get; set; }
         public bool CursorInstalled { get; set; }
+
+        /// <summary>What the Worker's host check says of a CLI that is not installed.</summary>
+        public string Problem { get; set; } = "not found";
         public required Dictionary<string, int> RepositoryIds { get; init; }
         public string ManifestContent { get; set; } = string.Empty;
         public Func<JsonElement, object> Evidence { get; set; } = _ => new { repositories = Array.Empty<object>() };
@@ -144,7 +147,7 @@ public sealed class AiGenerationTests
                 fixture.Factory,
                 new FakeWorkspacePathResolver(fixture.Factory),
                 manifestService,
-                new AiProviderAvailabilityCache(new HostInfoCache(NullLogger<HostInfoCache>.Instance)),
+                new AiProviderAvailabilityCache(new HostInfoCache(NullLogger<HostInfoCache>.Instance, new CursorCliChoice(fixture.Factory))),
                 new WorkspaceAiProviderPins(fixture.Factory),
                 environment,
                 Options.Create(new GitChangesOptions()),
@@ -173,7 +176,7 @@ public sealed class AiGenerationTests
                     isInstalled = (id == AiProviderIds.Claude && harness.ClaudeInstalled) || (id == AiProviderIds.Cursor && harness.CursorInstalled),
                     version = "1.0",
                     hasNoTools = id != AiProviderIds.Cursor,
-                    problem = (id == AiProviderIds.Claude && harness.ClaudeInstalled) || (id == AiProviderIds.Cursor && harness.CursorInstalled) ? null : "not found",
+                    problem = (id == AiProviderIds.Claude && harness.ClaudeInstalled) || (id == AiProviderIds.Cursor && harness.CursorInstalled) ? null : harness.Problem,
                 }).ToArray(),
             }, null),
             WorkerHubMethods.CollectGitEvidence => new WorkerCommandResponse(true, harness.Evidence(ManifestTestFixture.ToJson(args)), null),
@@ -635,6 +638,84 @@ public sealed class AiGenerationTests
         await h.Operations.GetProvidersAsync(h.Workspace.WorkspaceId, CancellationToken.None);
         Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GetHostInfo);
         Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GetAiProviders);
+    }
+
+    private static async Task StoreCursorChoiceAsync(Harness h, string? value)
+    {
+        await using var db = await h.Fixture.Factory.CreateDbContextAsync();
+        await new GrayMoon.App.Repositories.AppSettingRepository(db).SetValueAsync("OpenIn.WindowsApp.cursor", value);
+    }
+
+    private static Task<AiGenerationResult<GeneratedCommitMessage>> GenerateWithAsync(Harness h, string providerId) =>
+        h.Operations.GenerateCommitMessageAsync(
+            new AiCommitScope(h.Workspace.WorkspaceId, Context, GitCommitEvidenceMode.Staged, [new(h.RepositoryIds["Api"], "main")]),
+            providerId, null, CancellationToken.None);
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("false", null)]
+    [InlineData("true", null)]
+    [InlineData("app", null)]
+    [InlineData("cli", "grok")]
+    [InlineData("cursorAgent", "cursor-agent")]
+    public async Task Ai_text_for_cursor_is_checked_and_written_with_the_chosen_cli_only(string? stored, string? cli)
+    {
+        await using var h = await CreateHarnessAsync();
+        h.CursorInstalled = true;
+        h.Evidence = request => EvidenceFor(request);
+        await StoreCursorChoiceAsync(h, stored);
+
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Cursor)).Success);
+
+        var asked = h.Sent.Where(s => s.Command is WorkerHubMethods.GetHostInfo or WorkerHubMethods.GenerateAiText).ToList();
+        Assert.Equal([WorkerHubMethods.GetHostInfo, WorkerHubMethods.GenerateAiText], asked.Select(s => s.Command));
+        Assert.All(asked, s => Assert.Equal(cli, s.Args.GetProperty("cursorCliName").GetString()));
+    }
+
+    /// <summary>The host check is kept between runs; the name of the CLI is not taken from it.</summary>
+    [Fact]
+    public async Task A_choice_stored_after_the_host_check_is_the_one_that_writes()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.CursorInstalled = true;
+        h.Evidence = request => EvidenceFor(request);
+        await StoreCursorChoiceAsync(h, "cli");
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Cursor)).Success);
+
+        await StoreCursorChoiceAsync(h, "cursorAgent");
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Cursor)).Success);
+
+        Assert.Single(h.Sent, s => s.Command == WorkerHubMethods.GetHostInfo);
+        Assert.Equal(["grok", "cursor-agent"], h.Sent.Where(s => s.Command == WorkerHubMethods.GenerateAiText).Select(s => s.Args.GetProperty("cursorCliName").GetString()));
+    }
+
+    [Fact]
+    public async Task The_cursor_choice_is_not_sent_for_another_provider()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Evidence = request => EvidenceFor(request);
+        await StoreCursorChoiceAsync(h, "cursorAgent");
+
+        Assert.True((await GenerateWithAsync(h, AiProviderIds.Claude)).Success);
+
+        Assert.Null(h.Sent.Single(s => s.Command == WorkerHubMethods.GenerateAiText).Args.GetProperty("cursorCliName").GetString());
+    }
+
+    [Fact]
+    public async Task A_chosen_cli_that_is_not_installed_is_named_in_the_menu_and_by_the_generation()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Problem = "cursor-agent was not found on the Worker's PATH.";
+        await StoreCursorChoiceAsync(h, "cursorAgent");
+
+        var menu = await h.Operations.GetProvidersAsync(h.Workspace.WorkspaceId, CancellationToken.None);
+        var cursor = menu.Options.Single(o => o.Id == AiProviderIds.Cursor);
+        Assert.False(cursor.IsAvailable);
+        Assert.Equal(h.Problem, cursor.Problem);
+
+        var result = await GenerateWithAsync(h, AiProviderIds.Cursor);
+        Assert.Equal((AiGenerationErrorKind.NotInstalled, h.Problem), (result.Failure!.Kind, result.Failure.Message));
+        Assert.DoesNotContain(h.Sent, s => s.Command == WorkerHubMethods.GenerateAiText);
     }
 
     [Fact]

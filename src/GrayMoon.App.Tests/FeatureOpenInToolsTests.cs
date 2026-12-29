@@ -11,11 +11,15 @@ namespace GrayMoon.App.Tests;
 
 public sealed class FeatureOpenInToolsTests
 {
+    private static readonly Dictionary<string, string> NoChoice = [];
+
+    private static OpenInAgent Agent(string providerId) => FeatureOpenInTools.Agents.Single(a => a.ProviderId == providerId);
+
     [Fact]
     public void Visible_buttons_are_empty_until_a_tool_is_added()
     {
         var everything = FeatureOpenInTools.All.Select(t => t.InstallId).ToHashSet();
-        var buttons = FeatureOpenInTools.VisibleButtons([], FeatureOpenInTools.Available(everything, new HashSet<string>()));
+        var buttons = FeatureOpenInTools.VisibleButtons([], FeatureOpenInTools.Available(everything, NoChoice));
 
         Assert.Empty(buttons);
     }
@@ -32,44 +36,82 @@ public sealed class FeatureOpenInToolsTests
     public void Install_ids_and_desktop_commands_are_unique_and_an_agent_has_one_button()
     {
         Assert.Equal(FeatureOpenInTools.All.Count, FeatureOpenInTools.All.Select(t => t.InstallId).Distinct().Count());
-        Assert.Equal(FeatureOpenInTools.All.Count - FeatureOpenInTools.Agents.Count, FeatureOpenInTools.All.Select(t => t.Id).Distinct().Count());
-        Assert.All(FeatureOpenInTools.Agents, a => Assert.Equal(a.Cli.Id, a.App.Id));
+        Assert.Equal(FeatureOpenInTools.Agents.Count + FeatureOpenInTools.Others.Count, FeatureOpenInTools.All.Select(t => t.Id).Distinct().Count());
+        Assert.All(FeatureOpenInTools.Agents, a => Assert.Single(a.Ways.Select(w => w.Tool.Id).Distinct()));
         Assert.Equal(FeatureOpenInTools.All.Count, FeatureOpenInTools.All.Select(t => t.DesktopCommand).Distinct().Count());
     }
 
     [Theory]
-    [InlineData("cursor", "OpenInCursorCli", "OpenInCursor")]
-    [InlineData("claude", "OpenInClaudeCli", "OpenInClaudeApp")]
-    [InlineData("codex", "OpenInCodexCli", "OpenInCodexApp")]
-    public void An_agent_opens_its_cli_by_default_and_its_app_when_chosen(string providerId, string cliCommand, string appCommand)
+    [InlineData("cursor", "Cursor", "Grok CLI,Cursor Agent,Windows app")]
+    [InlineData("claude", "Claude", "Command line,Windows app")]
+    [InlineData("codex", "Codex", "Command line,Windows app")]
+    public void Each_agent_lists_its_ways_in_order(string providerId, string name, string ways)
     {
-        var agent = FeatureOpenInTools.Agents.Single(a => a.ProviderId == providerId);
-        string? Command(bool inApp, params OpenInTool[] installed)
-        {
-            var tools = FeatureOpenInTools.Available(
-                installed.Select(t => t.InstallId).ToHashSet(), inApp ? new HashSet<string> { providerId } : []);
-            return tools.SingleOrDefault(t => t.Id == agent.Cli.Id)?.DesktopCommand;
-        }
+        Assert.Equal(name, Agent(providerId).Name);
+        Assert.Equal(ways, string.Join(",", Agent(providerId).Ways.Select(w => w.Name)));
+    }
 
-        Assert.Equal(cliCommand, Command(inApp: false, agent.Cli, agent.App));
-        Assert.Equal(appCommand, Command(inApp: true, agent.Cli, agent.App));
+    /// <summary>The button uses the saved way, then the first installed one in the order of the list.</summary>
+    [Theory]
+    [InlineData("cursor", null, "grokCli,cursorCli,cursor", "OpenInGrokCli")]
+    [InlineData("cursor", "cli", "grokCli,cursorCli,cursor", "OpenInGrokCli")]
+    [InlineData("cursor", "cursorAgent", "grokCli,cursorCli,cursor", "OpenInCursorCli")]
+    [InlineData("cursor", "app", "grokCli,cursorCli,cursor", "OpenInCursor")]
+    [InlineData("cursor", null, "cursorCli,cursor", "OpenInCursorCli")]
+    [InlineData("cursor", "cli", "cursorCli,cursor", "OpenInCursorCli")]
+    [InlineData("cursor", "cursorAgent", "grokCli,cursor", "OpenInGrokCli")]
+    [InlineData("cursor", "cursorAgent", "cursor", "OpenInCursor")]
+    [InlineData("cursor", "app", "cursorCli", "OpenInCursorCli")]
+    [InlineData("cursor", "cursorAgent", "", null)]
+    [InlineData("claude", null, "claudeCli,claudeApp", "OpenInClaudeCli")]
+    [InlineData("claude", "app", "claudeCli,claudeApp", "OpenInClaudeApp")]
+    [InlineData("claude", null, "claudeApp", "OpenInClaudeApp")]
+    [InlineData("claude", "app", "claudeCli", "OpenInClaudeCli")]
+    [InlineData("claude", "cursorAgent", "claudeCli,claudeApp", "OpenInClaudeCli")]
+    [InlineData("codex", null, "codexCli,codexApp", "OpenInCodexCli")]
+    [InlineData("codex", "app", "codexCli,codexApp", "OpenInCodexApp")]
+    [InlineData("codex", null, "codexApp", "OpenInCodexApp")]
+    [InlineData("codex", null, "", null)]
+    public void An_agent_opens_the_saved_way_or_the_first_installed_one(string providerId, string? saved, string installed, string? command)
+    {
+        var tools = FeatureOpenInTools.Available(
+            installed.Split(',').ToHashSet(), saved is null ? NoChoice : new Dictionary<string, string> { [providerId] = saved });
 
-        // Only one of the two is installed: the button opens that one.
-        Assert.Equal(appCommand, Command(inApp: false, agent.App));
-        Assert.Equal(cliCommand, Command(inApp: true, agent.Cli));
-        Assert.Null(Command(inApp: false));
-        Assert.Null(Command(inApp: true));
+        Assert.Equal(command, tools.SingleOrDefault(t => t.Id == Agent(providerId).Ways[0].Tool.Id)?.DesktopCommand);
+    }
+
+    /// <summary>The value the key held as a boolean stays readable; false was also stored for a choice nobody made.</summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("false", null)]
+    [InlineData("something else", null)]
+    [InlineData("true", "app")]
+    [InlineData("app", "app")]
+    [InlineData("cli", "cli")]
+    [InlineData("cursorAgent", "cursorAgent")]
+    public void A_stored_value_names_a_way(string? stored, string? way) => Assert.Equal(way, OpenInWayIds.FromStored(stored));
+
+    [Theory]
+    [InlineData("cli", "Open in Grok CLI")]
+    [InlineData("cursorAgent", "Open in Cursor Agent")]
+    [InlineData("app", "Open in Cursor")]
+    public void A_cursor_button_on_the_bar_stays_when_the_choice_changes(string way, string title)
+    {
+        var available = FeatureOpenInTools.Available(
+            new HashSet<string> { "cursor", "grokCli", "cursorCli" }, new Dictionary<string, string> { ["cursor"] = way });
+
+        Assert.Equal(title, Assert.Single(FeatureOpenInTools.VisibleButtons(["cursor"], available)).Title);
     }
 
     [Fact]
     public void A_cursor_button_placed_before_the_choice_existed_stays_and_opens_the_cli()
     {
-        var available = FeatureOpenInTools.Available(new HashSet<string> { "cursor", "cursorCli" }, new HashSet<string>());
+        var available = FeatureOpenInTools.Available(new HashSet<string> { "cursor", "grokCli" }, NoChoice);
 
         var button = Assert.Single(FeatureOpenInTools.VisibleButtons(["cursor"], available));
 
-        Assert.Equal("OpenInCursorCli", button.DesktopCommand);
-        Assert.Equal("Open in Grok Build CLI", button.Title);
+        Assert.Equal("OpenInGrokCli", button.DesktopCommand);
+        Assert.Equal("Open in Grok CLI", button.Title);
     }
 
     [Fact]
@@ -89,8 +131,8 @@ public sealed class FeatureOpenInToolsTests
     {
         string[] recent = [FeatureOpenInTools.CodexCli, FeatureOpenInTools.Terminal];
 
-        var missing = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string>(), new HashSet<string>()));
-        var installed = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string> { FeatureOpenInTools.CodexCli }, new HashSet<string>()));
+        var missing = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string>(), NoChoice));
+        var installed = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(new HashSet<string> { FeatureOpenInTools.CodexCli }, NoChoice));
 
         Assert.Equal([FeatureOpenInTools.Terminal], missing.Select(t => t.Id));
         Assert.Equal([FeatureOpenInTools.CodexCli, FeatureOpenInTools.Terminal], installed.Select(t => t.Id));
@@ -124,7 +166,7 @@ public sealed class FeatureOpenInToolsTests
             FeatureOpenInTools.Terminal,
         };
         var installed = new HashSet<string> { FeatureOpenInTools.ClaudeCli, FeatureOpenInTools.VsCode };
-        var buttons = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(installed, new HashSet<string>()));
+        var buttons = FeatureOpenInTools.VisibleButtons(recent, FeatureOpenInTools.Available(installed, NoChoice));
 
         Assert.Equal(
             [FeatureOpenInTools.Explorer, FeatureOpenInTools.VsCode, FeatureOpenInTools.Terminal],
@@ -217,15 +259,31 @@ public sealed class WorkspaceOpenInRecentToolsDbTests
         var settings = db.CreatePreferences();
         Assert.Empty(await settings.GetAsync());
 
-        await settings.SetAsync("claude", inApp: true);
+        await settings.SetAsync("claude", "app");
 
-        Assert.Equal(["claude"], await settings.GetAsync());
-        Assert.Equal(["claude"], await db.CreatePreferences().GetAsync());
+        Assert.Equal([new("claude", "app")], await settings.GetAsync());
+        Assert.Equal([new("claude", "app")], await db.CreatePreferences().GetAsync());
 
-        await settings.SetAsync("claude", inApp: false);
-        Assert.Empty(await settings.GetAsync());
-        Assert.Empty(await db.CreatePreferences().GetAsync());
-        await Assert.ThrowsAsync<ArgumentException>(() => settings.SetAsync("other", inApp: true));
+        // The command line is a choice of its own now, not the absence of one.
+        await settings.SetAsync("claude", "cli");
+        Assert.Equal([new("claude", "cli")], await settings.GetAsync());
+        await settings.SetAsync("cursor", "cursorAgent");
+        Assert.Equal("cursorAgent", (await db.CreatePreferences().GetAsync())["cursor"]);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => settings.SetAsync("other", "app"));
+        await Assert.ThrowsAsync<ArgumentException>(() => settings.SetAsync("claude", "cursorAgent"));
+    }
+
+    [Theory]
+    [InlineData("true", "app")]
+    [InlineData("false", null)]
+    public async Task A_choice_saved_by_an_earlier_version_is_read(string stored, string? way)
+    {
+        await using var db = await RecentToolsDb.CreateAsync();
+        await using (var ctx = db.CreateContext())
+            await new GrayMoon.App.Repositories.AppSettingRepository(ctx).SetValueAsync("OpenIn.WindowsApp.cursor", stored);
+
+        Assert.Equal(way, (await db.CreatePreferences().GetAsync()).GetValueOrDefault("cursor"));
     }
 
     [Fact]
@@ -278,7 +336,8 @@ public sealed class WorkspaceOpenInRecentToolsDbTests
             return new RecentToolsDb(connection, options);
         }
 
-        public AgentOpenInPreferences CreatePreferences() => new(new Factory(_options));
+        public AgentOpenInPreferences CreatePreferences() => new(new Factory(_options), new GrayMoon.App.Services.Worker.HostInfoCache(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GrayMoon.App.Services.Worker.HostInfoCache>.Instance, TestCursorCli.NoChoice));
 
         public WorkspaceOpenInRecentTools CreateService() => new(new Factory(_options), new HttpContextAccessor());
 

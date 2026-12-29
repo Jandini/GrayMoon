@@ -1,0 +1,173 @@
+@inject IJSRuntime Js
+@implements IDisposable
+@* A field like a native select, with a list that can say in gray why an entry cannot be chosen. The field is as wide as its own text; the list opens under it and can be wider. *@
+<div class="position-relative flex-shrink-0">
+    <button type="button" id="@Id" class="form-select choice-dropdown__field text-start text-nowrap" aria-label="@($"{Name}: {ShownText}")"
+            aria-haspopup="menu" aria-expanded="@AriaBool(IsOpen)" disabled="@(!CanOpen)" @onclick="Toggle" @ref="_field">
+        <span class="@(Shown is null ? "text-muted" : null)">@ShownText</span>
+    </button>
+    @if (IsOpen)
+    {
+        @* Every key is handled here, so the browser does not scroll the page behind the list. *@
+        <ul class="dropdown-menu show shadow gm-split-menu choice-dropdown__menu" role="menu" aria-label="@Name" tabindex="-1" @ref="_menu"
+            @onkeydown="OnKeyDownAsync" @onkeydown:preventDefault="true">
+            @for (var i = 0; i < Options.Count; i++)
+            {
+                var index = i;
+                var option = Options[index];
+                <li role="none" @key="option.Value">
+                    <button type="button" class="dropdown-item" role="menuitemradio" tabindex="-1" aria-checked="@AriaBool(option == Shown)"
+                            disabled="@(!option.IsAvailable)" @onclick="() => ChooseAsync(option)" @ref="_items[index]">
+                        <i class="bi bi-check-lg me-1 @(option == Shown ? "" : "invisible")" aria-hidden="true"></i>@option.Text
+                        @if (!option.IsAvailable)
+                        {
+                            <span class="text-muted ms-1">@(" " + UnavailableText)</span>
+                        }
+                    </button>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    public sealed record Option(string Value, string Text, bool IsAvailable);
+
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+
+    /// <summary>What is chosen here, for the screen reader.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<Option> Options { get; set; } = [];
+
+    /// <summary>The <see cref="Option.Value"/> the field shows and the list marks. Null shows <see cref="EmptyText"/>.</summary>
+    [Parameter] public string? Value { get; set; }
+
+    /// <summary>The gray text of a field that has nothing to show.</summary>
+    [Parameter] public string EmptyText { get; set; } = "";
+
+    /// <summary>The gray text after an entry that cannot be chosen.</summary>
+    [Parameter] public string UnavailableText { get; set; } = "";
+    [Parameter] public bool IsDisabled { get; set; }
+
+    /// <summary>Also raised for the entry the field already shows.</summary>
+    [Parameter] public EventCallback<string> OnChosen { get; set; }
+
+    private bool _isOpen;
+    private bool _isWatched;
+    private int _active;
+    private ElementReference _field;
+    private ElementReference _menu;
+    private ElementReference[] _items = [];
+    private DotNetObjectReference<ChoiceDropdown>? _self;
+
+    private Option? Shown => Options.FirstOrDefault(o => o.Value == Value);
+    private string ShownText => Shown?.Text ?? EmptyText;
+    private bool CanOpen => !IsDisabled && Options.Any(o => o.IsAvailable);
+    private bool IsOpen => _isOpen && CanOpen;
+
+    protected override void OnParametersSet()
+    {
+        if (_items.Length != Options.Count)
+            _items = new ElementReference[Options.Count];
+    }
+
+    private void Toggle()
+    {
+        _isOpen = !_isOpen;
+        _active = Shown is { IsAvailable: true } shown ? IndexOf(shown) : Next(-1, 1);
+    }
+
+    private async Task ChooseAsync(Option option)
+    {
+        if (!option.IsAvailable)
+            return;
+
+        _isOpen = false;
+        await OnChosen.InvokeAsync(option.Value);
+        await FocusFieldAsync(); // after the answer: a page can disable the field until then
+    }
+
+    private Task OnKeyDownAsync(KeyboardEventArgs e) => e.Key switch
+    {
+        "ArrowDown" => MoveAsync(Next(_active, 1)),
+        "ArrowUp" => MoveAsync(Next(_active, -1)),
+        "Home" => MoveAsync(Next(-1, 1)),
+        "End" => MoveAsync(Next(Options.Count, -1)),
+        "Enter" or " " => ChooseAsync(Options[_active]),
+        "Escape" or "Tab" => CloseAsync(),
+        _ => Task.CompletedTask,
+    };
+
+    /// <summary>The nearest entry that can be chosen, from <paramref name="from"/> on in the direction of <paramref name="step"/>; the active one when there is none.</summary>
+    private int Next(int from, int step)
+    {
+        for (var i = from + step; i >= 0 && i < Options.Count; i += step)
+        {
+            if (Options[i].IsAvailable)
+                return i;
+        }
+
+        return _active;
+    }
+
+    private int IndexOf(Option option)
+    {
+        for (var i = 0; i < Options.Count; i++)
+        {
+            if (Options[i] == option)
+                return i;
+        }
+
+        return 0;
+    }
+
+    private Task MoveAsync(int index)
+    {
+        _active = index;
+        return InBrowserAsync(async () => await _items[index].FocusAsync());
+    }
+
+    /// <summary>The focus goes back to the field: the entry that had it is gone.</summary>
+    private Task CloseAsync()
+    {
+        _isOpen = false;
+        return FocusFieldAsync();
+    }
+
+    private Task FocusFieldAsync() => InBrowserAsync(async () => await _field.FocusAsync());
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (IsOpen == _isWatched)
+            return;
+        _isWatched = IsOpen;
+        if (!IsOpen)
+            return;
+        await MoveAsync(_active);
+        await InBrowserAsync(async () => await Js.InvokeVoidAsync("gmAiMenu.watch", _menu, _self ??= DotNetObjectReference.Create(this)));
+    }
+
+    /// <summary>The person pressed or focused something outside of the control (gm-ai-menu.js).</summary>
+    [JSInvokable]
+    public void CloseMenuFromOutside()
+    {
+        _isOpen = false;
+        StateHasChanged();
+    }
+
+    /// <summary>The list closed, or the page went away, before the browser was asked.</summary>
+    private static async Task InBrowserAsync(Func<Task> act)
+    {
+        try
+        {
+            await act();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    public void Dispose() => _self?.Dispose();
+
+    private static string AriaBool(bool value) => value ? "true" : "false";
+}

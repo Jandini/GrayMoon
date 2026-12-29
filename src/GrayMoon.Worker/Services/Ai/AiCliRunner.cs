@@ -33,7 +33,7 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
     private static readonly TimeSpan ProbeCacheLifetime = TimeSpan.FromMinutes(5);
 
     private readonly IReadOnlyDictionary<string, IAiCliAdapter> _adapters = adapters.ToDictionary(a => a.ProviderId, StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (AiCliAvailability Availability, DateTimeOffset At)> _probeCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string ProviderId, string? CliName), (AiCliAvailability Availability, DateTimeOffset At)> _probeCache = new();
 
     // Variables that would point a child at a repository or make it interactive. They are applied after the user's
     // variables (Worker page, Environment), so a listed GIT_DIR or TERM cannot undo them.
@@ -56,17 +56,28 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
         await Parallel.ForEachAsync(
             Enumerable.Range(0, ids.Length),
             new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentProbes, CancellationToken = cancellationToken },
-            async (index, ct) => results[index] = await ProbeOneAsync(_adapters[ids[index]], refresh, ct));
+            async (index, ct) => results[index] = await ProbeOneAsync(_adapters[ids[index]], cliName: null, refresh, ct));
         return results;
     }
 
-    /// <summary>Probes one provider. Unknown ids return null. Used by host info so each CLI shares the host probe limit.</summary>
-    internal async Task<AiCliAvailability?> ProbeProviderAsync(string providerId, bool refresh, CancellationToken cancellationToken)
+    /// <summary>
+    /// Probes one provider. Unknown ids return null. Used by host info so each CLI shares the host probe limit.
+    /// <paramref name="cliName"/> is the only executable name to look for (<see cref="AiCliRequest.CliName"/>).
+    /// </summary>
+    internal async Task<AiCliAvailability?> ProbeProviderAsync(string providerId, string? cliName, bool refresh, CancellationToken cancellationToken)
     {
         if (!_adapters.TryGetValue(providerId, out var adapter))
             return null;
-        return await ProbeOneAsync(adapter, refresh, cancellationToken);
+        return await ProbeOneAsync(adapter, cliName, refresh, cancellationToken);
     }
+
+    /// <summary>The executable names to look for: the chosen one alone, or all of the adapter's. Null when the App named one the adapter does not have.</summary>
+    private static IReadOnlyList<string>? NamesToFind(IAiCliAdapter adapter, string? cliName) =>
+        cliName is null ? adapter.ExecutableNames
+        : adapter.ExecutableNames.Contains(cliName, StringComparer.Ordinal) ? [cliName]
+        : null;
+
+    private static string UnknownCliName(string providerId) => $"The requested CLI is not one of {AiProviderIds.DisplayName(providerId)}.";
 
     public async Task<AiCliOutcome> GenerateAsync(string providerId, AiCliRequest request, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -78,10 +89,13 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
         if (EnvironmentError(request.Environment) is { } environmentError)
             return AiCliOutcome.Failure(AiGenerationErrorKind.Configuration, $"An environment variable is not valid. {environmentError}");
 
-        var executable = locator.Find(adapter.ExecutableNames);
+        if (NamesToFind(adapter, request.CliName) is not { } names)
+            return AiCliOutcome.Failure(AiGenerationErrorKind.Configuration, UnknownCliName(providerId));
+
+        var executable = locator.Find(names);
         if (executable is null)
             return AiCliOutcome.Failure(AiGenerationErrorKind.NotInstalled,
-                $"{AiProviderIds.DisplayName(providerId)} CLI ({adapter.ExecutableNames[0]}) was not found on the Worker's PATH.");
+                $"{AiProviderIds.DisplayName(providerId)} CLI ({names[0]}) was not found on the Worker's PATH.");
 
         var workDirectory = Path.Combine(Path.GetTempPath(), "graymoon-ai", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workDirectory);
@@ -155,7 +169,7 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
         var (pathCategory, pathHash) = AiCliDiagnostics.PathFingerprint(executable);
         var stderrCategory = AiCliDiagnostics.ClassifyStderr(result.Stderr);
         string? cachedVersion = null;
-        if (_probeCache.TryGetValue(providerId, out var cached))
+        if (_probeCache.TryGetValue((providerId, request.CliName), out var cached))
             cachedVersion = cached.Availability.Version;
         var extractedJsonValid = outcome.Json is not null;
         var elapsedMs = prepareMs + processMs + parseMs;
@@ -257,19 +271,22 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
         return outcome with { Warning = outcome.Warning with { CorrelationId = operationId } };
     }
 
-    private async Task<AiCliAvailability> ProbeOneAsync(IAiCliAdapter adapter, bool refresh, CancellationToken cancellationToken)
+    private async Task<AiCliAvailability> ProbeOneAsync(IAiCliAdapter adapter, string? cliName, bool refresh, CancellationToken cancellationToken)
     {
+        if (NamesToFind(adapter, cliName) is not { } names)
+            return new AiCliAvailability(adapter.ProviderId, false, null, null, adapter.HasNoTools, UnknownCliName(adapter.ProviderId));
+
         if (!refresh
-            && _probeCache.TryGetValue(adapter.ProviderId, out var cached)
+            && _probeCache.TryGetValue((adapter.ProviderId, cliName), out var cached)
             && DateTimeOffset.UtcNow - cached.At < ProbeCacheLifetime)
             return cached.Availability;
 
-        var executable = locator.Find(adapter.ExecutableNames);
+        var executable = locator.Find(names);
         AiCliAvailability availability;
         if (executable is null)
         {
             availability = new AiCliAvailability(adapter.ProviderId, false, null, null, adapter.HasNoTools,
-                $"{adapter.ExecutableNames[0]} was not found on the Worker's PATH.");
+                $"{names[0]} was not found on the Worker's PATH.");
         }
         else
         {
@@ -288,7 +305,7 @@ public sealed class AiCliRunner(IEnumerable<IAiCliAdapter> adapters, IAiCliExecu
         }
 
         availability = availability with { KnownEnvironmentVariables = adapter.KnownEnvironmentVariables };
-        _probeCache[adapter.ProviderId] = (availability, DateTimeOffset.UtcNow);
+        _probeCache[(adapter.ProviderId, cliName)] = (availability, DateTimeOffset.UtcNow);
         return availability;
     }
 

@@ -26,9 +26,9 @@ public sealed record CornerResult(
 public sealed record CornerAction(string Label, string? Href = null, Func<Task>? OnClick = null, bool Danger = false);
 
 /// <summary>
-/// One line of a corner result, shown without a bullet: <see cref="Name"/> in the title colour, then
-/// <see cref="Detail"/> in gray. A rename shows the old name in gray, an arrow and <see cref="RenamedTo"/>;
-/// <see cref="Owner"/> (an organization or user) goes in small gray text in front.
+/// One line of a corner result or of the rename notice in the repositories dialog, shown without a bullet:
+/// <see cref="Name"/> in the title colour, then <see cref="Detail"/> in gray. A rename shows the old name in gray,
+/// an arrow and <see cref="RenamedTo"/>; <see cref="Owner"/> (an organization or user) goes in small gray text in front.
 /// </summary>
 public sealed record CornerLine(string Name, string? Detail = null, string? Owner = null, string? RenamedTo = null)
 {
@@ -40,6 +40,10 @@ public sealed record CornerLine(string Name, string? Detail = null, string? Owne
             ? new CornerLine(text[..separator], text[(separator + 2)..].Trim())
             : new CornerLine(text);
     }
+
+    /// <summary>The line of a renamed repository. A blank owner counts as none.</summary>
+    public static CornerLine Rename(string? owner, string oldName, string newName) =>
+        new(oldName, Owner: string.IsNullOrWhiteSpace(owner) ? null : owner, RenamedTo: newName);
 
     /// <summary>The line as plain text (tooltips, logs, the Worker check).</summary>
     public override string ToString() =>

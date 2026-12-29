@@ -20,7 +20,8 @@ internal static class InstalledOpenInTools
     internal static readonly IReadOnlyDictionary<string, Func<bool>> Checks = new Dictionary<string, Func<bool>>(StringComparer.Ordinal)
     {
         [FeatureOpenInTools.Cursor] = () => IsOnPath("cursor.cmd", "cursor.exe") || ExistsUnderLocalAppData(@"Programs\cursor\Cursor.exe"),
-        ["cursorCli"] = () => IsOnPath("grok.cmd", "grok.exe", "cursor-agent.cmd", "cursor-agent.exe"),
+        ["grokCli"] = () => IsCursorCliOnPath("grokCli", ProcessPath),
+        ["cursorCli"] = () => IsCursorCliOnPath("cursorCli", ProcessPath),
         ["claudeApp"] = () => LinkSchemeHandler.IsRegistered("claude"),
         ["codexApp"] = () => LinkSchemeHandler.IsRegistered("codex"),
         [FeatureOpenInTools.ClaudeCli] = () => IsOnPath("claude.cmd", "claude.exe", "claude.ps1"),
@@ -50,12 +51,23 @@ internal static class InstalledOpenInTools
         return installed;
     }
 
-    private static bool IsOnPath(params string[] fileNames)
+    /// <summary>Whether Grok CLI (<c>grokCli</c>) or Cursor Agent (<c>cursorCli</c>) is in a folder of <paramref name="path"/>. Each counts only for itself.</summary>
+    internal static bool IsCursorCliOnPath(string installId, string? path) => installId switch
+    {
+        "grokCli" => IsOnPath(path, ["grok.cmd", "grok.exe"]),
+        "cursorCli" => IsOnPath(path, ["cursor-agent.cmd", "cursor-agent.exe"]),
+        _ => throw new ArgumentOutOfRangeException(nameof(installId), installId, "Not a command line of Cursor."),
+    };
+
+    private static bool IsOnPath(params string[] fileNames) => IsOnPath(ProcessPath, fileNames);
+
+    private static string? ProcessPath => Environment.GetEnvironmentVariable("PATH");
+
+    private static bool IsOnPath(string? path, string[] fileNames)
     {
         try
         {
-            var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            foreach (var dir in pathVar.Split(Path.PathSeparator))
+            foreach (var dir in (path ?? string.Empty).Split(Path.PathSeparator))
             {
                 if (string.IsNullOrWhiteSpace(dir))
                     continue;

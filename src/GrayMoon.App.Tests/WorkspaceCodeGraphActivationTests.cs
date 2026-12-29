@@ -187,7 +187,7 @@ public sealed class WorkspaceCodeGraphActivationTests
             new WorkspaceRootResolver(),
             new FakeFeatureContextResolver(),
             NullLogger<FeatureCodeGraphService>.Instance,
-            new HostInfoCache(NullLogger<HostInfoCache>.Instance));
+            new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
         return new WorkspaceCodeGraphActivation(manifest, codeGraph, operations, NullLogger<WorkspaceCodeGraphActivation>.Instance);
     }
 

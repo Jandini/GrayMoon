@@ -1,6 +1,7 @@
 using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.Ai;
 using GrayMoon.App.Services.Features;
 
 namespace GrayMoon.App.Services.Workspaces;
@@ -281,7 +282,9 @@ public sealed class WorkspaceService(IWorkerBridge workerBridge, ILogger<Workspa
 
         try
         {
-            var response = await workerBridge.SendCommandAsync("GetHostInfo", new { }, cancellationToken);
+            // Only the profile is read here, but the Worker checks the AI CLIs too, so it is told which one it may start.
+            var cursorCliName = CursorCliChoice.CliName(await appSettingRepository.GetValueAsync(CursorCliChoice.SettingKey));
+            var response = await workerBridge.SendCommandAsync("GetHostInfo", new { cursorCliName }, cancellationToken);
             if (!response.Success || response.Data == null)
                 return null;
 

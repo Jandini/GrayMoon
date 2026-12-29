@@ -157,19 +157,11 @@
 
                     @if (RenameWarnings is { Count: > 0 })
                     {
-                        <Callout Severity="MessageSeverity.Warning" Title="Repositories were renamed in GitHub." Text="They were updated automatically. Workspace links are kept.">
-                            <ul class="gm-callout__list">
-                                @foreach (var rename in RenameWarnings)
-                                {
-                                    <li>
-                                        @if (!string.IsNullOrWhiteSpace(rename.OrgName))
-                                        {
-                                            <span>@rename.OrgName / </span>
-                                        }
-                                        <strong>@rename.OldName</strong> &rarr; <strong>@rename.NewName</strong>
-                                    </li>
-                                }
-                            </ul>
+                        var one = RenameWarnings.Count == 1;
+                        <Callout Severity="MessageSeverity.Warning"
+                                 Title="@(one ? "A repository was renamed in GitHub." : "Repositories were renamed in GitHub.")"
+                                 Text="@(one ? "It was updated automatically. Workspace links are kept." : "They were updated automatically. Workspace links are kept.")">
+                            <MessageLines Lines="@RenameWarnings.Select(rename => CornerLine.Rename(rename.OrgName, rename.OldName, rename.NewName)).ToList()" />
                         </Callout>
                     }
                     @if (ErrorMessage != null)

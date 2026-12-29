@@ -32,7 +32,8 @@ public sealed class GetHostInfoCommand(ICommandLineService commandLine, CodeGrap
         {
             var index = i;
             var providerId = AiProviderIds.All[i];
-            probes.Add(async ct => providers[index] = await aiCli.ProbeProviderAsync(providerId, refresh: true, ct));
+            var cliName = providerId == AiProviderIds.Cursor ? request.CursorCliName : null;
+            probes.Add(async ct => providers[index] = await aiCli.ProbeProviderAsync(providerId, cliName, refresh: true, ct));
         }
 
         await Parallel.ForEachAsync(

@@ -110,8 +110,9 @@
     padding-left: 1.1rem;
 }
 
-/* The lines of a corner result: one row each, no bullets. The name is in the title colour, the rest in gray; the
-   owner is small text in front, and a rename reads "old -> new" with an arrow icon. */
+/* The lines of a result in the message corner and of the rename notice in the repositories dialog (MessageLines): one
+   row each, no bullets. The name is in the title colour, the rest in gray; the owner is small text in front, and a
+   rename reads "old -> new" with an arrow icon. */
 .gm-corner-lines {
     display: flex;
     flex-direction: column;

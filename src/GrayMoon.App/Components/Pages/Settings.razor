@@ -64,21 +64,14 @@
                     <div class="settings-section__box">
                         @foreach (var agent in FeatureOpenInTools.Agents)
                         {
-                            var hasCli = FeatureOpenInTools.IsAvailable(agent.Cli, installedOpenInTools);
-                            var hasApp = FeatureOpenInTools.IsAvailable(agent.App, installedOpenInTools);
-                            var inApp = agentsInApp.Contains(agent.ProviderId);
                             <div class="settings-row" @key="agent.ProviderId">
                                 <div class="settings-row__text">
-                                    <label class="settings-row__name" for="openIn-@agent.ProviderId">@agent.Name</label>
+                                    <span class="settings-row__name">@agent.Name</span>
                                     <div class="settings-row__help">@OpenInHelp(agent)</div>
                                 </div>
-                                @* A new element per attempt, so a choice that was not saved does not stay selected. *@
-                                <select class="form-select settings-select" id="openIn-@agent.ProviderId" @key="openInAttempt"
-                                        disabled="@(isSavingOpenIn || !openInLoaded || (!hasCli && !hasApp))"
-                                        @onchange="e => OnOpenInChanged(agent, e)">
-                                    <option value="cli" selected="@(!inApp)" disabled="@(!hasCli)">Command line@(hasCli ? "" : " (not installed)")</option>
-                                    <option value="app" selected="@inApp" disabled="@(!hasApp)">Windows app@(hasApp ? "" : " (not installed)")</option>
-                                </select>
+                                <ChoiceDropdown Id="@($"openIn-{agent.ProviderId}")" Name="@agent.Name" Options="OpenInOptions(agent)"
+                                                Value="@OpensIn(agent)?.Id" EmptyText="@OpenInEmptyText" UnavailableText="Not installed"
+                                                IsDisabled="!openInLoaded || isSavingOpenIn" OnChosen="way => OnOpenInChosen(agent, way)" />
                             </div>
                         }
                     </div>
@@ -428,10 +421,9 @@
     }
 
     private IReadOnlySet<string> installedOpenInTools = new HashSet<string>();
-    private IReadOnlySet<string> agentsInApp = new HashSet<string>();
+    private IReadOnlyDictionary<string, string> savedOpenInWays = new Dictionary<string, string>();
     private bool openInLoaded;
     private bool isSavingOpenIn;
-    private int openInAttempt;
     private string? openInError;
 
     private async Task LoadOpenInAsync()
@@ -442,7 +434,7 @@
             var found = await JSRuntime.InvokeAsync<Dictionary<string, bool>?>("graymoonDesktop.getToolAvailability");
             installedOpenInTools = found?.Where(kv => kv.Value).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal)
                 ?? InstalledOpenInTools.Detect();
-            agentsInApp = await AgentPreferences.GetAsync();
+            savedOpenInWays = await AgentPreferences.GetAsync();
             openInLoaded = true;
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or JSDisconnectedException))
@@ -452,32 +444,43 @@
         }
     }
 
+    private OpenInWay? OpensIn(OpenInAgent agent) =>
+        openInLoaded ? agent.Choose(savedOpenInWays.GetValueOrDefault(agent.ProviderId), installedOpenInTools) : null;
+
+    private IReadOnlyList<ChoiceDropdown.Option> OpenInOptions(OpenInAgent agent) =>
+        [.. agent.Ways.Select(w => new ChoiceDropdown.Option(w.Id, w.Name, FeatureOpenInTools.IsAvailable(w.Tool, installedOpenInTools)))];
+
+    private string OpenInEmptyText => openInLoaded ? "Not installed" : openInError is null ? "Checking..." : "Not known";
+
     private string OpenInHelp(OpenInAgent agent)
     {
         if (!openInLoaded)
             return openInError is null ? "Checking what is installed..." : "Not known.";
 
-        var preferApp = agentsInApp.Contains(agent.ProviderId);
-        if (agent.Choose(preferApp, installedOpenInTools) is not { } opens)
+        if (OpensIn(agent) is not { } opens)
             return "Not installed. Restart GrayMoon after you install it.";
 
-        var opensApp = ReferenceEquals(opens, agent.App);
-        var text = opensApp ? $"Opens the folder in the {agent.App.Label} app." : $"Opens {agent.Cli.Label} in a terminal in the folder.";
-        if (opensApp != preferApp)
-            text = $"{(preferApp ? "The Windows app" : "The command line")} is not installed. " + text;
-        if (opensApp && opens.AgentScope is null)
+        var opensApp = opens.Id == OpenInWayIds.App;
+        var text = opensApp ? $"Opens the folder in the {opens.Tool.Label} app." : $"Opens {opens.Tool.Label} in a terminal in the folder.";
+        var preferred = agent.Preferred(savedOpenInWays.GetValueOrDefault(agent.ProviderId));
+        if (opens != preferred)
+            text = $"{preferred.Name} is not installed. " + text;
+        if (opensApp && opens.Tool.AgentScope is null)
             text += " Environment variables from the Worker page are not used.";
         return text;
     }
 
-    private async Task OnOpenInChanged(OpenInAgent agent, ChangeEventArgs e)
+    private async Task OnOpenInChosen(OpenInAgent agent, string way)
     {
+        if (isSavingOpenIn)
+            return;
+
         isSavingOpenIn = true;
         openInError = null;
         try
         {
-            await AgentPreferences.SetAsync(agent.ProviderId, e.Value as string == "app");
-            agentsInApp = await AgentPreferences.GetAsync();
+            await AgentPreferences.SetAsync(agent.ProviderId, way);
+            savedOpenInWays = await AgentPreferences.GetAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -487,7 +490,6 @@
         finally
         {
             isSavingOpenIn = false;
-            openInAttempt++;
         }
     }
 

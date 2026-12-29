@@ -14,6 +14,12 @@ public sealed record AiCliRequest(string SystemPrompt, string UserPrompt, string
     /// Null or empty runs the CLI with the Worker's own environment.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Environment { get; init; }
+
+    /// <summary>
+    /// The only executable name to run, one of the adapter's <see cref="IAiCliAdapter.ExecutableNames"/>. Null uses the
+    /// first of them that is found.
+    /// </summary>
+    public string? CliName { get; init; }
 }
 
 /// <summary>Arguments, stdin and files (relative to the isolated working folder) for one CLI run.</summary>

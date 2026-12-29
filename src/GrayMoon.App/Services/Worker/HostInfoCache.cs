@@ -27,33 +27,87 @@ public sealed record HostInfoQuery(HostInfoRead? Read, string? Error);
 /// The first successful check of this App process also lists, on the Worker page's Environment tab, the known agent
 /// variables the user already has set on the host (<see cref="AgentEnvironmentStore.ImportHostValuesAsync"/>).
 /// </remarks>
-public sealed class HostInfoCache(ILogger<HostInfoCache> logger, AgentEnvironmentStore? agentEnvironment = null)
+public sealed class HostInfoCache(ILogger<HostInfoCache> logger, CursorCliChoice cursorCli, AgentEnvironmentStore? agentEnvironment = null)
 {
     private bool _hostEnvironmentImported;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _currentLock = new();
     private HostInfoRead? _current;
+    private bool _isOutdated;
+    private int _choiceNumber;
 
-    /// <param name="refresh">Ask the Worker again. False returns the last successful read, or loads one when startup has not finished.</param>
+    /// <summary>
+    /// The Cursor CLI choice changed, so the last read may be about the other CLI. The next check asks the Worker again,
+    /// and one that is running now asks once more before it answers. Until one succeeds, the last read still answers for
+    /// everything but the Cursor CLI.
+    /// </summary>
+    public void CursorCliChanged()
+    {
+        lock (_currentLock)
+        {
+            _choiceNumber++;
+            _isOutdated = true;
+        }
+    }
+
+    /// <summary>Stores a read. False when <see cref="CursorCliChanged"/> was called after the read began.</summary>
+    private bool TryKeep(HostInfoRead read, int choiceNumberBefore)
+    {
+        lock (_currentLock)
+        {
+            if (_choiceNumber != choiceNumberBefore)
+                return false;
+            _current = read;
+            _isOutdated = false;
+            return true;
+        }
+    }
+
+    /// <summary>The last successful read, or null when there is none or it was made for another Cursor CLI choice.</summary>
+    private HostInfoRead? UpToDateRead()
+    {
+        lock (_currentLock)
+            return _isOutdated ? null : _current;
+    }
+
+    /// <summary>A read made for another choice says nothing about the CLI chosen now.</summary>
+    private static HostInfoRead WithoutCursorCli(HostInfoRead read, string? problem) => read with
+    {
+        Versions = read.Versions with { CursorAgentVersion = null, CursorCliName = null },
+        AiProviders = [.. read.AiProviders.Select(p => p.ProviderId == AiProviderIds.Cursor ? Missing(p.ProviderId) with { Problem = problem } : p)],
+    };
+
+    /// <summary>The Cursor CLI that is chosen now, for a request that starts it. Read from the database each time, never from the last check.</summary>
+    public Task<string?> GetCursorCliNameAsync(CancellationToken cancellationToken) => cursorCli.GetAsync(cancellationToken);
+
+    /// <param name="refresh">Ask the Worker again. False returns the last successful read, or loads one when startup has not finished or the Cursor CLI choice changed.</param>
     public async Task<HostInfoQuery> GetAsync(IWorkerBridge workerBridge, bool refresh, CancellationToken cancellationToken)
     {
-        if (!refresh && _current is { } cached)
+        if (!refresh && UpToDateRead() is { } cached)
             return new HostInfoQuery(cached, null);
 
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (!refresh && _current is { } again)
+            if (!refresh && UpToDateRead() is { } again)
                 return new HostInfoQuery(again, null);
 
-            var query = await QueryAsync(workerBridge, cancellationToken);
-            if (query.Read is not null)
+            HostInfoQuery query;
+            int choiceNumberBefore;
+            do
             {
-                _current = query.Read;
-                await ImportHostEnvironmentOnceAsync(query.Read, cancellationToken);
+                choiceNumberBefore = Volatile.Read(ref _choiceNumber);
+                query = await QueryAsync(workerBridge, cancellationToken);
             }
-            return query.Read is null && _current is not null && !refresh
-                ? new HostInfoQuery(_current, null)
+            while (query.Read is not null && !TryKeep(query.Read, choiceNumberBefore));
+
+            if (query.Read is not null)
+                await ImportHostEnvironmentOnceAsync(query.Read, cancellationToken);
+            var last = Volatile.Read(ref _current);
+            // Without refresh this point is reached only when the last read, if any, is outdated.
+            return query.Read is null && last is not null && !refresh
+                ? new HostInfoQuery(WithoutCursorCli(last, query.Error), null)
                 : query;
         }
         finally
@@ -114,7 +168,8 @@ public sealed class HostInfoCache(ILogger<HostInfoCache> logger, AgentEnvironmen
 
         try
         {
-            var response = await workerBridge.SendCommandAsync(WorkerHubMethods.GetHostInfo, new { }, cancellationToken);
+            var cursorCliName = await cursorCli.GetAsync(cancellationToken);
+            var response = await workerBridge.SendCommandAsync(WorkerHubMethods.GetHostInfo, new { cursorCliName }, cancellationToken);
             if (!response.Success || response.Data is null)
                 return new HostInfoQuery(null, response.Error ?? "Failed to load host info.");
 
@@ -125,7 +180,7 @@ public sealed class HostInfoCache(ILogger<HostInfoCache> logger, AgentEnvironmen
                 return new HostInfoQuery(null, "Failed to parse host info.");
             }
 
-            return new HostInfoQuery(read, null);
+            return new HostInfoQuery(read with { Versions = read.Versions with { CursorCliName = cursorCliName } }, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
